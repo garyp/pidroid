@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
+import { checkStructured } from "./structured.mjs";
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "fs-search-")), "fs-search.mjs");
 await bundleNode({
@@ -169,7 +170,12 @@ const run = async (name, args, env) => {
   let reported;
   const api = { env, details: d => (reported = d) };
   const res = await tool(name).execute(args, api, {});
-  return { text: res.output.map(o => o.text).join(""), details: res.details ?? reported, isError: res.isError };
+  return {
+    text: res.output.map(o => o.text).join(""),
+    details: res.details ?? reported,
+    isError: res.isError,
+    value: checkStructured(tool(name), res.structuredOutput),
+  };
 };
 
 test("grep_output_and_limit", async () => {
@@ -227,6 +233,62 @@ test("walk_fallback", async () => {
     glob === "a[" ? { ok: false, error: Object.assign(new Error("Invalid glob: unclosed"), { code: "invalid" }) } : { ok: true, value: [] };
   await assert.rejects(run("find", { pattern: "a[" }, empty), /Invalid glob/);
   assert.equal(walked, false);
+});
+
+test("a_script_gets_grep_lines", async () => {
+  const env = fakeEnv({ "/files/notes/a.md": "x\nneedle here\ny", "/files/long.txt": `needle ${"x".repeat(600)}` });
+  const one = await run("grep", { pattern: "needle", path: "/files/notes" }, env);
+  assert.deepEqual(one.value, { lines: [{ path: "/files/notes/a.md", line: 2, text: "needle here", match: true }], truncated: false });
+  const long = await run("grep", { pattern: "needle", path: "/files/long.txt" }, env);
+  assert.deepEqual(long.value.lines, [{ path: "/files/long.txt", line: 1, text: `needle ${"x".repeat(493)}`, match: true, cut: true }]);
+  const limited = await run("grep", { pattern: "needle", limit: 1 }, env);
+  assert.equal(limited.value.lines.length, 1);
+  assert.equal(limited.value.truncated, true);
+  assert.deepEqual((await run("grep", { pattern: "absent" }, env)).value, { lines: [], truncated: false });
+});
+
+test("a_script_gets_find_and_ls_entries", async () => {
+  const env = fakeEnv({ "/files/a.md": "", "/files/src/x.ts": "" });
+  assert.deepEqual((await run("find", { pattern: "*" }, env)).value, {
+    root: "/files",
+    entries: [{ path: "a.md", kind: "file" }, { path: "src", kind: "directory" }, { path: "src/x.ts", kind: "file" }],
+    truncated: false,
+  });
+  assert.deepEqual((await run("find", { pattern: "*.py" }, env)).value, { root: "/files", entries: [], truncated: false });
+  assert.equal((await run("find", { pattern: "*", limit: 1 }, env)).value.truncated, true);
+  assert.deepEqual((await run("ls", {}, env)).value, {
+    path: "/files",
+    entries: [{ name: "a.md", kind: "file" }, { name: "src", kind: "directory" }],
+    truncated: false,
+  });
+  assert.equal((await run("ls", { limit: 1 }, env)).value.truncated, true);
+  assert.deepEqual((await run("ls", {}, fakeEnv({}))).value, { path: "/files", entries: [], truncated: false });
+});
+
+test("a_scripts_entries_share_the_text_outputs_budget", async () => {
+  const files = Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`/files/f${String(i).padStart(4, "0")}`, "needle"]));
+  const env = fakeEnv(files);
+  for (const [name, args, list] of [["ls", { limit: 5000 }, "entries"], ["find", { pattern: "*", limit: 5000 }, "entries"], ["grep", { pattern: "needle", limit: 1000 }, "lines"]]) {
+    const r = await run(name, args, env);
+    const shown = r.text.split("\n").filter(line => !line.startsWith("[limit of")).length;
+    assert.equal(r.value[list].length, shown, name);
+    assert.equal(r.value.truncated, true, name);
+  }
+});
+
+test("a_cut_listing_is_truncated_for_a_script_only", async () => {
+  const env = fakeEnv({ "/files/a.md": "needle" });
+  const listFiles = env.listFiles;
+  env.listFiles = async (p, o) => {
+    const listed = await listFiles(p, o);
+    return { ok: true, value: { ...listed.value, truncated: true } };
+  };
+  for (const [name, args, text] of [["find", { pattern: "*" }, "a.md"], ["grep", { pattern: "needle" }, "/files/a.md:1: needle"]]) {
+    const r = await run(name, args, env);
+    assert.equal(r.text, text);
+    assert.equal(r.details.truncated, false);
+    assert.equal(r.value.truncated, true);
+  }
 });
 
 test("tool views", () => {

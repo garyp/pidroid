@@ -25,7 +25,7 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Context } from "@earendil-works/chord/context";
-import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, num, obj, opt, str, type Static } from "@earendil-works/pi-schema";
 import { toText } from "pidroid:html";
 
 /** `maxBytes` when the call gives none, and the most it may ask for. */
@@ -102,6 +102,11 @@ export class TextBudget {
     }
     this.parts.push(end === text.length ? text : text.slice(0, end));
     return !this.cut;
+  }
+
+  /** The text that fitted, without the notes. */
+  stored(): string {
+    return this.parts.join("");
   }
 
   /** The text, with `notes` after it (the budget note when text was dropped). */
@@ -199,6 +204,16 @@ const parameters = obj({
   ),
 });
 
+/** What a script gets: the response, and its body as the text output shows it. */
+const output = obj({
+  status: int(),
+  url: str({ description: "The final URL, after redirects." }),
+  contentType: str(),
+  bytes: int({ description: "Body bytes read." }),
+  body: opt(str({ description: "Absent for a type that is not shown; HTML is converted to text." })),
+  cut: bool({ description: "The body was shortened, at maxBytes or the output size." }),
+});
+
 const webFetch = defineTool<typeof parameters, JsonValue>({
   name: "web_fetch",
   subject: ({ url }) => ({ url }),
@@ -209,6 +224,7 @@ const webFetch = defineTool<typeof parameters, JsonValue>({
     "Each page and each redirect it follows needs the user's approval, which is asked in the chat while the call " +
     "waits; they may allow that page, the whole site, or the site and its subdomains. A page the user denies fails with CapabilityDenied.",
   parameters,
+  structuredOutputSchema: output,
   replay: "safe",
   outputLimits: { maxBytes: MAX_OUTPUT_BYTES },
   execute: async (args, api, context: Context) => {
@@ -240,7 +256,8 @@ const webFetch = defineTool<typeof parameters, JsonValue>({
       return failed(errorText(e));
     }
     const out = new TextBudget();
-    out.push(`HTTP ${res.status} ${res.url} (${contentType})\n`);
+    const head = `HTTP ${res.status} ${res.url} (${contentType})\n`;
+    out.push(head);
     const notes: string[] = [];
     const charset = kind === "binary" ? undefined : charsetNote(charsetOf(header));
     if (charset !== undefined) notes.push(charset);
@@ -263,7 +280,15 @@ const webFetch = defineTool<typeof parameters, JsonValue>({
       }
     }
     if (body.truncated) notes.push(`[body cut at ${limit} bytes]`);
-    return { output: [{ type: "text", text: out.text(notes) }], details: detailsOf(res, contentType, body) };
+    const structuredOutput: Static<typeof output> = {
+      status: res.status,
+      url: res.url,
+      contentType,
+      bytes: body.bytes,
+      ...(kind === "binary" ? {} : { body: out.stored().slice(head.length) }),
+      cut: body.truncated || out.cut,
+    };
+    return { output: [{ type: "text", text: out.text(notes) }], structuredOutput, details: detailsOf(res, contentType, body) };
   },
 });
 

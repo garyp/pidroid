@@ -48,15 +48,17 @@ export class OutputBuffer {
   /** Lines were dropped past the budget. */
   cut = false;
 
-  push(line: string): void {
-    if (this.cut) return;
+  /** Stores `line` if it fits; returns whether it did. */
+  push(line: string): boolean {
+    if (this.cut) return false;
     const n = utf8Length(line) + 1;
     if (this.bytes + n > DEFAULT_MAX_BYTES - NOTE_BYTES || this.lines.length >= DEFAULT_MAX_LINES - NOTE_LINES) {
       this.cut = true;
-      return;
+      return false;
     }
     this.bytes += n;
     this.lines.push(line);
+    return true;
   }
 
   /** Bytes still free for lines. */

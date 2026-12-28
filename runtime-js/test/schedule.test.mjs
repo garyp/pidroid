@@ -10,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-schedule-"));
@@ -171,6 +172,17 @@ function probe(grabbed) {
           }, c);
           await deliver(task, runtime, c);
           return json({});
+        },
+      }),
+      m.defineTool({
+        name: "probe_list",
+        description: "call schedule_list as a script does",
+        parameters: m.obj({ include_finished: m.opt(m.str()) }),
+        replay: "safe",
+        execute: async (a, api, c) => {
+          const r = await api.executeTool("schedule_list", a.include_finished ? { include_finished: true } : {}, c);
+          assert.notEqual(r.isError, true, JSON.stringify(r.diagnostics));
+          return json(r.structuredOutput);
         },
       }),
       m.defineTool({
@@ -587,6 +599,28 @@ test("list_reconcile_persists", () =>
     // Unfinished items only by default.
     const [plain] = await say([["schedule_list", {}]]);
     assert.equal(plain.text, "There are no scheduled actions.");
+  }));
+
+test("a_script_gets_the_schedules_as_objects", () =>
+  withSession(async ({ say }) => {
+    const list = m.Schedule.tools.find(t => t.name === "schedule_list");
+    const get = async args => checkStructured(list, JSON.parse((await say([["probe_list", args]]))[0].text));
+    assert.deepEqual(await get({}), { schedules: [] });
+    const [a, b] = await say([
+      ["schedule_create", { label: "later", after: "3h", prompt: "p", report: true }],
+      ["schedule_create", { label: "soon", after: "2h", message: "m" }],
+    ]);
+    const id = r => /s-\d+/.exec(r.text)[0];
+    const due = hours => new Date(T0 + hours * HOUR).toISOString();
+    assert.deepEqual(await get({}), {
+      schedules: [
+        { id: id(b), label: "soon", status: "pending", due: due(2), start: "due", report: false, message: "m" },
+        { id: id(a), label: "later", status: "pending", due: due(3), start: "due", report: true, prompt: "p" },
+      ],
+    });
+    await say([["schedule_cancel", { id: id(b) }]]);
+    const all = await get({ include_finished: "yes" });
+    assert.deepEqual(all.schedules.map(s => s.status), ["cancelled", "pending"]);
   }));
 
 test("cancel_unknown_and_finished", () =>

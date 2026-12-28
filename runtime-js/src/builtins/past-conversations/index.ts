@@ -9,7 +9,7 @@
 import { defineExtension, defineTool, LiveDoc } from "@earendil-works/pi-durable";
 import type { ConversationId, Cursor, EntryRecord, ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { list, said, search } from "pidroid:conversations";
 import type { ListedConversation, Said } from "../../pidroid/conversations.ts";
 import { redactSecrets } from "pidroid:secrets";
@@ -25,6 +25,8 @@ const MAX_MESSAGE_CHARS = 240 * 1024;
 /** How far past the cut a message is scrubbed, so that the cut never leaves part of a key (`MAX_REDACT_CHARS`). */
 const SCRUB_OVERLAP_CHARS = 8 * 1024;
 const SCAN_ENTRIES = 20;
+/** What ends a message that was cut at `MAX_MESSAGE_CHARS`. */
+const CUT_NOTE = "\n[message cut]";
 
 const SENT_TO: [string, string] = [
   "sent to",
@@ -61,18 +63,18 @@ async function scrub(texts: string[]): Promise<string[]> {
   return texts.map((text, i) => {
     const one = clean[i] ?? "";
     if (text.length <= MAX_MESSAGE_CHARS) return one;
-    return `${one.slice(0, boundary(one, MAX_MESSAGE_CHARS))}\n[message cut]`;
+    return `${one.slice(0, boundary(one, MAX_MESSAGE_CHARS))}${CUT_NOTE}`;
   });
 }
 
 /** The messages of `all`, scrubbed, as many to a host call as fit. */
-async function* scrubbed(all: AsyncIterable<EntryRecord>): AsyncGenerator<Said> {
+async function* scrubbed(all: AsyncIterable<EntryRecord>): AsyncGenerator<Said & { cut: boolean }> {
   let batch: Said[] = [];
   let size = 0;
-  async function* flush(): AsyncGenerator<Said> {
+  async function* flush(): AsyncGenerator<Said & { cut: boolean }> {
     if (batch.length === 0) return;
     const clean = await scrub(batch.map(message => message.text));
-    yield* batch.map((message, i) => ({ who: message.who, text: clean[i]! }));
+    yield* batch.map((message, i) => ({ who: message.who, text: clean[i]!, cut: message.text.length > MAX_MESSAGE_CHARS }));
     batch = [];
     size = 0;
   }
@@ -107,7 +109,41 @@ function boundary(text: string, index: number): number {
 
 const date = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
-async function find(api: ToolExecutionApi, query: string, context: Context): Promise<string> {
+const who = () => oneOf(["user", "assistant"]);
+
+/** What a script gets from `search_conversations`. */
+const searchOutput = obj({
+  conversations: arr(
+    obj({
+      id: str(),
+      title: str(),
+      updated: str({ description: "ISO 8601." }),
+      match: opt(obj({ who: who(), excerpt: str() }, { description: "Absent when only the title matched." })),
+    }),
+  ),
+  truncated: bool({ description: "More conversations match than are listed; a longer phrase narrows the search." }),
+  unsearched: bool({ description: "Older text was not searched." }),
+});
+
+/** What a script gets from `read_conversation`: the messages, or parts of them, on one page. */
+const readOutput = obj({
+  id: str(),
+  title: str(),
+  updated: str({ description: "ISO 8601." }),
+  page: int(),
+  more: bool({ description: "A further page can be read." }),
+  messages: arr(
+    obj({
+      who: who(),
+      text: str(),
+      startsBefore: opt(bool({ description: "The message begins on an earlier page." })),
+      continues: opt(bool({ description: "The message goes on to the next page." })),
+      cut: opt(bool({ description: "The message is too long to be read whole." })),
+    }),
+  ),
+});
+
+async function find(api: ToolExecutionApi, query: string, context: Context) {
   // In this conversation the request being answered holds the phrase, and so can the title made from it; the turn in
   // progress starts at the run's first entry, and what is steered into it later comes after.
   const current = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.first;
@@ -127,18 +163,44 @@ async function find(api: ToolExecutionApi, query: string, context: Context): Pro
     ...(unsearched ? ["The history is large: older text was not searched."] : []),
   ];
   const body = found.length === 0 ? "No past conversation holds that phrase." : found.join("\n");
-  return [body, ...notes].join("\n\n");
+  const value: Static<typeof searchOutput> = {
+    conversations: matches.map(({ conversation, title, said }) => ({
+      id: conversation.id,
+      title,
+      updated: new Date(conversation.updatedMs).toISOString(),
+      ...(said ? { match: { who: said.who, excerpt: said.excerpt } } : {}),
+    })),
+    truncated: more,
+    unsearched,
+  };
+  return result([body, ...notes].join("\n\n"), value);
 }
 
-async function read(api: ToolExecutionApi, conversation: ListedConversation, page: number, context: Context): Promise<string> {
+async function read(api: ToolExecutionApi, conversation: ListedConversation, page: number, context: Context) {
   const from = (page - 1) * PAGE_CHARS;
   const to = page * PAGE_CHARS;
   // Only the text from `from` on is kept; `before` counts what was dropped.
   let text = "";
   let before = 0;
   let first = true;
+  const messages: Static<typeof readOutput>["messages"] = [];
   for await (const message of scrubbed(entries(api, conversation.id, context))) {
-    text += `${first ? "" : "\n\n"}${SPEAKER[message.who]}: ${message.text}`;
+    const lead = `${first ? "" : "\n\n"}${SPEAKER[message.who]}: `;
+    // The part of this message on the page, split where the page's text is.
+    const start = before + text.length + lead.length;
+    const own = message.cut ? message.text.slice(0, -CUT_NOTE.length) : message.text;
+    const low = start >= from ? 0 : boundary(own, Math.min(own.length, from - start));
+    const high = start + own.length <= to ? own.length : boundary(own, Math.max(0, to - start));
+    if (low < high) {
+      messages.push({
+        who: message.who,
+        text: own.slice(low, high),
+        ...(low > 0 ? { startsBefore: true } : {}),
+        ...(high < own.length ? { continues: true } : {}),
+        ...(message.cut ? { cut: true } : {}),
+      });
+    }
+    text += `${lead}${message.text}`;
     first = false;
     if (before + text.length > to) break;
     const drop = boundary(text, Math.max(0, Math.min(text.length, from - before)));
@@ -148,9 +210,21 @@ async function read(api: ToolExecutionApi, conversation: ListedConversation, pag
   const more = before + text.length > to;
   const body = text.slice(boundary(text, from - before), more ? boundary(text, to - before) : text.length);
   const note = more ? `[more follows: read page ${page + 1}]` : "[end of the conversation]";
-  const head = `Conversation ${conversation.id} (${date(conversation.updatedMs)}): ${await scrubTitle(conversation.title)}`;
-  return `${head}\n\n${body === "" ? "(nothing on this page)" : body}\n\n${note}`;
+  const title = await scrubTitle(conversation.title);
+  const head = `Conversation ${conversation.id} (${date(conversation.updatedMs)}): ${title}`;
+  const updated = new Date(conversation.updatedMs).toISOString();
+  const value: Static<typeof readOutput> = { id: conversation.id, title, updated, page, more, messages };
+  return result(`${head}\n\n${body === "" ? "(nothing on this page)" : body}\n\n${note}`, value);
 }
+
+/** A successful result: `text` for the model, `value` for scripts. */
+const result = <T>(text: string, value: T) => ({
+  output: [{ type: "text" as const, text }],
+  structuredOutput: value,
+  isError: false,
+});
+
+const failed = (text: string) => ({ output: [{ type: "text" as const, text }], isError: true });
 
 /** The phrase `query` asks for, or `undefined` when no card could show it as it would be searched. */
 function phraseOf(query: unknown): string | undefined {
@@ -198,7 +272,6 @@ export const permissions: Declarations = {
   },
 };
 
-const result = (text: string, isError = false) => ({ output: [{ type: "text" as const, text }], isError });
 
 const searchTool = defineTool({
   name: "search_conversations",
@@ -207,14 +280,15 @@ const searchTool = defineTool({
     `(case does not matter). Returns at most ${MAX_MATCHES} conversations, the latest first, each with its id, date, ` +
     "title and an excerpt.",
   parameters: obj({ query: str({ description: `The exact phrase to find, at most ${MAX_QUERY_CHARS} characters.` }) }),
+  structuredOutputSchema: searchOutput,
   // A rerun would skip the gate.
   replay: "unsafe",
   execute: async (args, api, context: Context) => {
     const query = phraseOf(args.query);
     if (query === undefined) {
-      return result(`Give a phrase of 1 to ${MAX_QUERY_CHARS} characters, on one line.`, true);
+      return failed(`Give a phrase of 1 to ${MAX_QUERY_CHARS} characters, on one line.`);
     }
-    return result(await find(api, query, context));
+    return find(api, query, context);
   },
 });
 
@@ -227,13 +301,14 @@ const readTool = defineTool({
     id: str({ description: "The conversation's id." }),
     page: opt(num({ description: "The page to read, from 1 (the default)." })),
   }),
+  structuredOutputSchema: readOutput,
   replay: "unsafe",
   execute: async (args, api, context: Context) => {
     const conversation = (await list(api, context)).find(c => c.id === args.id);
-    if (!conversation) return result(`No past conversation has the id ${JSON.stringify(args.id.slice(0, 32))}.`, true);
+    if (!conversation) return failed(`No past conversation has the id ${JSON.stringify(args.id.slice(0, 32))}.`);
     const page = args.page === undefined ? 1 : Math.floor(args.page);
-    if (!(page >= 1 && page <= MAX_PAGE)) return result(`Pages run from 1 to ${MAX_PAGE}.`, true);
-    return result(await read(api, conversation, page, context));
+    if (!(page >= 1 && page <= MAX_PAGE)) return failed(`Pages run from 1 to ${MAX_PAGE}.`);
+    return read(api, conversation, page, context);
   },
 });
 

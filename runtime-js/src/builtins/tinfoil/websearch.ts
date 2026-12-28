@@ -35,7 +35,7 @@ import type { Model, Usage } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 import type { CallToolResult } from "@earendil-works/pi-mcp";
-import { arr, bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
+import { arr, bool, int, lit, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { extRequest, netRequest, type Declarations, type PermissionCard } from "pidroid:permissions";
 import type { Enclave } from "./enclave.ts";
 
@@ -51,6 +51,8 @@ const MAX_OUTPUT_CHARS = 40_000;
 const MAX_FETCH_URLS = 5;
 const DEFAULT_PAGE_CHARS = 20_000;
 const MAX_PAGE_CHARS = 50_000;
+/** Most characters of the whole text `tinfoil_web_fetch` returns. */
+const MAX_FETCH_OUTPUT_CHARS = MAX_FETCH_URLS * MAX_PAGE_CHARS + 2000;
 /**
  * Longest query a call may carry, and so the longest the approval card shows (it shows the whole query). The server's own
  * limit is not documented; a query over it comes back as the server's error.
@@ -191,8 +193,63 @@ function serverError(result: CallToolResult): string {
   return `${body.trim() === "" ? "The web-search server reported an error." : cut(body, 2000)}${code}`;
 }
 
-/** `search` hits as numbered lines. */
-function renderSearch(data: Record<string, unknown>): string {
+const truncated = () => bool({ description: "Some were left out for size; there are no further pages." });
+const cutFlag = (description: string) => opt(bool({ description }));
+
+/** What a script gets from `web_search`, by `mode`. */
+const searchOutput = union([
+  obj({
+    mode: lit("results"),
+    results: arr(
+      obj({
+        title: opt(str()),
+        url: opt(str()),
+        publishedDate: opt(str()),
+        author: opt(str()),
+        content: opt(str({ description: "An excerpt." })),
+        cut: cutFlag("The content was shortened."),
+      }),
+    ),
+    blocked: opt(int({ description: "Results dropped for carrying instructions aimed at a model." })),
+    redactedQuery: opt(str({ description: "What was searched, when personal information was masked." })),
+    truncated: truncated(),
+  }),
+  obj({
+    mode: lit("answer"),
+    answer: str(),
+    cut: cutFlag("The answer was shortened."),
+    sources: arr(obj({ title: opt(str()), url: str() })),
+    openedPages: opt(arr(obj({ url: str(), failed: bool(), cut: cutFlag("The url was shortened.") }))),
+    truncated: truncated(),
+  }),
+  obj({ mode: lit("text", { description: "The server's reply was not structured." }), text: str(), cut: cutFlag("The text was shortened.") }),
+]);
+type SearchOutput = Static<typeof searchOutput>;
+
+/** What a script gets from `tinfoil_web_fetch`. */
+const fetchOutput = obj({
+  pages: arr(
+    obj({
+      url: str(),
+      content: opt(str()),
+      cut: cutFlag("The content was shortened."),
+      error: opt(str({ description: "Why the page has no content." })),
+    }),
+  ),
+  text: opt(str({ description: "The server's reply, when it was not structured." })),
+  cut: cutFlag("`text` was shortened."),
+  truncated: truncated(),
+});
+type FetchOutput = Static<typeof fetchOutput>;
+
+/** A reply in plain text, as a script gets it, cut where the model's text is. */
+const plain = (value: string, max: number) => ({
+  text: value.slice(0, max),
+  ...(value.length > max ? { cut: true } : {}),
+});
+
+/** `search` hits as numbered lines, and the same as data: the hits whose lines the text output holds whole. */
+function renderSearch(data: Record<string, unknown>): { text: string; value: SearchOutput } {
   const results = Array.isArray(data.results) ? data.results.filter(isRecord) : [];
   const lines: string[] = [];
   const redacted = data.pii_masked === true && typeof data.redacted_query === "string";
@@ -202,31 +259,68 @@ function renderSearch(data: Record<string, unknown>): string {
     lines.push(`${injection.blocked} result(s) were dropped because they carried instructions aimed at a model.`);
   }
   if (results.length === 0) lines.push("No results.");
+  const hits: Extract<SearchOutput, { mode: "results" }>["results"] = [];
+  let length = lines.join("\n").length;
   results.forEach((r, i) => {
     const meta = [typeof r.published_date === "string" ? r.published_date : "", typeof r.author === "string" ? r.author : ""].filter(s => s !== "");
-    lines.push(
+    const content = typeof r.content === "string" && r.content !== "" ? r.content.replace(/\s+/g, " ").trim() : undefined;
+    const line =
       `${i + 1}. ${typeof r.title === "string" ? r.title : "(no title)"}\n   ${typeof r.url === "string" ? r.url : ""}` +
-        `${meta.length > 0 ? `\n   ${meta.join(" · ")}` : ""}` +
-        `${typeof r.content === "string" && r.content !== "" ? `\n   ${cut(r.content.replace(/\s+/g, " ").trim(), MAX_RESULT_CHARS)}` : ""}`,
-    );
+      `${meta.length > 0 ? `\n   ${meta.join(" · ")}` : ""}` +
+      `${content !== undefined ? `\n   ${cut(content, MAX_RESULT_CHARS)}` : ""}`;
+    length += (lines.length === 0 ? 0 : 1) + line.length;
+    lines.push(line);
+    if (length > MAX_OUTPUT_CHARS) return;
+    hits.push({
+      ...(typeof r.title === "string" ? { title: r.title } : {}),
+      ...(typeof r.url === "string" ? { url: r.url } : {}),
+      ...(typeof r.published_date === "string" && r.published_date !== "" ? { publishedDate: r.published_date } : {}),
+      ...(typeof r.author === "string" && r.author !== "" ? { author: r.author } : {}),
+      ...(content === undefined ? {} : { content: content.slice(0, MAX_RESULT_CHARS) }),
+      ...(content !== undefined && content.length > MAX_RESULT_CHARS ? { cut: true } : {}),
+    });
   });
-  return lines.join("\n");
+  const blocked = isRecord(injection) && typeof injection.blocked === "number" ? Math.floor(injection.blocked) : 0;
+  return {
+    text: lines.join("\n"),
+    value: {
+      mode: "results",
+      results: hits,
+      ...(blocked > 0 ? { blocked } : {}),
+      ...(redacted ? { redactedQuery: String(data.redacted_query).slice(0, MAX_OUTPUT_CHARS) } : {}),
+      truncated: hits.length < results.length,
+    },
+  };
 }
 
-/** `fetch` pages (and failures) as text. */
-function renderFetch(data: Record<string, unknown>): string {
+/** `fetch` pages (and failures) as text, and the same as data, its content within the text output's cap. */
+function renderFetch(data: Record<string, unknown>): { text: string; value: FetchOutput } {
   const results = Array.isArray(data.results) ? data.results.filter(isRecord) : [];
   const out: string[] = [];
+  const pages: FetchOutput["pages"] = [];
+  let room = MAX_FETCH_OUTPUT_CHARS;
   for (const r of results) {
     const url = typeof r.url === "string" ? r.url : "(unknown url)";
-    if (r.status === "completed" && typeof r.content === "string") {
-      out.push(`=== ${url}${r.truncated === true ? " (cut)" : ""} ===\n${r.content}`);
-    } else {
-      const why = typeof r.error === "string" ? r.error : r.injection_check === "blocked" ? "dropped: it carried instructions aimed at a model" : "failed";
-      out.push(`=== ${url} ===\n(${why})`);
-    }
+    const completed = r.status === "completed" && typeof r.content === "string";
+    const body = completed
+      ? (r.content as string)
+      : typeof r.error === "string"
+        ? r.error
+        : r.injection_check === "blocked"
+          ? "dropped: it carried instructions aimed at a model"
+          : "failed";
+    out.push(completed ? `=== ${url}${r.truncated === true ? " (cut)" : ""} ===\n${body}` : `=== ${url} ===\n(${body})`);
+    const size = url.length + body.length;
+    if (url.length >= room) continue;
+    const kept = body.slice(0, room - url.length);
+    const short = kept.length < body.length || (completed && r.truncated === true);
+    pages.push({ url, ...(completed ? { content: kept } : { error: kept }), ...(short ? { cut: true } : {}) });
+    room -= size;
   }
-  return out.length === 0 ? "No pages." : out.join("\n\n");
+  return {
+    text: out.length === 0 ? "No pages." : out.join("\n\n"),
+    value: { pages, truncated: pages.length < results.length },
+  };
 }
 
 /**
@@ -296,9 +390,13 @@ function takeMarkers(content: string): { rest: string; opened: Opened } {
   return { rest: content.slice(at), opened };
 }
 
-/** The reported pages as the result lists them, ahead of the answer and within their own budget, so no cut drops either. */
-function openedList({ pages, others }: Opened): string {
-  if (pages.size === 0 && others.size === 0) return "Tinfoil reported no opened pages.";
+/**
+ * The reported pages as the result lists them, ahead of the answer and within their own budget, so no cut drops either:
+ * the text, the pages it lists, and how many it leaves out.
+ */
+function openedList({ pages, others }: Opened) {
+  const listed: { url: string; failed: boolean; cut?: true }[] = [];
+  if (pages.size === 0 && others.size === 0) return { text: "Tinfoil reported no opened pages.", pages: listed, left: 0 };
   const lines: string[] = [];
   let length = 0;
   for (const [url, failed] of pages) {
@@ -306,36 +404,56 @@ function openedList({ pages, others }: Opened): string {
     length += line.length + 1;
     if (length > MAX_OPENED_LIST_CHARS) break;
     lines.push(line);
+    const short = url.length > MAX_OPENED_URL_CHARS;
+    listed.push({ url: url.slice(0, MAX_OPENED_URL_CHARS), failed: failed === true, ...(short ? { cut: true as const } : {}) });
   }
   const left = pages.size - lines.length + others.size;
   if (left > 0) lines.push(`${left} more not listed.`);
-  return `Pages Tinfoil's service opened:\n${lines.join("\n")}`;
+  return { text: `Pages Tinfoil's service opened:\n${lines.join("\n")}`, pages: listed, left };
 }
 
 /**
  * The model answer and its citations, from a chat completion body; `opened`: the search could open pages, so the pages
  * it opened are listed first.
  */
-function renderAnswer(body: unknown, opened: boolean): string {
+function renderAnswer(body: unknown, opened: boolean): { text: string; value: SearchOutput } {
   const choices = isRecord(body) && Array.isArray(body.choices) ? body.choices : [];
   const message = isRecord(choices[0]) && isRecord(choices[0].message) ? choices[0].message : undefined;
   const raw = typeof message?.content === "string" ? message.content : "";
   const marked = opened ? takeMarkers(raw) : undefined;
   const content = marked?.rest ?? raw;
-  const lead = marked === undefined ? "" : `${openedList(marked.opened)}\n\n`;
+  const reported = marked === undefined ? undefined : openedList(marked.opened);
+  const lead = reported === undefined ? "" : `${reported.text}\n\n`;
   const sources: string[] = [];
+  const cited: { title?: string; url: string }[] = [];
   const annotations = Array.isArray(message?.annotations) ? message.annotations : [];
   for (const a of annotations) {
     const c = isRecord(a) && isRecord(a.url_citation) ? a.url_citation : undefined;
     if (c !== undefined && typeof c.url === "string" && !sources.some(s => s.endsWith(c.url as string))) {
-      sources.push(`${typeof c.title === "string" && c.title !== "" ? `${c.title}: ` : ""}${c.url}`);
+      const title = typeof c.title === "string" && c.title !== "" ? c.title : undefined;
+      sources.push(`${title !== undefined ? `${title}: ` : ""}${c.url}`);
+      cited.push({ ...(title !== undefined ? { title } : {}), url: c.url });
     }
   }
   const list =
     sources.length > 0
       ? `\n\nSources:\n${sources.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\nTell the user which sources you used, with their links.`
       : "";
-  return `${lead}${content === "" ? "The model gave no answer." : `${content}${list}`}`;
+  // As data, the answer and the sources the text output holds whole.
+  const answer = content.slice(0, Math.max(0, MAX_OUTPUT_CHARS - lead.length));
+  let length = lead.length + content.length + "\n\nSources:".length;
+  const kept = content === "" ? [] : cited.filter((_, i) => (length += `\n${i + 1}. ${sources[i]}`.length) <= MAX_OUTPUT_CHARS);
+  return {
+    text: `${lead}${content === "" ? "The model gave no answer." : `${content}${list}`}`,
+    value: {
+      mode: "answer",
+      answer,
+      ...(answer.length < content.length ? { cut: true } : {}),
+      sources: kept,
+      ...(reported === undefined ? {} : { openedPages: reported.pages }),
+      truncated: (content !== "" && kept.length < cited.length) || (reported?.left ?? 0) > 0,
+    },
+  };
 }
 
 /**
@@ -378,7 +496,7 @@ async function answer(
   env: WebSearchEnv,
   args: { query: string; model?: string; open_pages?: boolean; allowed_domains?: string[]; category?: string },
   signal: AbortSignal | undefined,
-): Promise<{ text: string; isError?: true; usage?: Usage }> {
+): Promise<{ text: string; value?: SearchOutput; isError?: true; usage?: Usage }> {
   const model = args.model ?? DEFAULT_ANSWER_MODEL;
   const known = env.chatModels();
   const listed = known.find(m => m.id === model);
@@ -425,7 +543,7 @@ async function answer(
     return failed("Tinfoil's answer was not JSON.");
   }
   const usage = usageOf(parsed, listed, reportedCost(response.headers.get("x-tinfoil-usage-metrics"), env.searchPrice()));
-  return { text: renderAnswer(parsed, open), ...(usage !== undefined ? { usage } : {}) };
+  return { ...renderAnswer(parsed, open), ...(usage !== undefined ? { usage } : {}) };
 }
 
 /**
@@ -538,6 +656,7 @@ export function webSearchTools(env: WebSearchEnv) {
     replay: "unsafe",
     // Offered once `tool_search` loads it; the extension's prompt section points the model there while a key is stored.
     deferred: true,
+    structuredOutputSchema: searchOutput,
     outputLimits: { maxBytes: 65_536 },
     execute: async (args, _api, context) => {
       if (!env.keyStored()) return text(NO_KEY, true);
@@ -546,7 +665,10 @@ export function webSearchTools(env: WebSearchEnv) {
       try {
         if (args.mode === "answer") {
           const a = await answer(env, args as Parameters<typeof answer>[1], signal);
-          const reply = text(cut(a.text, MAX_OUTPUT_CHARS), a.isError === true);
+          const reply = {
+            ...text(cut(a.text, MAX_OUTPUT_CHARS), a.isError === true),
+            ...(a.value === undefined ? {} : { structuredOutput: a.value }),
+          };
           return a.usage === undefined ? reply : { ...reply, usage: a.usage };
         }
         const result = await callServer(
@@ -562,7 +684,9 @@ export function webSearchTools(env: WebSearchEnv) {
         );
         if (result.isError === true) return text(serverError(result), true);
         const { data, text: raw } = payloadOf(result);
-        return text(cut(data !== undefined ? renderSearch(data) : raw, MAX_OUTPUT_CHARS));
+        const found =
+          data !== undefined ? renderSearch(data) : { text: raw, value: { mode: "text" as const, ...plain(raw, MAX_OUTPUT_CHARS) } };
+        return { ...text(cut(found.text, MAX_OUTPUT_CHARS)), structuredOutput: found.value };
       } catch (e) {
         return text(`Web search failed: ${reasonOf(e)}${mayOpenPages(args) ? `. ${MAY_HAVE_OPENED}` : ""}`, true);
       }
@@ -588,6 +712,7 @@ export function webSearchTools(env: WebSearchEnv) {
     replay: "unsafe",
     // Offered once `tool_search` loads it; the extension's prompt section points the model there while a key is stored.
     deferred: true,
+    structuredOutputSchema: fetchOutput,
     outputLimits: { maxBytes: 262_144 },
     execute: async (args, _api, context) => {
       if (!env.keyStored()) return text(NO_KEY, true);
@@ -600,7 +725,11 @@ export function webSearchTools(env: WebSearchEnv) {
         const result = await callServer(env, "fetch", { urls: pages, max_content_chars: args.max_content_chars ?? DEFAULT_PAGE_CHARS }, context?.abortSignal);
         if (result.isError === true) return text(serverError(result), true);
         const { data, text: raw } = payloadOf(result);
-        return text(cut(data !== undefined ? renderFetch(data) : raw, MAX_FETCH_URLS * MAX_PAGE_CHARS + 2000));
+        const fetched =
+          data !== undefined
+            ? renderFetch(data)
+            : { text: raw, value: { pages: [], ...plain(raw, MAX_FETCH_OUTPUT_CHARS), truncated: false } };
+        return { ...text(cut(fetched.text, MAX_FETCH_OUTPUT_CHARS)), structuredOutput: fetched.value };
       } catch (e) {
         return text(`Web fetch failed: ${reasonOf(e)}`, true);
       }
