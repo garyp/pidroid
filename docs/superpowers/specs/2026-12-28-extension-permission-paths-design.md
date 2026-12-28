@@ -174,7 +174,13 @@ After the table: no row starting `named:` may remain (delete any that does). Eve
 
 **Waiting and unused answers**, as 2.4.0 did for 2.3.0's: an unused Once grant whose pin holds `named` or `always_ask` is deleted; a waiting approval whose arguments hold either is set `cancelled`, `delivered = 0`, which wakes its call and asks again. Answered approvals and the audit log are left as history; nothing parses them.
 
-**Restoring one side only.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. When a restore takes Permissions without Conversations, or the reverse, the always grants on exact `/ext` paths are dropped, allow and deny (`export/compose.rs`), and the user is asked again. A prefix Allow that covers the path of a dropped exact Deny (same verb, "Deny this one" under "Allow all") is dropped with it, at every scope, so nothing the user denied becomes allowed; other prefix grants stay. The rule names no extension, so it also drops exact paths that hold no id.
+**Restores.** A restore that leaves out a Deny on an `/ext` path also leaves out every `/ext` Allow that overlaps it (same verb; either one covers the other, as `path::covers` has it), of any scope, so the user is asked again and nothing denied becomes allowed (`export/compose.rs`). The rule names no extension, and no other root changes. A Deny is left out in three ways:
+
+- **Grants for one chat are not carried over** from the side whose "always" grants are taken: a full restore drops the backup's, and one that takes Conversations without Permissions leaves the device's behind. A live "This conversation" or 1 hour Deny among them takes the overlapping Allows with it. An expired one does not, nor does a Once answer.
+- **Permissions without Conversations** replaces the device's "always" grants. The device's Allows that overlap one of its "always" Denies on an exact path go first: that Deny is removed, and the next rule may keep the backup's from replacing it.
+- **Only one of Permissions and Conversations.** An `/ext` path may hold a conversation's id, which means another conversation in another `harness.db`. The "always" grants on exact `/ext` paths taken from one side are dropped, allow and deny, with the Allows of every scope that overlap a Deny among them.
+
+The restore summary and the audit entry count the grants that are left. A 2.4.0 backup holding a past-conversations read denied in one chat therefore restores without "Read all past conversations".
 
 **Also:** `statements` and `check_schema` gain 17, so a 2.4.0 export restores. No downgrade path, as for every schema step.
 

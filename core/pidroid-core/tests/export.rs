@@ -297,6 +297,52 @@ fn always_only(grants: &[pidroid_core::broker::Grant]) {
     assert_eq!(grants[0].scope, GrantScope::Always);
 }
 
+/// A full restore brings back no grant for one chat. An "always" Allow on an extension's own
+/// path goes where such a grant denied part of what it allows, so the user is asked again.
+#[test]
+fn a_full_restore_keeps_no_allow_over_a_dropped_extension_deny() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    let out = tmp.path().join("backup.age");
+    {
+        let dir = DataDir::open(src.clone()).unwrap();
+        PolicyStore::open(&dir.policy_db()).unwrap();
+        rusqlite::Connection::open(dir.policy_db())
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO grants(verb, path, match_kind, mode, scope, conversation,
+                         created_ms)
+                     VALUES
+                       ('read', '/ext/e/a', 'prefix', 'allow', 'always', NULL, 1),
+                       ('read', '/ext/e/a/13', 'exact', 'deny', 'conversation', '1', 1),
+                       ('read', '/ext/e/a2', 'prefix', 'allow', 'always', NULL, 1),
+                       ('write', '/ext/e/a', 'prefix', 'allow', 'always', NULL, 1),
+                       ('read', '/fs/files', 'prefix', 'allow', 'always', NULL, 1),
+                       ('read', '/fs/files/13', 'exact', 'deny', 'conversation', '1', 1);",
+            )
+            .unwrap();
+    }
+    export::export_dir(&src, &out, PASS).unwrap();
+    let summary = restore(&dest, &out).unwrap();
+    let listed: Vec<String> = summary
+        .grants_restored
+        .iter()
+        .map(|g| format!("{} {}", g.verb, g.path))
+        .collect();
+    let kept = ["read /ext/e/a2", "write /ext/e/a", "read /fs/files"];
+    assert_eq!(listed, kept);
+    let dir = DataDir::open(dest).unwrap();
+    let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+    let stored: u32 = rusqlite::Connection::open(dir.policy_db())
+        .unwrap()
+        .query_row("SELECT count(*) FROM grants", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 3);
+    let audit = policy.audit_tail(1).unwrap().remove(0);
+    assert_eq!(audit.detail["grants_restored"], 3);
+}
+
 #[tokio::test]
 async fn roundtrip() {
     let src = source().await;

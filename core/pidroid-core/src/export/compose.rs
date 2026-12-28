@@ -343,21 +343,47 @@ pub(super) fn drop_unmatched(grants: &mut Vec<Grant>) {
     }));
 }
 
-/// The same for the rows of `main.grants` on the base of a restore. A prefix Allow of any scope
-/// over a dropped Deny goes, since it would let through what the user denied.
-fn drop_unmatched_rows(tx: &rusqlite::Transaction) -> Result<(), ExportError> {
-    // Extension paths hold no `%` or `_` that `LIKE` would need escaping: the pattern is fixed.
-    const EXACT: &str = "scope = 'always' AND match_kind = 'exact' AND path LIKE '/ext/%'";
-    // `covers`, as SQL: the same path, or one below it that adds no address.
-    tx.execute_batch(&format!(
+/// A grant `d` for one chat that is still in force: a restore never carries one over from the
+/// side whose "always" grants it takes. A `once` grant answered a single call, so it says
+/// nothing about later ones.
+pub(super) const LIVE_FOR_ONE_CHAT: &str = "d.scope IN ('conversation', '1h') \
+     AND (d.expires_ms IS NULL OR d.expires_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000)";
+
+/// An "always" grant `d` on an exact path, which [`drop_unmatched_rows`] leaves out.
+const EXACT_ALWAYS: &str = "d.scope = 'always' AND d.match_kind = 'exact'";
+
+/// Removes from `main.grants` each Allow on an extension's own path that overlaps a Deny of
+/// `<denies>.grants` matching `gone` (a condition on `d`), which the restore leaves out. Without
+/// the Deny, the Allow would let through what the user denied, so the user is asked again.
+pub(super) fn drop_allows_over(c: &Connection, denies: &str, gone: &str) -> rusqlite::Result<()> {
+    // `covers`, as SQL: the same path, or a prefix above one that adds no address.
+    let covers = |g: &str, p: &str| {
+        format!(
+            "({g}.path = {p}.path
+              OR ({g}.match_kind = 'prefix'
+                  AND substr({p}.path, 1, length({g}.path) + 1) = {g}.path || '/'
+                  AND instr(substr({p}.path, length({g}.path) + 1), '/@net/') = 0))"
+        )
+    };
+    c.execute_batch(&format!(
         "DELETE FROM main.grants AS a
-         WHERE a.mode = 'allow' AND a.match_kind = 'prefix' AND a.path LIKE '/ext/%'
-           AND EXISTS (SELECT 1 FROM main.grants AS d
-                       WHERE d.mode = 'deny' AND d.verb = a.verb AND d.{EXACT}
-                         AND (d.path = a.path
-                              OR (substr(d.path, 1, length(a.path) + 1) = a.path || '/'
-                                  AND instr(substr(d.path, length(a.path) + 1), '/@net/') = 0)));
-         DELETE FROM main.grants WHERE {EXACT};"
+         WHERE a.mode = 'allow' AND a.path LIKE '/ext/%'
+           AND EXISTS (SELECT 1 FROM {denies}.grants AS d
+                       WHERE d.mode = 'deny' AND d.verb = a.verb AND d.path LIKE '/ext/%'
+                         AND {gone}
+                         AND ({} OR {}));",
+        covers("a", "d"),
+        covers("d", "a"),
+    ))
+}
+
+/// [`drop_unmatched`] for the rows of `main.grants` on the base of a restore, Allows of every
+/// scope included.
+fn drop_unmatched_rows(tx: &rusqlite::Transaction) -> Result<(), ExportError> {
+    drop_allows_over(tx, "main", EXACT_ALWAYS).map_err(sql)?;
+    // Extension paths hold no `%` or `_` that `LIKE` would need escaping: the pattern is fixed.
+    tx.execute_batch(&format!(
+        "DELETE FROM main.grants AS d WHERE {EXACT_ALWAYS} AND d.path LIKE '/ext/%';"
     ))
     .map_err(sql)
 }
@@ -392,12 +418,18 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
     // Whether a part's rows are in the other database rather than the base.
     let elsewhere = |part: Part| parts.contains(&part) != base_is_backup;
     if elsewhere(Permissions) {
+        // The base's "always" Denies go with its "always" grants. One on an exact path of an
+        // extension's own may not come back from the other side ([`drop_unmatched_rows`]), so
+        // the base's other Allows over it go too.
+        drop_allows_over(&tx, "main", EXACT_ALWAYS).map_err(sql)?;
         take(
             "grants",
             "verb, path, match_kind, args_pin, mode, scope, conversation, label, created_ms, \
              expires_ms, consumed, approval",
             "scope = 'always'",
         )?;
+        // The other side's grants for one chat are not taken.
+        drop_allows_over(&tx, "other", LIVE_FOR_ONE_CHAT).map_err(sql)?;
         // Those grants and the conversations are of two sides. An exact path of an extension's own may
         // hold the id of a conversation, which names another one there ([`is_exact_own`]).
         drop_unmatched_rows(&tx)?;
@@ -754,6 +786,105 @@ mod tests {
             ]
         );
         assert_eq!(composed_grants(&[Settings]).len(), 10);
+    }
+
+    /// The grants left after composing `parts` from an archive holding `archive` and a device
+    /// holding `device`, each a list of `(path, match_kind, mode, scope, expires_ms)`.
+    fn composed_from(
+        parts: &[Part],
+        archive: &[(&str, &str, &str, &str, Option<i64>)],
+        device: &[(&str, &str, &str, &str, Option<i64>)],
+    ) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, d) = (tmp.path().join("a.db"), tmp.path().join("d.db"));
+        for (path, grants) in [(&a, archive), (&d, device)] {
+            let store = PolicyStore::open(path).unwrap();
+            store
+                .with_tx(|tx| {
+                    for (at, matching, mode, scope, expires) in grants {
+                        tx.execute(
+                            "INSERT INTO grants(verb, path, match_kind, mode, scope,
+                                 conversation, expires_ms, created_ms)
+                             VALUES ('read', ?1, ?2, ?3, ?4,
+                                 CASE WHEN ?4 IN ('conversation', '1h') THEN '1' END, ?5, 1)",
+                            rusqlite::params![at, matching, mode, scope, expires],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        policy_db(&a, &d, &parts.iter().copied().collect()).unwrap();
+        let c = Connection::open(&a).unwrap();
+        let mut s = c
+            .prepare("SELECT mode || ' ' || path || ' ' || scope FROM grants ORDER BY path, 1")
+            .unwrap();
+        let rows = s.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// Permissions alone replace the device's "always" grants. Where that removes a Deny on an
+    /// exact path of an extension's own, the device's own Allows over it go too.
+    #[test]
+    fn a_removed_device_deny_takes_the_allows_over_it() {
+        let later = Some(i64::MAX);
+        let device = [
+            ("/ext/e/d/13", "exact", "deny", "always", None),
+            ("/ext/e/d", "prefix", "allow", "conversation", None),
+            ("/ext/e", "prefix", "allow", "1h", later),
+            ("/ext/e/d/13", "exact", "allow", "conversation", None),
+            ("/ext/e/d/14", "exact", "allow", "conversation", None),
+            ("/ext/e/d2", "prefix", "allow", "conversation", None),
+            ("/fs/files/d/13", "exact", "deny", "always", None),
+            ("/fs/files/d", "prefix", "allow", "conversation", None),
+        ];
+        assert_eq!(
+            composed_from(&[Part::Permissions], &[], &device),
+            [
+                "allow /ext/e/d/14 conversation",
+                "allow /ext/e/d2 conversation",
+                "allow /fs/files/d conversation",
+            ]
+        );
+    }
+
+    /// Conversations alone keep the device's "always" grants and none of its grants for one
+    /// chat. An "always" Allow on an extension's own path goes where such a grant denied part
+    /// of what it allows.
+    #[test]
+    fn a_left_behind_chat_deny_takes_the_allows_over_it() {
+        let later = Some(i64::MAX);
+        let device = [
+            // A Deny of one path below a wider Allow.
+            ("/ext/e/a", "prefix", "allow", "always", None),
+            ("/ext/e/a/13", "exact", "deny", "conversation", None),
+            // A timed Deny of everything below a path, over an Allow of one.
+            ("/ext/e/b/1", "exact", "allow", "always", None),
+            ("/ext/e/b", "prefix", "deny", "1h", later),
+            // Over: an expired Deny, and one answered for a single call.
+            ("/ext/e/c", "prefix", "allow", "always", None),
+            ("/ext/e/c/1", "exact", "deny", "1h", Some(1)),
+            ("/ext/e/c/2", "exact", "deny", "once", None),
+            // A prefix never covers an address below it.
+            ("/ext/e/n", "prefix", "allow", "always", None),
+            (
+                "/ext/e/n/@net/https/org.example",
+                "exact",
+                "deny",
+                "conversation",
+                None,
+            ),
+            ("/fs/files", "prefix", "allow", "always", None),
+            ("/fs/files/13", "exact", "deny", "conversation", None),
+        ];
+        assert_eq!(
+            composed_from(&[Part::Conversations], &[], &device),
+            [
+                "allow /ext/e/c always",
+                "allow /ext/e/n always",
+                "allow /fs/files always",
+            ]
+        );
     }
 
     /// The confirmation lists what such a restore brings in, so it leaves out the same ones.

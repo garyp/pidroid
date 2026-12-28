@@ -1644,7 +1644,8 @@ async fn export_archive_2_3_0_restores() {
     export_restores(FIXTURE_2_3_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
-/// The same for 2.4.0's archive.
+/// The same for 2.4.0's archive. It holds a read of past conversations denied in one chat, which
+/// is not restored, so "Read all past conversations" is left out too and is asked again.
 #[tokio::test]
 async fn export_archive_2_4_0_restores() {
     assert_eq!(
@@ -1654,7 +1655,6 @@ async fn export_archive_2_4_0_restores() {
             "/ext/git/force-push/https/github.com/fixture/saved.git exact",
             "/ext/greeter/publish exact",
             "/ext/greeter/replace-site/@net/https/org.example.site/deploy exact",
-            "/ext/past-conversations/conversations prefix",
             "/ext/past-conversations/search exact",
             "/ext/tinfoil/fetch-pages/@net/https/org.example.search-denied/mcp exact",
             "/ext/tinfoil/fetch-pages/@net/https/sh.tinfoil.websearch/mcp exact",
@@ -1686,9 +1686,10 @@ fn permissions_alone_restore_without_exact_own_grants() {
     .unwrap();
     let c = rusqlite::Connection::open(root.join("policy/policy.db")).unwrap();
     let text = |sql: &str| -> String { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+    // Every other one is exact, and the prefix one goes with a chat's Deny, as in a full restore.
     assert_eq!(
-        text("SELECT group_concat(DISTINCT path || ' ' || match_kind) FROM grants WHERE path LIKE '/ext/%'"),
-        "/ext/past-conversations/conversations prefix"
+        text("SELECT CAST(count(*) AS TEXT) FROM grants WHERE path LIKE '/ext/%'"),
+        "0"
     );
     let stored = text("SELECT CAST(count(*) AS TEXT) FROM grants");
     assert_eq!(summary.grants_restored.len().to_string(), stored);

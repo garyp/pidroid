@@ -67,7 +67,8 @@
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
 //! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
 //! within the pin limits), keeps only `always` grants (but none under `/fs/shared`
-//! grant: the trees are install state), keeps of the settings only the default model and the spending
+//! grant: the trees are install state; nor an Allow on an extension's own path that overlaps a Deny
+//! dropped with the grants for one chat), keeps of the settings only the default model and the spending
 //! limits, and drops pending or
 //! undelivered approvals and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
@@ -185,9 +186,9 @@ pub struct RestoreSummary {
     pub default_model: Option<String>,
     /// The spending limits a restore of the backup's settings leaves in force.
     pub limits: BudgetLimits,
-    /// The `always` grants the restore brings back (none under `/fs/shared`); every other
-    /// grant is dropped. Pin checks
-    /// arrive with pins (Phase 2).
+    /// The `always` grants the restore brings back (none under `/fs/shared`, and no Allow on an
+    /// extension's own path that overlaps a dropped Deny); every other grant is dropped. Pin
+    /// checks arrive with pins (Phase 2).
     pub grants_restored: Vec<Grant>,
     /// Lowercase hex SHA-256 of every byte of the archive file that was read (all of it).
     pub digest: String,
@@ -1325,6 +1326,9 @@ fn stage(
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
     policy
         .with_tx(|tx| {
+            // Grants for one chat are not restored. An "always" Allow on an extension's own
+            // path goes with a Deny dropped here that it overlaps.
+            compose::drop_allows_over(tx, "main", compose::LIVE_FOR_ONE_CHAT)?;
             tx.execute("DELETE FROM grants WHERE scope <> 'always'", [])?;
             // `/shared` grants name trees whose map (Kotlin prefs) and URI permissions are
             // install state, not in the archive: a restored grant would attach to whatever
