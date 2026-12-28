@@ -108,6 +108,12 @@ tool must be registered with the harness's Pi Durable. The shared set is today's
 - After PiDroid's own packages change, installed extensions are tested again (the API stamp already does this) and
   only one that fails is turned off. The upgrade card names the extensions whose stated ranges no longer fit.
 
+The spike (`docs/superpowers/spikes/2026-12-28-npm-packages.md`) adds:
+- The resolver gets documents for shared packages that the core makes: the running version only, with no dependencies.
+- PiDroid compares every declared range on a shared package itself, the extension's own `package.json` included:
+  `deno_npm` reports nothing for it.
+- PiDroid checks every package's declared ranges: `deno_npm` drops a registry package's `file:` dependency silently.
+
 ### 4.3 Lock files, and the build order
 
 An extension's lock is made and kept by PiDroid, next to the installed version. It makes a restore, a second phone and
@@ -226,15 +232,23 @@ uses only those installs with no network. One that needs a download says so in p
   (`docs/architecture.md`, Permissions): the look-up is a request by prefix with an ordinary card and grant, and the
   download is a user job over exact addresses.
 - Hostile data, in one statement **[R6]**:
-  1. The core downloads bytes under a size cap and checks the hash over the compressed file. It parses nothing.
+  1. The core checks each package name before asking for its document. It downloads bytes under a size cap and checks the hash over the compressed file. It parses nothing.
   2. The converter, which has no files, keys or network, gunzips, untars, reads `package.json`, resolves and bundles.
-  3. The core treats what comes back as hostile too: relative paths only, no duplicates, no links, size caps while
-     reading (`Tree::from_tar` in `core/bundle` has these checks).
-  4. The core checks each lock entry before use: the address is on `registry.npmjs.org` and a sha512 is present.
+  3. The core treats what comes back as hostile too: relative paths only, no duplicates, no links or special
+     files (refused, not skipped), no file and folder of one name, one top folder, and caps on the gzip stream, each
+     package, the total and the number of entries. Packages have their own unpacker: `Tree::from_tar` is not enough.
+  4. The core checks each lock entry before use: the address is the canonical one for that name and version
+     (`https://registry.npmjs.org/<name>/-/<base>-<version>.tgz`) and a sha512 is present.
 - The converter takes 64 MiB of input for one bundle. The bundler is sent only files it can use (no source maps, type
   files or docs), and a set still too big is refused with the number named. This limit, like the size caps
   on a download and on unpacked output above, protects the app and the user cannot lift it. These caps are the exception
   to requirement 4.
+- A look-up takes many rounds, and re-sending every document each round would outgrow the converter's input (about
+  30 MB for 150 to 200 packages). Documents are trimmed, or kept in the converter between rounds.
+- The resolver operation translates `npm:` aliases, passes root `optionalDependencies`, and treats a 404 as not in the
+  registry.
+- The bundle is built at install and stored with the version, under its own size cap (the 512 KiB cap on a source file
+  is too small). Test files are bundled too.
 - The store, the locks and the cards: the core's `jsbuild` module, as one self-contained unit used by both the source
   pipeline and the extension loader. This is core (OD-35): it is a primitive every extension can use, and it knows no
   extension.
@@ -242,6 +256,7 @@ uses only those installs with no network. One that needs a download says so in p
 ### 5.3 What a package may be
 
 - From the npm registry only. `git:`, `file:` and URL dependencies are refused.
+- A tarball that carries its own `node_modules` is refused with the reason: that code would not be on the card.
 - Plain JavaScript. Native add-ons are refused. Install scripts never run.
 - Node's built-in modules resolve to PiDroid's shims where one exists (`runtime-js/src/node-shims`), and the build
   fails with a plain message where none does. A package that needs real files, sockets or processes will not work.
@@ -315,6 +330,9 @@ As in the first draft, on the same store, fetch and resolver:
 - The repository's `package-lock.json` stays the source of truth for PiDroid itself, so the pull request can carry it.
   The spike on whether a `deno_npm` resolution can be written as a lock npm accepts still stands, but it now blocks
   only this section, not extensions.
+- From the spike: the resolve starts from the current lock (a fresh one moved 34 transitive versions), the
+  `node_modules` layout is ours to write and places peers as npm does, and `license` has to come from somewhere other
+  than the short registry documents.
 
 ## 7. Lighter alternatives, and what they give up
 
@@ -341,7 +359,7 @@ Decided, and told to the owner rather than asked:
 
 ## 9. Upstream check (2026-12-27, unchanged)
 
-The spike (pid-98fe) checks the assumptions marked untested here before anything is built.
+The spike (pid-98fe) has since run on an emulator; its findings are in sections 4.2, 5.2, 5.3 and 6.
 
 `deno_npm` 0.74.0 (MIT): the Deno CLI's resolver. No network code; we implement its one-method registry trait, so
 egress stays the only network path. Supports a minimum release age. `deno_npm_cache` 0.81.0: not used whole, because it
@@ -383,7 +401,7 @@ packaging.
 
 - Manifest: `dependencies` and `peerDependencies` in an extension's `package.json` take effect.
 - Stored formats: the package store (compressed and unpacked, downloaded and shipped layers), a lock beside each
-  extension version, a lock for PiDroid's own overlay, a shipped layer of the extension store with the off and replaced
+  extension version and the bundle built from it, a lock for PiDroid's own overlay, a shipped layer of the extension store with the off and replaced
   state, and packages in backups.
 - Assistant tool: a read-only list of the packages in the store.
 - Trusted screens: a Packages section on the extension and source cards, the look-up card, package space in Settings,

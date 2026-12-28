@@ -1,6 +1,6 @@
 ---
 id: pid-98fe
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T12:55:49Z
@@ -25,3 +25,9 @@ Spike code stays off main. Result goes in a report under docs/superpowers/spikes
 
 Each of the five points is answered yes or no with what was run; the report says what changes in the design.
 
+
+## Notes
+
+**2026-12-28T14:23:07Z**
+
+All five points yes, 4 and 5 with conditions. Report: docs/superpowers/spikes/2026-12-28-npm-packages.md; the design takes its findings. Spike code is kept off main as a patch in the project files (spikes/pid-98fe-spike-code.patch).

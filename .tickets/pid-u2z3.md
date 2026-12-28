@@ -17,3 +17,9 @@ The core store of whole packages by integrity hash, in a read-only shipped layer
 
 Hostile and wrong packages are refused in tests, and nothing is half stored.
 
+
+## Notes
+
+**2026-12-28T14:23:07Z**
+
+From the spike (pid-98fe): packages need their own unpacker, canonical tarball addresses and name checks (design section 5.2). Architect, 2026-12-28: of pid-btix only its build step 1 (the shared review and the extension kind) is needed.
