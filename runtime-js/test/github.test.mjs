@@ -14,12 +14,23 @@ useHost({});
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "github-tool-"));
 await bundleNode({
   contents: [
-    'export { GitHub, permissions } from "./src/builtins/github/index.ts";',
+    'export { default as builtin, GitHub, permissions } from "./src/builtins/github/index.ts";',
     'export { computedDeclaration } from "./src/computed-permissions.ts";',
     'export { default as pkg } from "./src/builtins/github/package.json";',
     'export { describeDerived } from "./src/derived.ts";',
+    'export { installBuiltin } from "./src/core/install.ts";',
+    'export { Harness, MemoryStorage, ToolResultEntry, createRegistry } from "@earendil-works/pi-durable";',
+    'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
+    'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
+    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
   ].join("\n"),
   out: path.join(tmp, "github.mjs"),
+  agent: true,
+  nodeExternal: true,
+  // It bundles the codemode sandbox, which holds the prelude.
+  unchecked: true,
 });
 const m = await import(pathToFileURL(path.join(tmp, "github.mjs")).href);
 const tool = m.GitHub.tools.find(t => t.name === "github");
@@ -241,4 +252,98 @@ test("a_script_gets_the_list_and_whether_github_had_more_pages", async () => {
       },
     );
   }
+});
+
+// --- from a code mode script ----------------------------------------------------------------------------------------------
+
+/** Runs one model turn that calls `codemode` with `code`, the built-in installed; returns the script's result text. */
+async function script(code) {
+  // The built-in's gate asks the host about each call; this one allows it.
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async () => ["{}", []],
+  });
+  const wasm = await WebAssembly.compile(fs.readFileSync("node_modules/quickjs-wasi/quickjs.wasm"));
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    m.fauxAssistantMessage([m.fauxToolCall("codemode", { code }, { id: "call_0" })], { stopReason: "toolUse" }),
+    m.fauxAssistantMessage("done"),
+  ]);
+  const registry = m.createRegistry();
+  registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm }), models: false }));
+  m.installBuiltin(registry, "github", m.pkg, m.builtin);
+  const ctx = m.BACKGROUND_CONTEXT;
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const done = await (await conversation.submit({ type: "input", content: "go" }, ctx)).wait(ctx);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    const page = await conversation.entries({ order: "ascending" }, 100, undefined, ctx);
+    const [result] = page.items.filter(e => m.ToolResultEntry.is(e)).flatMap(e => e.model ?? []);
+    const text = result.content.map(b => b.text ?? "").join("");
+    assert.notEqual(result.isError, true, text);
+    return text;
+  } finally {
+    await harness.close(ctx);
+  }
+}
+
+/** A pull request as GitHub's REST API answers it, cut to a sample of its fields. */
+const restPullRequest = {
+  url: "https://api.github.com/repos/o/demo/pulls/9",
+  id: 2000000001,
+  node_id: "PR_kwDOAAAAAc5AAAAB",
+  html_url: "https://github.com/o/demo/pull/9",
+  diff_url: "https://github.com/o/demo/pull/9.diff",
+  issue_url: "https://api.github.com/repos/o/demo/issues/9",
+  number: 9,
+  state: "open",
+  locked: false,
+  title: "T",
+  user: { login: "o", id: 1, type: "User" },
+  body: null,
+  created_at: "2027-01-04T10:00:00Z",
+  head: { label: "o:topic", ref: "topic", sha: "a".repeat(40) },
+  base: { label: "o:main", ref: "main", sha: "b".repeat(40) },
+  draft: false,
+  merged: false,
+};
+
+test("a_code_mode_script_reads_fields_of_the_returned_object", async () => {
+  let restCalls = 0;
+  await withGitHub(
+    () => (restCalls++ === 0 ? [201, restPullRequest] : [200, [restPullRequest]]),
+    async seen => {
+      const out = await script(`
+        const opened = await tools.github(${JSON.stringify(open)});
+        const found = await tools.github(${JSON.stringify(find)});
+        text([opened.mode, opened.pullRequest.number, opened.pullRequest.url].join(" "));
+        text([found.mode, found.openPullRequests[0].number, found.truncated].join(" "));
+      `);
+      assert.match(out, /pullRequest 9 https:\/\/github\.com\/o\/demo\/pull\/9/);
+      assert.match(out, /openPullRequests 9 false/);
+      assert.equal(seen.length, 2);
+    },
+  );
+});
+
+test("a_code_mode_script_catches_what_github_refused", async () => {
+  await withGitHub(
+    () => [404, { message: "Not Found", documentation_url: "https://docs.github.com/rest", status: "404" }],
+    async () => {
+      const out = await script(`
+        try {
+          await tools.github(${JSON.stringify(update)});
+        } catch (e) {
+          text("caught " + e.message);
+        }
+      `);
+      assert.match(out, /caught GitHub answered 404 to PATCH \/repos\/o\/demo\/pulls\/9: Not Found\./);
+    },
+  );
 });
