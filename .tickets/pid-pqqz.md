@@ -16,3 +16,9 @@ isomorphic-git parses the whole git index in one go. In a spike (desktop, defaul
 
 add, commit and status on a repository with 100,000 files finish or refuse with a message, without restarting the runtime.
 
+
+## Notes
+
+**2026-12-28T16:04:22Z**
+
+Product manager, 2026-12-28: P2. add, commit and push at any file count move into 2.5.0 (pid-5sk5, docs/superpowers/plans/2026-12-28-git-packs-in-the-extension.md, Tasks 6 and 7). What is left here lifts the refusal of whole-tree commands above 10,000 files. git status (statusMatrix) comes first, then checkout, switch and pull.

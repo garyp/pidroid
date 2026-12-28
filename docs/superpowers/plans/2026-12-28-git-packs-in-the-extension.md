@@ -16,10 +16,11 @@ in `core/runtime/src/shims/`; isomorphic-git 1.46.0.
 
 **Spec:** ticket pid-5sk5 and this document. Evidence: `architecture/review-2.5.0/` in the project files
 (`large-git-clones.md`, `spike/result.md`, `spike/spike.diff`, and `spike/limits/`, the harness and prototype behind
-section 1). Replaces `2026-12-28-large-git-clones.md`, whose Rust engine is not merged.
+section 1). Replaces `2026-12-28-large-git-clones.md`, whose Rust engine is not merged. The design review is
+`architecture/review-2.5.0/git-packs-in-the-extension.md` in the project files; its corrections are in this text.
 
-**Branch:** a new one from `origin/main`. Take only 2efe2dbf (Buffer encoding, listeners) and e1408df1
-(isomorphic-git 1.46.0) from `claude/project-thread-ho193m`.
+**Branch:** `claude/project-thread-ho193m`, with the Rust engine reverted. The shared fixes (Buffer encoding, listeners,
+isomorphic-git 1.46.0) are on `main` (#354).
 
 ## 1. What decides the design (measured 2026-12-28)
 
@@ -80,7 +81,8 @@ could not have cloned. This plan refuses it above 10,000, because that command f
 1. `pidroid:bytes`, a public module.
 2. `CompressionStream`'s total output is no longer capped at 64 MiB; `DecompressionStream`'s still is.
 3. The file layer's message for a full disk: `<path>: your phone's storage is full`. Its code stays `unknown`, since
-   `FileErrorCode` is Pi Durable's closed list.
+   `FileErrorCode` is Pi Durable's closed list. So the ending is how an extension recognises a full disk: it is public
+   API, stated in `extensions.md` ("the message ends with …") and pinned by a test.
 
 No host function, permission, manifest key or stored format. `INTERFACE_VERSION` stays unless `interface_pin` says
 otherwise. If the architect's design adds surface later, it comes back for review.
@@ -131,7 +133,7 @@ export function crc32(data: Uint8Array, start?: number, end?: number, seed?: num
 | Defaults | `start` 0, `end` `data.length`, `seed` 0, `max` 1 MiB |
 | Most output of one `push` | 4 MiB; a larger `max` counts as 4 MiB. No limit for a whole stream |
 | Input of a call | no limit of its own; it is in the heap already |
-| Open inflaters | 64 for each extension; the next constructor throws `RangeError("too many open inflaters")` |
+| Open inflaters | 64 for each extension, and 256 in the whole runtime, which Rust counts itself, whatever extension JavaScript names; the next constructor throws `RangeError("too many open inflaters")` |
 | Bad stream | `TypeError("inflate: <reason>")`; until `reset`, `push` throws again |
 | `push` after `done` | returns no bytes, `used` 0 |
 | `max` of 0, a range outside `input`, a fraction | `RangeError("bad range")` |
@@ -155,7 +157,7 @@ export function crc32(data: Uint8Array, start?: number, end?: number, seed?: num
 ```
 runtime-js/src/builtins/git/
   index.ts       the tool: options, refusals, which path a command takes
-  pace.ts        Pace, RepoTurns
+  pace.ts        Pace, Turns
   files.ts       must, Pages (cached range reads), Output (buffered writes)
   delta.ts       delta application in memory and through files
   receive.ts     receivePack: scan, resolve deltas, write the .idx
@@ -178,7 +180,7 @@ sort ran only about 0.4 s at a time (estimate), and that made a reply wait 3.9 t
 (count, starts, place, copy back). A group whose names are all equal is recognised in one pass and left as it is,
 instead of going through all 20 bytes.
 
-**Receiving.** isomorphic-git runs `clone` (with `noCheckout`), `fetch` and `pull` as today. The `http` client it is
+**Receiving.** isomorphic-git runs `clone` (from Task 5 with `noCheckout`), `fetch` and `pull` as today. The `http` client it is
 given takes over the answer to `git-upload-pack`:
 
 1. It reads the `shallow`, `unshallow`, `ACK` and `NAK` lines, then streams the side-band pack to `receivePack`.
@@ -193,9 +195,24 @@ ask for thin packs (its `_fetch` says so), so a server may not send one. If one 
 repository and appended to the pack, as `git index-pack --fix-thin` does. Until the index is written, files are named
 `tmp_pack_<random>` and so on. A receive first deletes `tmp_*` files in `objects/pack` older than an hour.
 
-**Memory.** An object up to 24 MiB is handled in memory, all held bases together within 48 MiB, and the rest in files.
-The page cache is 32 MiB. Tables take about 76 bytes an object, so a pack of more than 1,500,000 objects is refused from
-its header, before anything is written.
+**Memory.** A receive has one budget, `RECEIVE_BUDGET` = 128 MiB, half the default heap. The other half is for the
+bundle, the conversations and every other extension. What the budget pays for, at the largest pack taken:
+
+| Part | At 1,500,000 objects |
+|---|---|
+| Tables: 37 bytes an object while receiving, 49 while resolving deltas, 45 while sorting | 70 MiB |
+| Page cache of the pack | 8 MiB |
+| One delta and one result, each up to `IN_MEMORY` = 8 MiB | 16 MiB |
+| Bases held for later deltas: what is left, at most 48 MiB | 34 MiB |
+
+Objects and bases past those sizes go through files. Tables grow by half, one column at a time, so a grown column is
+held twice for a moment: at most 19 MiB more while receiving, when no base is held. A pack of more than 1,500,000 objects
+is refused from its header. The header is the first thing the server sends after counting, so nothing has been
+downloaded or written yet.
+
+**One large job at a time in the runtime.** A receive, or a clone's checkout, waits for the one before it, in any
+conversation and any folder (`largeJobs` in `pace.ts`). The wait comes before the request to the server, reports the
+phase `Waiting for another git download`, and ends with Stop.
 
 **isomorphic-git's hooks.** `build-config.json` patches it at these places, each text matched exactly once. The hook is
 `cache.objects`, which only this extension sets, so other users of isomorphic-git are unaffected.
@@ -211,14 +228,16 @@ its header, before anything is written.
 
 Why patches: the alternative is the spike's `fs` that shows packed objects as loose ones. It needs no patch, but copies
 each object twice, checksums it in JavaScript in one stretch, and cannot help push. The cost is a check of these places
-on each update; the build fails if a text is gone. Offer the pauses and an object-source option upstream.
+on each update; the build fails if a text is gone. Offer the pauses and an object-source option upstream. The patches are
+a debt: they go from three places to about ten, and only PiDroid's own build can apply them, so moving git out to a
+standalone extension (pid-2rqs) needs its own patched copy of isomorphic-git, unless upstream takes the hooks.
 
 **Whole-tree commands** (`statusMatrix`, `checkout`, `merge` and `pull` that need a checkout, `cherryPick`,
 `resetIndex`, `listFiles` and any other that loads the index) stay isomorphic-git's. They read the index through one
 function of the guarded `fs`, which reads its header first. Above `MAX_INDEX_FILES` = 10,000 it refuses:
 
-> This repository has 98,370 files. PiDroid can run `checkout` on up to 10,000. On a repository of any size it can
-> clone, fetch, add, remove, commit, push, branch, log, and show the status of one file.
+> This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large
+> yet. Clone, add, commit and push still work.
 
 `pull` checks before it fetches. A refused command changes nothing. While file writes that hold more than 8 MiB are
 waiting, `objects.read` and file reads wait too, so a checkout of many files does not hold them all.
@@ -238,10 +257,14 @@ waiting, `objects.read` and file reads wait too, so a checkout of many files doe
   `UnmergedPathsError`.
 - `push`: objects to send come from comparing trees with the commits the remote has, so unchanged folders are not read.
 
-An index update writes `.git/index.lock` and renames it over `index`. Unchanged entries are copied byte for byte.
+An index update writes `.git/index.lock` and renames it over `index`. A lock left by an app that was killed is replaced:
+`repoTurns` keeps PiDroid's own commands apart, and refusing, as real git does, would block the repository for good.
+In `/shared`, which has no rename and no append, the new index is made in memory and written over `index` in one call. An
+index over 32 MiB there is refused: "This repository's index is over 32 MB, too large for a folder in /shared. Clone it
+into /files." Unchanged entries are copied byte for byte.
 Optional extensions of the index (such as `TREE`) are dropped. Version 4, and required extensions, are refused:
 "This repository's index is in a format PiDroid cannot read." Commands on one repository's index take turns
-(`RepoTurns`, by folder).
+(`repoTurns`, by folder).
 
 **Clone's checkout.** Files are written in pack order, then the index as a stream with the sizes and times that
 `listDir` reports. Names are kept in one byte array, not one object each: about 70 bytes a file (estimate) in place of
@@ -255,11 +278,13 @@ the spike's roughly 500.
   did not finish. Clone it again." A clone into such a folder empties it and starts over. There is no resuming.
 - On any failure or Stop, what the clone made is removed, as today.
 
-**`/shared`** has no rename, and its open readers hold at most 64 MiB together. There the pack is written under its final
-name and the `.idx` last; a pack without an index is ignored. A pack over 32 MiB is refused while it arrives: "A
-repository in /shared can be up to 32 MB. Clone it into /files."
+**`/shared`** has no rename and no append, and its open readers hold at most 64 MiB together, each its whole file. There
+an `Output` keeps its bytes and writes the file in one call, up to 32 MiB. The pack is written under its final name and
+the `.idx` last; a pack without an index is ignored. A pack over 32 MiB is refused while it arrives: "A repository in
+/shared can be up to 32 MB. Clone it into /files." `add`, `remove`, `commit`, `fetch` and `push` there work as on main.
 
-**Storage.** When a write fails because storage is full, the job removes its files and answers "Your phone's storage is
+**Storage.** On any failed write, whatever its message, the job removes its files. When the message ends with `your
+phone's storage is full`, it answers "Your phone's storage is
 full. 1.2 GB had arrived." or, in a checkout, "… The files need 4.0 GB." Free space is not asked beforehand: that would
 need a new host function, and the answer can change during the clone.
 
@@ -267,11 +292,12 @@ need a new host function, and the answer can change during the clone.
 objects`, `Resolving deltas`, `Writing the index`, `Finding files`, `Updating workdir`, `Finishing`. All but the first
 have counts where they are known. At most one report every 200 ms, and at least one a second while work goes on.
 
-**Silence.** A git answer that sends nothing for 60 s ends the command: "The server stopped sending. Try again."
-(pid-tuoh)
+**Silence.** A server that sends nothing for 60 s ends the command: "The server stopped sending. Try again." That covers
+one that takes the request and never answers, and one that stops within its answer. (pid-tuoh)
 
 **Other commands that could exhaust memory.** `log` without `depth` returns at most 1,000 commits, and `depth` at most
-10,000. `readBlob` of a file up to 16 MiB converts only the 256 KiB it can show. `indexPack` runs `receivePack` over the
+10,000. A result cut there says so, in the text the assistant reads: "Only the newest 1,000 commits are shown. Pass
+`depth` for more." Otherwise it would report a wrong count. `readBlob` of a file up to 16 MiB converts only the 256 KiB it can show. `indexPack` runs `receivePack` over the
 file.
 
 **Not changed:** Add from git for skills (`skill-source.ts` is core and keeps its 32 MiB download and 16 MiB object
@@ -281,12 +307,14 @@ limits, which it names), `/files/repos/pidroid`'s use offline, approvals, creden
 
 | Limit | Message or reason | What removes it |
 |---|---|---|
-| Whole-tree commands: 10,000 files | above | own checkout and status, pid-pqqz in 2.6.0 |
-| One fetched pack: 1,500,000 objects | "This repository's history has 2,100,000 objects. PiDroid can take up to 1,500,000. Clone it with a smaller `depth`." | tables in files |
+| Whole-tree commands: 10,000 files | above | own status first, then checkout, pid-pqqz in 2.6.0 |
+| One fetched pack: 1,500,000 objects | "This repository's history has more than 1.5 million objects, which is more than PiDroid can clone yet. Clone it with less history, for example depth 1." | tables in files, pid-859d |
 | Clone: 1,000,000 files | "This repository has more than 1,000,000 files, the most PiDroid can check out." | the same |
 | `checkout`, `merge`, `pull` of a file over 32 MiB | "<path> is over 32 MB. PiDroid can clone a file that large but not check it out later." | own checkout |
 | Push of more than 32 MB | "This push sends more than 32 MB. Push fewer commits at a time." `fetch` takes a whole body of 32 MiB | streamed request bodies |
-| `/shared`: 32 MB | above | a rename and range reads there |
+| `/shared`: 32 MB for a pack, and for the index | above | a rename and range reads there |
+
+The first two go in `known-limits.md` (Task 8): a user who clones a large repository would not expect them.
 
 LFS files stay pointer files, submodules are not fetched, and SHA-256 repositories are not supported, as today.
 
@@ -313,7 +341,8 @@ lists section 2's "New surface".
 
 - The extension imports only the public import map, isomorphic-git and its own folder. The core does not name git.
 - No declared size or count is trusted for an allocation. No recursion over deltas or trees.
-- `IN_MEMORY` 24 MiB, `HELD` 48 MiB, page cache 32 MiB, `RUN_MS` 20, `CHECK_ITEMS` 4,096, `MAX_PACK_OBJECTS` 1,500,000,
+- `RECEIVE_BUDGET` 128 MiB, `IN_MEMORY` 8 MiB, `HELD` at most 48 MiB and what the budget leaves, page cache 8 MiB while
+  receiving and 16 MiB for an open repository, `RUN_MS` 20, `CHECK_ITEMS` 4,096, `MAX_PACK_OBJECTS` 1,500,000,
   `MAX_FILES` 1,000,000, `MAX_INDEX_FILES` 10,000, `MAX_READ` 32 MiB, `IDLE_MS` 60,000.
 - A refusal comes before any change to the repository.
 - Comments describe the code as it is, without ticket numbers. User text is plain and names the limit.
@@ -336,16 +365,17 @@ lists section 2's "New surface".
 
 ### Task 1: Shared fixes, storage message, compression cap
 
-**Files:** cherry-picks 2efe2dbf and e1408df1; `core/pidroid-core/src/vfs/mod.rs`; `core/runtime/src/shims/natives.rs`;
-tests in `core/pidroid-core/tests/shims.rs` and `vfs/mod.rs`.
+**Files:** `core/pidroid-core/src/vfs/mod.rs`; `core/runtime/src/shims/natives.rs`; `agent-docs/docs/extensions.md`; tests
+in `core/pidroid-core/tests/shims.rs` and `vfs/mod.rs`.
 
 **Interfaces:** Produces: the file layer's message ends with `your phone's storage is full`; `CompressionStream` of any
 total length.
 
-- [ ] Cherry-pick both commits. Run `npm test -- --test-name-pattern Buffer` and `cargo nextest run -p pidroid-core
+- [x] Both shared fixes are on `main` (#354). Run `npm test -- --test-name-pattern Buffer` and `cargo nextest run -p pidroid-core
   --features test-hooks shims`. Expected: PASS.
 - [ ] Failing test `a_full_disk_says_storage_is_full`: `FsError::io("/files/a", &io::Error::from(ErrorKind::StorageFull))`
-  has code `unknown` and message `/files/a: your phone's storage is full`.
+  has code `unknown` and message `/files/a: your phone's storage is full`. `extensions.md` states the ending, and the
+  test checks that it does.
 - [ ] Failing test `a_compression_stream_has_no_total_limit`: 80 MiB of random bytes in 1 MiB chunks through
   `CompressionStream("deflate")` gives more than 64 MiB. The existing test that a decompression bomb stops at 64 MiB
   still passes.
@@ -375,6 +405,7 @@ a_bad_stream_throws_until_reset          // TypeError starting "inflate:", twice
 a_cut_off_stream_is_not_done             // no bytes, used 0, done false, no throw
 ranges_and_misuse_throw                  // each row of the rules table
 the_65th_inflater_of_an_extension_throws // another extension still gets one; close() of one makes room
+the_runtime_has_a_total_of_its_own       // 256 across made-up extension names, then RangeError
 dropped_inflaters_make_room              // 1,000 made in a loop and never closed
 hasher_matches_known_digests             // "abc" in pieces, strings and bytes: SHA-1 a9993e36…d89d, SHA-256 ba7816bf…15ad
 crc32_goes_on_from_a_seed                // "123456789" == 0xcbf43926, whole and as "1234" then "56789"
@@ -396,11 +427,13 @@ crc32_goes_on_from_a_seed                // "123456789" == 0xcbf43926, whole and
 
 ```ts
 class Pace { constructor(signal: AbortSignal); due(): boolean; pause(): Promise<void> }            // pause throws when cancelled
-class RepoTurns { run<T>(gitdir: string, signal: AbortSignal, job: () => Promise<T>): Promise<T> }
+class Turns { run<T>(key: string, signal: AbortSignal, job: () => Promise<T>, waiting?: () => void): Promise<T> }
+const repoTurns: Turns                                                                              // by git folder
+function largeJob<T>(signal: AbortSignal, job: () => Promise<T>, waiting: () => void): Promise<T>   // one in the runtime
 function must<T>(r: Result<T, FileError>): T
 class Pages { static open(env, path, context, page: number, pages: number): Promise<Pages>; size: number;
   peek(at: number, end: number): Uint8Array | undefined; read(at: number, end: number): Promise<Uint8Array>; close(): Promise<void> }
-class Output { constructor(env, path: string, context); size: number; add(b: Uint8Array): Promise<void> | undefined; finish(): Promise<void> }
+class Output { constructor(env, path: string, context, whole?: boolean); size: number; add(b: Uint8Array): Promise<void> | undefined; finish(): Promise<void> }
 class PackError extends Error {}
 type Progress = (phase: string, loaded: number, total?: number) => void
 type Base = (oid: string) => Promise<{ type: string; bytes: Uint8Array } | undefined>              // for a thin pack
@@ -416,12 +449,15 @@ Push `pace.ts` and `files.ts` first; Task 6 uses them.
 "the_index_is_the_one_git_writes"             // no deltas; ofs-deltas; ref-deltas (git pack-objects --no-delta-base-offset); byte for byte
 "a_ref_delta_may_come_before_its_base"
 "a_thin_pack_is_completed"                     // git fsck is clean afterwards
-"an_object_over_24_mib_goes_through_files"     // and a delta on it; no tmp_ file left
-"a_wide_delta_tree_stays_within_the_budget"    // tree-leaf-last.raw: held bases <= 48 MiB
+"an_object_over_8_mib_goes_through_files"      // and a delta on it; no tmp_ file left
+"a_wide_delta_tree_stays_within_the_budget"    // tree-leaf-last.raw: everything held <= RECEIVE_BUDGET
+"a_pack_in_shared"                             // no append, no rename: whole writes, the .idx last; one over 32 MiB refused
+"one_large_job_at_a_time"                      // the second waits, says so, and Stop ends its wait
 "no_run_is_longer_than_the_pace"               // 1,500,000 repeated objects: no gap over 100 ms between pauses
 "faults_are_refused_and_leave_nothing"         // cut off at each of 200 places, wrong checksum, wrong size, delta past its base,
                                                // unknown base, base cycle, type 0 and 5, trailing bytes, object count too high and too low
 "too_many_objects_is_refused_from_the_header"  // count 2,100,000: nothing written
+"a_failed_write_leaves_nothing"                 // whatever its message
 "stop_leaves_nothing"                          // during receiving, deltas and the index
 "stale_temporary_files_go"                     // tmp_pack_x 2 hours old goes, one 1 minute old stays
 ```
@@ -457,9 +493,13 @@ function guardedFs(fs, gitdir: string, op: string): typeof fs                   
 - [ ] Failing tests: `fetch_stores_the_pack_before_it_moves_a_ref` (the fs records the order), `a_stopped_fetch_leaves_the_refs_and_shallow_file_as_they_were`,
   `fetch_with_nothing_new_writes_no_pack`, `a_pull_fast_forwards`, `depth_can_be_deepened`, `a_repository_from_2_4_0_opens`
   (fixture cloned with main's bundle; log, readBlob, status; `.git` unchanged), `a_short_oid_expands`,
-  `objects_from_a_second_pack_are_found_after_a_fetch`, `a_silent_server_ends_the_fetch` (`IDLE_MS` set to 50),
+  `objects_from_a_second_pack_are_found_after_a_fetch`, `a_silent_server_ends_the_fetch` (`IDLE_MS` set to 50; one that
+  never answers, and one that stops midway), `a_fetch_in_shared`,
   `whole_tree_commands_refuse_a_large_index` (an index of 10,001 entries: each command named in section 3 gives the
   message; no file changes), `each_patched_text_occurs_once`.
+- [ ] Failing Rust test `the_largest_pack_leaves_the_heap_room`, in the real runtime child with the default heap: a pack of
+  1,500,000 objects that also has a wide tree of large deltas, with a second clone started meanwhile. Both end, the
+  second after the first, and the runtime does not restart.
 - [ ] Implement. The existing `undoableFetch` tests keep their assertions and pass without it; then remove it.
 - [ ] Run `npm test` and `cargo nextest run -p pidroid-core --features test-hooks git_tool skills_git source_edit`. PASS.
 - [ ] Commit `Fetch through the git extension's own pack reader (pid-5sk5)`.
@@ -494,7 +534,7 @@ stop_ends_a_clone_in_each_phase         // within 2 s, and no folder left
 **Files:** Create `git-index.ts`, `trees.ts`, `runtime-js/test/git-index.test.mjs`. Modify `index.ts`,
 `core/pidroid-core/tests/git_tool.rs`. Delete `fs.ts`.
 
-**Interfaces:** Consumes `Pages`, `Output`, `Pace`, `RepoTurns`, `ObjectStore`. Produces:
+**Interfaces:** Consumes `Pages`, `Output`, `Pace`, `repoTurns`, `ObjectStore`. Produces:
 
 ```ts
 interface Entry { path: Uint8Array; mode: number; oid: Uint8Array; size: number; mtimeMs: number; stage: number; intentToAdd: boolean }
@@ -525,6 +565,8 @@ the stream, the merge and the tree builder.
 "status_of_one_file_matches_isomorphic_git" // each of its answers; the index file is not rewritten
 "remove_a_file_and_a_folder"
 "stop_leaves_the_old_index"
+"a_leftover_lock_is_replaced"
+"in_shared"                     // add, remove and commit with no rename and no append; an index over 32 MiB is refused
 ```
 
 - [ ] Failing Rust test `a_few_files_in_a_huge_repository`: 100,000 files, `cpu_slice` 500 ms. `status`, `add` of three
@@ -541,7 +583,7 @@ the stream, the merge and the tree builder.
 
 - [ ] Failing Node tests against `git http-backend`: `only_new_objects_are_sent` (one file in 5,000: 1 commit, 3 trees, 1
   blob), `a_file_moved_between_folders`, `a_new_branch_from_an_old_commit`, `a_first_push_to_an_empty_remote`, `an_annotated_tag`,
-  `a_push_from_a_shallow_clone`, `known_commits_missing_here_are_ignored`, `a_push_over_32_mb_is_refused_before_it_is_sent`.
+  `a_push_from_a_shallow_clone`, `a_push_from_shared`, `known_commits_missing_here_are_ignored`, `a_push_over_32_mb_is_refused_before_it_is_sent`.
   The force-push and not-fast-forward tests in `git.test.mjs` stay unchanged and pass.
 - [ ] Failing Rust test `pushes_with_a_quarter_of_the_cpu_slice`: a 20 MB random file, and a small commit among 100,000
   files.
@@ -558,14 +600,16 @@ the stream, the merge and the tree builder.
   manager, since that touches condition (c). Raise it only to a count that all of them pass.
 - [ ] Rewrite the tool's `description` where it changed (log depth, 10,000 files, sizes). Update `own-code.md` if its
   fetch advice changes.
-- [ ] `docs/release/known-limits.md`: one entry, only if the product manager wants it: large repositories cannot switch
-  branches or pull.
+- [ ] `docs/release/known-limits.md`: a repository of more than 10,000 files can be cloned, committed to and pushed, but not
+  switched or pulled; a history of more than 1.5 million objects needs a clone with less depth.
 - [ ] Run `scripts/pr-checks.sh`. PR with "New surface" from section 2.
 - [ ] Tickets: close pid-5sk5, pid-6o70, pid-1nox, pid-tuoh and pid-7n1o with the results. Rewrite pid-pqqz as the rest for
-  2.6.0: own checkout and `statusMatrix` above 10,000 files. File: streamed request bodies for large pushes; offering the
+  2.6.0: own `statusMatrix` first, then checkout, above 10,000 files. File: streamed request bodies for large pushes; offering the
   hooks upstream; a physical arm64 phone run, if the owner has a reason to do one.
 
 ## 6. Decisions for the product manager
+
+All four are taken as recommended (product manager, 2026-12-28), with the wording in sections 3 and 4.
 
 1. **Tasks 6 and 7 go into 2.5.0.** Recommended: condition (b) fails without them.
 2. **Whole-tree commands stop at 10,000 files.** So in Linux, a user can commit and push but not switch branches or pull a
