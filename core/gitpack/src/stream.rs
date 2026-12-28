@@ -1,7 +1,7 @@
 //! The answer to a `git-upload-pack` request: packet lines, then a pack, in a side band or bare
 //! (gitprotocol-pack(5), "Packfile Data").
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader, Read};
 
 use crate::{Error, Result, Watch, CHUNK};
 
@@ -79,12 +79,12 @@ impl<'a, R: Read> PackStream<'a, R> {
     /// Reads a packet, or the start of one with pack data.
     fn packet(&mut self) -> Result<()> {
         let in_pack = matches!(self.at, At::Band(_));
-        if self.body.fill_buf().map_err(Error::Io)?.is_empty() {
+        let mut head = [0; 4];
+        if some(&mut self.body, &mut head[..1])? == 0 {
             self.at = At::End;
             return Ok(());
         }
-        let mut head = [0; 4];
-        self.exact(&mut head)?;
+        self.exact(&mut head[1..])?;
         if !in_pack && head == *b"PACK" {
             self.at = At::Bare(b"PACK");
             return Ok(());

@@ -101,14 +101,14 @@ impl<'a> Job<'a> {
         Ok(Temp { path, file })
     }
 
-    /// Removes the temporary files of a process that was killed.
+    /// Removes the temporary files of a process that was killed. One that cannot be removed only takes up space.
     pub fn sweep(&self) -> Result<()> {
         let owned = owned();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
             if entry.file_name().as_encoded_bytes().starts_with(b"tmp_") && !owned.contains(&path) {
-                fs::remove_file(&path)?;
+                let _ = fs::remove_file(&path);
             }
         }
         Ok(())

@@ -5,10 +5,11 @@ mod common;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::*;
 use flate2::Compression;
-use gitpack::{Error, Limits, Store};
+use gitpack::{Error, Limits, Phase, Store, Watch};
 use proptest::prelude::*;
 
 /// Writes a pack of `count` entries.
@@ -292,6 +293,32 @@ fn an_object_that_expands_without_end_can_be_stopped() {
     assert!(matches!(e, Error::Full { free: 1234, .. }));
 }
 
+#[test]
+fn looking_for_a_missing_base_can_be_stopped() {
+    // Says stop once resolving starts, which looks up the free space for the second time.
+    struct Resolving(AtomicU64);
+    impl Watch for Resolving {
+        fn stopped(&self) -> bool {
+            self.0.load(Ordering::Relaxed) >= 2
+        }
+        fn progress(&self, _: Phase, _: u64, _: Option<u64>) {}
+        fn free_space(&self, _: &Path) -> io::Result<u64> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(1 << 40)
+        }
+    }
+    let p = pack(1001, |w| {
+        for i in 0..1000u32 {
+            w.blob(&i.to_le_bytes());
+        }
+        w.delta_of(&[9; 20], &Delta::append(4, b"!").0);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let w = Resolving(AtomicU64::new(0));
+    let e = gitpack::receive(&*p, dir.path(), &Limits::default(), &w).unwrap_err();
+    assert!(matches!(e, Error::Stopped), "{e:?}");
+}
+
 /// A repository can come with a pack and an index that no one received through this crate.
 #[test]
 fn deltas_that_go_round_in_a_circle_on_disk() {
@@ -490,5 +517,37 @@ proptest! {
         }
         seal(&mut p);
         same_verdict(&p)?;
+    }
+
+    /// The files of a repository the user copied in, damaged after they were written.
+    #[test]
+    fn damaged_files_on_disk_are_read_without_a_panic(
+        entries in prop::collection::vec(made(), 1..12),
+        damage in prop::collection::vec((any::<bool>(), any::<prop::sample::Index>(), any::<u8>()), 1..6),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let r = receive(&write(&entries, false), dir.path(), &Limits::default()).unwrap();
+        let pack = pack_path(dir.path(), &r);
+        let idx = pack.with_extension("idx");
+        let names = common::entries(&fs::read(&idx).unwrap());
+        let (mut p, mut i) = (fs::read(&pack).unwrap(), fs::read(&idx).unwrap());
+        for (in_pack, at, b) in damage {
+            let f = if in_pack { &mut p } else { &mut i };
+            let at = at.index(f.len());
+            f[at] = b;
+        }
+        fs::write(&pack, p).unwrap();
+        fs::write(&idx, i).unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for line in names {
+            let hex = line.split(' ').nth(1).unwrap();
+            let id = gitpack::Oid::from_hex(hex.as_bytes()).unwrap();
+            let w = Watcher::default();
+            let _ = store.expand(&hex[..4]);
+            let _ = store.header(&id, &w);
+            if let Ok((kind, data)) = store.read(&id, 1 << 20, &w) {
+                prop_assert_eq!(oid(kind.name(), &data), id.as_slice());
+            }
+        }
     }
 }
