@@ -32,7 +32,13 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
-    UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput, UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
+    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension,
+    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration,
+    UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
