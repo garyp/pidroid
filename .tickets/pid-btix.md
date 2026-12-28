@@ -46,3 +46,7 @@ Product requirements for the reviewed-change primitive (product manager, 2026-12
 **2026-12-28T12:58:16Z**
 
 From the packages design (pid-8far), section 5.1 step 4: a change with packages can only be built and tested after Allow, because nothing is downloaded before it. Its card cannot show a test result (requirement 1d), and a failed test installs nothing.
+
+**2026-12-28T12:59:30Z**
+
+Product, 2026-12-28, on requirement 1d: a change with packages can only be built and tested after the user allows the download. For those the card says so in one line ('Checked after download'), the checks run before anything is installed, and a failure installs nothing, leaves the running version untouched and tells the user which check failed and why. A change without packages still shows its result on the card.
