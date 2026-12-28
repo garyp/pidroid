@@ -514,7 +514,6 @@ function guardedFs(fs, env, context, gitdir, op, writes): NodeFsPromises  // the
 - [x] Run `npm test` and `cargo nextest run -p pidroid-core --features test-hooks git_tool skills_git source_edit`. PASS.
 - [x] Commit `Fetch through the git extension's own pack reader (pid-5sk5)`.
 
-Until Task 6, `add`, `remove`, `status` and `commit` load an index of any size as before (`TAKES_ANY_INDEX` in `iso.ts`).
 Task 5 adds to the design: a name that cannot be stored stays in the index, marked `skip-worktree` (index version 3), so
 that a commit keeps the file; the result has a `count` only when more than 100 names were skipped.
 
@@ -562,7 +561,7 @@ function treeOfIndex(env, context, gitdir, store, head: string | undefined, pace
 `EntryView` gives the same fields over the read buffer without copying. The prototype in `spike/limits/ixproto.ts` has
 the stream, the merge and the tree builder.
 
-- [ ] Failing Node tests. Each ends with real git: `git status --porcelain`, `git write-tree` and `git fsck`.
+- [x] Failing Node tests. Each ends with real git: `git status --porcelain`, `git write-tree` and `git fsck`.
 
 ```js
 "add_matches_git"               // new, changed, same size changed, folder, ".", list, ignored, force, ignored but tracked,
@@ -583,9 +582,9 @@ the stream, the merge and the tree builder.
 "in_shared"                     // add, remove and commit with no rename and no append; an index over 32 MiB is refused
 ```
 
-- [ ] Failing Rust test `a_few_files_in_a_huge_repository`: 100,000 files, `cpu_slice` 500 ms. `status`, `add` of three
+- [x] Failing Rust test `a_few_files_in_a_huge_repository`: 100,000 files, `cpu_slice` 500 ms. `status`, `add` of three
   files, `add .`, `remove` and `commit` all succeed, no restart, and each but `add .` ends within 10 s.
-- [ ] Implement. Run both. Expected: PASS. Commit `Add and commit in a repository of any size (pid-5sk5)`.
+- [x] Implement. Run both. Expected: PASS. Commit `Add and commit in a repository of any size (pid-5sk5)`.
 
 ### Task 7: Push
 

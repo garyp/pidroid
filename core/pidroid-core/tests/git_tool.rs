@@ -676,6 +676,72 @@ async fn clones_with_a_quarter_of_the_cpu_slice() {
     }
 }
 
+/// The path of the file number `i` of the fixture's branch `many`.
+fn many_path(i: usize) -> String {
+    let d = i / 20;
+    format!("src/d{}/e{}/file{i}.txt", d / 40, d % 40)
+}
+
+/// Clones, and then changes, adds, commits and removes a few files among `files`, with a slow phone's CPU slice.
+async fn a_few_files_among(files: usize) {
+    let server = GitServer::with_args(&[&format!("files={files}")]);
+    let dir = tempfile::tempdir().unwrap();
+    let three = [many_path(1), many_path(files / 2), many_path(files - 1)];
+    let calls = [
+        clone_of("many"),
+        json!({"op": "status", "args": {"filepath": three[0]}}),
+        json!({"op": "add", "args": {"filepath": three}}),
+        json!({"op": "commit", "args": {"message": "three"}}),
+        json!({"op": "remove", "args": {"filepath": three[0]}}),
+        json!({"op": "commit", "args": {"message": "removed"}}),
+        json!({"op": "add", "args": {"filepath": "."}}),
+        json!({"op": "commit", "args": {"message": "all"}}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    let change = |text: &str| {
+        for file in &three {
+            std::fs::write(repo.join(file), text).unwrap();
+        }
+    };
+    rig.ok(&format!("clone of {files} files")).await;
+    change("changed");
+    for what in [
+        "status",
+        "add of three",
+        "commit of three",
+        "remove",
+        "commit",
+    ] {
+        let took = rig.ok(what).await;
+        assert!(
+            files > 100_000 || took < Duration::from_secs(10),
+            "{what}: {took:?}"
+        );
+    }
+    change("again");
+    rig.ok("add .").await;
+    rig.ok("commit").await;
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    let changed = real_git(&repo, &["diff", "--name-only", "HEAD~3", "HEAD"]);
+    assert_eq!(changed.lines().count(), 3, "{changed}");
+    assert_eq!(real_git(&repo, &["ls-files"]).lines().count(), files);
+    real_git(&repo, &["fsck", "--strict"]);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_few_files_in_a_huge_repository() {
+    a_few_files_among(100_000).await;
+}
+
+/// Takes minutes: for a release.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_few_files_among_500_000() {
+    a_few_files_among(500_000).await;
+}
+
 /// A file system of its own, unmounted when dropped.
 struct Tmpfs(PathBuf);
 

@@ -19,7 +19,7 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { addKeepingSymlinks } from "./src/builtins/git/fs.ts";',
+    'export { addKeepingSymlinks } from "./src/builtins/git/add.ts";',
     'export { bind as bindFiles } from "./src/pidroid/files.ts";',
     'export { envFs as coreEnvFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',

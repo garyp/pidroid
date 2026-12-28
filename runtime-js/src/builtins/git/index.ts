@@ -17,15 +17,17 @@ import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable
 import git from "isomorphic-git";
 import { fsFolderRequest, namedRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
 import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
+import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
 import { checkoutNew } from "./checkout.ts";
 import { must, Pages, TooLarge } from "./files.ts";
-import { addKeepingSymlinks } from "./fs.ts";
+import { emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
-import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, Writes } from "./iso.ts";
+import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
+import type { Repo } from "./loose.ts";
 import { ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
-import { pathOf } from "./trees.ts";
+import { checkMerged, pathOf, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -420,7 +422,7 @@ const tool = defineTool({
       const pace = new Pace(signal);
       const writes = new Writes();
       const objects = (store = await ObjectStore.open(env, context, gitdir, pace, () => writes.room()));
-      const fs = { promises: guardedFs(envFs(env, context).promises, env, context, gitdir, op, writes), objects };
+      const fs = { promises: guardedFs(envFs(env, context).promises, env, context, gitdir, writes), objects };
       const stored: Base = async oid => {
         if (!(await objects.has(oid))) return undefined;
         const { type, object } = await objects.read(oid);
@@ -474,7 +476,9 @@ const tool = defineTool({
       }
       let note: string | undefined;
       let result: unknown;
-      if (op === "add") result = await addKeepingSymlinks(git as any, { ...base, ...options });
+      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
+      const own = OWN.get(op);
+      if (own !== undefined) result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
       else if (op === "log") {
         const most = typeof options.depth === "number" && options.depth > 0 ? Math.min(options.depth, LOG_MAX) : LOG_COMMITS;
         const commits = await git.log({ ...base, ...options, depth: most + 1 } as any);
@@ -483,7 +487,8 @@ const tool = defineTool({
         }
         result = commits.slice(0, most);
       } else {
-        result = await (git as any)[op]({ ...base, ...options }).catch(async (e: any) => {
+        const run = () => (git as any)[op]({ ...base, ...options });
+        result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
           const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
@@ -504,6 +509,49 @@ const tool = defineTool({
     }
   },
 });
+
+/** What isomorphic-git's commands are given. */
+interface IsoBase {
+  fs: { promises: NodeFsPromises; objects: ObjectStore };
+  [option: string]: unknown;
+}
+
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
+
+/** The commands on an index of any size, in place of isomorphic-git's or around it. Each runs in a turn on the repository. */
+const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress) => Promise<unknown>>([
+  ["add", async (repo, base, options, report) => {
+    const autocrlf = await git.getConfig({ fs: base.fs, dir: repo.dir, path: "core.autocrlf" });
+    if (autocrlf !== undefined && String(autocrlf) !== "false") return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
+    await addPaths(repo, base.fs.promises, list(options.filepath), { force: options.force === true }, report);
+  }],
+  ["remove", async ({ env, context, dir, gitdir, pace }, _base, options) => {
+    const paths = list(options.filepath).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+    await updateIndex(env, context, gitdir, pace, new Entries(), { files: paths, folders: paths });
+  }],
+  ["status", async (repo, base, options) => {
+    const { dir, gitdir } = repo;
+    const filepath = pathInTree(dir, options.filepath);
+    if (!filepath) throw new Error("status needs args.filepath, a file in the repository.");
+    const index = await onlyPath(repo, filepath);
+    return git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+  }],
+  ["commit", async (repo, base, options) => {
+    await checkMerged(repo);
+    const fs = { ...base.fs, promises: withIndex(base.fs.promises, repo.gitdir, emptyIndex()) };
+    let { tree } = options;
+    if (tree === undefined) {
+      const head = await git.resolveRef({ fs, dir: repo.dir, ref: "HEAD" }).then(oid => git.readCommit({ fs, dir: repo.dir, oid })).catch(() => undefined);
+      tree = await treeOfIndex(repo, head?.commit.tree, options.dryRun === true);
+    }
+    return git.commit({ ...base, ...options, fs, tree } as any);
+  }],
+]);
+
+/** isomorphic-git's commands that load the index. They take turns with the ones above. */
+const LOADS_INDEX = new Set([
+  "abortMerge", "checkout", "cherryPick", "fastForward", "listFiles", "merge", "pull", "resetIndex", "stash", "statusMatrix", "updateIndex",
+]);
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =

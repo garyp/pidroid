@@ -212,9 +212,6 @@ export class Writes {
   }
 }
 
-/** The commands that run on an index of any size. */
-const TAKES_ANY_INDEX = new Set(["add", "remove", "status", "commit"]);
-
 /** Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES`. Only its header is read. */
 export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: string): Promise<void> {
   const opened = await env.openBinaryReader(`${gitdir}/index`, undefined, context);
@@ -235,11 +232,11 @@ export function needsIndexFirst(op: string, options: Record<string, unknown>): b
 }
 
 /**
- * `fs` for the command `op` on `gitdir`. One that loads the index gets none that `checkIndex` refuses, and files are read
- * only while `writes` has room.
+ * `fs` for a command on `gitdir`. One that loads the index gets none that `checkIndex` refuses, and files are read only
+ * while `writes` has room.
  */
-export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Context, gitdir: string, op: string, writes: Writes): NodeFsPromises {
-  const index = TAKES_ANY_INDEX.has(op) ? undefined : `${gitdir}/index`;
+export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Context, gitdir: string, writes: Writes): NodeFsPromises {
+  const index = `${gitdir}/index`;
   return {
     ...fs,
     async readFile(path, options) {
@@ -250,5 +247,15 @@ export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Contex
     writeFile(path, data, options) {
       return writes.during(data.length, () => fs.writeFile(path, data, options));
     },
+  };
+}
+
+/** `fs` with `index` as the index of `gitdir`, for a command that only reads it. */
+export function withIndex(fs: NodeFsPromises, gitdir: string, index: Uint8Array): NodeFsPromises {
+  const path = `${gitdir}/index`;
+  return {
+    ...fs,
+    readFile: (p, options) => (p === path ? Promise.resolve(index.slice()) : fs.readFile(p, options)),
+    writeFile: (p, data, options) => (p === path ? Promise.reject(new Error("This command does not write the index.")) : fs.writeFile(p, data, options)),
   };
 }
