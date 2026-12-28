@@ -26,6 +26,7 @@ await bundleNode({
     'export { ScheduleTask } from "./src/core/schedule/task.ts";',
     'export { bindModelWait } from "./src/model-wait.ts";',
     'export { cancelSchedule } from "./src/core/schedule/tools.ts";',
+    'export { entriesBeforeIn } from "./src/ui-feed.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
@@ -1181,7 +1182,7 @@ const withRemote = (run, baseUrl = "https://models.example/v1") =>
   });
 
 test("a prompt due while offline is held, with one line in the conversation", () =>
-  withRemote(async ({ create, advance, entries, faux, state }) => {
+  withRemote(async ({ create, advance, entries, faux, state, conversation }) => {
     const item = await create({ label: "Brief", after: "2h", prompt: "Write the brief" });
     net.online = false;
     const first = await advance(DUE, item.taskId, held_(1));
@@ -1192,6 +1193,7 @@ test("a prompt due while offline is held, with one line in the conversation", ()
     const notices = await entries("pidroid.scheduled-notice");
     assert.equal(notices.length, 1);
     assert.equal(notices[0].data.message, "Waiting for a connection to run this.");
+    assert.equal(notices[0].data.waiting, true);
     const waiting = (await state()).items[0];
     assert.equal(waiting.status, "pending");
     assert.equal(waiting.note, "waiting for a connection");
@@ -1200,6 +1202,12 @@ test("a prompt due while offline is held, with one line in the conversation", ()
     faux.setResponses([m.fauxAssistantMessage("Here it is.")]);
     await advance(DUE + 10 * 60_000, item.taskId);
     const [input] = await entries("pidroid.scheduled-input");
+    // The waiting line is gone from the feed, on an older page too, wherever the page ends.
+    const [line] = await entries("pidroid.scheduled-notice");
+    for (const before of [Number(input.id), 1_000_000]) {
+      const page = await m.entriesBeforeIn(conversation, String(before), 50);
+      assert.equal(page.entries.some(e => e.id === String(line.id)), false, `before ${before}`);
+    }
     assert.equal(input.data.lateMs, 10 * 60_000);
     assert.equal(input.data.due, "14:00");
     assert.equal("skipped" in input.data, false);
@@ -1264,4 +1272,6 @@ test("cancelling a held schedule ends it at once", () =>
     assert.equal(record.state.outcome.status, "aborted");
     assert.equal((await entries("pidroid.scheduled-input")).length, 0);
     assert.equal((await state()).items[0].status, "cancelled");
+    const notices = await entries("pidroid.scheduled-notice");
+    assert.equal(notices.at(-1).data.message, "Cancelled while waiting for a connection.");
   }));

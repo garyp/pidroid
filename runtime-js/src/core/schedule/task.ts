@@ -48,6 +48,8 @@ export const SCHEDULE_TASK = "pidroid.schedule";
 const DAY = 86_400_000;
 /** The line the conversation shows, once, while a run waits for a network. */
 const WAITING_LINE = "Waiting for a connection to run this.";
+/** The line that takes its place when the run is cancelled while it waits. */
+const CANCELLED_LINE = "Cancelled while waiting for a connection.";
 /** The item's note while it waits. */
 const WAITING_NOTE = "waiting for a connection";
 /** How long an `on_open` schedule waits for the user's tap. */
@@ -282,7 +284,10 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
             if (handle !== undefined) {
               await handle.admit(tx, {
                 type: "write",
-                entry: { kind: SCHEDULED_NOTICE_KIND, data: { ...entryData(input, false), message: WAITING_LINE } },
+                entry: {
+                  kind: SCHEDULED_NOTICE_KIND,
+                  data: { ...entryData(input, false), message: WAITING_LINE, waiting: true },
+                },
               });
             }
             doc.items = patched(doc.items, input.scheduleId, { note: WAITING_NOTE });
@@ -309,6 +314,12 @@ export const ScheduleTask = defineTask<ScheduleTaskInput, Phase, object>({
       }
       await runtime.commit(async tx => {
         const { doc, item } = await itemOf(tx, runtime.conversationId, input.scheduleId);
+        if (item?.status === "cancelled" && held !== undefined && handle !== undefined) {
+          await handle.admit(tx, {
+            type: "write",
+            entry: { kind: SCHEDULED_NOTICE_KIND, data: { ...entryData(input, false), message: CANCELLED_LINE } },
+          });
+        }
         if (item?.status !== "pending" && item?.status !== "waiting") return ended(item);
         if (cancelled) {
           return { status: "terminal", outcome: { status: "aborted", reason: "cancelled" } };

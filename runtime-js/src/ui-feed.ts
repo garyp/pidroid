@@ -400,6 +400,35 @@ function scheduledText(e: EntryRecord): string | undefined {
   return `Scheduled: ${data.label}${late}${message}`;
 }
 
+/** The schedule of a scheduled entry, `undefined` for other entries. */
+function scheduleOf(e: EntryRecord): string | undefined {
+  if (e.kind !== SCHEDULED_INPUT_KIND && e.kind !== SCHEDULED_NOTICE_KIND) return undefined;
+  const id = (e.data as { scheduleId?: unknown } | null | undefined)?.scheduleId;
+  return typeof id === "string" ? id : undefined;
+}
+
+/** Whether `e` is the line that says a scheduled run waits (core/schedule). */
+function isWaitingLine(e: EntryRecord): boolean {
+  return e.kind === SCHEDULED_NOTICE_KIND && (e.data as { waiting?: unknown } | null | undefined)?.waiting === true;
+}
+
+/**
+ * The waiting lines of `entries` (oldest first) that the feed leaves out: a later entry of the same schedule, in
+ * `entries` or among the schedules `later`, says what became of the run.
+ */
+function staleWaiting(entries: readonly EntryRecord[], later: ReadonlySet<string> = new Set()): Set<EntryId> {
+  const followed = new Set(later);
+  const stale = new Set<EntryId>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]!;
+    const schedule = scheduleOf(e);
+    if (schedule === undefined) continue;
+    if (isWaitingLine(e) && followed.has(schedule)) stale.add(e.id);
+    followed.add(schedule);
+  }
+  return stale;
+}
+
 /**
  * Codemode's view summary: `"1 tool call"` or `"<n> tool calls"`, then `", <m> failed"` when calls failed, so the
  * script's line says so without expanding.
@@ -723,11 +752,15 @@ function keepVisible(details: unknown): { _keepVisible: true } | undefined {
   return (details as { _keepVisible?: unknown } | undefined)?._keepVisible === true ? { _keepVisible: true } : undefined;
 }
 
-/** User, assistant, tool-result and run-row entries, shaped and capped; other kinds and roles are skipped. */
+/**
+ * User, assistant, tool-result and run-row entries, shaped and capped; other kinds, other roles and stale waiting
+ * lines are skipped.
+ */
 export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
   const out: FeedEntry[] = [];
+  const stale = staleWaiting(entries);
   for (const e of entries) {
-    const f = shapeEntry(e);
+    const f = stale.has(e.id) ? undefined : shapeEntry(e);
     if (f) out.push(f);
   }
   return out;
@@ -953,6 +986,21 @@ async function messageAtOrBefore(conversation: Conversation, id: EntryId): Promi
   return null;
 }
 
+/** The schedules that have an entry at or after entry `id`. */
+async function schedulesFrom(conversation: Conversation, id: EntryId): Promise<Set<string>> {
+  const found = new Set<string>();
+  let cursor: Cursor | undefined;
+  do {
+    const page = await conversation.entries({ order: "ascending", minEntryId: id }, 100, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) {
+      const schedule = scheduleOf(e);
+      if (schedule !== undefined) found.add(schedule);
+    }
+    cursor = page.next;
+  } while (cursor);
+  return found;
+}
+
 /**
  * The `limit` newest shaped entries before entry `id`, oldest first, and whether any shaped entry is older still.
  */
@@ -967,10 +1015,19 @@ export async function entriesBeforeIn(
   const max = n as EntryId;
   const found: FeedEntry[] = [];
   let cursor: Cursor | undefined;
+  // The schedules with an entry newer than the one at hand: found at the first waiting line, then kept up to date.
+  let followed: Set<string> | undefined;
+  const passed: EntryRecord[] = [];
   scan: do {
     const page = await conversation.entries({ order: "descending", maxEntryId: max }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
       if (e.id === max) continue;
+      if (isWaitingLine(e)) {
+        followed ??= await schedulesFrom(conversation, max);
+        for (const p of passed.splice(0)) followed.add(scheduleOf(p)!);
+        if (followed.has(scheduleOf(e) ?? "")) continue;
+      }
+      if (scheduleOf(e) !== undefined) passed.push(e);
       const f = shapeEntry(e);
       if (!f) continue;
       found.push(f);
@@ -1036,11 +1093,12 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
     try {
       const next = new Map<EntryId, FeedEntry | null>();
       const entries: FeedEntry[] = [];
+      const stale = staleWaiting(view.entries);
       for (const e of view.entries) {
         let f = cache.get(e.id);
         if (f === undefined) f = shapeEntry(e) ?? null;
         next.set(e.id, f);
-        if (f) entries.push(f);
+        if (f && !stale.has(e.id)) entries.push(f);
       }
       cache = next;
       const ids = entries.map(e => e.id).join("\n");

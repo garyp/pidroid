@@ -2,7 +2,7 @@
 id: pid-i1eq
 status: closed
 deps: []
-links: [pid-dkf3, pid-ditc]
+links: [pid-dkf3, pid-ditc, pid-v21k]
 created: 2026-12-28T12:03:15Z
 type: feature
 priority: 2
