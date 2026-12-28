@@ -545,7 +545,7 @@ fn agent_text_punctuation() {
 fn runtime_removal_text_is_the_copy() {
     let ts = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../runtime-js/src/builtins/mcp-http/servers.ts"),
+            .join("../../runtime-js/src/core/mcp-http/servers.ts"),
     )
     .unwrap();
     let want = format!(

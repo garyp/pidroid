@@ -279,10 +279,14 @@ pub struct ChunkReport {
     pub modules: Vec<(String, u64)>,
 }
 
+/// The tree directories whose subdirectories are built-ins, each named as its directory: the extensions, and the core
+/// modules the runtime installs the same way.
+pub const BUILTIN_ROOTS: [&str; 2] = ["src/builtins", "src/core"];
+
 /// The facts the Rust side needs from the tree that do not come from bundling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticDerived {
-    /// The built-ins' directory names under `src/builtins`, sorted: `describeDerived().builtins` must list exactly these.
+    /// The built-ins' directory names under [`BUILTIN_ROOTS`], sorted: `describeDerived().builtins` must list exactly these.
     pub builtin_dirs: Vec<String>,
     /// The extensions the runtime installs that are not a directory (`build-config.json` `otherExtensions`): name to tools.
     pub other_extensions: BTreeMap<String, Vec<String>>,

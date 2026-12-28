@@ -14,8 +14,8 @@ await bundleNode({
   contents: [
     'export * from "./src/builtins/web-fetch/index.ts";',
     'export { declarationOf } from "./src/approvals.ts";',
-    'export { installBuiltin } from "./src/builtins/install.ts";',
-    'export { RequestGrant } from "./src/builtins/request-grant/index.ts";',
+    'export { installBuiltin } from "./src/core/install.ts";',
+    'export { RequestGrant } from "./src/core/request-grant/index.ts";',
   ].join("\n"),
   out: bundled,
 });

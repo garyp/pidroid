@@ -13,7 +13,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "working-folder-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 await bundleNode({
   contents: [
-    'export { WorkingFolder } from "./src/builtins/working-folder/index.ts";',
+    'export { WorkingFolder } from "./src/core/working-folder/index.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
   ].join("\n"),

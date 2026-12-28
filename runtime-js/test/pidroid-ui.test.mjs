@@ -86,7 +86,7 @@ test("the_removed_calls_throw_naming_their_field", async () => {
 });
 
 test("render_ui_catalogs_exclude_pidroid_app", async () => {
-  const src = fs.readFileSync(new URL("../src/builtins/a2ui/catalog.ts", import.meta.url), "utf8");
+  const src = fs.readFileSync(new URL("../src/core/a2ui/catalog.ts", import.meta.url), "utf8");
   assert.ok(!src.includes("pidroid-app"));
 });
 

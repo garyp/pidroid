@@ -5620,7 +5620,7 @@ describe("$name", () => {
   pidroidTest('broken_edit', (tester) async {
     // J56: an edit that does not build never gets a card. The agent's `propose_source_change`
     // fails and its result names the file the build refused; the Inbox has no source card and nothing is installed.
-    const file = 'src/builtins/source-edit/index.ts';
+    const file = 'src/core/source-edit/index.ts';
     await startApp(tester);
     final installed = (await RustGateway().jsGenerations()).length;
     await openNewConversation(tester);

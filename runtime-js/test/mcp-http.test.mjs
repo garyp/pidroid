@@ -15,11 +15,11 @@ const out = path.join(tmp, "mcp-http.mjs");
 await bundleNode({
   agent: true,
   contents: [
-    'export * from "./src/builtins/mcp-http/servers.ts";',
-    'export * from "./src/builtins/mcp-http/tools.ts";',
-    'export * from "./src/builtins/mcp-http/fetch.ts";',
-    'export * from "./src/builtins/mcp-http/section.ts";',
-    'export * from "./src/builtins/mcp-http/wait.ts";',
+    'export * from "./src/core/mcp-http/servers.ts";',
+    'export * from "./src/core/mcp-http/tools.ts";',
+    'export * from "./src/core/mcp-http/fetch.ts";',
+    'export * from "./src/core/mcp-http/section.ts";',
+    'export * from "./src/core/mcp-http/wait.ts";',
   ].join("\n"),
   out,
 });

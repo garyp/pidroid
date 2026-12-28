@@ -1,4 +1,4 @@
-// src/builtins/attachments: the user message for a submission with attachments (plan 1d Task 11): images fitted by
+// src/core/attachments: the user message for a submission with attachments (plan 1d Task 11): images fitted by
 // pi-durable's `fitImage` through the host processor (`image_prepare`), other files as path lines; and fs-tools'
 // bounded reads (`boundedEnv`).
 import test from "node:test";
@@ -14,7 +14,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attachments-"));
 const out = path.join(dir, "attachments.mjs");
 await bundleNode({
   contents:
-    'export * from "./src/builtins/attachments/index.ts";\n' +
+    'export * from "./src/core/attachments/index.ts";\n' +
     'export { boundedEnv } from "./src/builtins/fs-tools/index.ts";\n' +
     'export { MAX_IMAGE_BYTES } from "./src/image-processor.ts";\n',
   out,

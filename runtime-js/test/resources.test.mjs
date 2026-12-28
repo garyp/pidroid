@@ -109,12 +109,12 @@ test("docs links resolve inside /resources", () => {
 
 const bundled = path.join(tmp, "docs.mjs");
 await bundleNode({
-  contents: `export { DOCS_SECTION, Docs } from "./src/builtins/docs/index.ts"; export { skillsSection, Skills } from "./src/builtins/skills/index.ts";`,
+  contents: `export { DOCS_SECTION, Docs } from "./src/builtins/docs/index.ts"; export { skillsSection, Skills } from "./src/core/skills/index.ts";`,
   out: bundled,
 });
 const { skillsSection, DOCS_SECTION, Docs, Skills } = await import(pathToFileURL(bundled).href);
 
-/** A skill as discovery gives it (`builtins/skills/format.ts` `Skill`). */
+/** A skill as discovery gives it (`core/skills/format.ts` `Skill`). */
 const skill = (name, description, filePath, extra = {}) => ({
   name,
   description,

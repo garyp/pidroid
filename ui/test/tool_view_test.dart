@@ -37,12 +37,16 @@ List<UiToolView> declaredViews(String ext) {
 }
 
 /// Every built-in's views, as the build derives them: `pidroid.toolViews` of each `src/builtins/<dir>/package.json`
-/// (the core reads the same files, `pidroid_bundle::derive_static`).
+/// and `src/core/<dir>/package.json` (the core reads the same files, `pidroid_bundle::derive_static`).
 List<UiToolView> builtViews() {
-  final root = Directory('../runtime-js/src/builtins');
-  expect(root.existsSync(), isTrue, reason: 'run from the ui directory');
-  final dirs = root.listSync().whereType<Directory>().toList()
-    ..sort((a, b) => a.path.compareTo(b.path));
+  final dirs = <Directory>[];
+  for (final path in ['../runtime-js/src/builtins', '../runtime-js/src/core']) {
+    final root = Directory(path);
+    expect(root.existsSync(), isTrue, reason: 'run from the ui directory');
+    dirs.addAll(root.listSync().whereType<Directory>());
+  }
+  String name(Directory d) => d.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
+  dirs.sort((a, b) => name(a).compareTo(name(b)));
   final views = <UiToolView>[];
   for (final dir in dirs) {
     final pkg = File('${dir.path}/package.json');

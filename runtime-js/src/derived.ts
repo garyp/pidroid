@@ -11,39 +11,43 @@ import config from "../build-config.json";
 import { extensionObjectOf } from "./extension-shape.js";
 import { testModules } from "./ext-test.ts";
 import { virtualModules } from "./virtual-modules.ts";
-import { A2ui } from "./builtins/a2ui/index.ts";
-import { pidroidCatalogDocument } from "./builtins/a2ui/catalog.ts";
-import { chartsDocument } from "./builtins/a2ui/charts.ts";
-import { SKILL_DESCRIPTION, SKILL_NAME, skillFiles } from "./builtins/a2ui/skill.ts";
-import { Approvals } from "./builtins/approvals/index.ts";
-import { Attachments } from "./builtins/attachments/index.ts";
+import { A2ui } from "./core/a2ui/index.ts";
+import { pidroidCatalogDocument } from "./core/a2ui/catalog.ts";
+import { chartsDocument } from "./core/a2ui/charts.ts";
+import { SKILL_DESCRIPTION, SKILL_NAME, skillFiles } from "./core/a2ui/skill.ts";
+import { Approvals } from "./core/approvals/index.ts";
+import { Attachments } from "./core/attachments/index.ts";
 import { Calendar } from "./builtins/calendar/index.ts";
-import { Codemode } from "./builtins/codemode/index.ts";
-import { ConversationMetaExtension } from "./builtins/conversation-meta/index.ts";
+import { Codemode } from "./core/codemode/index.ts";
+import { ConversationMetaExtension } from "./core/conversation-meta/index.ts";
 import { Device } from "./builtins/device/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { ExtensionInstall } from "./builtins/extension-install/index.ts";
+import { ExtensionInstall } from "./core/extension-install/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import git from "./builtins/git/index.ts";
 import github from "./builtins/github/index.ts";
-import { McpHttp } from "./builtins/mcp-http/index.ts";
-import { PromptTemplates } from "./builtins/prompt-templates/index.ts";
-import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { McpHttp } from "./core/mcp-http/index.ts";
+import { PromptTemplates } from "./core/prompt-templates/index.ts";
+import { RequestGrant } from "./core/request-grant/index.ts";
 import { AskUser } from "./builtins/ask-user/index.ts";
-import { Schedule } from "./builtins/schedule/index.ts";
-import { Skills } from "./builtins/skills/index.ts";
-import { SourceEdit } from "./builtins/source-edit/index.ts";
-import { Stamp } from "./builtins/stamp/index.ts";
+import { Schedule } from "./core/schedule/index.ts";
+import { Skills } from "./core/skills/index.ts";
+import { SourceEdit } from "./core/source-edit/index.ts";
+import { Stamp } from "./core/stamp/index.ts";
 import statusLine from "./builtins/status-line/index.ts";
 import { Tickets } from "./builtins/tickets/index.ts";
 import tinfoil from "./builtins/tinfoil/index.ts";
-import { WorkingFolder } from "./builtins/working-folder/index.ts";
-import { UserInstructions } from "./builtins/user-instructions/index.ts";
+import { WorkingFolder } from "./core/working-folder/index.ts";
+import { UserInstructions } from "./core/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 import pastConversations from "./builtins/past-conversations/index.ts";
 
-/** The built-in extensions, plain or `definePiDroidExtension`'s, by directory name (`src/builtins/<name>/`): each must be named as its directory. Rust checks that this lists every directory. */
+/**
+ * The built-ins by directory name: the extensions (`src/builtins/<name>/`) and the core modules (`src/core/<name>/`),
+ * each a plain extension or `definePiDroidExtension`'s, named as its directory. Rust checks that this lists every
+ * directory.
+ */
 export const BUILTINS: Record<string, unknown> = {
   a2ui: A2ui,
   approvals: Approvals,

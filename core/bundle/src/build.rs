@@ -21,11 +21,12 @@ use crate::plugins::{
     SourcePatches, UnusedPrelude,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
-use crate::{BuildError, BuildOutput, ChunkReport, Tree};
+use crate::{BuildError, BuildOutput, ChunkReport, Tree, BUILTIN_ROOTS};
 
-/// The agent's entry module and the built-ins' directory, in the tree.
+/// The agent's entry module, in the tree.
 const AGENT_ENTRY: &str = "src/entry.ts";
-const BUILTINS_ROOT: &str = "src/builtins";
+/// The directory of the built-ins that `publicBuiltins` names, in the tree.
+const PUBLIC_ROOT: &str = "src/builtins";
 
 /// File types beyond Rolldown's defaults: `.md` is a text module (`import body from "./skill-body.md"` gives the
 /// file's text), so PiDroid's own skill text is plain Markdown in the tree. `.json` is Rolldown's default.
@@ -338,7 +339,7 @@ fn node_bundle(
     }
     plugins.push(PidroidModules::new_shared(PidroidModules {
         config: config.clone(),
-        roots: vec![BUILTINS_ROOT.to_string()],
+        roots: BUILTIN_ROOTS.map(String::from).to_vec(),
         errors: sink.clone(),
     }));
     plugins.push(BrowserBuilds::new_shared(BrowserBuilds {
@@ -397,7 +398,7 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
             tree,
             &config,
             &fs.with_new_record(),
-            &format!("{BUILTINS_ROOT}/{dir}"),
+            &format!("{PUBLIC_ROOT}/{dir}"),
         )?;
     }
     let fs = fs.with_new_record();
@@ -432,7 +433,7 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     let plugins = vec![
         PidroidModules::new_shared(PidroidModules {
             config: config.clone(),
-            roots: vec![BUILTINS_ROOT.to_string()],
+            roots: BUILTIN_ROOTS.map(String::from).to_vec(),
             errors: sink.clone(),
         }),
         BrowserBuilds::new_shared(BrowserBuilds {
@@ -586,7 +587,7 @@ pub fn build_agent_module(
     let plugins = vec![
         PidroidModules::new_shared(PidroidModules {
             config: config.clone(),
-            roots: vec![BUILTINS_ROOT.to_string()],
+            roots: BUILTIN_ROOTS.map(String::from).to_vec(),
             errors: sink.clone(),
         }),
         BrowserBuilds::new_shared(BrowserBuilds {

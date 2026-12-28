@@ -1,4 +1,4 @@
-// The `pidroid:*` module plumbing (build-plugin.mjs) and the built-in version stamp (src/builtins/install.ts).
+// The `pidroid:*` module plumbing (build-plugin.mjs) and the built-in version stamp (src/core/install.ts).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -118,7 +118,7 @@ test("unknown_pidroid_module_fails", async () => {
 });
 
 test("stamp_details_shapes", async () => {
-  const { stampDetails } = await bundleAndImport('export { stampDetails } from "./src/builtins/install.ts";\n', "stamp.ts");
+  const { stampDetails } = await bundleAndImport('export { stampDetails } from "./src/core/install.ts";\n', "stamp.ts");
   const stamp = { ext: "e", ver: "1.0.0" };
   assert.deepEqual(stampDetails({ n: 1 }, "e", "1.0.0"), { n: 1, _pidroid: stamp });
   assert.deepEqual(stampDetails("s", "e", "1.0.0"), { value: "s", _pidroid: stamp });
@@ -134,7 +134,7 @@ async function stampedTool(execute) {
   // `stampTool` binds an unbound run through the gate (`ensureBound`): a gate that lets every call run.
   installFakeHost();
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
-  const { installBuiltin } = await bundleAndImport('export { installBuiltin } from "./src/builtins/install.ts";\n', "install.ts");
+  const { installBuiltin } = await bundleAndImport('export { installBuiltin } from "./src/core/install.ts";\n', "install.ts");
   let installed;
   installBuiltin({ install: e => (installed = e) }, "e", { version: "1.0.0" }, { name: "e", tools: [{ name: "t", execute }] });
   return installed.tools[0];
@@ -186,7 +186,7 @@ function builtinsRoot(spec) {
 test("builtin_names_must_agree", async () => {
   const { checkBuiltins } = await import("../build-plugin.mjs");
   assert.deepEqual(await checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["y", "y"] })), { x: [], y: [] });
-  const tools = await checkBuiltins("src/builtins");
+  const tools = await checkBuiltins();
   assert.ok(tools["fs-tools"].includes("write"), JSON.stringify(tools));
   assert.deepEqual(tools.stamp, []);
   await assert.rejects(checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["z", "y"] })), /built-in y: package\.json name/);
@@ -212,7 +212,7 @@ test("stamped_run_names_its_call_by_context_and_signal", async () => {
     },
   });
   const { installBuiltin, bindDevice } = await bundleAndImport(
-    'export { installBuiltin } from "./src/builtins/install.ts";\n' + 'export { bind as bindDevice } from "./src/pidroid/device.ts";\n',
+    'export { installBuiltin } from "./src/core/install.ts";\n' + 'export { bind as bindDevice } from "./src/pidroid/device.ts";\n',
     "named.ts",
   );
   assert.equal(typeof lookup, "function", "the approvals module registered the lookup");

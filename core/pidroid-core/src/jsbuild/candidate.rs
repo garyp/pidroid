@@ -974,7 +974,7 @@ mod pipeline_tests {
         let d = draft(
             base,
             &[Edit::Replace(
-                "src/builtins/a2ui/skill.ts",
+                "src/core/a2ui/skill.ts",
                 "Read before calling render_ui.\";",
                 "Read before calling render_ui, and then again.\";",
             )],
@@ -1003,7 +1003,7 @@ mod pipeline_tests {
         let d = draft(
             base,
             &[Edit::Replace(
-                "src/builtins/a2ui/catalog.ts",
+                "src/core/a2ui/catalog.ts",
                 "instructions.slice(0, cut) + PIDROID_NOTES }",
                 "instructions.slice(0, cut) + PIDROID_NOTES + \" One more rule.\" }",
             )],

@@ -1,5 +1,5 @@
 // `pidroid:extension`: a PiDroid extension is a value made by `definePiDroidExtension`, exported as its entry module's
-// default and registered by the runtime (src/extensions.ts, the built-ins: src/builtins/install.ts). Making one does
+// default and registered by the runtime (src/extensions.ts, the built-ins: src/core/install.ts). Making one does
 // nothing else (spec docs/superpowers/specs/2026-12-27-extension-objects-design.md §3, §4.1).
 //
 // The result holds the Pi Durable extension apart from PiDroid's parts. Everything but those parts goes, unread, to

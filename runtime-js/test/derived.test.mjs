@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundleNode, checkBuiltins } from "../build-plugin.mjs";
+import { BUILTIN_ROOTS, bundleNode, checkBuiltins } from "../build-plugin.mjs";
 
 // No host is installed here (no `installFakeHost`): the call must not need one.
 const m = await (async () => {
@@ -17,7 +17,7 @@ const m = await (async () => {
       'export { describeDerived, canonicalJson } from "./src/derived.ts";\n' +
       'export { virtualModules } from "./src/virtual-modules.ts";\n' +
       'export { testModules } from "./src/ext-test.ts";\n' +
-      'export { setBuiltinSkills, builtinSkills, resolveIndex } from "./src/builtins/skills/index.ts";\n',
+      'export { setBuiltinSkills, builtinSkills, resolveIndex } from "./src/core/skills/index.ts";\n',
     out,
     agent: true,
   });
@@ -29,12 +29,12 @@ const nodeNames = async spec => Object.keys(await import(spec)).filter(n => n !=
 
 test("describe_derived_lists_every_builtin_and_its_tools", async () => {
   // What `checkBuiltins` reads from the same directories.
-  const want = await checkBuiltins("src/builtins");
+  const want = await checkBuiltins();
   assert.deepEqual(m.describeDerived().builtins, want);
   assert.ok(Object.keys(want).length >= 18, JSON.stringify(Object.keys(want)));
   assert.deepEqual(want["fs-tools"], ["read", "write", "edit"].filter(t => want["fs-tools"].includes(t)).concat(want["fs-tools"].filter(t => !["read", "write", "edit"].includes(t))));
   // Every directory is listed (an edit that adds one must add it to `BUILTINS` in src/derived.ts: Rust refuses otherwise).
-  const dirs = fs.readdirSync("src/builtins", { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort();
+  const dirs = BUILTIN_ROOTS.flatMap(root => fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name)).sort();
   assert.deepEqual(Object.keys(m.describeDerived().builtins).sort(), dirs);
 });
 

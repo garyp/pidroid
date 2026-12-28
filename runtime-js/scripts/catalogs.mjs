@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { writeIfChanged } from "./write-if-changed.mjs";
 
 export async function writeCatalogs() {
-  const { pidroidCatalogDocument } = await import("../src/builtins/a2ui/catalog.ts");
-  const { chartsDocument } = await import("../src/builtins/a2ui/charts.ts");
+  const { pidroidCatalogDocument } = await import("../src/core/a2ui/catalog.ts");
+  const { chartsDocument } = await import("../src/core/a2ui/charts.ts");
   fs.mkdirSync("dist", { recursive: true });
   writeIfChanged("dist/a2ui-catalog.json", JSON.stringify(pidroidCatalogDocument(), null, 2) + "\n");
   writeIfChanged("dist/a2ui-charts-catalog.json", JSON.stringify(chartsDocument(), null, 2) + "\n");

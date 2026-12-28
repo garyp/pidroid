@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { bundleNode, collectToolViews } from "../build-plugin.mjs";
+import { BUILTIN_ROOTS, bundleNode, collectToolViews } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 // `src/host.ts` takes the host table as the bundle loads; keep the delegating table to hand to `runSmoke`.
@@ -21,7 +21,7 @@ await bundleNode({
   unchecked: true,
   contents: [
     'export { runSmoke, runBuiltinTool, recordingHost } from "./src/smoke.ts";',
-    'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
+    'export { pidroidCatalog } from "./src/core/a2ui/catalog.ts";',
     'export { validatePayload } from "@a2ui/agent";',
   ].join("\n"),
   out,
@@ -30,7 +30,7 @@ const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 const HOST_GROUPS = ["broker", "codemode", "device", "diag", "ext", "fetch", "html", "image", "mcp", "run", "skills", "source", "sql", "surface", "ui", "user", "vfs", "wake"];
-const toolViews = () => collectToolViews("src/builtins", m.pidroidCatalog().transformedCatalog, m.validatePayload);
+const toolViews = () => collectToolViews(BUILTIN_ROOTS, m.pidroidCatalog().transformedCatalog, m.validatePayload);
 const byName = steps => Object.fromEntries(steps.map(s => [s.name, s]));
 
 test("smoke_passes_in_node_with_a_fake_host", async () => {

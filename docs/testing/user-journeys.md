@@ -91,7 +91,7 @@ and the UI code in `ui/lib/`.
 
 Components: **UI** (Flutter, `ui/lib`), **frb** (flutter_rust_bridge, `crate::ui::api`), **core**
 (Rust: `App`, broker/policy/grants, egress, VFS, budgets, surfaces), **JS** (Durable harness and
-the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), **Android**
+the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), **Android**
 (Kotlin: pickers and `HostChannel`, `ApprovalNotifier`/`ApprovalReceiver`, `DeviceProvider`,
 `SafTrees`/`SafFs`, `ConvertService` and `PlatformImages`, `AgentService`/`Waker`/`UserStop`,
 `RestoreActivity`).
@@ -996,10 +996,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J56. An edit that does not build never gets a card
 
 - **Preconditions:** key set; a new conversation.
-- **Steps:** as J55, but the `edit` of `src/builtins/source-edit/index.ts` leaves a string unterminated (`"/files/repos/pidroid;`), then `propose_source_change`.
+- **Steps:** as J55, but the `edit` of `src/core/source-edit/index.ts` leaves a string unterminated (`"/files/repos/pidroid;`), then `propose_source_change`.
   Inbox.
 - **Expected:** the tool call fails, and its result starts `The change was not proposed to the user, because the
-  candidate did not pass` and names `src/builtins/source-edit/index.ts` (the build's located error); the Inbox has no
+  candidate did not pass` and names `src/core/source-edit/index.ts` (the build's located error); the Inbox has no
   source card; no version is installed or running.
 - **Crosses:** JS (`propose_source_change`) → core (`source_propose` waits for the candidate; a failed build abandons the
   proposal) → UI (the failed tool row, the Inbox).

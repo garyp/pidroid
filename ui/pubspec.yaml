@@ -44,5 +44,5 @@ flutter:
     # Directories: their files are not committed; the APK build writes them (scripts/gen-notices.mjs).
     - assets/notices/
     - assets/about/
-    # A symlink to runtime-js/src/builtins/a2ui/charts/catalog.json (one document, two readers).
+    # A symlink to runtime-js/src/core/a2ui/charts/catalog.json (one document, two readers).
     - assets/a2ui/charts-catalog.json

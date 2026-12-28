@@ -1,8 +1,9 @@
 # Editing PiDroid's own code
 
-PiDroid's own JavaScript is TypeScript source under `runtime-js/src/` (the file tools, the built-in extensions, the harness
-adapter and the rest). You can change it from the phone. The user approves each change on a card, and PiDroid then
-runs the new code. You can also push your commits to a branch and open a pull request.
+PiDroid's own JavaScript is TypeScript source under `runtime-js/src/` (core modules such as skills, schedule and
+approvals in `src/core/`, built-in extensions such as the file tools in `src/builtins/`, the harness adapter and the
+rest). You can change it from the phone. The user approves each change on a card, and PiDroid then runs the new code.
+You can also push your commits to a branch and open a pull request.
 
 Two things are not editable here: npm packages (Pi Durable, pi-ai and the rest) and the build configuration. Only
 files under `runtime-js/src/` are.

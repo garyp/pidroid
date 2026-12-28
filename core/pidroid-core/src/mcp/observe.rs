@@ -27,7 +27,7 @@ pub const MAX_OBSERVED_BYTES: usize = 4 * 1024 * 1024;
 /// Longest `title` or `description` kept, in characters.
 pub const MAX_TEXT_CHARS: usize = 256;
 /// Longest `instructions` kept for display, in bytes (the runtime keeps as many,
-/// `runtime-js/src/builtins/mcp-http/index.ts` `MAX_INSTRUCTIONS_BYTES`).
+/// `runtime-js/src/core/mcp-http/index.ts` `MAX_INSTRUCTIONS_BYTES`).
 pub const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 /// The stateless revision; an `initialize` answered with it is not the server's handshake
 /// (pi-mcp 1.8.0 `client.js` `initialize` then asks `server/discover`).

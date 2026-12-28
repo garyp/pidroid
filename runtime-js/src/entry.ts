@@ -14,8 +14,8 @@ import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
-import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
-import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
+import { compileUi, runtimeCatalog } from "./core/a2ui/compile.ts";
+import { MAX_RENDER_DETAILS, rebuildState } from "./core/a2ui/index.ts";
 import type { AgentToRendererMessage } from "@a2ui/agent";
 
 export {
@@ -89,13 +89,13 @@ export function interfaceVersion(): number {
   return INTERFACE_VERSION;
 }
 // Rust calls it when Settings → Skills changes the review record (`Agent::skills_changed`).
-export { skillsChanged } from "./builtins/skills/index.ts";
+export { skillsChanged } from "./core/skills/index.ts";
 // Rust fetches a skill from a git URL for Settings → Skills (`Agent::fetch_skill`).
 export { fetchSkillSource } from "./skill-source.ts";
 // Rust lists the composer's prompt templates (`Agent::prompt_templates`, plan 2f Task 2).
-export { promptTemplates } from "./builtins/prompt-templates/index.ts";
+export { promptTemplates } from "./core/prompt-templates/index.ts";
 // Rust calls them when Settings changes the MCP servers or reconnects one (`Agent::mcp_changed`, `Agent::mcp_reconnect`).
-export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
+export { mcpChanged, mcpReconnect } from "./core/mcp-http/index.ts";
 export { testModules, pidroidMock, runTests, checkExtensionStyle } from "./ext-test.ts";
 
 // The bundle's own module namespaces that installed extensions import by package name (`virtualModules`)

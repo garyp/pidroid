@@ -15,7 +15,7 @@ const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
     'export { bind, SEARCH_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
-    'export { conversationCreated, touch } from "./src/builtins/conversation-meta/index.ts";',
+    'export { conversationCreated, touch } from "./src/core/conversation-meta/index.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
     'export { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";',

@@ -22,10 +22,10 @@ const m = await (async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-a2ui-")), "a2ui.mjs");
   await bundleNode({
     contents: [
-        'export { pidroidCatalog, pidroidCatalogDocument } from "./src/builtins/a2ui/catalog.ts";',
-        'export { capErrorText, compileUi, createRenderState, runtimeCatalog, runtimeChartsCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
-        'export { CHART_EXAMPLE, generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
+        'export { pidroidCatalog, pidroidCatalogDocument } from "./src/core/a2ui/catalog.ts";',
+        'export { capErrorText, compileUi, createRenderState, runtimeCatalog, runtimeChartsCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/core/a2ui/compile.ts";',
+        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/core/a2ui/index.ts";',
+        'export { CHART_EXAMPLE, generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/core/a2ui/skill.ts";',
         'export { describeDerived } from "./src/derived.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -55,8 +55,8 @@ test("skill_files_written", () => {
     },
   ]);
   // Our own text is plain Markdown in the tree, imported as text.
-  assert.equal(want["SKILL.md"].split("\n---\n\n")[1], fs.readFileSync("src/builtins/a2ui/skill-body.md", "utf8"));
-  assert.ok(want["charts.md"].endsWith(fs.readFileSync("src/builtins/a2ui/chart-example.md", "utf8")));
+  assert.equal(want["SKILL.md"].split("\n---\n\n")[1], fs.readFileSync("src/core/a2ui/skill-body.md", "utf8"));
+  assert.ok(want["charts.md"].endsWith(fs.readFileSync("src/core/a2ui/chart-example.md", "utf8")));
   const md = skill("SKILL.md");
   assert.ok(md.startsWith(`---\nname: a2ui\ndescription: ${m.SKILL_DESCRIPTION}\n---\n\n`), md);
   assert.ok(md.includes("Draw UI with the render_ui tool."));

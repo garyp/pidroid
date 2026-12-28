@@ -18,6 +18,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const BUILD_CONFIG = JSON.parse(fs.readFileSync(path.join(HERE, "build-config.json"), "utf8"));
 /** Each `pidroid:*` module's exports (declared for `tsc` in src/pidroid/modules.d.ts). */
 export const PIDROID_MODULES = BUILD_CONFIG.pidroidModules;
+/** The tree directories whose subdirectories are built-ins: the extensions, and the core modules. */
+export const BUILTIN_ROOTS = ["src/builtins", "src/core"];
 /** The built-ins built as an installed extension would be (`import`s only the import map). */
 export const PUBLIC_BUILTINS = BUILD_CONFIG.publicBuiltins;
 
@@ -140,32 +142,44 @@ export async function checkPublicImports(dir) {
   }
 }
 
+/** The built-in directories under `roots` (a directory, or several), sorted by name. */
+function builtinDirs(roots) {
+  return [roots]
+    .flat()
+    .flatMap(root =>
+      fs
+        .readdirSync(path.resolve(root), { withFileTypes: true })
+        .filter(d => d.isDirectory())
+        .map(d => ({ name: d.name, root: path.resolve(root) })),
+    )
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
 /**
- * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
+ * Fails unless every built-in under `roots` agrees on its name: the directory name, its `package.json` `name`, and the
  * `name` of the extension its `index.ts` exports (`extensionObjectOf`). Bundles the built-ins for Node (the CLI) and imports them to
  * read the last; their module code must run without the host (it does: tools are only defined at load). Resolves
  * with each built-in's tool names, `{ "<name>": ["<tool>", …] }`. The build does not call it
- * (`describeDerived().builtins` is that list, computed at boot): tests use it as the reference. `root` is
- * `src/builtins` or another directory laid out the same (the tests' fixtures).
+ * (`describeDerived().builtins` is that list, computed at boot): tests use it as the reference. `roots` is
+ * `BUILTIN_ROOTS`, or one other directory laid out as `src/builtins` is (the tests' fixtures).
  */
-export async function checkBuiltins(root) {
-  const absRoot = path.resolve(root);
-  const dirs = fs
-    .readdirSync(absRoot, { withFileTypes: true })
-    .filter(d => d.isDirectory())
-    .map(d => d.name)
-    .sort();
+export async function checkBuiltins(roots = BUILTIN_ROOTS) {
+  const found = builtinDirs(roots);
+  const dirs = found.map(d => d.name);
   const errors = [];
   const tools = {};
-  for (const dir of dirs) {
-    const pkgPath = path.join(absRoot, dir, "package.json");
+  for (const { name: dir, root } of found) {
+    const pkgPath = path.join(root, dir, "package.json");
     const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, "utf8")) : undefined;
     if (pkg?.name !== dir) errors.push(`built-in ${dir}: package.json name is ${JSON.stringify(pkg?.name)}, not "${dir}"`);
     if (typeof pkg?.version !== "string") errors.push(`built-in ${dir}: package.json has no version`);
   }
-  const real = absRoot === path.join(HERE, "src", "builtins");
-  const contents = dirs.map((d, i) => `export * as m${i} from "./src/builtins/${d}/index.ts";\n`).join("");
-  const file = await bundleNode({ contents, ...(real ? {} : { overlay: absRoot }) });
+  // A directory that is not one of the tree's is laid over src/builtins.
+  const inTree = root => BUILTIN_ROOTS.map(r => path.join(HERE, r)).includes(root);
+  const overlay = found.find(d => !inTree(d.root))?.root;
+  const modulePath = d => (inTree(d.root) ? path.relative(HERE, d.root).split(path.sep).join("/") : "src/builtins");
+  const contents = found.map((d, i) => `export * as m${i} from "./${modulePath(d)}/${d.name}/index.ts";\n`).join("");
+  const file = await bundleNode({ contents, overlay });
   try {
     const m = await import(pathToFileURL(file).href);
     dirs.forEach((dir, i) => {
@@ -190,19 +204,17 @@ export async function checkBuiltins(root) {
 }
 
 /**
- * The tool views the built-ins under `root` declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
+ * The tool views the built-ins under `roots` (a directory, or several) declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
  * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper: Rust derives the views at boot, and the catalog check runs
  * in the smoke step (`src/smoke.ts`, the same `toolViewProblems`). A view with `components` is checked as a
  * renderer holding `catalog` would check a surface made of them (`validatePayload` from `@a2ui/agent`, passed in by the
  * caller, which bundles it); the first that fails throws, naming its extension and tool. Rust checks the rest of each
  * view (icon, summary placeholders, shape and size) in a test.
  */
-export function collectToolViews(root, catalog, validatePayload) {
-  const absRoot = path.resolve(root);
+export function collectToolViews(roots, catalog, validatePayload) {
   const out = {};
-  const dirs = fs.readdirSync(absRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort();
-  for (const dir of dirs) {
-    const pkgPath = path.join(absRoot, dir, "package.json");
+  for (const { name: dir, root } of builtinDirs(roots)) {
+    const pkgPath = path.join(root, dir, "package.json");
     if (!fs.existsSync(pkgPath)) continue;
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
     const views = pkg.pidroid?.toolViews;

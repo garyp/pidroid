@@ -1,4 +1,4 @@
-// Explicit skill invocation from the composer (plan 2d Task 4, owner answer 6): `builtins/skills/invoke.ts` builds
+// Explicit skill invocation from the composer (plan 2d Task 4, owner answer 6): `core/skills/invoke.ts` builds
 // upstream's `/skill:` block (pi-coding-agent 1.8.0 `_expandSkillCommand`, `dist/core/agent-session.js` L1850–1874),
 // `skillInvocation` finds the skill among those that are on and takes a user skill's text from Rust's `skills_check`
 // answer only (controller ruling: never a JS read), and the UI feed shows the typed text with a `skill` chip, never
@@ -19,9 +19,9 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-invoke-test-"));
 const bundled = path.join(work, "invoke.mjs");
 await bundleNode({
   contents: [
-    `export { skillFromText } from "./src/builtins/skills/format.ts";`,
-    `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/builtins/skills/invoke.ts";`,
-    `export { skillInvocation, debugSkillsDeps, setBuiltinSkills } from "./src/builtins/skills/index.ts";`,
+    `export { skillFromText } from "./src/core/skills/format.ts";`,
+    `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/core/skills/invoke.ts";`,
+    `export { skillInvocation, debugSkillsDeps, setBuiltinSkills } from "./src/core/skills/index.ts";`,
     `export { shapeEntries } from "./src/ui-feed.ts";`,
   ].join("\n"),
   out: bundled,

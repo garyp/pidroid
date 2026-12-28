@@ -19,7 +19,7 @@ async function bundleAndImport(contents) {
 installFakeHost();
 useHost({});
 const { toolViewError } = await bundleAndImport(
-  'export { toolViewError } from "./src/builtins/extension-install/index.ts";\n',
+  'export { toolViewError } from "./src/core/extension-install/index.ts";\n',
 );
 
 /** A `package.json` whose `pidroid.toolViews` is `views`. */

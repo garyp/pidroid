@@ -9,7 +9,7 @@ import 'package:pidroid/charts/chart_spec.dart';
 import 'package:pidroid/charts/formula.dart';
 import 'package:pidroid/charts/charts_catalog.dart';
 
-const documentPath = '../runtime-js/src/builtins/a2ui/charts/catalog.json';
+const documentPath = '../runtime-js/src/core/a2ui/charts/catalog.json';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -74,7 +74,7 @@ void main() {
 
   test('the_built_catalog_is_the_document', () {
     final doc = jsonDecode(
-      File('../runtime-js/src/builtins/a2ui/charts/catalog.json')
+      File('../runtime-js/src/core/a2ui/charts/catalog.json')
           .readAsStringSync(),
     ) as Map<String, Object?>;
     final catalog = chartsCatalog();
