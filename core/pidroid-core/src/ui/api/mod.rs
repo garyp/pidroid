@@ -94,12 +94,8 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
         Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
         Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
         Ok(SubmitOutcome::Withdrawn) => UiSubmitStatus::Withdrawn,
-        Ok(SubmitOutcome::Interrupted) => {
-            return Ok(UiSubmitResult {
-                status: UiSubmitStatus::Failed,
-                error: Some("PiDroid restarted during the reply.".into()),
-            })
-        }
+        // The turn is recovered and runs on, so the UI reports nothing, as for a parked one.
+        Ok(SubmitOutcome::Interrupted) => UiSubmitStatus::Parked,
         Err(e) => match super::app::run_failure(&e) {
             Some(reason) if reason == "aborted" || reason.starts_with("aborted: ") => {
                 UiSubmitStatus::Stopped
@@ -1386,6 +1382,14 @@ mod tests {
         );
         assert!(submit_result(js("Error: Busy: the conversation is busy")).is_err());
         assert!(submit_result(Err(AppError::NotRunning(AppStatus::Paused))).is_err());
+        // The stored message's turn is recovered and still running: nothing failed.
+        assert_eq!(
+            submit_result(Ok(SubmitOutcome::Interrupted)).unwrap(),
+            UiSubmitResult {
+                status: UiSubmitStatus::Parked,
+                error: None
+            }
+        );
         assert_eq!(
             submit_result(Ok(SubmitOutcome::Parked)).unwrap(),
             UiSubmitResult {

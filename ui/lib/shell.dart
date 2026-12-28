@@ -616,13 +616,13 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
               host: widget.host,
             );
     } catch (e) {
-      // A stopped turn whose runtime was discarded throws; its input was admitted, and the
-      // user ended it: it reads `Stopped.`, and nothing is put back.
-      // A throw means nothing was stored, so the composer puts it back, stopped or not.
+      // A throw means nothing was stored, so the composer puts the message back. After Stop it
+      // reads `Stopped.`, not as a failure.
       _tell(draft.stops != stops ? 'Stopped.' : sendFailure(e));
       rethrow;
     }
-    // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
+    // `stopped` (Stop) is no failure: the conversation shows `Stopped.`. Nor is `parked`, which
+    // a send whose runtime restarted during its turn returns too: the turn is recovered and runs on.
     if (result.status == UiSubmitStatus.failed && draft.stops == stops) {
       _tell('The turn failed; see the conversation.');
     }
