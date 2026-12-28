@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { vfsHostOver } from "./fixtures/fake-vfs-host.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tickets-tool-"));
@@ -21,8 +22,19 @@ await bundleNode({
     'export { declarationOf } from "./src/approvals.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+    'export { default as pkg } from "./src/builtins/tickets/package.json";',
+    'export { installBuiltin } from "./src/core/install.ts";',
+    'export { Harness, MemoryStorage, ToolResultEntry, createRegistry } from "@earendil-works/pi-durable";',
+    'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
+    'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
+    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
   ].join("\n"),
   out: path.join(tmp, "tickets.mjs"),
+  agent: true,
+  nodeExternal: true,
+  // It bundles the codemode sandbox, which holds the prelude.
+  unchecked: true,
 });
 const m = await import(pathToFileURL(path.join(tmp, "tickets.mjs")).href);
 const tools = Object.fromEntries(m.Tickets.tools.map(t => [t.name, t]));
@@ -35,7 +47,14 @@ const real = p => path.join(root, p);
 
 async function call(tool, input) {
   const res = await tool.execute(input, { env, details: async () => {} }, m.BACKGROUND_CONTEXT);
-  return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
+  const isError = res.isError === true;
+  let structured;
+  if (tool.name !== "ticket_write") {
+    // An error carries no object: a script's call rejects with the text.
+    if (isError) assert.equal(res.structuredOutput, undefined);
+    else structured = checkStructured(tool, res.structuredOutput);
+  }
+  return { text: res.output.map(o => o.text).join(""), isError, structured };
 }
 const list = (dir, extra = {}) => call(tools.ticket_list, { dir, ...extra });
 const show = (dir, id, extra = {}) => call(tools.ticket_show, { dir, id, ...extra });
@@ -264,4 +283,305 @@ test("show_body_true_returns_exactly_what_set_body_replaces", async () => {
   assert.equal(b.text, "text\n\n## Design\n\nplan");
   assert.ok(!(await write(dir, "set", { id, body: b.text })).isError);
   assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+// --- structured results ---------------------------------------------------------------------------------------------------
+
+/** Writes `files` (name to text) as the `.tickets` folder of `dir`. */
+function seed(dir, files) {
+  fs.mkdirSync(real(`${dir}/.tickets`), { recursive: true });
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(real(`${dir}/.tickets/${name}.md`), text);
+}
+/** A ticket file: `front` are the frontmatter lines after `id`. */
+const file = (id, title, front = ["status: open"], body = "") => `---\nid: ${id}\n${front.join("\n")}\n---\n# ${title}\n${body}`;
+const view = (id, title, extra = {}) => ({
+  id, name: id, status: "open", title, type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "", ...extra,
+});
+const bytes = value => Buffer.byteLength(JSON.stringify(value));
+/** The size of `value` in the reply to a script, which holds its JSON as a string. */
+const replyBytes = value => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
+/** \u0001 takes the most bytes of JSON; a quote grows the most when that JSON is encoded again. */
+const HOSTILE = ["\u0001", '"'];
+
+test("list_gives_a_script_the_rows_of_every_view_whether_or_not_json_is_asked", async () => {
+  const dir = "/files/s-list";
+  seed(dir, {
+    "a-1": file("a-1", "Alpha"),
+    "b-1": file("b-1", "Beta", ["status: open", "deps: [a-1]", "priority: 1", "tags: [x, y]"]),
+    "bad-1": "---\nid: bad-1\nowner: me: there\n---\n# Broken\n",
+  });
+  const a = view("a-1", "Alpha");
+  const b = view("b-1", "Beta", { priority: 1, deps: ["a-1"], tags: ["x", "y"] });
+  const plain = await list(dir);
+  assert.ok(plain.text.startsWith("a-1      [open] - Alpha\nb-1      [open] - Beta <- [a-1]\nSkipped .tickets/bad-1.md: "), plain.text);
+  const { skipped, ...rest } = plain.structured;
+  assert.deepEqual(rest, { mode: "tickets", tickets: [a, b], truncated: false });
+  assert.deepEqual(skipped.map(s => s.file), [".tickets/bad-1.md"]);
+  assert.match(skipped[0].reason, /^malformed frontmatter: /);
+  const json = await list(dir, { json: true });
+  // The JSON text keeps tk's text priority, with 2 for a ticket that states none.
+  const asText = (row, priority) => {
+    const { id, name, status, title, type, assignee, tags, deps, links, parent, created } = row;
+    return { id, name, status, title, priority, type, assignee, tags, deps, links, parent, created };
+  };
+  assert.equal(json.text, JSON.stringify({ tickets: [asText(a, "2"), asText(b, "1")], skipped }));
+  assert.deepEqual(json.structured, plain.structured);
+  assert.deepEqual((await list(dir, { view: "blocked" })).structured.tickets, [{ ...b, blockedBy: ["a-1"] }]);
+  assert.deepEqual((await list(dir, { view: "ready" })).structured.tickets, [a]);
+  assert.deepEqual((await list(dir, { view: "closed" })).structured.tickets, []);
+  const none = (await list(dir, { view: "cycles" })).structured;
+  assert.deepEqual([none.mode, none.cycles, none.tickets, none.truncated, none.skipped.length], ["cycles", [], undefined, false, 1]);
+});
+
+test("list_gives_cycles_under_their_own_key_and_the_json_text_is_unchanged", async () => {
+  const dir = "/files/s-cycle";
+  seed(dir, { "a-1": file("a-1", "A", ["status: open", "deps: [b-1]"]), "b-1": file("b-1", "B", ["status: open", "deps: [a-1]"]) });
+  const cycles = [{ path: ["a-1", "b-1", "a-1"], members: ["a-1", "b-1"] }];
+  assert.deepEqual((await list(dir, { view: "cycles" })).structured, { mode: "cycles", cycles, skipped: [], truncated: false });
+  assert.equal((await list(dir, { view: "cycles", json: true })).text, JSON.stringify({ tickets: cycles, skipped: [] }));
+});
+
+test("list_says_when_a_limit_or_the_closed_window_left_rows_out", async () => {
+  const dir = "/files/s-limit";
+  const closed = {};
+  for (let i = 0; i < 25; i++) closed[`c-${100 + i}`] = file(`c-${100 + i}`, "Done", ["status: closed", `type: ${i < 2 ? "bug" : "task"}`]);
+  seed(dir, closed);
+  const count = async extra => {
+    const r = (await list(dir, extra)).structured;
+    return [r.tickets.length, r.truncated];
+  };
+  assert.deepEqual(await count({}), [25, false]);
+  assert.deepEqual(await count({ limit: 25 }), [25, false]);
+  assert.deepEqual(await count({ limit: 3 }), [3, true]);
+  assert.deepEqual(await count({ view: "closed" }), [20, true]);
+  assert.deepEqual(await count({ view: "closed", limit: 100 }), [25, false]);
+  assert.deepEqual(await count({ view: "closed", type: "bug" }), [2, false]);
+  assert.deepEqual(await count({ view: "closed", type: "bug", limit: 1 }), [1, true]);
+  assert.equal((await list(dir, { view: "closed" })).text.split("\n").length, 21);
+  const many = {};
+  for (let i = 0; i < 76; i++) many[`o-${i}`] = file(`o-${i}`, "Open");
+  seed(dir, many);
+  // 101 files: the closed view reads only the 100 most recently changed.
+  assert.equal((await list(dir, { view: "closed", limit: 100 })).structured.truncated, true);
+});
+
+test("list_caps_rows_strings_and_size", async () => {
+  const dir = "/files/s-big";
+  const files = {};
+  for (let i = 0; i < 600; i++) files[`t-${1000 + i}`] = file(`t-${1000 + i}`, "T");
+  seed(dir, files);
+  const many = (await list(dir)).structured;
+  assert.deepEqual([many.tickets.length, many.truncated], [500, true]);
+
+  const long = "/files/s-long";
+  const deps = Array.from({ length: 150 }, (_, i) => `d-${i}`);
+  seed(long, {
+    "l-1": file("l-1", `${"x".repeat(999)}\u{1F600}tail`, ["status: open", `deps: [${deps.join(", ")}]`]),
+    "l-2": file("l-2", "short", ["status: open", `bad: a: ${"y".repeat(5000)}`]),
+  });
+  const r = (await list(long)).structured;
+  const [row] = r.tickets;
+  assert.equal(row.title, "x".repeat(999), "a character is not split");
+  assert.deepEqual([row.cut, row.truncated, row.deps.length], [true, true, 100]);
+  assert.ok(r.skipped[0].reason.length <= 1000);
+
+  for (const [n, char] of HOSTILE.entries()) {
+    const wide = `/files/s-wide-${n}`;
+    const heavy = {};
+    for (let i = 0; i < 400; i++) heavy[`w-${1000 + i}`] = file(`w-${1000 + i}`, char.repeat(1000));
+    seed(wide, heavy);
+    const w = (await list(wide)).structured;
+    assert.ok(w.truncated && w.tickets.length > 0 && w.tickets.length < 400, String(w.tickets.length));
+    assert.ok(replyBytes(w) < 1.5 * 1024 * 1024, String(replyBytes(w)));
+  }
+});
+
+test("show_gives_a_script_the_ticket_the_tree_or_the_body_by_mode", async () => {
+  const dir = "/files/s-show";
+  seed(dir, {
+    "a-1": file("a-1", "Alpha"),
+    "b-1": file("b-1", "Beta", ["status: open", "deps: [a-1, gone-1, bad-1]", "links: [c-1]", "parent: a-1"], "\nThe body.\n"),
+    "c-1": file("c-1", "Child", ["status: open", "parent: b-1", "deps: [b-1]"]),
+    "bad-1": "---\nid: bad-1\nowner: me: there\n---\n# Broken\n",
+  });
+  const shown = await show(dir, "b-1");
+  assert.deepEqual(shown.structured, {
+    mode: "ticket",
+    ticket: view("b-1", "Beta", { deps: ["a-1", "gone-1", "bad-1"], links: ["c-1"], parent: "a-1" }),
+    blockers: [
+      { id: "a-1", status: "open", title: "Alpha" },
+      { id: "gone-1", status: "", title: "" },
+      { id: "bad-1", status: "", title: "", malformed: true },
+    ],
+    blocking: [{ id: "c-1", status: "open", title: "Child" }],
+    children: [{ id: "c-1", status: "open", title: "Child" }],
+    linked: [{ id: "c-1", status: "open", title: "Child" }],
+    text: shown.text,
+    cut: false,
+    truncated: false,
+  });
+  const tree = await show(dir, "b-1", { tree: "deps" });
+  assert.equal(tree.structured.mode, "tree");
+  assert.deepEqual(tree.structured.tree, [
+    { id: "b-1", status: "open", title: "Beta", depth: 0, lead: "" },
+    { id: "a-1", status: "open", title: "Alpha", depth: 1, lead: "\u2514\u2500\u2500 " },
+  ]);
+  assert.deepEqual(tree.structured.skipped.map(s => s.file), [".tickets/bad-1.md"]);
+  assert.equal(tree.structured.truncated, false);
+  const body = await show(dir, "b-1", { body: true });
+  assert.deepEqual(body.structured, { mode: "body", body: "The body.", cut: false });
+  assert.equal(body.text, "The body.");
+});
+
+test("priority_is_a_number_for_a_script_and_is_omitted_unless_the_file_states_an_integer", async () => {
+  const dir = "/files/s-priority";
+  const stated = { "p-0": "0", "p-1": "1", "p-7": "7", "p-frac": "1.5", "p-word": "high", "p-empty": "", "p-list": "[1]" };
+  const files = { "p-none": file("p-none", "None") };
+  for (const [id, priority] of Object.entries(stated)) files[id] = file(id, "T", ["status: open", `priority: ${priority}`, "tags: [ui]"]);
+  files["p-dep"] = file("p-dep", "Dep", ["status: open", "priority: 1", "deps: [p-0]"]);
+  seed(dir, files);
+  const numbers = { "p-0": 0, "p-1": 1, "p-7": 7, "p-dep": 1 };
+  const priorities = rows => Object.fromEntries(rows.filter(r => "priority" in r).map(r => [r.id, r.priority]));
+  for (const viewName of ["list", "ready", "blocked"]) {
+    const rows = (await list(dir, { view: viewName })).structured.tickets;
+    const expected = Object.fromEntries(rows.filter(r => r.id in numbers).map(r => [r.id, numbers[r.id]]));
+    assert.deepEqual(priorities(rows), expected, viewName);
+  }
+  for (const id of [...Object.keys(files), "p-none"]) {
+    assert.equal((await show(dir, id)).structured.ticket.priority, numbers[id], id);
+  }
+  // A file without an id line is shown though it is not listed.
+  seed(dir, { "p-noid": "---\nstatus: open\npriority: 3\n---\n# No id\n" });
+  assert.equal((await show(dir, "p-noid")).structured.ticket.priority, 3);
+  const out = await script(`
+    const { tickets } = await tools.ticket_list({ dir: "${dir}" });
+    text("urgent " + tickets.filter(t => t.priority <= 1 && t.tags.includes("ui")).map(t => t.id).join(","));
+  `);
+  assert.match(out, /urgent p-0,p-1$/m);
+});
+
+test("descriptions_say_that_a_cut_string_was_shortened_and_a_cut_body_is_not_written_back", () => {
+  for (const name of ["ticket_list", "ticket_show"]) {
+    assert.match(tools[name].description, /In code mode, a string marked `cut` was shortened; never write back a cut body\./, name);
+  }
+});
+
+test("odd_frontmatter_still_matches_the_schema", async () => {
+  const dir = "/files/s-odd";
+  seed(dir, {
+    odd: "---\nid: 7\nstatus: [a, b]\ntags: solo\ndeps:\nlinks: [~, true]\npriority: high\ncreated: null\ntype:\n- x\n__proto__: y\n---\nno title\n",
+    noid: "# No frontmatter\n",
+    empty: "",
+  });
+  for (const viewName of ["list", "ready", "blocked", "closed", "cycles"]) await list(dir, { view: viewName });
+  for (const id of ["odd", "noid", "empty"]) {
+    assert.equal((await show(dir, id)).isError, false);
+    await show(dir, id, { body: true });
+  }
+  await show(dir, "odd", { tree: "full" });
+});
+
+test("show_caps_long_text_and_long_lists", async () => {
+  const dir = "/files/s-huge";
+  const files = { "h-1": file("h-1", "Huge", ["status: open"], `\n${"z".repeat(2 * 1024 * 1024)}\n`) };
+  for (let i = 0; i < 600; i++) files[`k-${1000 + i}`] = file(`k-${1000 + i}`, "Kid", ["status: open", "parent: h-1"]);
+  seed(dir, files);
+  const body = (await show(dir, "h-1", { body: true })).structured;
+  assert.ok(body.cut && body.body.length > 0 && replyBytes(body) <= 700 * 1024, String(replyBytes(body)));
+  const shown = (await show(dir, "h-1")).structured;
+  assert.deepEqual([shown.cut, shown.truncated, shown.children.length], [true, true, 500]);
+  assert.ok(replyBytes(shown) < 1.5 * 1024 * 1024, String(bytes(shown)));
+});
+
+// --- from a code mode script ----------------------------------------------------------------------------------------------
+
+/** Runs one model turn that calls `codemode` with `code`, the built-in installed; returns the script's result text. */
+async function script(code) {
+  // The built-in's gate asks the host about each call; this one allows it.
+  useHost({
+    ...vfsHostOver(root),
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async () => ["{}", []],
+  });
+  const wasm = await WebAssembly.compile(fs.readFileSync("node_modules/quickjs-wasi/quickjs.wasm"));
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    m.fauxAssistantMessage([m.fauxToolCall("codemode", { code }, { id: "call_0" })], { stopReason: "toolUse" }),
+    m.fauxAssistantMessage("done"),
+  ]);
+  const registry = m.createRegistry();
+  registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm }), models: false }));
+  m.installBuiltin(registry, "tickets", m.pkg, m.Tickets);
+  const ctx = m.BACKGROUND_CONTEXT;
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry, env: () => new m.VfsExecutionEnv("/files") }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const done = await (await conversation.submit({ type: "input", content: "go" }, ctx)).wait(ctx);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    const page = await conversation.entries({ order: "ascending" }, 100, undefined, ctx);
+    const [result] = page.items.filter(e => m.ToolResultEntry.is(e)).flatMap(e => e.model ?? []);
+    const text = result.content.map(b => b.text ?? "").join("");
+    assert.notEqual(result.isError, true, text);
+    return text;
+  } finally {
+    await harness.close(ctx);
+    useHost(vfsHostOver(root));
+  }
+}
+
+test("a_code_mode_script_reads_fields_from_ticket_list_and_ticket_show", async () => {
+  const dir = "/files/s-script";
+  seed(dir, { "a-1": file("a-1", "Alpha"), "b-1": file("b-1", "Beta", ["status: open", "deps: [a-1]"], "\nMore.\n") });
+  const out = await script(`
+    const { mode, tickets, truncated } = await tools.ticket_list({ dir: "${dir}", view: "blocked" });
+    text([mode, tickets[0].id, tickets[0].blockedBy[0], truncated].join(" "));
+    const found = await tools.ticket_list({ dir: "${dir}", view: "cycles" });
+    text([found.mode, found.cycles.length, "tickets" in found].join(" "));
+    const shown = await tools.ticket_show({ dir: "${dir}", id: tickets[0].id });
+    text([shown.mode, shown.ticket.title, shown.blockers[0].title].join(" "));
+    const { body } = await tools.ticket_show({ dir: "${dir}", id: "b-1", body: true });
+    text("body " + body);
+    try {
+      await tools.ticket_show({ dir: "${dir}", id: "nope" });
+    } catch (e) {
+      text("caught " + e.message);
+    }
+  `);
+  assert.match(out, /tickets b-1 a-1 false/);
+  assert.match(out, /cycles 0 false/);
+  assert.match(out, /ticket Beta Alpha/);
+  assert.match(out, /body More\./);
+  assert.match(out, /caught Error: ticket 'nope' not found/);
+});
+
+test("show_counts_the_ticket_row_against_the_size_of_its_lists", async () => {
+  // A YAML double-quoted string of `n` characters; `\x01` and `\"` are its escapes.
+  const quoted = (char, n) => `"${(char === '"' ? '\\"' : "\\x01").repeat(n)}"`;
+  const front = (char, items) => {
+    const list = `[${Array(items).fill(quoted(char, 1000)).join(", ")}]`;
+    return ["status: open", `tags: ${list}`, `deps: ${list}`, `links: ${list}`];
+  };
+  for (const [n, char] of HOSTILE.entries()) {
+    for (const items of [20, 100]) {
+      const dir = `/files/s-row-${n}-${items}`;
+      const files = { "r-1": file("r-1", char.repeat(1000), front(char, items), `\n${char.repeat(1024 * 1024)}\n`) };
+      for (let i = 0; i < 400; i++) files[`k-${1000 + i}`] = file(`k-${1000 + i}`, char.repeat(1000), ["status: open", "parent: r-1"]);
+      seed(dir, files);
+      const shown = (await show(dir, "r-1")).structured;
+      assert.ok(shown.truncated && shown.cut);
+      // The row and the four lists share one budget; a row larger than it leaves the lists empty.
+      const lists = [...shown.blockers, ...shown.blocking, ...shown.children, ...shown.linked];
+      const listBytes = lists.reduce((sum, row) => sum + bytes(row), 0);
+      assert.ok(listBytes <= Math.max(0, 512 * 1024 - bytes(shown.ticket)), `${bytes(shown.ticket)} + ${listBytes}`);
+      for (const extra of [{}, { body: true }, { tree: "full" }]) {
+        const value = (await show(dir, "r-1", extra)).structured;
+        assert.ok(replyBytes(value) < 3.5 * 1024 * 1024, `${JSON.stringify(extra)} ${replyBytes(value)}`);
+      }
+    }
+  }
 });

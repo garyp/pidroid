@@ -6,7 +6,7 @@ import { addNote as appendNote, newTicket, parseTicket, setField } from "./forma
 import { putBody, putField, putTitle, removeField } from "./edit.ts";
 import {
   awkCompare, blockingOf, byBytes, childrenOf, depPath, depTree as buildTree, findCycles, indexViews, isActive,
-  type Cycle, type TreeRow, type View, unclosedDeps, viewOf,
+  type Cycle, type TreeRow, type View, unclosedDeps, viewOf, STATED_PRIORITY,
 } from "./graph.ts";
 import { resolve, TicketError } from "./ids.ts";
 import { blockedText, closedText, cyclesText, listText, readyText, showRow, treeText } from "./render.ts";
@@ -243,7 +243,7 @@ export async function blocked(store: TicketStore, f: Omit<Filters, "status"> = {
 }
 
 // tk looks only at this many of the most recently changed files.
-const CLOSED_WINDOW = 100;
+export const CLOSED_WINDOW = 100;
 
 /**
  * `closed`: of the 100 most recently modified ticket files, the closed (or `done`) ones, newest first, at most `limit`
@@ -289,7 +289,7 @@ export async function show(store: TicketStore, query: string): Promise<Shown> {
   const { tickets, skipped } = await store.scan();
   const idx = indexViews(tickets);
   const bad = new Set(skipped.map(s => s.name));
-  const me = viewOf(t) ?? ({ id: t.name!, name: t.name, status: "", title: t.title ?? "", priority: "2", type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "" } as View);
+  const me = viewOf(t) ?? ({ id: t.name!, name: t.name, status: "", title: t.title ?? "", priority: "2", type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "", [STATED_PRIORITY]: t.field("priority") } as View);
   const row = (id: string): ShownRow => ({
     id, status: idx.get(id)?.status ?? "", title: idx.get(id)?.title ?? "", ...(!idx.has(id) && bad.has(id) ? { malformed: true } : {}),
   });

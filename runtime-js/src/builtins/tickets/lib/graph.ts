@@ -19,7 +19,11 @@ export type View = {
   links: string[];
   parent: string;
   created: string;
+  /** The priority line's own text, absent without one. A symbol key, so a spread keeps it and JSON leaves it out. */
+  [STATED_PRIORITY]?: string | undefined;
 };
+
+export const STATED_PRIORITY = Symbol("statedPriority");
 
 /** The ticket as the listings see it; undefined for a file with no `id:` line. */
 export function viewOf(t: Ticket): View | undefined {
@@ -38,6 +42,7 @@ export function viewOf(t: Ticket): View | undefined {
     links: t.links,
     parent: t.field("parent") ?? "",
     created: t.created ?? "",
+    [STATED_PRIORITY]: t.field("priority"),
   };
 }
 

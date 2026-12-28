@@ -1,6 +1,6 @@
 ---
 id: pid-kmjn
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-28T16:56:52Z
@@ -32,3 +32,7 @@ The three numbers recorded from an emulator against their limits, with a yes or 
 **2026-12-28T19:43:00Z**
 
 2026-12-28: runs now, during 2.5.0; it changes no shipped code. Stays tagged 2.6.0.
+
+**2026-12-28T20:40:00Z**
+
+Measured (docs/superpowers/spikes/2026-12-28-trusted-process-cost.md). Start and message times are within limits; with 1 MB of code, memory is over the 20 MB limit by PSS (22.6 MiB; private 18.3). By the ticket's thresholds a phone check follows (start and memory); recommended with pid-alfp at step 2, with bytecode.
