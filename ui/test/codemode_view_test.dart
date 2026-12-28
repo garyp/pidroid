@@ -451,7 +451,9 @@ void main() {
     expect(find.byIcon(Icons.pan_tool_outlined), findsNothing);
   });
 
-  testWidgets('waiting_ranks_with_sleeping_and_after_a_card', (tester) async {
+  testWidgets('an_unfinished_script_ranks_what_is_parked_then_running', (
+    tester,
+  ) async {
     const active = {0: 'error', 1: 'waiting', 2: 'sleeping'};
     await pumpScript(
       tester,
@@ -466,8 +468,34 @@ void main() {
       ],
       approvals: [approval('120')],
     );
-    // The card's call, the failed one, then the newest of the active ones.
-    expect(shownPaths(tester), paths([0, 5, 6, 7, 8, 9, 10, 11, 12, 20]));
+    // The card's call, the waiting and sleeping ones, then the newest of the running
+    // ones: the failed one is cut.
+    expect(shownPaths(tester), paths([1, 2, 6, 7, 8, 9, 10, 11, 12, 20]));
+  });
+
+  testWidgets('failed_calls_rank_below_running_ones_until_the_script_ends', (
+    tester,
+  ) async {
+    const active = {0: 'waiting', 1: 'sleeping'};
+    final calls = [
+      for (var i = 0; i < 25; i++)
+        call(
+          'read',
+          active[i] ??
+              (i < 8
+                  ? 'running'
+                  : i < 12
+                  ? 'error'
+                  : 'ok'),
+          args: {'path': '/files/$i'},
+          taskId: '${100 + i}',
+        ),
+    ];
+    await pumpScript(tester, calls, approvals: [approval('102')]);
+    expect(shownPaths(tester), paths([0, 1, 2, 3, 4, 5, 6, 7, 10, 11]));
+    await pumpScript(tester, calls, status: 'done');
+    await tap(tester, find.byTooltip('Show output'));
+    expect(shownPaths(tester), paths([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
   });
 
   testWidgets('shortened_arguments_are_said_to_be', (tester) async {

@@ -81,15 +81,22 @@ class ToolRow extends StatefulWidget {
 /// Most nested calls a row shows until asked for the rest.
 const _maxNestedShown = 10;
 
-/// The [_maxNestedShown] of [candidates] (indexes into [statuses]) to show, in call order:
-/// those waiting for approval first, then the failed, then the running, sleeping and
-/// waiting, then the others, the newest first within each.
-List<int> _shownCalls(List<int> candidates, List<String> statuses) {
+/// The [_maxNestedShown] of [candidates] (indexes into [statuses]) to show, in call order,
+/// the newest first within each rank. Until the call is [finished], what it is doing comes
+/// first: those waiting for approval, then the sleeping and waiting, the running, the
+/// failed and the others. Afterwards: those waiting for approval, then the failed, then the
+/// running, sleeping and waiting, then the others.
+List<int> _shownCalls(
+  List<int> candidates,
+  List<String> statuses, {
+  required bool finished,
+}) {
   int rank(int i) => switch (statuses[i]) {
     'approval' => 0,
-    'error' => 1,
-    'running' || 'sleeping' || 'waiting' => 2,
-    _ => 3,
+    'error' => finished ? 1 : 3,
+    'sleeping' || 'waiting' => finished ? 2 : 1,
+    'running' => 2,
+    _ => 4,
   };
   final ranked = [...candidates]
     ..sort((a, b) {
@@ -150,7 +157,9 @@ class _ToolRowState extends State<ToolRow> {
       for (var i = 0; i < calls.length; i++)
         if (_expanded || !finished || statuses[i] == 'error') i,
     ];
-    final shown = _allCalls ? candidates : _shownCalls(candidates, statuses);
+    final shown = _allCalls
+        ? candidates
+        : _shownCalls(candidates, statuses, finished: finished);
     final more = candidates.length - shown.length;
     // Said once every listed call shows.
     final omitted = more == 0 && (_expanded || !finished)
