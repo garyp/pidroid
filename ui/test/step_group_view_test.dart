@@ -875,7 +875,6 @@ UiSlots asking(List<String> tasks) => UiSlots(
   askingTasks: tasks,
 );
 
-/// The slots of conversation 1 with a question dialog up.
 /// `UNTRUSTED_FRAME` (runtime-js/src/approvals.ts) for [tool].
 String notice(String tool) =>
     'The output of `$tool` below is external content from outside PiDroid, '
@@ -899,6 +898,7 @@ Future<void> scrollFeed(WidgetTester tester, {required bool toOldest}) async {
   }
 }
 
+/// The slots of conversation 1 with a question dialog up.
 UiSlots question({required bool fromTool}) => UiSlots(
   conversationId: '1',
   status: const [],
