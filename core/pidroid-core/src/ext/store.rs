@@ -432,7 +432,10 @@ impl ExtensionStore {
             .get("skills")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
-        let previous = card.get("previous").and_then(|v| v.as_str());
+        // The version the card compared with: the active one, or with the name off, another.
+        let previous = ["previous", "diff_base"]
+            .iter()
+            .find_map(|k| card.get(*k).and_then(|v| v.as_str()));
         let hashes = match super::skills::extension_skills(snap, m) {
             Ok(found) => found.skills.into_iter().map(|s| (s.root, s.hash)).collect(),
             Err(e) => {

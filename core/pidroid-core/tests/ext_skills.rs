@@ -631,6 +631,45 @@ async fn update_of_unreviewed_skill_stays_needs_review() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// An update to a turned-off extension diffs against the newest installed version, so the
+/// update rule reads that version's reviews.
+#[tokio::test]
+async fn update_of_turned_off_extension_keeps_skill_reviews() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    let long: String = (0..MAX_DIFF_LINES + 10)
+        .map(|i| format!("line {i}\n"))
+        .collect();
+    let version = |v: &str, text: &str| {
+        ext(
+            "off",
+            v,
+            None,
+            &[
+                ("skills/a/SKILL.md", &skill_md("a", text)),
+                ("skills/u/SKILL.md", &skill_md("u", text)),
+                ("skills/u/long.md", long.as_bytes()),
+            ],
+        )
+    };
+    install(&agent, &version("1.0.0", "Before.")).await;
+    agent.extensions().set_active("off", None).unwrap();
+    let c = install(&agent, &version("1.1.0", "After.")).await;
+    assert!(c.previous.is_none(), "{c:?}");
+    assert!(c.skills.iter().all(|s| s.shown_in_full && !s.new), "{c:?}");
+    assert_eq!(
+        agent.skills().state(&key("off", "skills/a")),
+        SkillState::On
+    );
+    // Never reviewed at the version compared with, and long.md was not shown.
+    assert_eq!(
+        agent.skills().state(&key("off", "skills/u")),
+        SkillState::NeedsReview
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Final review FR2: a skill whose folder already had files in the previous version (but no
 /// `SKILL.md`) is not new. Its unchanged files are not on the update card, so it installs
 /// `NeedsReview`.

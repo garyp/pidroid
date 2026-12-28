@@ -46,8 +46,8 @@ pub const MAX_DESCRIPTION_CHARS: usize = 300;
 pub const MAX_LISTED_FAILURES: usize = 10;
 /// The first line of a card's `diff` when it is against a version of an extension that is off.
 const COMPARED_WITH_OFF: &str = "(Compared with <previous>, which is installed but off.)";
-/// The first line of a card's `diff` when the active version's files cannot be read, so every
-/// file shows as new (`<previous>` is replaced by that version).
+/// The first line of a card's `diff` when the files of the version compared with cannot be read,
+/// so every file shows as new (`<previous>` is replaced by that version).
 pub const PREVIOUS_UNREADABLE: &str =
     "(The files of <previous> could not be read, so every file shows as new.)";
 /// The same, when they were read and no longer match what was installed.
@@ -88,6 +88,10 @@ pub struct ProposalCard {
     pub version: String,
     /// The active version, if any.
     pub previous: Option<String>,
+    /// The installed version the diff is against when the name is turned off (`previous` is
+    /// then `None`).
+    #[serde(default)]
+    pub diff_base: Option<String>,
     pub description: Option<String>,
     /// The first 12 hex digits of the snapshot's digest (its pin once installed).
     pub digest12: String,
@@ -163,7 +167,7 @@ pub struct CardSkill {
     /// (a binary file's one line counts as shown; a file unchanged from the previous version
     /// has nothing to show). Install records only these as reviewed.
     pub shown_in_full: bool,
-    /// The diff's base (the active version) has no files at all under this skill's root, so
+    /// The diff's base ([`ProposalCard::diff_base`], or the active version) has no files at all under this skill's root, so
     /// all its files are shown as new: install then reviews it when it is shown in full,
     /// whatever came before (plan 2d F17).
     pub new: bool,
@@ -198,9 +202,6 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|v| v.name == m.name);
-    // The pin check of the previous version fails with a mismatch (its files changed since the
-    // install) or with an I/O error (they could not be read). Either way there is no diff base:
-    // every file shows as new, and the first line of the diff says so.
     let off = match previous {
         Some(_) => None,
         None => store
@@ -210,6 +211,9 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .rev()
             .find(|v| v.name == m.name),
     };
+    // The pin check of the previous version fails with a mismatch (its files changed since the
+    // install) or with an I/O error (they could not be read). Either way there is no diff base:
+    // every file shows as new, and the first line of the diff says so.
     let mut note = None;
     let old_files = previous
         .as_ref()
@@ -249,6 +253,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map(|v| v.manifest.secrets.clone())
         .unwrap_or_default();
     let previous_version = previous.as_ref().map(|v| v.version.clone());
+    let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
     let shown = diff_detail(&old_files, &snap.files);
     let (mut diff, diff_truncated) = (shown.text, shown.more);
@@ -278,6 +283,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         name: m.name.clone(),
         version: m.version.clone(),
         previous: previous.map(|v| v.version),
+        diff_base,
         description: m
             .description
             .as_deref()
