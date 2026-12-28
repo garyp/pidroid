@@ -48,6 +48,7 @@ frb_hidden! {
     pub mod export;
     pub mod ext;
     pub mod gateway;
+    mod git_store;
     mod host_args;
     pub mod html_text;
     pub mod images;

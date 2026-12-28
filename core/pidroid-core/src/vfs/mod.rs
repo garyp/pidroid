@@ -708,18 +708,21 @@ pub(crate) fn file_info(vfs: &str, meta: &std::fs::Metadata) -> Result<Value, Fs
     } else {
         return Err(FsError::invalid(format!("{vfs}: unsupported file type")));
     };
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
     Ok(json!({
         "name": vfs_name(vfs),
         "path": vfs,
         "kind": kind,
         "size": meta.len(),
-        "mtimeMs": mtime_ms,
+        "mtimeMs": mtime_ms(meta),
     }))
+}
+
+/// When the entry last changed, in milliseconds: what JS is told (`mtimeMs`).
+pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
 /// The last segment of a VFS path (`""` for the root).

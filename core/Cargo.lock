@@ -4799,6 +4799,7 @@ dependencies = [
  "pidroid-convert",
  "pidroid-convert-wire",
  "pidroid-core",
+ "pidroid-gitpack",
  "pidroid-runtime",
  "proptest",
  "psl",

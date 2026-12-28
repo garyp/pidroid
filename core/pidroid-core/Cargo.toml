@@ -124,6 +124,8 @@ test-support = { path = "../test-support", optional = true }
 # PiDroid's JS source as a git working copy: Rust reads, replays and checks out commits itself
 # (src/jsbuild/git.rs). Smallest feature set: no network, credential, HTTP or command features.
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "merge", "worktree-mutation", "unstable"] }
+# Packs, objects and file hashes for the `git_*` host functions (src/git_store).
+pidroid-gitpack = { path = "../gitpack" }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
