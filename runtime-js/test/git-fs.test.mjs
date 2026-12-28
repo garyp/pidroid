@@ -1,4 +1,4 @@
-// The isomorphic-git `fs` adapter (`src/iso-fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
+// `pidroid:files`' `envFs`, the isomorphic-git `fs` adapter (`src/iso-fs.ts`), over a Node-backed `ExecutionEnv` in a temp directory,
 // then isomorphic-git itself over it.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +18,8 @@ const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
     'export { addKeepingSymlinks } from "./src/builtins/git/fs.ts";',
-    'export { envFs } from "./src/iso-fs.ts";',
+    'export { bind as bindFiles } from "./src/pidroid/files.ts";',
+    'export { envFs as coreEnvFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
@@ -27,11 +28,12 @@ await bundleNode({
   out: bundled,
 });
 const m = await import(pathToFileURL(bundled).href);
+const { envFs } = m.bindFiles("git");
 
 function setup() {
   const root = fs.mkdtempSync(path.join(tmp, "env-"));
   const env = new m.NodeExecutionEnv({ cwd: root });
-  const gitFs = m.envFs(env, m.BACKGROUND_CONTEXT);
+  const gitFs = envFs(env, m.BACKGROUND_CONTEXT);
   return { root, fs: gitFs.promises, gitFs };
 }
 const code = p => p.then(() => assert.fail("should reject"), e => e.code);
@@ -120,7 +122,7 @@ test("isomorphic_git_round_trip_over_vfs_execution_env", async () => {
   const root = fs.mkdtempSync(path.join(tmp, "vfs-"));
   fs.mkdirSync(path.join(root, "files/r"), { recursive: true });
   useHost(vfsHostOver(root));
-  const gitFs = m.envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
+  const gitFs = envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
   const dir = "/files/r";
   await m.git.init({ fs: gitFs, dir, defaultBranch: "main" });
   await gitFs.promises.writeFile(`${dir}/a.txt`, "hi\n");
@@ -192,7 +194,7 @@ test("symlink_and_executable_entries_survive_whole_tree_operations_over_the_vfs"
 
   useHost(vfsHostOver(root));
   try {
-    const gitFs = m.envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
+    const gitFs = envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
     const dir = "/files/r";
     const author = { name: "T", email: "t@example.com" };
     const clean = [
@@ -243,11 +245,88 @@ test("reads_are_bounded_however_many_are_asked_for", async () => {
     return path.endsWith("/missing") ? { ok: false, error: { code: "not_found", message: "no" } } : { ok: true, value: path };
   };
   const env = { readBinaryFile: read, readTextFile: read };
-  const { promises: f } = m.envFs(env, m.BACKGROUND_CONTEXT);
-  const { promises: other } = m.envFs(env, m.BACKGROUND_CONTEXT);
+  const { promises: f } = envFs(env, m.BACKGROUND_CONTEXT);
+  const { promises: other } = envFs(env, m.BACKGROUND_CONTEXT);
   const paths = Array.from({ length: 400 }, (_, i) => `/r/${i % 7 === 0 ? "missing" : i}`);
   const done = await Promise.allSettled(paths.flatMap(p => [f.readFile(p), other.readFile(p, "utf8")]));
   assert.equal(done.length, 800);
   assert.equal(done.filter(r => r.status === "rejected").length, 2 * paths.filter(p => p.endsWith("/missing")).length);
-  assert.ok(most <= 64, `${most} reads at once`);
+  assert.ok(most <= 16, `${most} reads at once`);
+});
+
+/** An environment whose reads settle only when `release` is called, as an extension's own or one awaiting approval. */
+function hungEnv() {
+  const pending = [];
+  let released = false;
+  const read = () => new Promise(resolve => {
+    const answer = () => resolve({ ok: true, value: "late" });
+    if (released) answer();
+    else pending.push(answer);
+  });
+  return {
+    env: { readBinaryFile: read, readTextFile: read },
+    pending,
+    release() {
+      released = true;
+      for (const answer of pending.splice(0)) answer();
+    },
+  };
+}
+const quickEnv = { readBinaryFile: async () => ({ ok: true, value: "ok" }) };
+/** What `promise` settled to, or "hung" if it is still waiting after the queued work ran. */
+const settled = promise => Promise.race([promise.catch(e => e.code), new Promise(r => setTimeout(() => r("hung"), 20))]);
+
+test("one_extensions_hung_reads_do_not_starve_other_readers", async () => {
+  const hung = hungEnv();
+  const { promises: f } = m.bindFiles("hog").envFs(hung.env, m.BACKGROUND_CONTEXT);
+  const reads = Array.from({ length: 200 }, (_, i) => f.readFile(`/r/${i}`));
+  try {
+    assert.equal(await settled(m.bindFiles("git").envFs(quickEnv, m.BACKGROUND_CONTEXT).promises.readFile("/f")), "ok");
+    assert.equal(await settled(m.coreEnvFs(quickEnv, m.BACKGROUND_CONTEXT).promises.readFile("/f")), "ok");
+    assert.ok(hung.pending.length <= 16, `${hung.pending.length} reads at once`);
+  } finally {
+    hung.release();
+    await Promise.all(reads);
+  }
+});
+
+// However many extensions hang, the public module holds a bounded number of reads and the core's own go on.
+test("all_extensions_together_are_bounded_and_leave_the_cores_reads", async () => {
+  const hung = hungEnv();
+  const reads = Array.from({ length: 10 }, (_, i) => m.bindFiles(`hog${i}`).envFs(hung.env, m.BACKGROUND_CONTEXT).promises)
+    .flatMap(f => Array.from({ length: 20 }, () => f.readFile("/r")));
+  try {
+    assert.equal(await settled(m.coreEnvFs(quickEnv, m.BACKGROUND_CONTEXT).promises.readFile("/f")), "ok");
+    assert.equal(hung.pending.length, 64);
+  } finally {
+    hung.release();
+    await Promise.all(reads);
+  }
+});
+
+// A read waiting for its turn ends when its call is cancelled, and takes no turn.
+test("a_queued_read_rejects_when_its_call_is_aborted", async () => {
+  const hung = hungEnv();
+  const context = () => {
+    const controller = new AbortController();
+    return { controller, ctx: { abortSignal: controller.signal, value: () => undefined } };
+  };
+  const holding = Array.from({ length: 5 }, (_, i) => m.bindFiles(`hold${i}`).envFs(hung.env, m.BACKGROUND_CONTEXT).promises);
+  // Four extensions fill the public module's turns; the fifth waits behind them, the first behind its own.
+  const reads = holding.slice(0, 4).flatMap(f => Array.from({ length: 16 }, () => f.readFile("/r")));
+  try {
+    for (const name of ["hold0", "hold4"]) {
+      const { controller, ctx } = context();
+      const queued = m.bindFiles(name).envFs(hung.env, ctx).promises.readFile("/q");
+      assert.equal(await settled(queued), "hung");
+      controller.abort();
+      assert.equal(await settled(queued), "ABORT_ERR");
+      assert.equal(await settled(m.bindFiles(name).envFs(hung.env, ctx).promises.readFile("/q")), "ABORT_ERR");
+    }
+    assert.equal(hung.pending.length, 64);
+  } finally {
+    hung.release();
+    await Promise.all(reads);
+  }
+  assert.equal(await settled(holding[4].readFile("/r")), "late");
 });

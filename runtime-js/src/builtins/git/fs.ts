@@ -1,6 +1,6 @@
-// What the git tool adds to the file system isomorphic-git runs on ([`iso-fs.ts`](../../iso-fs.ts)): a fetch that can
-// be undone, and `add` keeping symlinks symlinks.
-import type { IsoGitFsPromises } from "../../iso-fs.ts";
+// What the git tool adds to the file system isomorphic-git runs on (`envFs` of `pidroid:files`): a fetch that can be
+// undone, and `add` keeping symlinks symlinks.
+import type { NodeFsPromises } from "pidroid:files";
 
 /**
  * The files of a git directory a fetch writes before it has the objects they name: the shallow boundary and the remote
@@ -15,7 +15,7 @@ const FETCH_WRITES = /^(shallow|packed-refs|refs\/(remotes|tags)\/.+|objects\/pa
  * that still works when the call was cancelled). Once the pack's index is written the fetch is complete and `undo`
  * does nothing.
  */
-export function undoableFetch(fs: IsoGitFsPromises, gitdir: string): { promises: IsoGitFsPromises; undo(cleanup: IsoGitFsPromises): Promise<void> } {
+export function undoableFetch(fs: NodeFsPromises, gitdir: string): { promises: NodeFsPromises; undo(cleanup: NodeFsPromises): Promise<void> } {
   /** What each file held before the fetch first wrote or removed it; `undefined` if it did not exist. */
   const before = new Map<string, Uint8Array | undefined>();
   let complete = false;

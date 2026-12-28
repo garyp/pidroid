@@ -16,8 +16,7 @@ import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { fsFolderRequest, namedRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
-import { toolPath } from "../../tool-paths.ts";
-import { envFs } from "../../iso-fs.ts";
+import { envFs, resolvePath } from "pidroid:files";
 import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
 import { definePiDroidExtension } from "pidroid:extension";
@@ -167,7 +166,7 @@ export const permissions: Declarations = {
     untrustedContent: true,
     requests: (args, { cwd }) => {
       if (typeof args.dir !== "string") return [];
-      const dir = toolPath(args.dir, cwd);
+      const dir = resolvePath(args.dir, cwd);
       // A call `execute` refuses raises no card.
       if (pullRequestRefusal(args.op, args.args) !== undefined) return [];
       // The files a command writes are not known before it runs, so it asks for the folder.

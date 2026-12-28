@@ -21,9 +21,9 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { notify, open, share } from "pidroid:device";
+import { resolvePath } from "pidroid:files";
 import { declareCapabilities } from "../../approvals.ts";
 import { deviceErrorResult, deviceToolResult } from "../../device-tool.ts";
-import { toolPath } from "../../tool-paths.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
 type ShareArgs = { path: string } | { text: string; title?: string };
@@ -35,7 +35,7 @@ type ShareArgs = { path: string } | { text: string; title?: string };
 export function shareArgs(args: JsonObject, cwd: string): ShareArgs | undefined {
   const { path, text, title } = args;
   if (typeof path === "string" && text === undefined && title === undefined) {
-    return { path: toolPath(path, cwd) };
+    return { path: resolvePath(path, cwd) };
   }
   if (typeof text === "string" && path === undefined) {
     return typeof title === "string" ? { text, title } : { text };

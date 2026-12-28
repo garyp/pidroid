@@ -121,6 +121,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `ask(surface, opts, api, context)` asks the user from a tool. Commands, tap handlers and surfaces every conversation shows are fields of `definePiDroidExtension`. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
+| `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`. A tool that searches declares a [named permission](#named-permissions) for it, since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text)`: the text with every saved secret value replaced by `[redacted]`; `redactTitle(title)` also catches a key cut off at the end of a title. It catches mistakes and is no security boundary |
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
@@ -165,6 +166,34 @@ const converted = await toText(bytes, 64 * 1024);
 if ("error" in converted) return { output: [{ type: "text", text: converted.error }], isError: true };
 // converted.text, and converted.cut when it was cut at the limit
 ```
+
+`pidroid:files`:
+
+```typescript
+import { envFs, resolvePath } from "pidroid:files";
+
+resolvePath("notes/a.txt", "/files"); // "/files/notes/a.txt"
+
+// In a tool: the `fs` a library takes, over the call's own files.
+if (!api.env) return { output: [{ type: "text", text: "No files here." }], isError: true };
+const { promises } = envFs(api.env, context);
+try {
+  const text = await promises.readFile(resolvePath(args.path, api.env.cwd), "utf8");
+} catch (e) {
+  if ((e as { code?: string }).code !== "ENOENT") throw e;
+}
+```
+
+`resolvePath(path, cwd)` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which `resolvePath` does not. It reads nothing, so computed `permissions` can use it.
+
+`envFs(env, context)` returns `{ promises }` with `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
+
+- `writeFile` and `symlink` create missing parent folders.
+- The one option read is `readFile`'s encoding, `"utf8"` or `"utf-8"` (anything else gives bytes). All others are ignored: `writeFile` replaces the file whatever its `flag` (`"a"` does not append, `"wx"` overwrites) or `encoding` (a string is written as UTF-8), `mkdir` with `recursive` still makes one directory and rejects an existing one, `rmdir` removes only an empty one, and `readdir` with `withFileTypes` returns names.
+- There are no callback or synchronous forms and no symbolic links (`symlink` writes a file holding the target, `readlink` rejects with `ENOTSUP`) or file modes (`chmod` does nothing, a file reports mode 0).
+- A file is read and written whole, at most 32 MiB. An extension reads at most 16 files at once; further reads wait, and a cancelled call's waiting reads reject with `ABORT_ERR`.
+
+Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
 Inside a tool, pass the call's `context` to every `pidroid:*` call, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
 
@@ -784,7 +813,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:extension` and `pidroid:permissions` are the real modules. The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

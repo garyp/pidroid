@@ -1,6 +1,7 @@
 // The path a capability declaration names is the path the upstream tool then uses (pi-durable `dist/tools/`): `write`
 // takes `path` as written; `read` and `edit` take the first spelling of it that names a file (`path-utils.js`).
-// Also src/tool-paths.ts `toolPath`, the as-written resolution of the declarations that cannot wait.
+// Also `pidroid:files`' `resolvePath` (src/tool-paths.ts `toolPath`), the as-written resolution of the declarations that
+// cannot wait.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bundleNode } from "../build-plugin.mjs";
@@ -17,7 +18,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-paths-"));
 const out = path.join(dir, "tool-paths.mjs");
 await bundleNode({
   contents: [
-    'export { resolveWriteToolPath, toolPath } from "./src/tool-paths.ts";',
+    'export { resolveWriteToolPath } from "./src/tool-paths.ts";',
+    'export { bind as bindFiles } from "./src/pidroid/files.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { declarationOf, resolveTemplate } from "./src/approvals.ts";',
     'export { createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";',
@@ -81,11 +83,11 @@ const api = env => ({ env, agent: async () => ({}), models: { getModel: () => un
 const context = { abortSignal: new AbortController().signal, value: () => undefined };
 const declared = async (tool, p) => (await m.declarationOf(tool).declare({ path: p }, "/workspace", "1"))[0].path;
 
-test("toolPath is where resolveWriteToolPath places a path", async () => {
+test("resolvePath is where resolveWriteToolPath places a path", async () => {
   for (const cwd of ["/workspace", "/files", "/files/sub", "/"]) {
     const env = new m.VfsExecutionEnv(cwd);
     for (const p of [...PATHS, "@/files/notes.md", "../files/x", "./a/../b//c", "../../..", "@", "", "/", "file:///files/a"]) {
-      assert.equal(m.toolPath(p, cwd), await m.resolveWriteToolPath(env, p, {}), `${JSON.stringify(p)} in ${cwd}`);
+      assert.equal(m.bindFiles("x").resolvePath(p, cwd), await m.resolveWriteToolPath(env, p, {}), `${JSON.stringify(p)} in ${cwd}`);
     }
   }
 });

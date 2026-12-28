@@ -82,24 +82,53 @@ function toStats(info: FileInfo): Stats {
   };
 }
 
-/** The most files read at once, by every `envFs` together: the file system allows a limited number of open readers
- * (256, shared with watches), and isomorphic-git reads all the files it compares at once. */
-const MAX_READS = 64;
-let reading = 0;
-const waiting: (() => void)[] = [];
+/**
+ * Turns to read a file: at most `max` reads at once, the rest wait in order. The file system allows a limited number
+ * of open readers (256, shared with watches), and isomorphic-git reads all the files it compares at once. A read that
+ * never settles keeps its turn, so callers that must not wait on each other take turns from separate instances.
+ */
+export class ReadSlots {
+  private taken = 0;
+  private readonly waiting = new Set<() => void>();
 
-async function bounded<T>(read: () => Promise<T>): Promise<T> {
-  if (reading >= MAX_READS) await new Promise<void>(resolve => waiting.push(resolve));
-  else reading++;
-  try {
-    return await read();
-  } finally {
-    // The slot passes to the next in line, if any.
-    const next = waiting.shift();
-    if (next) next();
-    else reading--;
+  constructor(private readonly max: number) {}
+
+  /** Runs `read` in a turn; a call still waiting for one when `signal` aborts rejects with `ABORT_ERR`. */
+  async run<T>(signal: AbortSignal | undefined, path: string, read: () => Promise<T>): Promise<T> {
+    if (this.taken < this.max) this.taken++;
+    else await this.wait(signal, path);
+    try {
+      return await read();
+    } finally {
+      // The turn passes to the next in line, if any.
+      const [next] = this.waiting;
+      if (next) {
+        this.waiting.delete(next);
+        next();
+      } else this.taken--;
+    }
+  }
+
+  private wait(signal: AbortSignal | undefined, path: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const cancelled = () => new FsError("ABORT_ERR", "aborted", path);
+      if (signal?.aborted) return reject(cancelled());
+      const turn = () => {
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      };
+      const abort = () => {
+        this.waiting.delete(turn);
+        reject(cancelled());
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.waiting.add(turn);
+    });
   }
 }
+
+/** The core's own reads. `pidroid:files` brings its own turns, so no extension can hold these. */
+const coreReads = new ReadSlots(64);
 
 export interface IsoGitFsPromises {
   readFile(path: string, options?: string | { encoding?: string }): Promise<Uint8Array | string>;
@@ -115,16 +144,23 @@ export interface IsoGitFsPromises {
   chmod(path: string, mode: number): Promise<void>;
 }
 
-/** `env`'s files as isomorphic-git's `fs`; every call runs under `context` (its cancellation and approvals). */
-export function envFs(env: ExecutionEnv, context: Context): { promises: IsoGitFsPromises } {
+/**
+ * `env`'s files as isomorphic-git's `fs`; every call runs under `context` (its cancellation and approvals). `bounded`
+ * gives each file read its turn.
+ */
+export function envFs(
+  env: ExecutionEnv,
+  context: Context,
+  bounded = <T>(path: string, read: () => Promise<T>): Promise<T> => coreReads.run(context.abortSignal, path, read),
+): { promises: IsoGitFsPromises } {
   const stat = async (path: string): Promise<Stats> => toStats(value(await env.fileInfo(path, context), path));
   const promises: IsoGitFsPromises = {
     async readFile(path, options) {
       const encoding = typeof options === "string" ? options : options?.encoding;
       if (encoding === "utf8" || encoding === "utf-8") {
-        return value(await bounded(() => env.readTextFile(path, context)), path);
+        return value(await bounded(path, () => env.readTextFile(path, context)), path);
       }
-      return value(await bounded(() => env.readBinaryFile(path, context)), path);
+      return value(await bounded(path, () => env.readBinaryFile(path, context)), path);
     },
     async writeFile(path, data) {
       value(await env.writeFile(path, data, context), path);
