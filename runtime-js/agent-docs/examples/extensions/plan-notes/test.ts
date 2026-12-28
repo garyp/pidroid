@@ -1,12 +1,11 @@
-// The tests of plan-notes (its `pidroid.test`). `pidroid:ui` is a mock here: each function is a `vi.fn`, so the test
-// reads the handlers the extension registered from `registerCommand` and `onAction`, and calls them with a stand-in
-// run context.
+// The tests of plan-notes (its `pidroid.test`). The test takes the command and the tap handler from the extension
+// object the module exports, and calls them with a stand-in run context. `pidroid:ui` is a mock here: `setSlot` and
+// `updateSlot` are `vi.fn`s.
+import { createRegistry } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi, type Mock } from "vitest";
-import { onAction, registerCommand, setSlot, updateSlot } from "pidroid:ui";
-import { PlanNotes } from "./index.ts";
+import { setSlot, updateSlot } from "pidroid:ui";
+import PlanNotes from "./index.ts";
 
-const registered = registerCommand as unknown as Mock;
-const onActionMock = onAction as unknown as Mock;
 const setSlotMock = setSlot as unknown as Mock;
 const updateSlotMock = updateSlot as unknown as Mock;
 
@@ -19,25 +18,27 @@ function runContext(answers: (string | undefined)[]) {
   return { ctx: { conversationId: "c1", ui: { input, notify }, sendUserMessage }, input, notify, sendUserMessage };
 }
 
-const handler = (registered.mock.calls[0] as unknown[])[1] as {
+const handler = PlanNotes.commands!.plan! as unknown as {
   description: string;
   handler: (args: string, ctx: unknown) => Promise<void>;
 };
-const tap = onActionMock.mock.calls[0]?.[0] as (action: unknown, ctx: unknown) => Promise<void>;
+const tap = PlanNotes.onAction as unknown as (action: unknown, ctx: unknown) => Promise<void>;
 
 /** Every `setSlot` call for `slot`, as `[key, surface, opts]`. */
 const setsOf = (slot: string) => setSlotMock.mock.calls.filter(c => c[0] === slot).map(c => c.slice(1));
 
 describe("plan-notes", () => {
   it("installs under its name, with no tools", () => {
-    expect(PlanNotes.name).toBe("plan-notes");
+    const registry = createRegistry();
+    registry.install(PlanNotes.extension);
+    expect(PlanNotes.extension.name).toBe("plan-notes");
+    expect(PlanNotes.extension.tools).toHaveLength(0);
   });
 
   it("registers /plan and a tap handler", () => {
-    expect(registered).toHaveBeenCalledTimes(1);
-    expect(registered.mock.calls[0]?.[0]).toBe("plan");
+    expect(Object.keys(PlanNotes.commands!)).toEqual(["plan"]);
     expect(handler.description).toContain("plan");
-    expect(onActionMock).toHaveBeenCalledTimes(1);
+    expect(tap).toBeDefined();
   });
 
   it("asks for steps until one is empty, then shows the plan and the count", async () => {

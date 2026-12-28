@@ -1,27 +1,46 @@
 # Extension UI
 
-How an extension shapes what the user sees and does in the app: commands in the composer's `/` sheet, surfaces in the chat screen's UI slots, dialogs in place of the composer, taps on those surfaces, and the older ways (tool views, generated UI, pinned surfaces). Read [extensions.md](extensions.md) first: this page assumes you know `defineExtension`, `package.json` and the test sandbox. An extension that needs no UI does not need this page.
+How an extension shapes what the user sees and does in the app: commands in the composer's `/` sheet, surfaces in the chat screen's UI slots, dialogs in place of the composer, taps on those surfaces, and the older ways (tool views, generated UI, pinned surfaces). Read [extensions.md](extensions.md) first: this page assumes you know `definePiDroidExtension`, `package.json` and the test sandbox. An extension that needs no UI does not need this page.
 
 An extension cannot ship Flutter code. It describes UI as A2UI components (JSON) and the app draws them. Everything an extension puts on screen is drawn inside the app's frame for agent content, a plain box that marks it as content an agent wrote, not part of the app; the app's own controls (approval cards, the header of a dialog that names the extension) are outside it and no extension can draw or answer them.
 
-All of it goes through one module, `pidroid:ui`:
+An extension's commands, tap handler and always-shown surfaces are fields of its object, made with `definePiDroidExtension` and exported as the entry's default (see [Writing an Extension](extensions.md#writing-an-extension)):
 
 ```typescript
-import { onAction, registerCommand, setSlot, updateSlot } from "pidroid:ui";
+import { definePiDroidExtension } from "pidroid:extension";
+
+export default definePiDroidExtension({
+  name: "plan-notes",
+  tools: [],
+  commands: { plan: { description: "Keep a plan above the composer", handler: plan } },
+  onAction: tick,
+  slots: [{ slot: "status", key: "hint", surface: hintSurface }],
+});
+```
+
+| Field | What it does |
+|---|---|
+| `commands` | Commands in the composer's `/` sheet, by name (see [Commands](#commands)) |
+| `onAction` | Handles taps on the extension's slot surfaces (see [Taps](#taps)) |
+| `slots` | Surfaces every conversation shows, set at each load (see [UI slots](#ui-slots)) |
+
+What changes while something runs goes through `pidroid:ui`:
+
+```typescript
+import { ask, setSlot, updateSlot } from "pidroid:ui";
 ```
 
 | Function | What it does |
 |---|---|
-| `registerCommand(name, { description, handler })` | A command in the composer's `/` sheet (see [Commands](#commands)) |
 | `setSlot(slot, key, surface, opts?, context?)` | Draws an A2UI surface in a UI slot, or with `surface` undefined removes it (see [UI slots](#ui-slots)) |
 | `updateSlot(slot, key, path, value, opts?, context?)` | Changes one value in a slot surface's data model |
-| `onAction(handler)` | Handles taps on the extension's slot surfaces (see [Taps](#taps)) |
+| `ask(surface, opts, api, context)` | Asks the user from a tool (see [Dialogs from a tool](#dialogs-from-a-tool)) |
 
-Each extension gets its own instance of the module. `registerCommand` and `onAction` take effect while the extension's module loads, which happens at every start of PiDroid's runtime: call them at the top level of the module, not from inside a handler or a tool. `setSlot` works at the top level too: set the surfaces every conversation shows (a status segment) there, so each load sets them again. Calling `onAction` again replaces the earlier handler; calling `registerCommand` again with the same name replaces that command.
+Each extension gets its own instance of the module. These are calls made inside a tool, hook, command or tap: a `setSlot` at the top level of a module is refused (use `slots`).
 
-An extension that only registers commands or draws surfaces has no tools, and says so: `defineExtension({ name: "my-ext", tools: [] })`.
+An extension with only commands or surfaces has no tools: give `tools: []`, or leave `tools` out.
 
-A complete small extension that uses all of this is `/resources/examples/extensions/plan-notes/`; it is the worked example for the rest of this page.
+A complete small extension with commands, slot surfaces and taps is `/resources/examples/extensions/plan-notes/`; it is the worked example for the rest of this page.
 
 ## Table of Contents
 
@@ -39,18 +58,23 @@ A complete small extension that uses all of this is `/resources/examples/extensi
 ## Commands
 
 ```typescript
-registerCommand("plan", {
-  description: "Ask for the steps of a plan and keep them above the composer",
-  handler: async (args, ctx) => {
-    // args: the text the user typed in the composer before choosing the command
-    // ctx:  the run's context (see below)
+definePiDroidExtension({
+  name: "plan-notes",
+  commands: {
+    plan: {
+      description: "Ask for the steps of a plan and keep them above the composer",
+      handler: async (args, ctx) => {
+        // args: the text the user typed in the composer before choosing the command
+        // ctx:  the run's context (see below)
+      },
+    },
   },
 });
 ```
 
-- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Anything else throws `invalid: …` when the module loads. `description` is a string, shown in the sheet (cut to 200 characters). The app lists at most 256 commands across all extensions: a report of more is refused whole, the `/` sheet keeps the previous list, and the runtime logs a warning.
+- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Any other name refuses the version with `invalid: …`. `description` is a string, shown in the sheet (cut to 200 characters). The app lists at most 256 commands across all extensions: a report of more is refused whole, the `/` sheet keeps the previous list, and the runtime logs a warning.
 - **Where it shows:** the `/` button next to the composer (or `/` typed first in an empty field) opens a sheet whose **Commands** section lists every extension's commands, each with its description and its extension's name, before the prompts and skills. Choosing one runs it at once, with the text in the composer as `args` (trimmed), and clears the composer.
-- **Clashes:** a name that only one extension registers is listed bare, `/plan`. When several extensions register the same name, every one of them is listed with a suffix counted from 1 in extension load order: `/review:1`, `/review:2`.
+- **Clashes:** a name that only one extension has is listed bare, `/plan`. When several extensions have the same name, every one of them is listed with a suffix counted from 1 in extension load order: `/review:1`, `/review:2`.
 - **Runs:** each choice starts one run of the handler, a Durable task of PiDroid's (`pidroid.ext-run`) that belongs to the conversation. Commands run whether or not the agent is busy. The Stop button and a conversation's abort end the conversation's runs, as does disabling, uninstalling or replacing the extension.
 - **In the chat:** a command run shows as a row, "Ran /&lt;label&gt; · &lt;extension&gt;" with the text typed after it and the run's status (Running, Waiting for approval, Done, Failed, Stopped). The run's approval cards attach to that row, as a tool call's cards attach to its row. The model does not see the row.
 - **The context** (`ctx`, a `RunContext`, the same for commands and taps):
@@ -69,7 +93,7 @@ registerCommand("plan", {
 
 ## UI slots
 
-A slot is a place in the chat screen where an extension's surface shows. `setSlot` puts a surface there under a `key` the extension picks; setting the same slot and key again replaces it, and `undefined` removes it.
+A slot is a place in the chat screen where an extension's surface shows. `setSlot` puts a surface there under a `key` the extension picks; setting the same slot and key again replaces it, and `undefined` removes it. A surface every conversation shows (a status segment) goes in the extension object's `slots` instead, as `{ slot, key, surface, order? }`: each load sets it again, and a version that no longer declares it removes it. `slots` entries are global, take the same checks as `setSlot` and can be changed with `updateSlot`.
 
 ```typescript
 await setSlot("status", "count", {
@@ -98,7 +122,7 @@ A surface is `{ components, data?, catalogId? }`. `components` is a flat A2UI v1
 - **Scope:** without `opts.conversationId` a surface shows in every conversation; with it, only in that conversation. A conversation-scoped surface hides a global one with the same slot, key and extension. `updateSlot` takes the same `opts.conversationId` and changes the entry of that scope. Slots show only for the conversation that is open: on Home, Inbox and Settings no slot shows.
 - **Ownership:** a surface belongs to the extension that set it, under its `(slot, key, scope)`. An extension changes and removes only its own. Slot surfaces do not show the extension's name; only a dialog's header does.
 - **Limits:** at most 8 keys per extension per slot (across scopes); components plus data at most 32 KiB per surface; one `updateSlot` value at most 64 KiB; `key` and `conversationId` match `^[A-Za-z0-9_-]{1,64}$`. Rust accepts every update but pushes slot changes to the app at most 4 times a second (the newest wins), so an extension that updates fast costs the UI nothing extra.
-- **Lifecycle:** surfaces survive restarts of PiDroid's runtime and the app. They disappear when the extension is turned off or uninstalled (also when it fails to load and PiDroid turns it off). An extension that is still on but did not load at a start, such as one waiting for its re-test after a PiDroid update, keeps them; taps on them fail with an error snackbar until it loads. Nothing re-sends a surface for you: set the global ones at the top level of the module (each load sets them again), set the others once from a command or tap, and update them; set a surface again only to change its components.
+- **Lifecycle:** surfaces survive restarts of PiDroid's runtime and the app. They disappear when the extension is turned off or uninstalled (also when it fails to load and PiDroid turns it off). An extension that is still on but did not load at a start, such as one waiting for its re-test after a PiDroid update, keeps them; taps on them fail with an error snackbar until it loads. Nothing else re-sends a surface for you: put the global ones in `slots` (each load sets them again), set the others once from a command or tap, and update them; set a surface again only to change its components.
 - **Authorization:** `setSlot` and `updateSlot` need `write /ui/surfaces`, which is allowed by default.
 - **Trust:** Rust names the extension that owns a surface from the call's lease when `setSlot` runs inside a tool call (pass the tool's `context` as the last argument). Outside a tool call, in a command, a tap, a hook or a background task, the name comes from the module instance, which is advisory: a hostile extension could claim another's name. The frame the app draws around every surface tells the user the content is not the app's own.
 
@@ -184,17 +208,20 @@ execute: async (args, api, context) => {
 
 ## Taps
 
-`onAction` handles taps on the extension's own slot surfaces: a component whose action is an A2UI `event`.
+The extension object's `onAction` handles taps on the extension's own slot surfaces: a component whose action is an A2UI `event`.
 
 ```typescript
-onAction(async (action, ctx) => {
-  // action.name, action.context: the tapped component's event
-  // action.slot, action.key:     the surface that was tapped
-  // ctx: the same run context as a command's
+definePiDroidExtension({
+  name: "plan-notes",
+  onAction: async (action, ctx) => {
+    // action.name, action.context: the tapped component's event
+    // action.slot, action.key:     the surface that was tapped
+    // ctx: the same run context as a command's
+  },
 });
 ```
 
-- The handler runs once per tap, in its own run, on the extension that holds the tapped surface (Rust looks the owner up in its own store, not in the message). With no handler registered, a tap ends its run with an error snackbar.
+- The handler runs once per tap, in its own run, on the extension that holds the tapped surface (Rust looks the owner up in its own store, not in the message). With no `onAction`, a tap ends its run with an error snackbar.
 - `action.context` holds the values the component declared, with `{ "@path": … }` bindings resolved at the moment of the tap. A handler should keep no state that a restart would lose: `plan-notes` keeps the plan in the widget's data model and binds each button's context to it (`step: { "@path": "/steps/0" }`), so a tap carries its step's index and the plan as the surface shows it. A second tap that lands before the app has shown the first one's change sees the old values: taps on two different steps both stick, but the count stays off by the missed tap until the next tap, and two quick taps on one step count once.
 - An action that is a `functionCall` (such as `openModelPicker`) runs in the app and never reaches `onAction`.
 - Taps usually finish in one step. They may use dialogs and `sendUserMessage` like a command, and follow the same [rerun rule](#the-rerun-rule). A tap's run shows as a chat row ("Action &lt;name&gt; · &lt;extension&gt;") only if it asks the user for approval, so ordinary taps on a status segment or widget do not fill the chat.
@@ -267,4 +294,4 @@ Approval cards are drawn by the app from the core's data, with a frame no extens
 
 ## Testing
 
-The test sandbox mocks `pidroid:ui` like the other `pidroid:*` modules: `setSlot`, `updateSlot`, `onAction` and `registerCommand` are `vi.fn`s. Because the extension and its test share one instance, a test reads the handler from `registerCommand.mock.calls[0][1].handler` (or `onAction.mock.calls[0][0]`) and calls it with a stand-in context: `{ conversationId, ui: { input: vi.fn(...), notify: vi.fn() }, sendUserMessage: vi.fn(), memo: vi.fn(async (_name, candidate) => candidate) }`. A dialog stub that answers from a queue exercises the rerun rule's straight-line code without a Harness. `/resources/examples/extensions/plan-notes/test.ts` does this.
+In the test sandbox `pidroid:extension` is the real module and `pidroid:ui` is a mock: `setSlot`, `updateSlot` and `ask` are `vi.fn`s. A test imports the extension object and calls its handlers, `extension.commands.plan.handler(args, ctx)` and `extension.onAction(action, ctx)`, with a stand-in context: `{ conversationId, ui: { input: vi.fn(...), notify: vi.fn() }, sendUserMessage: vi.fn(), memo: vi.fn(async (_name, candidate) => candidate) }`. It installs `extension.extension` where it needs a registry. A dialog stub that answers from a queue exercises the rerun rule's straight-line code without a Harness. `/resources/examples/extensions/plan-notes/test.ts` does this.

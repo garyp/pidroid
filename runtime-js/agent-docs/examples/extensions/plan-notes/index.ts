@@ -2,7 +2,9 @@
 // `n/m` segment in the status row, and ticks a step off when the user taps it.
 //
 // What only PiDroid has (see /resources/docs/extension-ui.md):
-// - `registerCommand`: `/plan` appears in the composer's `/` sheet. Its handler runs in its own run, and `ctx.ui.input`
+// - `definePiDroidExtension` (`pidroid:extension`): the object the module exports as its default, holding the extension,
+//   its commands and its tap handler. Loading the module does nothing else; PiDroid registers what the object holds.
+// - `commands`: `/plan` appears in the composer's `/` sheet. Its handler runs in its own run, and `ctx.ui.input`
 //   asks the user in place of the composer. The handler runs from the top again after each answer, with the answers
 //   it already got returned at once, so it does nothing with side effects before its last question: it shows the plan
 //   and sends its message only once every step is in.
@@ -15,11 +17,9 @@
 //   shown the first one's change still sees the old values: taps on two different steps both stick, but the count
 //   stays off by the missed tap until the next tap, and two quick taps on one step count once.
 //
-// The extension adds no tool, so `defineExtension` declares `tools: []`.
-import { defineExtension } from "@earendil-works/pi-durable";
-import { onAction, registerCommand, setSlot, updateSlot } from "pidroid:ui";
-
-export const PlanNotes = defineExtension({ name: "plan-notes", tools: [] });
+// The extension adds no tool, so it gives `tools: []`.
+import { definePiDroidExtension } from "pidroid:extension";
+import { setSlot, updateSlot, type CommandHandler, type ActionHandler } from "pidroid:ui";
 
 /** The key of the widget and of the status segment. */
 const KEY = "plan";
@@ -75,32 +75,31 @@ async function show(conversationId: string, title: string, steps: string[], done
   );
 }
 
-registerCommand("plan", {
-  description: "Ask for the steps of a plan and keep them above the composer",
-  handler: async (args, ctx) => {
-    const title = args.trim() || "Plan";
-    const steps: string[] = [];
-    // One dialog at a time: each answer reruns this handler, which gets the earlier answers back at once.
-    while (steps.length < MAX_STEPS) {
-      const step = await ctx.ui.input(title, steps.length === 0 ? "First step" : "Next step (empty to finish)");
-      const text = step?.trim();
-      if (!text) break;
-      steps.push(text);
-    }
-    if (steps.length === 0) {
-      ctx.ui.notify("No steps, so no plan.", "warning");
-      return;
-    }
-    const done = steps.map(() => false);
-    await show(ctx.conversationId, title, steps, done);
-    // Added to the conversation without starting an answer; the model reads it with the user's next message.
-    await ctx.sendUserMessage(`My plan "${title}": ${steps.map((s, i) => `${i + 1}. ${s}`).join("; ")}`, {
-      triggerTurn: false,
-    });
-  },
-});
+/** `/plan`: asks for the steps one at a time, then shows the plan. */
+const plan: CommandHandler = async (args, ctx) => {
+  const title = args.trim() || "Plan";
+  const steps: string[] = [];
+  // One dialog at a time: each answer reruns this handler, which gets the earlier answers back at once.
+  while (steps.length < MAX_STEPS) {
+    const step = await ctx.ui.input(title, steps.length === 0 ? "First step" : "Next step (empty to finish)");
+    const text = step?.trim();
+    if (!text) break;
+    steps.push(text);
+  }
+  if (steps.length === 0) {
+    ctx.ui.notify("No steps, so no plan.", "warning");
+    return;
+  }
+  const done = steps.map(() => false);
+  await show(ctx.conversationId, title, steps, done);
+  // Added to the conversation without starting an answer; the model reads it with the user's next message.
+  await ctx.sendUserMessage(`My plan "${title}": ${steps.map((s, i) => `${i + 1}. ${s}`).join("; ")}`, {
+    triggerTurn: false,
+  });
+};
 
-onAction(async (action, ctx) => {
+/** A tap on a step of the widget ticks it off, or back on. */
+const tick: ActionHandler = async (action, ctx) => {
   if (action.name !== "toggle" || action.slot !== "aboveComposer" || action.key !== KEY) return;
   const { index, step, done } = action.context;
   if (typeof index !== "number" || !Number.isInteger(index) || typeof step !== "string") return;
@@ -111,4 +110,11 @@ onAction(async (action, ctx) => {
   await updateSlot("aboveComposer", KEY, `/done/${index}`, flags[index], opts);
   await updateSlot("aboveComposer", KEY, `/labels/${index}`, label(step, flags[index] === true), opts);
   await updateSlot("status", KEY, "/label", count(flags), opts);
+};
+
+export default definePiDroidExtension({
+  name: "plan-notes",
+  tools: [],
+  commands: { plan: { description: "Ask for the steps of a plan and keep them above the composer", handler: plan } },
+  onAction: tick,
 });

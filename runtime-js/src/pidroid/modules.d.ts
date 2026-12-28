@@ -22,6 +22,8 @@ declare module "pidroid:ui" {
   export const updateSlot: Ui["updateSlot"];
   export const onAction: Ui["onAction"];
   export const registerCommand: Ui["registerCommand"];
+  export type CommandHandler = import("./ui.ts").CommandHandler;
+  export type ActionHandler = import("./ui.ts").ActionHandler;
 }
 declare module "pidroid:html" {
   type Html = ReturnType<typeof import("./html.ts").bind>;

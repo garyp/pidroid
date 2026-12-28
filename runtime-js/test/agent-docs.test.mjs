@@ -336,3 +336,22 @@ test("extension_ui_doc_is_linked_and_matches_the_core", () => {
   const cmd = fs.readFileSync("src/pidroid/ui.ts", "utf8");
   assert.ok(page.includes("`^[a-z][a-z0-9-]{0,31}$`") && cmd.includes("/^[a-z][a-z0-9-]{0,31}$/"), "command names");
 });
+
+// The docs and examples teach one way to write an extension: PiDroid's parts go in the `definePiDroidExtension`
+// object (docs/superpowers/specs/2026-12-27-extension-objects-design.md §4).
+test("docs_describe_only_the_object_style", () => {
+  assert.ok(section("Available Imports").includes("| `pidroid:extension` |"));
+  const walk = dir =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  for (const file of walk("agent-docs/examples")) {
+    assert.ok(!/registerCommand|export const permissions/.test(fs.readFileSync(file, "utf8")), file);
+  }
+  assert.ok(!fs.readFileSync("agent-docs/docs/extension-ui.md", "utf8").includes("registerCommand("));
+  const update = section("Updating an extension written for an older PiDroid");
+  for (const word of ["registerCommand", "onAction", "setSlot", "Provider", "export const permissions"]) {
+    assert.ok(update.includes(word), word);
+  }
+  for (const word of ["commands", "slots", "providers", "permissions", "edit_extension", "propose_extension", "version"]) {
+    assert.ok(update.includes(`\`${word}`), word);
+  }
+});
