@@ -19,6 +19,7 @@ class NestedCall {
     this.subject,
     this.error,
     this.taskId,
+    this.details,
     this.at,
   });
 
@@ -40,6 +41,10 @@ class NestedCall {
 
   /// The call's task while it is live: an approval of this task waits on this call.
   final String? taskId;
+
+  /// What the call's tool reports while it runs: the numbers and short strings that its
+  /// view's summary may name.
+  final Map<String, Object?>? details;
 
   /// The call's place among all of its tool's calls, given when some are left out of the
   /// list.
@@ -107,6 +112,10 @@ List<NestedCall> parseNestedCalls(String? detailsJson) {
         subject: text('subject'),
         error: text('error'),
         taskId: text('taskId'),
+        details: switch (c['details']) {
+          final Map<String, Object?> details => details,
+          _ => null,
+        },
         at: switch (c['at']) {
           final int at => at,
           _ => null,
@@ -243,7 +252,7 @@ class _NestedCallRowState extends State<NestedCallRow>
     final view = viewFor(widget.views, call.name);
     final args = decodeOrNull(call.args);
     var summary = view != null && args != null
-        ? renderSummary(view.summary, args, null)
+        ? renderSummary(view.summary, args, call.details)
         : '';
     if (summary.isEmpty) summary = oneLine(call.subject ?? '');
     final parses = call.args == null || _parses(call.args!);
@@ -252,7 +261,7 @@ class _NestedCallRowState extends State<NestedCallRow>
       final readable = parses ? call.args : _closeCutJson(call.args!);
       final closed = parses ? null : decodeOrNull(readable);
       if (view != null && closed != null) {
-        summary = renderSummary(view.summary, closed, null);
+        summary = renderSummary(view.summary, closed, call.details);
       }
       if (summary.isEmpty) summary = argsSummary(readable ?? call.args);
     }

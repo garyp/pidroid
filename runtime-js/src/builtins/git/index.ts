@@ -260,12 +260,17 @@ const PAUSE_EVERY_MS = 100;
 /** How often progress is told, but for a new phase. */
 const REPORT_EVERY_MS = 200;
 
+/** Progress as the call's row says it: "Receiving objects 45%". */
+function said(phase: string, loaded: number, total: number | undefined): string {
+  return total ? `${phase} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : phase;
+}
+
 /**
  * Progress for the tool call's details: `tell` for the tool's own work, `onProgress` for isomorphic-git's. isomorphic-git
  * awaits its callback between steps of a checkout, so a timer's promise there now and then lets the runtime do other
  * work, which stops JavaScript that runs for more than a couple of seconds of CPU without returning to it.
  */
-function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>) {
+function progressTo(report: (value: { phase: string; loaded: number; total?: number; progress: string }) => Promise<void>) {
   let last = 0;
   let paused = 0;
   let phase = "";
@@ -274,7 +279,7 @@ function progressTo(report: (value: { phase: string; loaded: number; total?: num
     if (now === phase && time - last < REPORT_EVERY_MS) return;
     phase = now;
     last = time;
-    report({ phase, loaded, ...(total === undefined ? {} : { total }) }).catch(() => {});
+    report({ phase, loaded, ...(total === undefined ? {} : { total }), progress: said(phase, loaded, total) }).catch(() => {});
   };
   const onProgress = (e: { phase: string; loaded: number; total?: number }): Promise<void> | undefined => {
     tell(e.phase, e.loaded, e.total);
@@ -399,7 +404,8 @@ const tool = defineTool({
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
-    "refuses a folder that already has files, and defaults to one branch and depth 1. Commits are by " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. In a repository of more than 10,000 " +
+    "files only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +

@@ -129,6 +129,22 @@ Future<void> tap(WidgetTester tester, Finder f) async {
 }
 
 void main() {
+  testWidgets('a_running_call_says_what_it_reports', (tester) async {
+    await pumpScript(tester, [
+      {
+        'name': 'git',
+        'args': '{"op":"clone","dir":"/files/repos/linux"}',
+        'status': 'running',
+        'taskId': '11',
+        'details': {'progress': 'Receiving objects 45%'},
+      },
+    ]);
+    expect(
+      inNested(find.text('clone Receiving objects 45% /files/repos/linux')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('an_unfinished_script_shows_every_call', (tester) async {
     for (final script in ['pending', 'running', 'sleeping', 'waiting']) {
       await pumpScript(tester, [

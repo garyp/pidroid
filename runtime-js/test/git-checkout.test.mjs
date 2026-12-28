@@ -270,7 +270,10 @@ test("progress_never_pauses_for_a_second", async () => {
   const dir = fresh();
   const seen = [];
   const start = Date.now();
-  await good("clone", dir, { url, ref: "wide" }, { details: async v => void seen.push([v.phase, Date.now(), v.loaded, v.total]) });
+  await good("clone", dir, { url, ref: "wide" }, { details: async v => {
+    seen.push([v.phase, Date.now(), v.loaded, v.total]);
+    assert.match(v.progress, v.total ? /^[A-Z][A-Za-z ]+ (\d\d?|100)%$/ : /^[A-Z][A-Za-z ]+$/);
+  } });
   let last = start;
   for (const [phase, at] of [...seen, ["the end", Date.now()]]) {
     assert.ok(at - last < 1000, `${at - last} ms before ${phase}`);

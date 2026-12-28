@@ -25,7 +25,7 @@
       "git": {
         "displayName": "Git",
         "icon": "tool",
-        "summary": "{args.op} {args.dir}"
+        "summary": "{args.op} {details.progress} {args.dir}"
       }
     }
   }
