@@ -1,6 +1,6 @@
 ---
 id: pid-32cv
-status: open
+status: closed
 deps: [pid-2jly]
 links: []
 created: 2026-12-27T01:50:30Z
@@ -49,3 +49,7 @@ Owner (2026-12-28), answers to the three questions in section 11 of docs/superpo
 **2026-12-28T19:19:26Z**
 
 Owner (2026-12-28), on question 2 of section 11 (network access for the trusted JavaScript), two messages in his words. First: "In general, I'm not even sure the trusted JavaScript needs to be locked down to no network access. Seeing as how it's trusted, maybe it's okay to give it network access. Do you foresee a situation where that would be a security problem? The network access should still go through the Rust core, and the secrets should still stay out of the JavaScript. So it's more a question of, does the trusted JavaScript process have network capability? And then what is the default policy for the network capability? Unless there's a security concern that you have, I think it makes sense for the trusted JavaScript to have network capability and for the default policy to be that it's allowed all network access." Second: "I feel like you are locking down the trusted JavaScript process too much. In my mind, it's trusted pretty much the same as the current Rust code. The Rust code is trusted a little bit more, to be fair, but the trusted JavaScript process should be close. And any changes to it or changes I have to approve, they can't be made automatically by the agent. So I'm not sure I have the same concerns that you have. if there's a bug in the trusted JavaScript code that handles approvals, how is that any different from a bug in the trusted Rust code today that handles approvals?" How the architect applies it (not the owner's words): the design is rewritten as version 3 on this basis; the trusted JavaScript is not treated as hostile, it reaches the network through the kernel, allowed by default, with secrets kept in the kernel; the card that lets the assistant reach a web address is drawn whole by the trusted side, as today. Version 3 is with its reviewer and is committed to docs/superpowers/specs once it has passed.
+
+**2026-12-28T19:22:19Z**
+
+2026-12-28: version 3 of the design is committed (docs/superpowers/specs/2026-12-28-trusted-side-design.md), written on the owner's words recorded in the notes above, and passed by its independent reviewer against those words (fourth look). How the architect applies them (not the owner's words): the design drops the kernel's address record, kernel-drawn address lines and the hostile-bundle test, and lists what is kept and why in its section 5. Releases unchanged: measurement in 2.6.0 (pid-kmjn), the split in 2.7.0, trusted JavaScript from 2.8.0, on-phone changes in 2.10.0; an open-ended step 5 after that moves more of the Rust core and has no ticket yet. Nothing is open for the owner: all three section 11 questions are answered. docs/architecture.md and owner decision 38 are updated to match.

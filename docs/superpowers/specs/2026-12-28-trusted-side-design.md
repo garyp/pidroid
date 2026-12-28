@@ -1,296 +1,276 @@
 # The trusted side: a split designed for the move to JavaScript (pid-32cv, pid-sov5)
 
-Software architect, 2026-12-28. Design only; no code before the work is scheduled.
-Replaces `docs/superpowers/specs/2026-12-27-trusted-side-proposal.md`. Based on main 4c743c68, `docs/architecture.md`,
-the epic pid-sov5 and the built-ins survey. I read code and ran nothing. Line counts are `wc -l` on main.
+Software architect, 2026-12-28. Design only; no code before the work is scheduled. Version 3 of this file.
+Based on main, `docs/architecture.md`, the epic pid-sov5 and the built-ins survey. I read code and ran nothing.
 
-Status: revised after the independent review (`review-2.6.0/trusted-side.md`, "change first, then have the revision
-checked"). I took every point. Changed parts are marked **[T1]** to **[T6]** after the review's sections; section 13
-lists them.
+Status: rewritten after the owner's answers of 2026-12-28 (section 1). Versions 1 and 2 designed the trusted
+JavaScript as something the kernel must be defended against. The owner has ruled that out. This version keeps a
+restriction on it only for one of three reasons, and section 5 lists each one kept and each one dropped. It needs the
+independent reviewer's check against the owner's words before it is final. That check has passed ("Fourth look" in
+`review-2.6.0/trusted-side.md`), and its text changes are in.
 
-## 1. The owner's decision (2026-12-28)
+## 1. The owner's decisions (2026-12-28)
 
-> "The end goal is definitely to move more of the code into JavaScript and reduce the size of the Rust runtime. I think
-> having an intermediate milestone where it's still all Rust, but just divided into 2 separate halves like you
-> proposed is a good idea. But the end goal is definitely moving that second half into JavaScript. We're not going to
-> stop at just having 2 separate halves in Rust."
+1. **The end goal.** "The end goal is definitely to move more of the code into JavaScript and reduce the size of the
+   Rust runtime... We're not going to stop at just having 2 separate halves in Rust."
+2. **How far the trusted JavaScript is trusted.** "I feel like you are locking down the trusted JavaScript process too
+   much. In my mind, it's trusted pretty much the same as the current Rust code. The Rust code is trusted a little bit
+   more, to be fair, but the trusted JavaScript process should be close. And any changes to it or changes I have to
+   approve, they can't be made automatically by the agent... if there's a bug in the trusted JavaScript code that
+   handles approvals, how is that any different from a bug in the trusted Rust code today that handles approvals?"
+3. **Network.** "The network access should still go through the Rust core, and the secrets should still stay out of
+   the JavaScript... I think it makes sense for the trusted JavaScript to have network capability and for the default
+   policy to be that it's allowed all network access."
+4. **Changes made on the phone.** "A key on the phone is fine."
+5. **An update that meets a local change.** "Can we handle it using the same process we're currently using for app
+   updates to the agent JavaScript process, where it rebases the commits on top of the new version, and if there's
+   problems, it blocks them and puts an inbox notice... I don't think anything changes, does it?"
 
-So the first proposal's question ("stop at the split, or go on?") is answered. The split is a milestone on a settled
-road, and it must be drawn as if the second half were already another process in another language.
+**The answer to his question in 2:** a logic bug in approval code is no different in JavaScript than in Rust. I had
+designed against two things that are different: the engine is written in C, and the code can change on the phone.
+The second is covered by his approval of every change. The first justifies a process of its own and keeping secrets
+out, and nothing more that I can show a concrete case for (section 5).
 
 ## 2. Three parts
 
 | Part | Language at the milestone | Language at the end | Trust |
 |---|---|---|---|
-| **Kernel** | Rust | Rust | The hard boundary |
-| **Policy** | Rust | Signed JavaScript, a process of its own | Trusted because it is signed |
+| **Kernel** | Rust | Rust | Trusted |
+| **Trusted side** | Rust | Signed JavaScript, a process of its own | Trusted nearly as much: it is shipped by the release or approved by the owner |
 | **Untrusted** | JavaScript | JavaScript | Untrusted, as today: Pi Durable, extensions, model output, scripts |
 
-The untrusted side never talks to the policy part. It asks the kernel, as today; the kernel asks the policy part and
-then enforces the answer. Pi Durable's seams do not change.
+The security boundary that matters runs between the untrusted side and the other two. The line between the kernel
+and the trusted side is drawn by what must be Rust, not by distrust.
 
-## 3. Where the boundary runs
+## 3. What each part holds
 
-The test for each piece of today's Rust: **is it a mechanism or a decision?** A mechanism does a thing and must be
-correct for the app to be safe (kernel). A decision says whether, or what the user is told (policy).
+**Kernel: what has to be Rust.**
+- Secrets: storing them, the screen where one is entered, and putting one into a request for the addresses it is
+  bound to. No JavaScript holds a secret's value. The same for sign-in: the exchange of codes for tokens and their
+  refresh are built in Rust and never reach JavaScript (`egress/auth_http.rs`).
+- Carrying network requests (the egress proxy and TLS), for both JavaScript processes, with the filter for private
+  and local addresses that every request passes today, and counting model traffic where the bytes pass.
+- The file system, the stores, backup files, building (converter, bundler, package store).
+- Starting and confining every JavaScript process; reading every frame from the untrusted side as hostile.
+- Delivering the user's taps as real input: the untrusted side cannot make one.
+- Checking that the trusted JavaScript is the shipped one or one the owner approved, and falling back.
+- Android access, local models, media.
 
-**Kernel: stays in Rust for good.**
-- Secrets and their injection at egress. No JavaScript, trusted or not, ever holds a secret.
-- The egress proxy, TLS, and the addresses the user has allowed (3.1).
-- The virtual file system: mounts, path resolution, reading and writing.
-- Starting and confining every JavaScript process, and checking every frame from any of them as hostile.
-- The channel that carries the user's taps, and what the kernel draws itself (section 5).
-- **Live state [T2]:** leases, waiting calls, abort switches, what a call created, which requests its gate let run.
-  These are in memory in `Broker` today and stay in the kernel. Policy keeps nothing between two questions, so it
-  can be restarted at any time.
-- `policy.db` as a store, backup and restore, switching versions with the watchdog.
-- Building: the converter and bundler, the package store and downloads, snapshots and digests.
-- Spending limits (`gateway.rs`) **[T1]**.
-- Signature checks of the policy bundle, refusing a downgrade, falling back to the shipped bundle.
-- Android access (device, calendar, notifications, sign-in), local models, media.
+**Trusted side: everything that decides.** At first what is called policy today:
+- Permissions: matching requests to grants, the whole of every approval card including web addresses, what an
+  answer grants, revoking, leases.
+- Review: what a review card says, and when a review is applied.
+- MCP server policy, schedule checks, the user job's scope, spending limits, Inbox notices, grants in words for
+  Settings and restore.
 
-**Policy: Rust at the milestone, JavaScript at the end.**
-- The broker's decisions: matching requests to grants, what an approval card says, what an answer grants
-  (`broker/` 9,200 lines, less its path grammar, wire code and live state).
-- Review: what a review card lists and warns about. In the reviewed-change design a kind has three steps;
-  **prepare** and **apply** are kernel, **describe** is policy.
-- Grants in words for Settings and the restore screen; which grants a restore keeps or combines.
-- MCP server policy, schedule argument checks, the user job's scope, Inbox notices.
+Later, anything else in the Rust core that decides and is not on the kernel list can follow it: this is the owner's
+"move more of the code into JavaScript". The built-ins survey's Rust table is the list to go through.
 
-### 3.1 The floor [T1]
+**It has, through kernel services:** its tables in the store, files, the clock, and the network, allowed everywhere
+by default. "Everywhere" means every address the kernel's ordinary rules allow, with the local-network exceptions
+the app has today. Requests go through the kernel, which attaches a secret by name where one is bound to the address.
 
-**What a hostile or broken policy part can do.** Everything the kernel lets policy decide. It can write a false card
-("read the weather") and record a wide grant from the user's honest tap, or never ask at all. So it can let the
-untrusted side read and write the user's files, use the calendar and other device sources, share, call MCP tools,
-schedule runs, spend on models up to the kernel's limit, call any address the user has allowed with that address's
-secret attached, and get an extension or a source change installed by describing it falsely. From the first slice
-that ships, signed JavaScript is trusted with the user's consent. Signing is the protection.
+## 4. The interface
 
-**What it cannot do, whatever it answers: the floor.**
-1. Read a secret.
-2. Reach an address the user has not allowed on a line the kernel drew.
-3. Forge a tap, or apply a review the user did not answer.
-4. Spend past the kernel's limit.
-5. Replace itself, or leave its process.
+The two parts are separate programs at the end, so the interface is messages. That is the one fact the Rust
+milestone must respect.
 
-**How 2 works.** There is no list of confirmed hosts today: every `/net` address is "ask", and the approval is the
-confirmation. So:
-- On every card that would make an address reachable, **the kernel draws the address line and the buttons itself**,
-  from the request. Policy supplies the words around them. One card, one tap.
-- The kernel records the address with the length of the answer (once, one hour, this conversation, always) and
-  enforces it at egress, whatever policy later says.
-- This holds for every way an address becomes reachable: a web request, each new host of a redirect, a model provider
-  an extension declares (its install card), an MCP server, a device on the local network, and which secret goes to
-  which address.
-- **Revoking:** when the user revokes an address in Settings, the kernel removes it from its record on the tap
-  itself, without waiting for policy.
-- **A one-time fill.** The record is new in step 1. At the update the kernel fills it from what the user already
-  allowed: `/net` and `@net` grants, model providers and MCP servers. Otherwise every "always" answer would stop
-  working. After a restore the kernel fills it the same way from the backup's data.
+- **Events in:** the kernel passes the trusted side what happens: a request from the untrusted side (one or several
+  of one call, or "would this be allowed?"), a tap, a call or extension that ended, a review that is ready, a
+  schedule or MCP server being created, a restore, a start after an update.
+- **Service calls out:** while handling an event the trusted side calls kernel services: read its tables, read a
+  file, fetch from the network, show a card, apply a review, start a build.
+- **Replies carry the writes:** a verdict comes with its row changes and the store revision it was based on. The
+  kernel commits both in one transaction, or asks again if the revision moved. This keeps an answer and its grant
+  atomic, and stops a grant revoked a moment ago from being used.
+- **One `policy.db`**, with each table given an owner in step 1's plan.
+- **Versioned messages**, so a kernel and a trusted bundle from different releases refuse each other clearly.
+- **No answer is a refusal.** For an ended call the kernel ends its leases and waiting calls itself.
 
-The floor is a test from the first day of the split: a deliberately hostile policy part is installed and the suite
-shows the five lines hold.
+The event list is today's code paths given names. It is not closed by principle: a new event or service is added
+when a feature needs it, as a function is added in Rust today.
 
-## 4. The interface, designed for the move
+**How the milestone keeps the interface honest:**
+- **Separate crates.** The trusted-side crate depends only on a small interface crate (plain data types and the path
+  grammar), never on the kernel.
+- **Every message is encoded and decoded at the seam in all test builds.**
+- **Recorded exchanges** (the event, the service calls and their results, the reply), hostile requests included.
+  The JavaScript must give the same replies. This is the acceptance test of each slice that moves.
 
-### 4.1 Rules
+## 5. Restrictions: kept and dropped
 
-1. **Messages only.** Every call is a request and a reply of plain data with a stated size limit.
-2. **The kernel asks; policy answers.** Policy never starts a conversation and never addresses the untrusted side.
-3. **Policy holds nothing and remembers nothing [T2].** No file handle, socket, secret or database connection, and no
-   state between questions. Every fact it needs is in the request: the clock, which extension owns the tool, the
-   model providers in use, MCP tools marked read-only, device source declarations, whether an address is pinned to a
-   local device, the items a picker card offers. That is also what makes a recorded exchange replayable.
-4. **Fail closed.** No answer, a late answer, or one that does not fit its schema is a refusal. Per question: for
-   `decide`, `answer` and `check`, refused; for `ended`, the kernel ends the leases and waiting calls itself and
-   keeps a removed extension's grants unusable; for `migrate` and `restore`, the old rows stay untouched; for
-   `describe` and `notify`, nothing is shown and a review cannot be answered.
-5. **The kernel checks every answer against the floor.**
-6. **Versioned.** Each message type has a version, so a bundle and a kernel from different releases refuse each
-   other clearly.
+A restriction on the trusted side is kept only if (a) today's Rust code has an equal one, (b) it protects against
+the untrusted side, or (c) it makes the code simpler or more reliable.
 
-### 4.2 Questions the kernel asks [T2]
+**Kept**
 
-| Question | Asked when | Reply |
-|---|---|---|
-| `decide` | A call arrives with one or several requests, bound to the call's input. Two modes: ask if needed, or only say whether it would be allowed | Per request: allow, refuse with a reason, or ask with this card. All cards of one call are filed or none |
-| `answer` | The user tapped a card, revoked a grant in Settings, or granted from an Inbox notice | Row changes |
-| `describe` | A review reaches "waiting"; Settings or the restore screen lists grants | The card's sections; each grant in words |
-| `ended` | A call ended or was stopped; an extension was removed | Row changes: cards cancelled or denied, grants revoked |
-| `restore` | A backup is restored in parts | Which grants are kept and how they combine |
-| `check` | A schedule, MCP server or user job is created or changed | Accept, or refuse with a reason |
-| `notify` | An event the user may need to see | Inbox notices and notification text |
-| `migrate` | First start after an update or restore | Row changes that bring policy's tables to this version |
+| Restriction | Reason |
+|---|---|
+| A secret's value never enters JavaScript; the kernel attaches it | Owner's words. (a): today "JS only ever sees `pidroid-secret:<name>`" (`secrets/mod.rs`) |
+| A secret goes only to the addresses it is bound to, and the binding is set where the secret is entered, in the kernel | (a): today the binding is sealed with the credential and egress substitutes only "for the bound origins". Without it "secrets stay out of JavaScript" would mean little, since the trusted side could ask for any secret to be sent anywhere. See section 10 |
+| A process of its own, confined like the others | (b): untrusted JavaScript in the same process could change it. The engine is C |
+| The untrusted side reaches it only through the kernel | (a) and (c): that is how requests arrive today, and Pi Durable's seams stay as they are |
+| Only shipped or owner-approved code runs as trusted; the kernel checks at every load | Owner's words: "they can't be made automatically by the agent" |
+| An address supplied by the untrusted side is fetched only with the permission the untrusted side would need | (b): otherwise an extension or the model gets a request out with no card by having trusted code fetch it. This limits the untrusted side, not the trusted one, which may fetch anywhere for its own purposes |
+| The filter for private and local addresses applies to the trusted side's requests | (a): every connect address goes through it today, Rust's own requests included |
+| Sign-in codes, tokens and refresh stay in the kernel | (a): `egress/auth_http.rs` |
+| Model traffic is counted in the kernel's egress; the limit and its notice belong to the trusted side | (c): counting covers every redirect and chunk without a message for each |
+| A change made on the phone may not touch packages or the build setup | The approval screen cannot show what they bring in |
+| A change made on the phone may not alter the row format | (c): the shipped version can always take over |
+| A changed trusted side is built in a converter process that has handled nothing else, and its bundle and bytecode are checked at each load | (b): the usual converter handles untrusted pages |
+| The screen that approves a change to the trusted side is the kernel's | The same reason: the code being replaced should not draw the approval of its replacement |
+| Taps come from the kernel | (b) |
+| Durable state lives in the store, not in the process's memory | (c): Android may kill the process at any time, and it must restart cleanly |
+| Replies carry the writes, with a revision | (c): atomic, no race with a revoke |
+| No answer is a refusal | (a): an error refuses today |
 
-Each is today's code path given a name. The list is closed; a new question is new surface. The restore screen runs
-today in a process that never starts the core, so the policy part must be startable there too.
+**Dropped from version 2**
 
-### 4.3 The store [T3]
+| Dropped | Why it was there |
+|---|---|
+| No network for the trusted side | Defence against a bad trusted bundle. Now: network through the kernel, allowed everywhere by default |
+| The kernel's own record of allowed addresses, its one-time fill at update and restore, and removing an address on the tap | The same. The trusted side owns approvals fully |
+| Address lines and buttons on cards drawn by the kernel | The same. The trusted side draws the whole card |
+| "The floor" as five promises, and the test that installs a hostile trusted bundle | The same. What remains is the secrets rows above, tested as ordinary kernel tests |
+| Spending limits and "apply a review only after the user's answer" enforced in the kernel | The same. Both are decisions and move; only the counting stays (kept list) |
+| No file access; every fact passed in the request; the trusted side remembers nothing | Partly replay, partly distrust. Services cover it, and recorded exchanges record the service calls |
+| A closed list of questions | Distrust. It grows as Rust code moves |
+| The kernel checks every answer against the floor | Distrust. It checks that a message fits its schema, as a type does in Rust |
+| Moving text first because it is "safer" | Distrust. Slices move in the order that is easiest |
 
-- **One `policy.db`, owned by the kernel**, with each table marked kernel or policy. Every table gets an owner in
-  step 1's plan, including settings, the audit log, spending use, reports, extension versions and runs, and composer
-  drafts. No second file and no migration of the user's data for the split.
-- **Policy only reads.** Its one service besides snapshot reading (a review's file by digest, size-limited) is
-  reading its own tables.
-- **A reply carries the writes:** "this verdict, and these row changes, based on store revision N". The kernel
-  commits verdict and rows in one transaction if the revision is still N, and asks again otherwise. So an answer and
-  its grant stay atomic, and a grant revoked while policy was thinking cannot be used. The kernel refuses row changes
-  that name a kernel table, and asks again only a small fixed number of times before refusing.
-
-### 4.4 Cost of the hop [T4]
-
-The kernel may reuse an allow only for the **same** request from the same asker, until the earliest of: its expiry,
-a change of store revision, a change of the facts of rule 3, or the end of the call. An allow from a Once answer is
-never reused. Many files at once go in one `decide`. Reuse across a folder is added only if the measurement shows a
-need, because the kernel would then match prefixes and denies itself, which is policy again.
-
-### 4.5 How the milestone proves the interface [T5]
-
-- **Separate crates.** `pidroid-policy` depends only on a small interface crate of plain data types, which also
-  holds the path grammar both sides need. The compiler then refuses a shortcut.
-- **Recorded exchanges.** Whole exchanges as data: request, facts, clock, every store read, the reply. Hostile and
-  malformed requests included. The JavaScript policy part must later give the same replies; this is the acceptance
-  test of every slice that moves.
-- **Every message is encoded and decoded at the seam in all test builds.** That proves "messages only" at almost no
-  cost. A few tests use a real second process for a crash, a hang and a late answer.
-
-## 5. What the kernel draws itself
-
-- The address line and buttons of every card that makes an address reachable (3.1).
-- Entering a secret, and which address it goes to.
-- Confirming a change to the policy part itself (step 4): version, diff, fingerprint.
+**What this accepts,** in plain words: once it is JavaScript, a bug in the trusted side, or a flaw in the engine
+reached through data the untrusted side controls, can approve anything and send what it sees to any address. The
+same is true of a bug in today's Rust approval code, except for the engine flaw, which would have to survive a
+confined process. A secret's *value* stays out of reach either way, but its *use* does not: a trusted side that has
+been taken over could push to the user's GitHub or spend on their model account, since both go to bound addresses.
+The spending limit would not stop it, because the limit is its own. It still could not change the trusted code,
+which needs the kernel's screen.
 
 ## 6. The steps
 
-Releases agreed with the product manager (2026-12-28), who moved the split from 2.6.0 to 2.7.0: 2.6.0 already
-carries packages and the reviewed change, which rewrite parts of the same core. If either slips, step 1 does not move
-up unless the coordinator sees the core is quiet.
+Releases as agreed with the product manager. The simpler split does not change the plan; it makes step 1 smaller
+(no address record, no data fill, no split of the cards).
 
-| Step | What | Release | Security boundary |
-|---|---|---|---|
-| 0 | Less policy to move: one "waiting on you" mechanism (pid-fixt), one review (pid-qabj), named permissions replaced by paths | 2.5.0 and 2.6.0, already planned | Unchanged |
-| 0b | **Measure the process we already have [T5].** The app already runs a second confined QuickJS process, the script child of code mode, so no special build is needed (owner, 2026-12-28). On an emulator, measure that process: start time, the time for one question and answer across the process boundary, and its memory beside the runtime. Limits named beforehand: start under 300 ms, one question and answer under 5 ms at the median, under 20 MB resident when idle. Use a release build; load a bundle of about the size policy will be (generated code is enough), since the script child starts nearly empty; measure the start both cold and right after a kill; report the slowest 5% as well as the median. A check on a phone follows only if a time is over a quarter of its limit or memory over half, since an emulator runs on server cores and does not show how Android reclaims memory under pressure. The case beside a local model waits until local models are in use. Also: the interface written down, and 2.6.0's new core code (package store, shared review) placed on the side of the line it will live on | 2.6.0 | Unchanged |
-| 1 | **The split in Rust:** kernel and policy crates, the interface of section 4, an owner for every table, kernel-drawn address lines, the recorded exchanges, the hostile-policy floor test, the hop measured | 2.7.0 | Unchanged |
-| 2 | **Security design review, then the trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key; signature check, fail closed. First slice: `describe` and `notify`. Checked on a phone before this ships: whether Android kills the policy process in the background, for example during a scheduled run with the screen off, and what a request then costs | 2.8.0 | Changes here (OD-13) |
-| 3 | **Move the rest:** `decide`, `answer` and `ended` together, since each reads the rows the others write; then `check`, `restore`, `migrate`. A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change. Adversarial review rerun before the release | 2.9.0 | As step 2 |
-| 4 | **Change the policy part from the phone:** the assistant proposes, the user sees the diff on a kernel screen and confirms; device key; downgrade refusal and fallback; offline (OD-34). A review of this path | 2.10.0 | As step 2 |
+| Step | What | Release |
+|---|---|---|
+| 0 | Less to move: one "waiting on you" mechanism (pid-fixt), one review (pid-qabj), named permissions replaced by paths | 2.5.0, 2.6.0 |
+| 0b | Measure the code mode script process on an emulator (pid-kmjn): start time, one event and reply across the process boundary, memory beside the runtime, with a bundle of realistic size. The interface written down; 2.6.0's new core code placed on the side it will live on | 2.6.0 |
+| 1 | **The split in Rust:** two crates, the interface of section 4, an owner for every table, the recorded exchanges | 2.7.0 |
+| 2 | **The trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key. First slices move. Checked on a phone: whether Android kills the process in the background (pid-alfp). From here the architecture page's rule changes (appendix A) | 2.8.0 |
+| 3 | **The rest of policy moves.** Events that read each other's rows move together (a request, its answer, its end). A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change | 2.9.0 |
+| 4 | **Change the trusted side from the phone** (section 7) | 2.10.0 |
+| 5 | **More of the core follows,** piece by piece from the survey's Rust table, as ordinary work | After |
 
-- Step 1 carries most of the design risk and none of the security risk.
-- **Step 2 is not "text only" [T6].** A false card gets a real tap. It comes first because it writes no rows, so it
-  is the smallest slice, not because it is harmless. The reviews before it are for that reason.
-- Step 4 is last because it is the only step where code the release did not ship becomes trusted. Two rules for it:
-  - **A change made on the phone may not alter the format of policy's rows.** Then the shipped bundle can always
-    read them, and falling back never ends in "every request refused".
-  - **An app update against a policy part changed on the phone:** see question 3. The app's own editable source has
-    a flow for this (`jsbuild/follow`); step 4's design says whether policy reuses it.
+## 7. Step 4: changes made on the phone
 
-What the Rust runtime loses by the end of step 3, roughly: most of `broker/`, the describing half of `ext/`,
-`skills.rs` and `jsbuild/proposal.rs`, the policy in `mcp/`, and the content half of `ui/` (`ui/app.rs`, 3,600
-lines, mixes both today). The policy crate's size after step 1 is the real number.
+It is the app's own source flow (source editing design, sections 3 and 4; `jsbuild/reconcile.rs`), with one
+addition: the fingerprint.
 
-## 7. The security review
+- **Proposing and approving.** The assistant proposes a change as it proposes a source change today. The kernel
+  shows the diff on its own screen and the owner confirms with the phone's key (fingerprint or screen lock; with no
+  screen lock it is not offered). The assistant cannot install one.
+- **What the key signs.** The change, not the built bundle: the whole ordered list of approved changes with a
+  counter, the digest of the shipped source they sit on, and a SHA-256 over each file's path, old bytes and new
+  bytes as shown on the screen (git's ids are SHA-1 and the assistant writes the commits). The kernel records the
+  last counter it accepted; turning a change off raises it too.
+- **Building.** The kernel builds the bundle itself, in a converter process that has handled nothing else, and
+  records the digests of the bundle and its bytecode in its own store, which no backup restores. It checks them at
+  every load. A change may touch only the trusted side's source, not the build setup or packages.
+- **An update.** Exactly today's process. Before anything starts, the kernel replays the signed originals onto the
+  new shipped source. A clean replay that builds and passes the start-up check runs with **no new approval**, as a
+  clean rebase of the app's source does (that design's D5). A conflict, a merge commit or a failed check sets the
+  change aside: the shipped version runs alone and the Inbox says which commit and files. Bringing it back is an
+  ordinary proposal with a fingerprint.
+  - The check is today's: it builds and starts. "Starts" includes answering a few fixed requests with well-formed
+    replies, whatever the verdict, which refuses no real change and catches a bundle that loads but cannot answer.
+    It is **not** the recorded exchanges, which hold the shipped answers and would refuse every real change.
+  - **What this check misses:** a clean merge can silently change what a rule means, with no fault then or later.
+    The Inbox item that today's process files for carried-over changes says so for the security rules.
+  - Today's boot watchdog applies, and the kernel's own screen can turn a change off. Otherwise a change that fails
+    on every request would leave an app that refuses everything.
+  - The check runs before the store is migrated, and only the version that will run migrates it. A change that reads
+    rows in a way the update broke is either caught by the check, shows as a fault later, or gives a wrong answer
+    silently (see above).
+  - A change made on the phone may not alter the format of the rows, so the shipped version can always take over.
+- **When a change is set aside,** the owner's rules are off and the shipped ones apply. If the change was stricter,
+  that loosens security. The notice says so and is also a phone notification, since a scheduled run may start before
+  the Inbox is opened. It says in one line why the change was set aside and opens straight to the review that
+  puts it back (product manager).
+- **A restore on another phone.** The key stays behind, so local changes are not in force. The Inbox says they are
+  waiting, and they are offered together in one review where they can be.
 
-- **On paper, before step 2 builds:** the threat model, the floor and the interface, by a reviewer who did not write
+## 8. Reviews before release
+
+- **Before step 2:** the interface and the kept restrictions of section 5, on paper, by a reviewer who did not write
   them.
-- **Adversarial, before the releases of steps 2 and 3:** the old Phase 4 classes, plus
-  - a hostile policy bundle against each line of the floor;
-  - false card text: a card that says one thing and grants another;
-  - hostile request fields from the untrusted side aimed at policy's parsing and card text;
-  - forged, replayed or downgraded bundles;
-  - a memory bug in the JavaScript engine inside the trusted process;
-  - the policy process killed for memory or hung: every request must be refused, and the app must recover.
-- **Before step 4:** the signing and update path on its own.
-
-## 8. Settled here, and left open
-
-- **Chord in the trusted process:** no. Eight questions; less trusted code is worth more than a general object
-  system.
-- **The trusted process uses no Pi Durable.** Plain TypeScript, bundled.
-- **An extension cannot add a question or a review kind** (OD-35: policy is core).
-- **Anytype's pairing link** stays in the kernel because it carries a credential. Whether Anytype becomes an ordinary
-  MCP server is decided in step 3's design (agreed with the product manager).
-- **A phone without a fingerprint:** the device key is unlocked by the phone's screen lock (fingerprint, PIN or
-  pattern). With no screen lock at all, changing the policy part on the phone is not offered.
+- **Adversarial, before the releases of steps 2 and 3,** aimed at the untrusted side, which is still the adversary:
+  - hostile request fields aimed at the trusted side's parsing and at what cards say;
+  - a card that could be made to say one thing and grant another by the requester's input;
+  - no path from either JavaScript process to a secret's value, and no secret sent to an address it is not bound to;
+  - the trusted process killed or hung: requests are refused and the app recovers;
+  - the old Phase 4 classes.
+- **Before step 4:** forged, replayed, reordered or downgraded changes; the build and load checks of section 7.
 
 ## 9. Checked against the commitments
 
-- **OD-13** changes at step 2; appendix A has the wording. Until then it stands.
-- **OD-34:** signing, review and fallback need no network.
-- **OD-35:** the policy part is core, in small modules behind one interface; no extension knows it.
-- **OD-36:** a user who confirms a change to the policy part is trusted; the kernel screen says plainly that this
-  code decides what the assistant may do.
-- **OD-19:** the interface is the seam the commitment asks for.
-- **Release data survives:** no table moves for the split; the kernel's address record is filled once from existing
-  grants (3.1). Later changes to policy's tables go through `migrate`.
-- **OD-8:** one store, no throwaway policy process, no folder-wide reuse.
+- **OD-13** is amended by the owner's decision (appendix A): from step 2 the trusted JavaScript is trusted.
+- **OD-34:** approving, building and falling back need no network.
+- **OD-35:** the trusted side is core, in small modules; no extension knows it and none can add to it.
+- **OD-36:** the owner's approval of a change is trusted.
+- **OD-19, OD-8:** one interface, one store, no defences without a concrete case.
+- **Release data survives:** no data moves for the split.
 
-## 10. New surface
+## 10. For the owner: nothing to decide, two things to know
 
-Internal to the core, none of it public to extensions: the policy interface (eight questions, two read services),
-the policy bundle's format and signature, table ownership in `policy.db`, the kernel's record of allowed addresses,
-kernel-drawn address lines. From step 4, one user-facing addition: proposing and confirming a change to the policy
-part.
+- Which addresses a secret may be sent to stays bound in the kernel, set where the secret is entered. This is
+  today's rule (`egress/secrets.rs` substitutes only when "the request origin is one of the binding's origins"), so
+  it follows from "secrets should still stay out of the JavaScript".
+- The one real difference from Rust is the engine, which is written in C: a flaw in it, reached through a hostile
+  request field, could approve anything. It would have to survive a confined process, and it could neither replace
+  the trusted code nor read a secret.
 
-## 11. For the owner
+## 11. Not verified
 
-1. **Changes made on the phone (step 4):** is a key kept in the phone, unlocked by fingerprint or screen lock, enough
-   to make a changed policy part trusted? Or must every policy part carry the release key, so a change still needs a
-   build from your machine? I recommend the phone's key: without it, security rules cannot be changed from the phone.
-2. **Addresses:** should the part of the app that can never be changed from the phone always show you the web
-   address before the assistant first reaches it? I recommend yes. It stops a bad change to the security rules from
-   sending your data to an address you never allowed.
-3. **Updates:** when an app update changes the security rules and you have changed them too, which wins? I recommend
-   the update's version, with your change offered again for review, so a security fix is never missed. (If you pick
-   your own version instead, an update that changes the row format meets the fallback rule of section 6, and step 4
-   must handle that.)
+- Nothing was run. Hop cost, process start and memory wait for step 0b; background kills for pid-alfp.
+- How much of `ui/`, `mcp/`, `skills.rs` and `jsbuild/` separates cleanly was judged from names and call sites.
+- Step 5's list has not been drawn up.
 
-## 12. Not verified
+## 12. History of this file
 
-- Nothing was run. The hop's cost, a second QuickJS process's start time and memory, and the policy crate's real size
-  are unknown until steps 0b and 1. The three limits in step 0b are my judgment, not measured needs: the policy
-  process starts once with the app, a permission check happens on every file and network request, and the process
-  is idle most of the time.
-- Whether Android kills a long-lived policy process in the background. The script child lives for one script, so the
-  existing process cannot show this. If it is killed, every request waits for a cold start or is refused. It is
-  checked on a phone before step 2 ships, not before step 1.
-- How `ui/` separates into transport and content was not read in full. The reviewer did not read `mcp/`, `skills.rs`
-  or `jsbuild/` beyond names and call sites, and nor did I for this revision.
-
-## 13. Changed after the independent review
-
-| Mark | What changed | Where |
-|---|---|---|
-| T1 | The floor: no host list exists today, so the kernel draws the address line and buttons of every card that makes an address reachable and records it for the length of the answer. The "can" list now names false cards and every kind of access. Reviews applied only on the user's answer, and spending limits, are in the floor. | 3, 3.1, 5 |
-| T2 | Eight questions instead of six: several requests per call, "would this be allowed", `ended`, Settings and Inbox answers, grants in words, `restore`. Facts come in the request. Live state stays in the kernel; policy remembers nothing. | 3, 4.1, 4.2 |
-| T3 | One `policy.db` with tables marked by owner, not two files. Policy only reads; replies carry row changes with a store revision. | 4.3 |
-| T4 | An allow is reused only for the same request, never from a Once answer. | 4.4 |
-| T5 | Proofs: crates and recorded exchanges kept; the suite in a Rust policy process replaced by encoding every message in tests. A measurement of a second QuickJS process moved before step 1; after the owner's question (2026-12-28) it measures the existing code mode process on an emulator, not a special phone build. | 4.5, 6 |
-| Second look | The address record's one-time fill at update and restore; revoking removes an address on the tap; what failing closed means per question; kernel tables refused in row changes and a limit on asking again; question 2 reworded. | 3.1, 4.1, 4.3, 11 |
-| T6 | Step 2 is not "text only". `decide`, `answer` and `ended` move together. Rules for fallback and for an update meeting an on-phone change. Owner questions reworded and one added. | 6, 7, 11 |
+- Version 1 (2026-12-27): recommended stopping at the Rust split and deciding again.
+- Version 2 (2026-12-28): designed for the move, with a kernel floor against a bad trusted bundle; independently
+  reviewed three times (`review-2.6.0/trusted-side.md`). Its interface points that were about reliability are kept
+  (one store, replies carry writes, encoding at the seam, recorded exchanges, events for ended calls and restore);
+  the third look's points on signing, building, notices and migration order are in section 7.
+- Version 3: the floor and the other defences against the trusted side removed on the owner's word (section 5).
+  Not taken from the third look, because the owner asked for today's process unchanged: signing a list of changed
+  answers and allowing only those after an update, and asking for the fingerprint again when an update changed a
+  file the local change also touches. Today's flow does neither.
 
 ## Appendix A: text to record
 
-**`docs/architecture.md`, "Trust", replacing the first bullet:**
+**`docs/architecture.md`, "Trust", replacing the first bullet and the text added by PR 356:**
 
 > - The Rust core is the only hard security boundary. All JavaScript, Pi Durable and every extension included, is
 >   untrusted. (OD-13)
-> - This will change, by the owner's decision of 2026-12-28 (OD-38): the Rust core is to shrink to a kernel, and the
->   policy code (permission decisions, approval and review cards) is to move into signed JavaScript in a process of
->   its own. The Rust split into kernel and policy is a milestone, not the end. From the release that ships the first
->   trusted JavaScript, the rule reads: the kernel is the hard boundary for secrets, the addresses the app may reach,
->   the user's taps, spending limits and process confinement; the signed policy part is trusted because the release
->   key or the user signed it; all other JavaScript stays untrusted. Until then the first bullet holds. Design the
->   core's interfaces for the move. (`docs/superpowers/specs/2026-12-28-trusted-side-design.md`)
+> - This will change, by the owner's decisions of 2026-12-28 (OD-38): the Rust core is to shrink to a kernel, and the
+>   code that decides (permissions, approvals, review, and later more) is to move into signed JavaScript in a process
+>   of its own. The Rust split is a milestone, not the end. The trusted JavaScript is trusted nearly as much as the
+>   Rust code: do not design against it as if it were hostile. It has network access through the kernel. The kernel
+>   keeps secrets out of all JavaScript, runs only trusted code that the release shipped or the owner approved, and
+>   confines each process. All other JavaScript stays untrusted. The first bullet holds until the release that ships
+>   the first trusted JavaScript. (`docs/superpowers/specs/2026-12-28-trusted-side-design.md`)
 
-**Owner decisions, new row 38:**
-
-> | 38 | **The trusted side moves to JavaScript** (2026-12-28). The end goal is to move more of the code into JavaScript and reduce the size of the Rust runtime. Dividing the Rust core into two halves, a kernel and a policy part, is an intermediate milestone; the second half then moves into signed JavaScript. This amends decision 13 from the release that ships the first trusted JavaScript: the kernel stays the hard boundary, and only the signed policy part becomes trusted JavaScript. | "We're not going to stop at just having 2 separate halves in Rust." |
+**Owner decision 38, additions to the row** (his words are in section 1, items 2 to 5): the trusted JavaScript is
+trusted pretty much the same as the current Rust code; it has network capability through the Rust core, allowed by
+default, with secrets kept out of it; a key on the phone may approve a change; an update follows the app's own
+rebase process.
 
 **Note on pid-sov5 and pid-32cv:**
 
-> Owner (2026-12-28): the end goal is settled. The two-part Rust split (kernel and policy) is a milestone; the policy
-> part then moves into signed JavaScript ("We're not going to stop at just having 2 separate halves in Rust").
-> Recorded as owner decision 38, which amends decision 13 from the release that ships the first trusted JavaScript.
-> The design is docs/superpowers/specs/2026-12-28-trusted-side-design.md: the interface is drawn for the move, in
-> steps aimed at 2.6.0 (a measurement of the existing code mode process) to 2.10.0, the split itself at 2.7.0. For the owner: the three questions in
-> its section 11.
+> Owner (2026-12-28): the trusted JavaScript is trusted nearly as much as today's Rust and is not to be locked down
+> as if hostile; it gets network access through the kernel, allowed by default; secrets stay in the kernel. The
+> design (docs/superpowers/specs/2026-12-28-trusted-side-design.md, version 3) drops the kernel's address record,
+> kernel-drawn address lines and the hostile-bundle test, and lists what is kept and why in its section 5. Releases
+> unchanged: measurement in 2.6.0, the split in 2.7.0, trusted JavaScript from 2.8.0, on-phone changes in 2.10.0.
+> Nothing is open for the owner. The independent reviewer passed version 3 against his words (fourth look).
