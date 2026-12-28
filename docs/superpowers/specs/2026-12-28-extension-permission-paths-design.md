@@ -239,13 +239,9 @@ Between them `wider` is accepted and stored but has no button, so lasting answer
 
 ---
 
-### Task 1: The 2.4.0 fixture (Sonnet)
+### Task 1: The 2.4.0 fixture
 
-**Files:** create `core/pidroid-core/tests/fixtures/datadir-2.4.0/{data,export.age}`; modify `core/pidroid-core/tests/backup.rs`.
-
-- [ ] In a worktree at `22a38afa`, extend `capture_release_fixture` (pattern: `/mnt/project-files/fixtures-2.3.0/capture-2.3.0.patch`) and run `scripts/capture-datadir-fixture.sh 2.4.0`. Keep the patch in `/mnt/project-files/fixtures-2.4.0/`.
-- [ ] Contents, on top of 2.3.0's: past-conversations `read` as Allow Always, Allow 1 hour and Allow This conversation, and a Deny Always in a separate conversation-scoped row where Deny would otherwise mask the Allow; `search` Allow Always; git `force-push` Allow Always on `https://github.com/fixture/saved.git` and Deny Always on `http://git.example.org:8080/a%20b/c`; both Tinfoil permissions Always; an installed extension's bare and addressed names; one unused Once and one waiting card of a bare and of an addressed name.
-- [ ] Confirm its `policy.db` is version 17. If 2.4.0 is tagged at another commit, re-capture there (`PIDROID_FIXTURE_OVERWRITE=1` before the tag exists).
+The released 2.4.0 data fixture (pid-x2n3, `core/pidroid-core/tests/fixtures/datadir-2.4.0`) is what the migration is proved against; `tests/backup.rs` reads its rows as 2.4.0 wrote them and as this build moves them. It holds past-conversations reads allowed for a conversation, for an hour and always, a read denied in one conversation, search allowed, force pushes allowed and denied, both Tinfoil permissions allowed and denied, an installed extension's bare and addressed names, and unused Once answers and waiting cards of the force-push, Tinfoil and installed names. It has no `named:` declaration in an installed manifest: `tests/fixtures/ext/oldstyle-2.4.0/named/` covers that.
 
 ### Task 2: Paths, requests, grants and the migration in Rust (Opus)
 
