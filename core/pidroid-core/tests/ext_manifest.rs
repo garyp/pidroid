@@ -420,10 +420,34 @@ fn with_declares(list: Value) -> Result<std::collections::BTreeMap<String, Vec<S
 
 #[test]
 fn declares_lists_what_computed_permissions_may_ask_for() {
-    let named = json!(["named:force-push", "net"]);
+    let own = json!([
+        "call /ext/greeter/force-push",
+        "read /ext/greeter/conversations",
+        "write /ext/greeter/a%20b/c",
+        "net"
+    ]);
+    assert_eq!(json!(with_declares(own.clone()).unwrap()["greet"]), own);
+    for bad in [
+        "call /ext/greeter",
+        "call /ext/other/k",
+        "call /ext/greeter/k/",
+        "call /ext/greeter/%2e",
+        "call /ext/greeter/k/@net/https/com.example/",
+        "call /fs/files/a",
+        "delete /ext/greeter/k",
+        "/ext/greeter/k",
+        "call  /ext/greeter/k",
+    ] {
+        let e = with_declares(json!([bad])).unwrap_err();
+        assert!(e.starts_with("pidroid.declares.greet"), "{bad}: {e}");
+    }
+    // The form of PiDroid 2.4.0 is refused as old-style, naming the new one, and still reads
+    // when installed.
+    let e = with_declares(json!(["net", "named:replace-site"])).unwrap_err();
     assert_eq!(
-        with_declares(named).unwrap()["greet"],
-        ["named:force-push", "net"]
+        e,
+        "old-style extension: pidroid.declares.greet: \"named:replace-site\" is gone: list \"call \
+         /ext/greeter/replace-site\" and use extRequest"
     );
     for bad in ["named:", "named:A", "named:a:b", "named:a/b"] {
         let e = with_declares(json!([bad])).unwrap_err();

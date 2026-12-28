@@ -490,9 +490,24 @@ fn capability_changes<T: PartialEq>(
 
 /// A `pidroid.declares` item as the install card describes it.
 fn describe_declared(kind: &str) -> String {
+    // PiDroid 2.4.0's form, which a card shows as what an update of it drops.
     if let Some(key) = kind.strip_prefix("named:") {
         return clean(&format!(
             "Ask for a permission it names \u{201c}{key}\u{201d}, described at each call"
+        ));
+    }
+    if let Some((verb, path)) = kind.split_once(' ') {
+        let segments = crate::broker::path::parse(path)
+            .ok()
+            .and_then(|p| p.ext_segments());
+        let what = segments.map_or_else(|| path.to_owned(), |s| s.join(" / "));
+        let verb = match verb {
+            "read" => "read",
+            "write" => "change",
+            _ => "use",
+        };
+        return clean(&format!(
+            "Ask for its own permission to {verb} \u{201c}{what}\u{201d}, described at each call"
         ));
     }
     let what = match kind.strip_prefix("net:") {
@@ -1179,6 +1194,19 @@ mod tests {
             describe_declared("net:https://a.example"),
             "Ask for web requests to https://a.example, chosen at each call"
         );
+        for (item, words) in [
+            (
+                "read /ext/demo/conversations",
+                "read \u{201c}conversations\u{201d}",
+            ),
+            ("write /ext/demo/a%20b/c", "change \u{201c}a b / c\u{201d}"),
+            ("call /ext/demo/publish", "use \u{201c}publish\u{201d}"),
+        ] {
+            assert_eq!(
+                describe_declared(item),
+                format!("Ask for its own permission to {words}, described at each call")
+            );
+        }
     }
 
     #[test]

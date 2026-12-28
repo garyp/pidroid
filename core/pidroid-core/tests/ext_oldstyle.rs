@@ -26,8 +26,25 @@ use test_support::ScriptedServer;
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 /// The extensions of `fixtures/ext/oldstyle-2.4.0/` whose code is in an old form, one for each.
 const OLD: [&str; 4] = ["plan-notes", "provider", "permissions", "top-slot"];
-/// The one whose manifest is: a request template with `always_ask`.
-const OLD_MANIFEST: &str = "always-ask";
+/// The ones whose manifest is: a request template with `always_ask`, and a `named:` declaration,
+/// each with what an installed version of this build's takes instead and the field the refusal
+/// names.
+const OLD_MANIFESTS: [(&str, &str, &str, &str); 2] = [
+    (
+        "always-ask",
+        r#""always_ask": true, "#,
+        "",
+        "pidroid.capabilities.relay[0].args.always_ask",
+    ),
+    (
+        "named",
+        r#""named:replace-site""#,
+        r#""call /ext/named/replace-site""#,
+        "pidroid.declares.publish",
+    ),
+];
+/// The one that only imports what PiDroid no longer gives.
+const OLD_IMPORT: &str = "redact-title";
 
 fn reason(name: &str) -> String {
     format!("{name} was written for an older PiDroid. Ask the assistant to update it.")
@@ -49,13 +66,16 @@ fn old(name: &str) -> Snapshot {
 /// Installs `snaps` active, as tested before an app update: under an earlier build's tests
 /// stamp.
 fn installed_before_update(dir: &Path, snaps: &[Snapshot]) {
-    // This build stages no manifest in an old form: the version goes in without `always_ask`,
+    // This build stages no manifest in an old form: the version goes in in this build's form,
     // then its files and its row become what the older PiDroid stored.
     let stageable = |snap: &Snapshot| {
         let mut snap = snap.clone();
         let json = snap.files.get_mut("package.json").unwrap();
         let text = String::from_utf8(json.clone()).unwrap();
-        *json = text.replace(r#""always_ask": true, "#, "").into_bytes();
+        *json = OLD_MANIFESTS
+            .iter()
+            .fold(text, |text, (_, from, to, _)| text.replace(from, to))
+            .into_bytes();
         snap
     };
     install(dir, &snaps.iter().map(stageable).collect::<Vec<_>>());
@@ -160,7 +180,11 @@ fn write_new_plan_notes(dir: &Path, version: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn old_style_extensions_are_turned_off_after_update() {
     let dir = tempfile::tempdir().unwrap();
-    let all = || OLD.into_iter().chain([OLD_MANIFEST]);
+    let all = || {
+        OLD.into_iter()
+            .chain(OLD_MANIFESTS.map(|m| m.0))
+            .chain([OLD_IMPORT])
+    };
     let mut snaps: Vec<Snapshot> = all().map(old).collect();
     snaps.push(fixture("greeter"));
     installed_before_update(dir.path(), &snaps);
@@ -332,24 +356,80 @@ async fn a_proposal_in_the_old_style_fails_its_tests_naming_the_field() {
 /// one still reads, so the assistant can copy it and rewrite it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_manifest_in_the_old_style_is_refused_and_can_be_edited() {
+    for (name, _, _, field) in OLD_MANIFESTS {
+        let dir = tempfile::tempdir().unwrap();
+        installed_before_update(dir.path(), &[old(name)]);
+        let propose = tool_calls_sse(&[("propose_extension", json!({"name": name}))]);
+        let (app, _server) = running(dir.path(), vec![propose, HELLO.to_string()]).await;
+        assert_eq!(edit(&app, name).await.unwrap()["version"], "1.0.0");
+        assert_eq!(read_draft(&draft(dir.path(), name)).unwrap(), old(name));
+        within("propose", app.submit_text("propose it", vec![]))
+            .await
+            .unwrap();
+        let result = tool_results(&app).await.pop().unwrap();
+        assert!(
+            result.contains(&format!("old-style extension: {field}")),
+            "{result}"
+        );
+        assert!(app.watch_inbox().borrow().extensions.is_empty());
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
+/// The assistant rewrites a named permission from the guide's example alone, offline, and the
+/// rewritten version passes its tests and is turned on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_permission_rewritten_from_the_guide_is_turned_on() {
     let dir = tempfile::tempdir().unwrap();
-    installed_before_update(dir.path(), &[old(OLD_MANIFEST)]);
-    let propose = tool_calls_sse(&[("propose_extension", json!({"name": OLD_MANIFEST}))]);
+    installed_before_update(dir.path(), &[old("named")]);
+    let propose = tool_calls_sse(&[("propose_extension", json!({"name": "named"}))]);
     let (app, _server) = running(dir.path(), vec![propose, HELLO.to_string()]).await;
-    assert_eq!(edit(&app, OLD_MANIFEST).await.unwrap()["version"], "1.0.0");
-    assert_eq!(
-        read_draft(&draft(dir.path(), OLD_MANIFEST)).unwrap(),
-        old(OLD_MANIFEST)
+    inbox_until(&app, |i| i.notices.len() == 1).await;
+    assert_eq!(edit(&app, "named").await.unwrap()["version"], "1.0.0");
+    let guide = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../runtime-js/agent-docs/docs/extensions.md"),
+    )
+    .unwrap();
+    let new = guide
+        .split_once("#### Updating a named permission")
+        .expect("the guide's before-and-after example")
+        .1;
+    let new = new.split_once("**After**").expect("the new form").1;
+    let block = |lang: &str| {
+        let from = new.split_once(&format!("```{lang}\n")).unwrap().1;
+        from.split_once("\n```").unwrap().0.to_owned()
+    };
+    let draft = draft(dir.path(), "named");
+    let code = std::fs::read_to_string(draft.join("index.ts")).unwrap();
+    // The example's permissions take the place of the old ones.
+    let (head, tail) = code.split_once("const permissions").unwrap();
+    let tail = &tail[tail.find("export const Publisher").unwrap()..];
+    let head = head.replace(
+        "import { namedRequest, type Declarations } from \"pidroid:permissions\";\n",
+        "",
     );
-    within("propose", app.submit_text("propose it", vec![]))
+    let code = format!("{head}{}\n\n{tail}", block("typescript"));
+    std::fs::write(draft.join("index.ts"), code).unwrap();
+    let manifest = std::fs::read_to_string(draft.join("package.json")).unwrap();
+    let mut manifest: Value = serde_json::from_str(&manifest).unwrap();
+    let pidroid: Value = serde_json::from_str(&format!("{{{}}}", block("json"))).unwrap();
+    manifest["pidroid"]["declares"] = pidroid["pidroid"]["declares"].clone();
+    manifest["version"] = json!("1.1.0");
+    std::fs::write(draft.join("package.json"), manifest.to_string()).unwrap();
+    within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
-    let result = tool_results(&app).await.pop().unwrap();
-    assert!(
-        result.contains("old-style extension: pidroid.capabilities.relay[0].args.always_ask"),
-        "{result}"
-    );
-    assert!(app.watch_inbox().borrow().extensions.is_empty());
+    let inbox = inbox_until(&app, |i| i.extensions.len() == 1).await;
+    within(
+        "approve",
+        app.answer_extension_proposal(inbox.extensions[0].id.clone(), true),
+    )
+    .await
+    .unwrap();
+    let versions = versions(&app).await;
+    let new = versions.iter().find(|v| v.version == "1.1.0").unwrap();
+    assert!(new.active && new.load_error.is_none(), "{new:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

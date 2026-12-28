@@ -55,7 +55,8 @@ pub struct Manifest {
     pub capabilities: BTreeMap<String, Vec<Value>>,
     /// `pidroid.declares`: for each tool whose permissions the extension computes (its entry's
     /// `permissions` export), what those requests may ask for: `fs`, `net` (any site),
-    /// `net:<origin>` or `named:<key>` (a permission the extension names).
+    /// `net:<origin>` or `<verb> /ext/<name>/<path>` (a permission of the extension's own). An
+    /// installed version of an older PiDroid may list `named:<key>`.
     pub declares: BTreeMap<String, Vec<String>>,
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
@@ -108,7 +109,8 @@ pub(crate) fn parse_installed_manifest(package_json: &[u8]) -> Result<Manifest, 
 }
 
 /// Refuses what only an older PiDroid takes, with [`OLD_STYLE_MARK`]: a request template with the
-/// argument `always_ask`. One on a literal path takes no such argument, or passes it to an MCP tool.
+/// argument `always_ask` (one on a literal path takes no such argument, or passes it to an MCP
+/// tool), or a `named:` item of `pidroid.declares`.
 fn refuse_old_style(m: &Manifest) -> Result<(), String> {
     for (tool, templates) in &m.capabilities {
         for (i, t) in templates.iter().enumerate() {
@@ -120,6 +122,16 @@ fn refuse_old_style(m: &Manifest) -> Result<(), String> {
                      pidroid.declares and ask for it in the extension's `permissions`"
                 ));
             }
+        }
+    }
+    for (tool, items) in &m.declares {
+        if let Some(item) = items.iter().find(|i| i.starts_with(NAMED)) {
+            let key = &item[NAMED.len()..];
+            return Err(format!(
+                "{OLD_STYLE_MARK}pidroid.declares.{tool}: {item:?} is gone: list \"call /ext/{}/{key}\" \
+                 and use extRequest",
+                m.name
+            ));
         }
     }
     Ok(())
@@ -175,7 +187,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
     };
     let declares = match pidroid.get("declares") {
         None => BTreeMap::new(),
-        Some(d) => declares(d, &capabilities)?,
+        Some(d) => declares(d, name, &capabilities)?,
     };
     let tool_views = match pidroid.get("toolViews") {
         None => Value::Object(Map::new()),
@@ -207,6 +219,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
 /// Checks `pidroid.declares`: each tool once, with no templates in `capabilities`.
 fn declares(
     v: &Value,
+    name: &str,
     capabilities: &BTreeMap<String, Vec<Value>>,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let Value::Object(tools) = v else {
@@ -236,10 +249,11 @@ fn declares(
         for item in items {
             let kind = item
                 .as_str()
-                .filter(|s| is_declared_kind(s))
+                .filter(|s| is_declared_kind(s, name))
                 .ok_or_else(|| {
                     format!(
-                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"named:<key>\""
+                        "{field}: {item} is not \"fs\", \"net\", \"net:<origin>\" or \"<verb> \
+                         /ext/{name}/<path>\""
                     )
                 })?;
             if kinds.iter().any(|k| k == kind) {
@@ -252,11 +266,21 @@ fn declares(
     Ok(out)
 }
 
-/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or `named:`
-/// and a permission key.
-fn is_declared_kind(s: &str) -> bool {
-    if let Some(key) = s.strip_prefix("named:") {
+/// The prefix of a `pidroid.declares` item of PiDroid 2.4.0 that names a permission of the
+/// extension's own.
+const NAMED: &str = "named:";
+
+/// `fs`, `net`, `net:` and an `http(s)` origin written as a URL serializes it, or a verb and a
+/// canonical path below `/ext/<name>` with no address; also `named:` and a permission key, which
+/// only an installed version keeps ([`refuse_old_style`]).
+fn is_declared_kind(s: &str, name: &str) -> bool {
+    if let Some(key) = s.strip_prefix(NAMED) {
         return crate::broker::ext_card::is_key(key);
+    }
+    if let Some((verb, path)) = s.split_once(' ') {
+        return Verb::parse(verb).is_some()
+            && crate::broker::path::parse(path)
+                .is_ok_and(|p| p.ext_owner() == Some(name) && p.ext_address().is_none());
     }
     match s.strip_prefix("net:") {
         None => matches!(s, "fs" | "net"),

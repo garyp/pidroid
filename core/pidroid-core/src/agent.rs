@@ -5984,7 +5984,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
         }
         // Code that ran before the error (timers it set) stays until the runtime restarts.
-        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if e.contains(OLD_STYLE_MARK) {
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(if is_old_style(&e) {
             old_style_reason(&v.name)
         } else {
             failed_to_load(&e)
@@ -5996,6 +5996,18 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         settings.known.remove(&v.name);
     }
     outcome
+}
+
+/// Whether `error`, from loading or testing an installed version, says it was written for an
+/// older PiDroid: the mark such a refusal starts with, or a `pidroid:` module without an export
+/// the version imports (QuickJS's words). It passed its tests when it was installed, so the
+/// module's exports have changed since.
+fn is_old_style(error: &str) -> bool {
+    error.contains(OLD_STYLE_MARK)
+        || error
+            .split_once("Could not find export '")
+            .and_then(|(_, rest)| rest.split_once("' in module '"))
+            .is_some_and(|(_, module)| module.starts_with("pidroid:"))
 }
 
 /// What to tell the user when `name`'s code names a built-in tool by a former name (`former`,
@@ -6100,11 +6112,11 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
     let outcome = match settings.tests.run(&snap).await {
         Ok(report) if report.ok() => Ok(()),
         Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
-            Some((_, error)) if error.contains(OLD_STYLE_MARK) => old_style_reason(&v.name),
+            Some((_, error)) if is_old_style(error) => old_style_reason(&v.name),
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
-        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if e.contains(OLD_STYLE_MARK) {
+        Err(TestError::Failed(e)) => Err(NotPassed::Failed(if is_old_style(&e) {
             old_style_reason(&v.name)
         } else {
             ext_error_text(&format!("{prefix}: {e}"))
