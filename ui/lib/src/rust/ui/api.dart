@@ -162,6 +162,17 @@ Future<UiConversationSearch> searchConversations({required String query}) =>
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
+/// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
+/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// reached.
+Future<bool> showEntry({
+  required String conversationId,
+  required String entryId,
+}) => RustLib.instance.api.crateUiApiShowEntry(
+  conversationId: conversationId,
+  entryId: entryId,
+);
+
 /// Submits composer text to conversation `conversation_id` (the one on screen when Send was
 /// tapped; an empty one is `invalid`, an unknown one `failed`) with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and

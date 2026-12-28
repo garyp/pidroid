@@ -681,6 +681,7 @@ UiSlots question({required bool fromTool}) => UiSlots(
   aboveComposer: const [],
   belowComposer: const [],
   liveRuns: const [],
+  askingTasks: const [],
   customInput: UiCustomInput(
     asker: 'ask-user',
     fromTool: fromTool,

@@ -49,6 +49,7 @@ UiSlots slotsOf({
   belowComposer: below,
   customInput: customInput,
   liveRuns: liveRuns,
+  askingTasks: const [],
 );
 
 /// Run 7's first dialog: a title and one `Green` button whose action is `select`.

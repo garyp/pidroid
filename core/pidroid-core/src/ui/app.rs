@@ -376,7 +376,18 @@ impl App {
             log::error!(target: LOG, "reading the live runs: {e}");
             vec![]
         });
-        Arc::new(UiSlots::from_entries(conversation, entries, custom, runs))
+        let asking =
+            crate::ui_runs::read_asking_tasks(&policy_db, conversation).unwrap_or_else(|e| {
+                log::error!(target: LOG, "reading the asking tool calls: {e}");
+                vec![]
+            });
+        Arc::new(UiSlots::from_entries(
+            conversation,
+            entries,
+            custom,
+            runs,
+            asking,
+        ))
     }
 
     /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
@@ -452,6 +463,11 @@ impl FeedState {
     /// A switch is under way: no push of the conversation asked for arrived yet.
     fn switching(&self) -> bool {
         self.selected.is_some() && self.selected != self.shown
+    }
+
+    /// Conversation `id` is the one held, and no switch to another is under way.
+    fn shows(&self, id: &str) -> bool {
+        !self.switching() && self.shown.as_deref() == Some(id)
     }
 
     fn snapshot(&self) -> UiConversation {
@@ -1039,6 +1055,91 @@ impl App {
         let added = st.holder.prepend_page(entries, more);
         self.feed.conversation.send_replace(Arc::new(st.snapshot()));
         Ok(added)
+    }
+
+    /// Makes conversation `conversation_id`'s entry `entry_id` part of what is shown: reveals it
+    /// if held, else pages earlier entries from the runtime until it is (needs a running
+    /// agent), and publishes the conversation once. `false` when the conversation shown is or
+    /// becomes another, the history passes the id without holding it, or the held entries are
+    /// full ([`crate::ui::conversation::MAX_HELD`], [`crate::ui::conversation::MAX_HELD_BYTES`]).
+    pub async fn show_entry(
+        &self,
+        conversation_id: &str,
+        entry_id: &str,
+    ) -> Result<bool, AppError> {
+        check_conversation_id(conversation_id)?;
+        let target: u64 = crate::ui::conversation::valid_entry_id(entry_id)
+            .then(|| entry_id.parse().ok())
+            .flatten()
+            .ok_or_else(|| AppError::Invalid("that is not an entry id".into()))?;
+        {
+            // The window of a conversation just opened is sent before the open returns, but
+            // the feed may not have taken it yet.
+            let slot = self.slot().await;
+            let latest = self.running(&slot)?.ui_window().borrow().clone();
+            if let Some(push) = latest {
+                self.feed.apply(&push);
+            }
+        }
+        let mut changed = false;
+        let found = self
+            .page_to(conversation_id, entry_id, target, &mut changed)
+            .await;
+        if changed {
+            let st = self.feed.lock();
+            if st.shows(conversation_id) {
+                self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+            }
+        }
+        found
+    }
+
+    /// [`App::show_entry`]'s search of the held entries and the pages before them; sets
+    /// `changed` when what the conversation shows may differ.
+    async fn page_to(
+        &self,
+        conversation_id: &str,
+        entry_id: &str,
+        target: u64,
+        changed: &mut bool,
+    ) -> Result<bool, AppError> {
+        loop {
+            let oldest = {
+                let mut st = self.feed.lock();
+                if !st.shows(conversation_id) {
+                    return Ok(false);
+                }
+                if let Some(revealed) = st.holder.reveal_entry(entry_id) {
+                    *changed |= revealed;
+                    return Ok(true);
+                }
+                match st.holder.oldest() {
+                    Some(id)
+                        if st.holder.can_load_earlier()
+                            && id.parse().is_ok_and(|oldest: u64| target < oldest) =>
+                    {
+                        id.to_owned()
+                    }
+                    _ => return Ok(false),
+                }
+            };
+            let (entries, more) = {
+                let slot = self.slot().await;
+                self.running(&slot)?
+                    .entries_before(&oldest, EARLIER_PAGE, Some(conversation_id))
+                    .await
+                    .map_err(not_found)?
+            };
+            let mut st = self.feed.lock();
+            // A push replaced the held entries meanwhile: page from what is held instead.
+            if !st.shows(conversation_id) || st.holder.oldest() != Some(oldest.as_str()) {
+                continue;
+            }
+            *changed = true;
+            if !st.holder.prepend_page(entries, more) {
+                return Ok(false);
+            }
+        }
     }
 
     /// The conversation the UI asked for or shows (`None` before the first push).

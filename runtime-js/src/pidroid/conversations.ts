@@ -24,11 +24,14 @@ export type SearchReader = Pick<DocumentReader, "snapshot"> & {
   commit<T>(run: (tx: Tx) => Promise<T>, context: Context): Promise<T>;
 };
 
-/** A found conversation: its title, after `clean`, and the message that matched. Without `said`, the title matched. */
+/**
+ * A found conversation: its title, after `clean`, and the message that matched, with the entry that holds it. Without
+ * `said`, the title matched.
+ */
 export type Match = {
   conversation: ListedConversation;
   title: string;
-  said?: { who: Said["who"]; excerpt: string };
+  said?: { who: Said["who"]; excerpt: string; entryId: EntryId };
 };
 
 export type SearchOptions = {
@@ -160,7 +163,7 @@ async function search(
             const text = clean ? await clean.text(message.text) : message.text;
             at = find(patterns, text);
             if (at < 0) continue;
-            match = { conversation, title, said: { who: message.who, excerpt: excerpt(text, at) } };
+            match = { conversation, title, said: { who: message.who, excerpt: excerpt(text, at), entryId: entry.id } };
             break scan;
           }
           if (budget <= 0) {

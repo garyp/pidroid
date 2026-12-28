@@ -75,6 +75,9 @@ pub struct UiSlots {
     /// The task ids of the conversation's extension runs that have not ended, oldest first: a
     /// run row ([`UiRunRow`]) whose task is among them is still running.
     pub live_runs: Vec<String>,
+    /// The task ids of the conversation's tool calls with a question waiting, the one shown
+    /// ([`UiSlots::custom_input`]) and those queued behind it, oldest first.
+    pub asking_tasks: Vec<String>,
 }
 
 /// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
@@ -111,11 +114,13 @@ impl UiSlots {
         entries: Vec<SlotEntry>,
         custom_input: Option<UiCustomInput>,
         live_runs: Vec<String>,
+        asking_tasks: Vec<String>,
     ) -> Self {
         let mut out = Self {
             conversation_id: conversation_id.into(),
             custom_input,
             live_runs,
+            asking_tasks,
             ..Self::default()
         };
         for e in entries {
@@ -396,6 +401,8 @@ pub struct UiConversationHit {
     /// `user` or `assistant`, whoever said `excerpt`.
     pub who: String,
     pub excerpt: String,
+    /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
+    pub entry_id: String,
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

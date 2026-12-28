@@ -57,6 +57,7 @@ class FakeGateway implements Gateway {
   /// When set, the core is not attached: [statusNow] throws it and [status] fails with it.
   UiError? detached;
   bool nextLoadEarlier = false;
+  bool nextShowEntry = false;
   UiSubmitResult nextSubmit = const UiSubmitResult(
     status: UiSubmitStatus.answered,
   );
@@ -273,6 +274,10 @@ class FakeGateway implements Gateway {
 
   @override
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
+
+  @override
+  Future<bool> showEntry(String conversationId, String entryId) =>
+      _call('showEntry($conversationId, $entryId)', nextShowEntry);
 
   @override
   Future<UiSubmitResult> submit(

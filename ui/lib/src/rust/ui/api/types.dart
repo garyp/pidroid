@@ -683,14 +683,19 @@ class UiConversationHit {
   final String who;
   final String excerpt;
 
+  /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
+  final String entryId;
+
   const UiConversationHit({
     required this.id,
     required this.who,
     required this.excerpt,
+    required this.entryId,
   });
 
   @override
-  int get hashCode => id.hashCode ^ who.hashCode ^ excerpt.hashCode;
+  int get hashCode =>
+      id.hashCode ^ who.hashCode ^ excerpt.hashCode ^ entryId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -699,7 +704,8 @@ class UiConversationHit {
           runtimeType == other.runtimeType &&
           id == other.id &&
           who == other.who &&
-          excerpt == other.excerpt;
+          excerpt == other.excerpt &&
+          entryId == other.entryId;
 }
 
 /// One row of the conversation list ([`crate::app::App::watch_conversations`]): pinned rows
@@ -3688,6 +3694,10 @@ class UiSlots {
   /// run row ([`UiRunRow`]) whose task is among them is still running.
   final List<String> liveRuns;
 
+  /// The task ids of the conversation's tool calls with a question waiting, the one shown
+  /// ([`UiSlots::custom_input`]) and those queued behind it, oldest first.
+  final List<String> askingTasks;
+
   const UiSlots({
     required this.conversationId,
     required this.status,
@@ -3696,6 +3706,7 @@ class UiSlots {
     required this.belowComposer,
     this.customInput,
     required this.liveRuns,
+    required this.askingTasks,
   });
 
   static Future<UiSlots> default_() =>
@@ -3709,7 +3720,8 @@ class UiSlots {
       aboveComposer.hashCode ^
       belowComposer.hashCode ^
       customInput.hashCode ^
-      liveRuns.hashCode;
+      liveRuns.hashCode ^
+      askingTasks.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3722,7 +3734,8 @@ class UiSlots {
           aboveComposer == other.aboveComposer &&
           belowComposer == other.belowComposer &&
           customInput == other.customInput &&
-          liveRuns == other.liveRuns;
+          liveRuns == other.liveRuns &&
+          askingTasks == other.askingTasks;
 }
 
 /// One smoke test of a proposed source change.

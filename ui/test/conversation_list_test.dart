@@ -99,8 +99,14 @@ void main() {
           id: '2',
           who: 'assistant',
           excerpt: 'The Medlar is ripe',
+          entryId: '5',
         ),
-        UiConversationHit(id: '1', who: 'user', excerpt: 'medlar again'),
+        UiConversationHit(
+          id: '1',
+          who: 'user',
+          excerpt: 'medlar again',
+          entryId: '9',
+        ),
       ],
       partial: false,
     );

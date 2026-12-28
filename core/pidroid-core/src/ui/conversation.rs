@@ -411,9 +411,9 @@ pub(crate) fn clean_title(raw: &str) -> String {
 const MAX_SEARCH_HITS: usize = 50;
 const MAX_EXCERPT_BYTES: usize = 1000;
 
-/// Parses `searchConversations`'s `{hits: [{id, who, excerpt}], partial}`: hits past
-/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id or speaker is an
-/// error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
+/// Parses `searchConversations`'s `{hits: [{id, who, excerpt, entryId}], partial}`: hits past
+/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id, entry id or
+/// speaker is an error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
 pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     let bad = || format!("searchConversations: {}", cut_for_error(&v.to_string()));
     let all = v["hits"].as_array().ok_or_else(bad)?;
@@ -439,10 +439,15 @@ pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
             }
             excerpt.push(c);
         }
+        let entry_id = hit["entryId"]
+            .as_str()
+            .filter(|e| valid_entry_id(e))
+            .ok_or_else(bad)?;
         hits.push(UiConversationHit {
             id: id.to_owned(),
             who,
             excerpt,
+            entry_id: entry_id.to_owned(),
         });
     }
     Ok(UiConversationSearch {
@@ -1152,6 +1157,21 @@ impl ConvHolder {
         self.show_from(start.saturating_sub(EARLIER_PAGE));
         self.rev += 1;
         true
+    }
+
+    /// Grows the snapshot to include held entry `id`. `None` when no held entry has that id,
+    /// else whether the snapshot changed.
+    pub fn reveal_entry(&mut self, id: &str) -> Option<bool> {
+        if !self.ids.contains(id) {
+            return None;
+        }
+        let at = self.entries.iter().position(|e| e.id() == id)?;
+        if at >= self.shown_from() {
+            return Some(false);
+        }
+        self.show_from(at);
+        self.rev += 1;
+        Some(true)
     }
 
     /// The oldest held entry's id.

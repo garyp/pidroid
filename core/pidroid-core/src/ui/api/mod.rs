@@ -589,6 +589,13 @@ pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
 }
 
+/// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
+/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// reached.
+pub async fn show_entry(conversation_id: String, entry_id: String) -> Result<bool, UiError> {
+    run(|app| async move { app.show_entry(&conversation_id, &entry_id).await }).await
+}
+
 /// Submits composer text to conversation `conversation_id` (the one on screen when Send was
 /// tapped; an empty one is `invalid`, an unknown one `failed`) with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
