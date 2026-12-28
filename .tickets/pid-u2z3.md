@@ -1,7 +1,7 @@
 ---
 id: pid-u2z3
 status: open
-deps: [pid-98fe, pid-btix, pid-brni]
+deps: [pid-98fe, pid-brni, pid-qabj]
 links: []
 created: 2026-12-28T12:56:21Z
 type: task

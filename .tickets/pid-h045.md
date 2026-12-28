@@ -16,3 +16,9 @@ Owner's idea, 2026-12-28: "it might be nice to allow settings screens defined by
 
 Requirements and a design accepted by the owner; then build tickets.
 
+
+## Notes
+
+**2026-12-28T13:05:10Z**
+
+2026-12-28, from docs/superpowers/specs/2026-12-28-reviewed-change-design.md section 4.4: settings page handlers need a file environment, so an extension's page can read its reviewed folder.

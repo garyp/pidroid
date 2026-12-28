@@ -1,6 +1,6 @@
 ---
 id: pid-btix
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-28T10:34:21Z
@@ -50,3 +50,7 @@ From the packages design (pid-8far), section 5.1 step 4: a change with packages 
 **2026-12-28T12:59:30Z**
 
 Product, 2026-12-28, on requirement 1d: a change with packages can only be built and tested after the user allows the download. For those the card says so in one line ('Checked after download'), the checks run before anything is installed, and a failure installs nothing, leaves the running version untouched and tells the user which check failed and why. A change without packages still shows its result on the card.
+
+**2026-12-28T13:05:10Z**
+
+2026-12-28: the design is docs/superpowers/specs/2026-12-28-reviewed-change-design.md, revised after an independent review and passed by it; product check done. Build tickets in its order: pid-qabj (step 1, P1, the one packages wait for), pid-1m5w (step 2), pid-c5au (step 3), then pid-a55s. Nothing in it needs the owner's decision (section 12); he is told, and may still object. Building starts after 2.5.0.

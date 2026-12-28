@@ -1,7 +1,7 @@
 ---
 id: pid-a55s
 status: open
-deps: [pid-btix, pid-h045]
+deps: [pid-h045, pid-1m5w]
 links: []
 created: 2026-12-28T10:34:21Z
 type: task
@@ -16,3 +16,9 @@ Once the reviewed-change primitive and extension settings pages exist, and user 
 
 Skills run as an extension with no skill-specific code in the core, and an update keeps installed skills.
 
+
+## Notes
+
+**2026-12-28T13:05:10Z**
+
+Product condition, 2026-12-28 (agreed with the architect, docs/superpowers/specs/2026-12-28-reviewed-change-design.md section 4.4): importing one Pi package must stay one card for the user, however many skills and prompts it holds; one card per skill is refused. The package import stays in the core until this ticket, and before skills move the review must allow several items on one card that lists each and opens item by item. Decide it before the pidroid:review API ships in a release. Step 2 of the reviewed change is pid-1m5w.
