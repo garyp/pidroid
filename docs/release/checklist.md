@@ -180,7 +180,7 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
 
   ```sh
   gh api -X POST repos/garyp/pidroid/actions/workflows/publish-release.yml/dispatches \
-    -f ref=main -F 'inputs[version]=<version>' -F 'inputs[commit]=<full SHA of the released commit>'
+    -f ref=main -f 'inputs[version]=<version>' -f 'inputs[commit]=<full SHA of the released commit>'
   ```
 
   Dispatch only when the command above shows no unfinished "Release" run: the two workflows share a concurrency

@@ -55,8 +55,17 @@ const FIXTURE_2_2_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures
 /// git push that deletes or overwrites, a page read and page opening, a saved permission, an
 /// unused Once answer and a waiting card.
 const FIXTURE_2_3_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.3.0");
+/// The 2.4.0 release fixture: what the 2.2.0 one holds, a saved GitHub token, and named
+/// permissions of past conversations, git, Tinfoil and the greeter in the states 2.4.0 stores.
+const FIXTURE_2_4_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.4.0");
 /// Every release fixture.
-const FIXTURES: [&str; 4] = [FIXTURE_2_0_0, FIXTURE_2_1_0, FIXTURE_2_2_0, FIXTURE_2_3_0];
+const FIXTURES: [&str; 5] = [
+    FIXTURE_2_0_0,
+    FIXTURE_2_1_0,
+    FIXTURE_2_2_0,
+    FIXTURE_2_3_0,
+    FIXTURE_2_4_0,
+];
 /// The fixture export's passphrase (test only).
 const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
 /// What the capture puts in the fixture, and `release_fixture_opens` finds there.
@@ -1056,6 +1065,250 @@ async fn release_2_3_0_fixture_opens_with_its_pending_update() {
     opens_with_pending_update(FIXTURE_2_3_0, true).await;
 }
 
+const SEARCH_PAST: &str = "/ext/past-conversations/search";
+const READ_PAST: &str = "/ext/past-conversations/read";
+
+/// The named permissions 2.4.0 saved: path, match, mode, scope and conversation.
+const NAMED_2_4_0: [(&str, &str, &str, &str, Option<&str>); 15] = [
+    (
+        READ_PAST,
+        "named:past-conversations:read",
+        "allow",
+        "1h",
+        Some("18"),
+    ),
+    (
+        READ_PAST,
+        "named:past-conversations:read",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        READ_PAST,
+        "named:past-conversations:read",
+        "allow",
+        "conversation",
+        Some("2"),
+    ),
+    (
+        READ_PAST,
+        "named:past-conversations:read",
+        "deny",
+        "conversation",
+        Some("29"),
+    ),
+    (
+        SEARCH_PAST,
+        "named:past-conversations:search",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        "/ext/greeter/publish",
+        "named:greeter:publish",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        "/net/http:8080/org.example.git/a%20b/c/force-push",
+        "named:git:force-push",
+        "deny",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/com.github/fixture/saved.git/force-push",
+        "named:git:force-push",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/org.example.model-denied/v1/chat/completions",
+        "named:tinfoil:open-pages",
+        "deny",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/org.example.search-denied/mcp",
+        "named:tinfoil:fetch-pages",
+        "deny",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/org.example.site/deploy",
+        "named:greeter:replace-site",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/sh.tinfoil.inference/v1/chat/completions",
+        "named:tinfoil:open-pages",
+        "allow",
+        "always",
+        None,
+    ),
+    (
+        "/net/https/sh.tinfoil.websearch/mcp",
+        "named:tinfoil:fetch-pages",
+        "allow",
+        "always",
+        None,
+    ),
+    // The fixture's own grants.
+    (
+        "/fs/files/notes",
+        "prefix",
+        "allow",
+        "conversation",
+        Some("2"),
+    ),
+    (
+        "/net/https/org.example.fixture/",
+        "prefix",
+        "allow",
+        "always",
+        None,
+    ),
+];
+/// Where 2.4.0's unused `Once` answers are.
+const ONCE_2_4_0: [&str; 4] = [
+    "/ext/greeter/once",
+    "/net/https/com.github/fixture/once.git/force-push",
+    "/net/https/org.example.model-once/v1/chat/completions",
+    "/net/https/org.example.search-once/mcp",
+];
+/// Where 2.4.0's waiting cards are.
+const WAITING_2_4_0: [&str; 4] = [
+    "/ext/greeter/waiting",
+    "/net/https/com.github/fixture/waiting.git/force-push",
+    "/net/https/org.example.model-waiting/v1/chat/completions",
+    "/net/https/org.example.search-waiting/mcp",
+];
+
+/// The 2.4.0 fixture as 2.4.0 wrote it: its saved permissions, unused `Once` answers and
+/// waiting cards.
+#[test]
+fn release_2_4_0_fixture_holds_named_permissions() {
+    let tmp = fixture_copy(FIXTURE_2_4_0);
+    let db = rusqlite::Connection::open(tmp.path().join("policy/policy.db")).unwrap();
+    type Row = (String, String, String, String, Option<String>, Option<i64>);
+    let mut stmt = db
+        .prepare(
+            "SELECT path, match_kind, mode, scope, conversation, expires_ms - created_ms \
+             FROM grants WHERE verb IN ('call', 'write')",
+        )
+        .unwrap();
+    let rows: Vec<Row> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let (once, mut lasting): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.3 == "once");
+    for r in &lasting {
+        assert_eq!(r.5.is_some(), r.3 == "1h", "{r:?}");
+        if let Some(ms) = r.5 {
+            assert_eq!(ms, 3_600_000, "{r:?}");
+        }
+    }
+    let row = |(p, m, mode, scope, c): (&str, &str, &str, &str, Option<&str>)| -> Row {
+        (
+            p.into(),
+            m.into(),
+            mode.into(),
+            scope.into(),
+            c.map(Into::into),
+            (scope == "1h").then_some(3_600_000),
+        )
+    };
+    let mut want: Vec<Row> = NAMED_2_4_0.into_iter().map(row).collect();
+    lasting.sort();
+    want.sort();
+    assert_eq!(lasting, want);
+    let mut once: Vec<&str> = once
+        .iter()
+        .map(|r| {
+            assert_eq!((r.1.as_str(), r.2.as_str()), ("exact", "allow"), "{r:?}");
+            r.0.as_str()
+        })
+        .collect();
+    once.sort_unstable();
+    assert_eq!(once, ONCE_2_4_0);
+    let mut stmt = db
+        .prepare("SELECT json_extract(request_json, '$.path') FROM approvals WHERE answer IS NULL")
+        .unwrap();
+    let mut waiting: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    waiting.sort_unstable();
+    assert_eq!(waiting, WAITING_2_4_0);
+}
+
+/// This build opens the 2.4.0 fixture with its saved named permissions, unused `Once` answers,
+/// waiting cards and the GitHub token.
+#[tokio::test]
+async fn release_2_4_0_fixture_opens_with_named_permissions() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy(FIXTURE_2_4_0);
+    let app = open_release(FIXTURE_2_4_0, tmp.path(), &server.origin()).await;
+    let grants = app.grants().await.unwrap();
+    // The `1h` one has run out by the time most builds open it.
+    let mut got: Vec<(&str, &str, &str, &str, Option<&str>)> = grants
+        .iter()
+        .filter(|g| g.verb != "read" && g.scope != "1h")
+        .map(|g| {
+            (
+                g.path.as_str(),
+                g.matching.as_str(),
+                g.mode.as_str(),
+                g.scope.as_str(),
+                g.conversation.as_deref(),
+            )
+        })
+        .collect();
+    got.sort_unstable();
+    let mut want: Vec<_> = NAMED_2_4_0.into_iter().filter(|g| g.3 != "1h").collect();
+    want.extend(ONCE_2_4_0.map(|p| (p, "exact", "allow", "once", None)));
+    want.sort_unstable();
+    assert_eq!(got, want);
+    let inbox = app.watch_inbox().borrow().clone();
+    assert_eq!(
+        inbox.approvals.len(),
+        WAITING_2_4_0.len(),
+        "{:?}",
+        inbox.approvals
+    );
+    let secrets = app.secrets().await.unwrap();
+    assert!(
+        secrets.iter().any(|s| s.name == "github-token"),
+        "{secrets:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The same for the 2.4.0 fixture's unanswered update.
+#[tokio::test]
+async fn release_2_4_0_fixture_opens_with_its_pending_update() {
+    opens_with_pending_update(FIXTURE_2_4_0, true).await;
+}
+
 /// Opens `fixture` and installs the greeter update it left unanswered. `has_call` says whether
 /// its release stored the tool call that proposed the update.
 async fn opens_with_pending_update(fixture: &str, has_call: bool) {
@@ -1149,6 +1402,28 @@ async fn export_archive_2_3_0_restores() {
     export_restores(FIXTURE_2_3_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
+/// The same for 2.4.0's archive, whose saved named permissions come back.
+#[tokio::test]
+async fn export_archive_2_4_0_restores() {
+    let archive = Path::new(FIXTURE_2_4_0).join("export.age");
+    let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
+    let mut kinds: Vec<(String, String)> = summary
+        .grants_restored
+        .iter()
+        .map(|g| (g.path.as_str().to_owned(), g.match_text()))
+        .filter(|(_, m)| m != "prefix")
+        .collect();
+    kinds.sort();
+    let mut want: Vec<(String, String)> = NAMED_2_4_0
+        .into_iter()
+        .filter(|g| g.1 != "prefix" && g.3 == "always")
+        .map(|g| (g.0.to_owned(), g.1.to_owned()))
+        .collect();
+    want.sort();
+    assert_eq!(kinds, want);
+    export_restores(FIXTURE_2_4_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
 /// Restores `fixture`'s export into a fresh directory and finds a conversation starting with
 /// each of `prompts`. A restore brings in no pending proposal.
 async fn export_restores(fixture: &str, prompts: &[&str]) {
@@ -1226,6 +1501,12 @@ fn format_versions_pinned() {
     pinned(
         FIXTURE_2_3_0,
         pidroid_core::policy::RELEASE_2_3_0,
+        pidroid_core::surfaces::SURFACES_VERSION,
+        pidroid_core::export::FORMAT,
+    );
+    pinned(
+        FIXTURE_2_4_0,
+        pidroid_core::policy::SCHEMA_VERSION,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );
