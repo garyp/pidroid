@@ -234,9 +234,11 @@ uses only those installs with no network. One that needs a download says so in p
 - Hostile data, in one statement **[R6]**:
   1. The core checks each package name before asking for its document. It downloads bytes under a size cap and checks the hash over the compressed file. It parses nothing.
   2. The converter, which has no files, keys or network, gunzips, untars, reads `package.json`, resolves and bundles.
-  3. The core treats what comes back as hostile too: relative paths only, no duplicates, no links or special
-     files (refused, not skipped), no file and folder of one name, one top folder, and caps on the gzip stream, each
-     package, the total and the number of entries. Packages have their own unpacker: `Tree::from_tar` is not enough.
+     Its unpacker for packages refuses (not skips) bad paths, duplicates, links and special files, a file and folder of
+     one name and a second top folder, and caps the gzip stream, each package, the total and the number of entries.
+     `Tree::from_tar` is not enough for this.
+  3. The core treats what comes back as hostile too: relative paths only, no duplicates, no links, size caps while
+     reading.
   4. The core checks each lock entry before use: the address is the canonical one for that name and version
      (`https://registry.npmjs.org/<name>/-/<base>-<version>.tgz`) and a sha512 is present.
 - The converter takes 64 MiB of input for one bundle. The bundler is sent only files it can use (no source maps, type
@@ -244,7 +246,7 @@ uses only those installs with no network. One that needs a download says so in p
   on a download and on unpacked output above, protects the app and the user cannot lift it. These caps are the exception
   to requirement 4.
 - A look-up takes many rounds, and re-sending every document each round would outgrow the converter's input (about
-  30 MB for 150 to 200 packages). Documents are trimmed, or kept in the converter between rounds.
+  30 MB in the spike's sets of 160 and 227 packages). The converter trims what it needs no more, or documents are kept in the converter between rounds.
 - The resolver operation translates `npm:` aliases, passes root `optionalDependencies`, and treats a 404 as not in the
   registry.
 - The bundle is built at install and stored with the version, under its own size cap (the 512 KiB cap on a source file
@@ -284,7 +286,7 @@ PiDroid's own source never needs a download.
 
 ### 5.6 Stored data
 
-New in the release that ships this: the package store, a lock beside each extension version, and a lock for PiDroid's
+New in the release that ships this: the package store, a lock and the built bundle beside each extension version, and a lock for PiDroid's
 own package overlay. `dependencies` is allowed and ignored in an extension's `package.json` today, so an installed
 version may list packages it never used: such a version keeps loading as it is, and the new rules apply only to a new
 version. **A backup carries the downloaded packages** with the locks, as the compressed files npm served, so each can be
@@ -328,8 +330,7 @@ As in the first draft, on the same store, fetch and resolver:
   new versions and the card lists the ones whose range no longer fits. After the upgrade they are tested again, and
   only one that fails its tests is turned off (section 4.2).
 - The repository's `package-lock.json` stays the source of truth for PiDroid itself, so the pull request can carry it.
-  The spike on whether a `deno_npm` resolution can be written as a lock npm accepts still stands, but it now blocks
-  only this section, not extensions.
+  The spike showed that npm accepts a lock written from a `deno_npm` resolution.
 - From the spike: the resolve starts from the current lock (a fresh one moved 34 transitive versions), the
   `node_modules` layout is ours to write and places peers as npm does, and `license` has to come from somewhere other
   than the short registry documents.
@@ -357,7 +358,7 @@ Decided, and told to the owner rather than asked:
 - Backups carry the downloaded packages (section 5.6).
 - `deno_npm` is the resolver. It is the owner's lean and widely used.
 
-## 9. Upstream check (2026-12-27, unchanged)
+## 9. Upstream check (2026-12-27)
 
 The spike (pid-98fe) has since run on an emulator; its findings are in sections 4.2, 5.2, 5.3 and 6.
 
@@ -368,8 +369,8 @@ it runs install scripts. Orogene's crates: no release since 2023. Rolldown 1.6.0
 crates release about weekly and pin each other exactly, so they move as a set. Checked by the reviewer on the desktop (`2026-12-28-packages-on-the-phone-review.md`): `deno_npm` resolves from
 an in-memory registry with no network of its own, in at most 28 ms and 22 MB, and `cargo check` passes for Android;
 a look-up takes several rounds between converter and core (2 for `yaml`, 23 for the MCP SDK); Rolldown needs the
-plugin of section 4.2; `yaml`, `isomorphic-git` and `tinfoil` bundle with today's shims. Not checked: anything on a
-phone or in QuickJS, and hostile tarballs.
+plugin of section 4.2; `yaml`, `isomorphic-git` and `tinfoil` bundle with today's shims. The reviewer did not check anything on a
+phone or in QuickJS, or hostile tarballs; the spike did.
 
 ## 10. Confirmed with the product manager (2026-12-28)
 
