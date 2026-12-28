@@ -17,3 +17,9 @@ When 2.5.0's changelog is written (docs/release/checklist.md, Changelog), say un
 
 docs/CHANGELOG.md's 2.5.0 entry names the break
 
+
+## Notes
+
+**2026-12-28T10:34:21Z**
+
+2026-12-28: the same entry also names the permissions change of pid-50fs: an extension that used 2.4.0's named permissions (namedRequest) is turned off with the others, and the user's stored permissions carry over.
