@@ -26,3 +26,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-29T13:49:26Z**
 
 2026-12-29, owner decision 40 (limits come from the environment). docs/superpowers/specs/2026-12-29-limits-from-the-environment.md section 4 finds that this design does not meet it in places, and the architect changes the design text before the steps that build them, once the limits audit brings today's numbers: the snapshot sizes of 2 MiB (extension) and 4 MiB (skill) go; store the snapshot as files and page the diff, building on pid-vzsn (review diffs of any length). The cap on waiting reviews per owner stays as a guard on the user's attention, with its number and reason stated. Applies to pid-qabj's card too.
+
+**2026-12-29T13:55:12Z**
+
+2026-12-29: docs/superpowers/specs/2026-12-28-reviewed-change-design.md has an amendment for owner decision 40 (its last section): a snapshot is stored as files and the card pages; the 2 MiB and 4 MiB sizes, file counts and depth go, by the plain kind (pid-c5au) at the latest. It needs a fresh reviewer before it is built. Product: 'this change is very large' is said on the card and the user decides.

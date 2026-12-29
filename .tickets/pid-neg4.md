@@ -2,7 +2,7 @@
 id: pid-neg4
 status: open
 deps: []
-links: []
+links: [pid-ruzu]
 created: 2026-12-28T20:55:52Z
 type: feature
 priority: 3

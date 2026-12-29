@@ -74,3 +74,7 @@ Product ranking of the build tickets for 2.6.0, 2026-12-28: pid-98fe (spike, P1,
 **2026-12-29T13:49:26Z**
 
 2026-12-29, owner decision 40 (limits come from the environment). docs/superpowers/specs/2026-12-29-limits-from-the-environment.md section 4 finds that this design does not meet it in places, and the architect changes the design text before the steps that build them, once the limits audit brings today's numbers: the converter's 64 MiB input limit becomes a limit on the converter process's memory, measured; download and unpack stream to storage, limited by free storage with a reserve, with no fixed cap. Applies to pid-u2z3 and pid-1l8y: do not build those caps as first written.
+
+**2026-12-29T13:55:12Z**
+
+2026-12-29: the design has an amendment for owner decision 40 (its last section), which replaces the limits in 5.2: downloads and unpacking stream to storage with no size cap; the converter's 64 MiB input becomes a limit on its memory, measured; the 256 module count goes. The architect wrote it, so it needs a fresh reviewer before it is built. Product: 'this set of packages is very large' is said on the card and the user decides (owner decision 36); the only refusals left are the phone's storage and memory.

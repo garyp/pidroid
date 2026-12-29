@@ -285,3 +285,30 @@ owner (4.1, 5); the reviewer's three corrections on the second look: failing tes
 "try again" (4.1, 5), a restore does not migrate waiting proposals (7), and a digest mismatch blocks reading (4.3);
 one item per review, with Pi package import left in the core for now (4.4); the lighter "ordinary
 write approval" alternative (9); the build order (10).
+
+## Amendment, 2026-12-29: limits follow owner decision 40
+
+Owner decision 40: limits come from the environment, and features scale to it. This section replaces "an extension
+is at most 2 MiB of text files, a skill 4 MiB of any type" and wins where the two differ. Today's numbers, from the
+limits audit (pid-933s, main 1cc7c18): an extension snapshot is 128 files, 512 KiB a file, 2 MiB in all, depth 6, six
+text file types (`ext/snapshot.rs`); a skill snapshot is 256 files, 1 MiB a file, 4 MiB, depth 8, any type, with a
+1 MiB record and 256 KiB of review text (`skills.rs`, `ext/proposal.rs`). Snapshots are staged in memory.
+
+1. **A snapshot is stored as files, not held in a record.** The review row holds the snapshot's identity (a tree of
+   content-addressed files in the core's own store), not its bytes. Taking a snapshot copies file by file. The limit
+   is free storage, keeping a reserve.
+2. **The card lists and pages.** The file list is read in pages, and each file's diff is read in pieces, as the
+   diff-view work (the thread fixing cut-off lines) provides. So the limits on review text go.
+3. **Removed:** the total size, the per-file size as a snapshot rule, the file count and the depth, for every kind.
+4. **Kept, with the reason:**
+   - Which file types an extension may hold (text types the user can read on a card). This is a rule about what can
+     be reviewed, not a size.
+   - A file that is run as code must still pass the converter, whose limit is its memory (see the packages design's
+     amendment). That is the converter's limit, reported as such, not a snapshot rule.
+   - The cap on waiting reviews per owner: it protects the user's attention from one untrusted extension. Storage
+     used by waiting snapshots is bounded by that cap and the reserve, and freed when a review ends.
+5. **A very large change** is said on the card (so many files, so much added), and the user decides (OD-36).
+6. Build: step 1 (pid-qabj) keeps today's rules if it is already built; this amendment is done in the step that adds
+   the plain kind (pid-c5au) at the latest, since kept items with images are where the old sizes bite first. A
+   release that changes how snapshots are stored migrates waiting reviews from the last release, or withdraws them
+   with a notice, as section 3 already does for a changed base.
