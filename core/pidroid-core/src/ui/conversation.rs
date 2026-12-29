@@ -2823,10 +2823,7 @@ mod tests {
                     (MAX_UI_ID, MAX_UI_ID)
                 );
                 assert_eq!(*truncated_bytes, 0);
-                assert_eq!(
-                    tool_calls[0].truncated_bytes,
-                    2 * (1000 - MAX_UI_ID) as u64
-                );
+                assert_eq!(tool_calls[0].truncated_bytes, 2 * (1000 - MAX_UI_ID) as u64);
             }
             e => panic!("{e:?}"),
         }
