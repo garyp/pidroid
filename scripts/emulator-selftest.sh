@@ -2,7 +2,8 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, calendar, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle
+#     suites in `all`: core, saf, notify, calendar, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle,
+#     packages (downloads from the real npm registry)
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #   scripts/emulator-selftest.sh --cards <log> [<out.md>]   # the card table from a saved `ui` log

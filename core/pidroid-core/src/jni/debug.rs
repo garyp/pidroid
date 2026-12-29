@@ -18,10 +18,12 @@ use crate::app::AppError;
 use crate::broker::capability::Defaults;
 use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
-use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock};
+use crate::broker::{Broker, Clock, GrantScope, GrantSpec, JobScope, SystemClock};
 use crate::conformance;
 use crate::convert::{ConvertError, ImageLimits};
+use crate::disk_space::DiskSpace;
 use crate::html_text::CONVERT_TIMEOUT;
+use crate::jsbuild::packages::{download, tarball_url, LockEntry};
 use crate::policy::PolicyStore;
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
@@ -441,6 +443,62 @@ fn device_check(a: DeviceCheckArgs) -> Result<Value, String> {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageArgs {
+    name: String,
+    version: String,
+    integrity: String,
+}
+
+/// `packageFetch {name, version, integrity}`: one tarball from the real npm registry, downloaded
+/// under a user job through the running agent's egress and checked
+/// ([`crate::jsbuild::packages::download`]), then deleted: `{bytes, ms}`, or `{error}` with why
+/// not.
+fn package_fetch(core: &Core, a: PackageArgs) -> Result<Value, String> {
+    let entry = LockEntry {
+        resolved: tarball_url(&a.name, &a.version),
+        name: a.name,
+        version: a.version,
+        integrity: a.integrity,
+    }
+    .check()
+    .map_err(|e| e.to_string())?;
+    let to = std::env::temp_dir().join("selftest-package.tgz");
+    match std::fs::remove_file(&to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", to.display()))
+        }
+        _ => {}
+    }
+    let out = core.rt.block_on(async {
+        let (fetch, broker) = core
+            .app
+            .with_agent(async |agent: &Agent| {
+                (agent.private_fetch().await, agent.broker().clone())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let fetch = fetch.map_err(|e| e.to_string())?;
+        let scope = JobScope::new(
+            &[("GET", entry.url.clone())],
+            "/workspace/.package-job",
+            false,
+        )
+        .map_err(|e| e.0)?;
+        let job = broker.user_job(scope).map_err(|e| e.to_string())?;
+        let started = std::time::Instant::now();
+        download(&fetch, &job, &entry, &to, &DiskSpace::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let ms = started.elapsed().as_millis() as u64;
+        let bytes = std::fs::metadata(&to).map_err(|e| e.to_string())?.len();
+        Ok(json!({ "bytes": bytes, "ms": ms }))
+    });
+    let _ = std::fs::remove_file(&to);
+    out
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
@@ -495,6 +553,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 "refreshes": c.refreshes,
             })
         }),
+        "packageFetch" => package_fetch(core()?, parse(op, args)?),
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
         "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),

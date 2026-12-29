@@ -193,6 +193,12 @@ object SelfTest {
         // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
         HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
+        // Not part of `all`: it needs the network. The debug build's origin rewrites do not list the npm
+        // registry, so these downloads reach the real one.
+        PACKAGES to listOf(
+            "packages_real_download" to ::packagesRealDownload,
+            "packages_real_wrong_hash" to ::packagesRealWrongHash,
+        ),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
         // A probe, not part of `all` (report only): which other formats MediaMetadataRetriever
         // decodes, and PNG vs JPEG for the decoded HEIF pixels.
@@ -318,6 +324,11 @@ object SelfTest {
     private const val SPLIT_LIFECYCLE = "splitlifecycle"
     private const val UPDATE_SEED = "update_seed"
     private const val UPDATE_CHECK = "update_check"
+    private const val PACKAGES = "packages"
+    /** The integrity of the registry's `yaml-2.9.1.tgz`, and the file's length. */
+    private const val YAML_INTEGRITY =
+        "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="
+    private const val YAML_BYTES = 112114L
     /** The upgrade test's conversation title (`mockSeedConversation`). */
     private const val UPDATE_TITLE = "update-check"
 
@@ -325,7 +336,7 @@ object SelfTest {
         if (suite == "all") {
             suites.filterKeys {
                 it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE && it != SPLIT_LIFECYCLE &&
-                    it != UPDATE_SEED && it != UPDATE_CHECK
+                    it != UPDATE_SEED && it != UPDATE_CHECK && it != PACKAGES
             }.values.flatten()
         } else {
             suites[suite]
@@ -398,6 +409,21 @@ object SelfTest {
 
     private fun info(name: String, detail: String) {
         Log.i(TAG, "INFO $name: $detail")
+    }
+
+    private fun yaml(integrity: String) =
+        JSONObject().put("name", "yaml").put("version", "2.9.1").put("integrity", integrity)
+
+    private fun packagesRealDownload(ctx: Ctx) {
+        val out = call("packageFetch", yaml(YAML_INTEGRITY))
+        check(out.getLong("bytes") == YAML_BYTES) { "$out" }
+        info("packages_real_download", "${out.getLong("bytes")} bytes in ${out.getLong("ms")} ms")
+    }
+
+    private fun packagesRealWrongHash(ctx: Ctx) {
+        val wrong = YAML_INTEGRITY.replace("sha512-3", "sha512-4")
+        val out = JSONObject(DebugNative.debugCall("packageFetch", yaml(wrong).toString()))
+        check(out.optString("error") == "the download did not match what was expected") { "$out" }
     }
 
     /** `debugCall(op, args)`; an `{"error"}` result throws. */
