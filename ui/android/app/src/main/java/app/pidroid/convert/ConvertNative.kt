@@ -21,7 +21,9 @@ object ConvertNative {
     /**
      * Op [op] with [params] from the descriptor [inFd] to the descriptor [outFd], both of which
      * it takes and closes. The input is read to its end; the wire format is written when the
-     * op has made it. Throws a `RuntimeException` on bad arguments or a failed conversion.
+     * op has made it. Throws a `RuntimeException` on bad arguments or a failed conversion; a
+     * bundle that fails also says why in its output. A bundle whose `params` state its memory
+     * first limits this process to it, so it is the last call this process makes.
      */
     @JvmStatic
     external fun stream(op: Int, params: LongArray, inFd: Int, outFd: Int)

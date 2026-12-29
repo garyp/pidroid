@@ -1,5 +1,6 @@
 package app.pidroid.core
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Looper
@@ -114,6 +115,16 @@ class HostBridge(context: Context) {
      */
     fun convert(op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply =
         ConvertClient.convert(context, op, params, input, readLimit, timeoutMs)
+
+    /**
+     * The bytes of memory a build may take now: what is available less the level at which
+     * Android starts killing processes ([ActivityManager.MemoryInfo]).
+     */
+    fun freeMemory(): Long {
+        val info = ActivityManager.MemoryInfo()
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+        return (info.availMem - info.threshold).coerceAtLeast(0)
+    }
 
     /**
      * A streamed conversion in a `ConvertService` process of its own ([ConvertClient.stream]) of

@@ -22,11 +22,13 @@ use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, JobScope, SystemClock};
 use crate::conformance;
-use crate::convert::{ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES};
+use crate::convert::{
+    BundleInput, ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES,
+};
 use crate::convert_probe::{self, write_probe_tar};
 use crate::disk_space::DiskSpace;
 use crate::html_text::CONVERT_TIMEOUT;
-use crate::jsbuild::packages::{download, tarball_url, LockEntry};
+use crate::jsbuild::packages::{add, tarball_url, FetchEnv, Integrity, LockEntry, PackageStore};
 use crate::policy::PolicyStore;
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
@@ -454,50 +456,191 @@ struct PackageArgs {
     integrity: String,
 }
 
-/// `packageFetch {name, version, integrity}`: one tarball from the real npm registry, downloaded
-/// under a user job through the running agent's egress and checked
-/// ([`crate::jsbuild::packages::download`]), then deleted: `{bytes, ms}`, or `{error}` with why
-/// not.
-fn package_fetch(core: &Core, a: PackageArgs) -> Result<Value, String> {
-    let entry = LockEntry {
-        resolved: tarball_url(&a.name, &a.version),
-        name: a.name,
-        version: a.version,
-        integrity: a.integrity,
-    }
-    .check()
-    .map_err(|e| e.to_string())?;
-    let to = std::env::temp_dir().join("selftest-package.tgz");
-    match std::fs::remove_file(&to) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("{}: {e}", to.display()))
-        }
-        _ => {}
-    }
-    let out = core.rt.block_on(async {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageAddArgs {
+    packages: Vec<PackageArgs>,
+}
+
+/// The store the package ops use, in the cache directory.
+fn selftest_store() -> PathBuf {
+    std::env::temp_dir().join("selftest-store")
+}
+
+/// `packageAdd {packages: [{name, version, integrity}]}`: empties the self-tests' store and
+/// [`packages::add`]s these from the real npm registry, under the running agent's egress and
+/// with the isolated converter: `{ms, packages: [{name, version, bytes, tarballBytes, meta,
+/// manifest}]}` (`meta` and `manifest` are the stored `meta.json` and `package.json`), or
+/// `{error}`.
+fn package_add(core: &Core, a: PackageAddArgs) -> Result<Value, String> {
+    let entries = a
+        .packages
+        .into_iter()
+        .map(|p| {
+            LockEntry {
+                resolved: tarball_url(&p.name, &p.version),
+                name: p.name,
+                version: p.version,
+                integrity: p.integrity,
+            }
+            .check()
+            .map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let dir = selftest_store();
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Arc::new(
+        PackageStore::open(dir.clone(), None, DiskSpace::default()).map_err(|e| e.to_string())?,
+    );
+    let converter: Arc<dyn Converter> = core.bridge.clone();
+    let ms = core.rt.block_on(async {
         let (fetch, broker) = core
             .app
             .with_agent(async |agent: &Agent| (agent.private_fetch().await, agent.broker().clone()))
             .await
             .map_err(|e| e.to_string())?;
-        let fetch = fetch.map_err(|e| e.to_string())?;
-        let scope = JobScope::new(
-            &[("GET", entry.url.clone())],
-            "/workspace/.package-job",
-            false,
-        )
-        .map_err(|e| e.0)?;
-        let job = broker.user_job(scope).map_err(|e| e.to_string())?;
+        let env = FetchEnv {
+            broker,
+            fetch: fetch.map_err(|e| e.to_string())?,
+            converter,
+        };
         let started = std::time::Instant::now();
-        download(&fetch, &job, &entry, &to, &DiskSpace::default())
+        add(&store, &env, &entries, &|_| {})
             .await
             .map_err(|e| e.to_string())?;
-        let ms = started.elapsed().as_millis() as u64;
-        let bytes = std::fs::metadata(&to).map_err(|e| e.to_string())?.len();
-        Ok(json!({ "bytes": bytes, "ms": ms }))
-    });
-    let _ = std::fs::remove_file(&to);
-    out
+        Ok::<_, String>(started.elapsed().as_millis() as u64)
+    })?;
+    let stored = entries
+        .iter()
+        .map(|entry| {
+            let found = store.get(&entry.integrity).ok_or("not stored")?;
+            let folder = dir.join("downloaded").join(entry.integrity.hex());
+            let json = |path: PathBuf| -> Result<Value, String> {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+            };
+            Ok(json!({
+                "name": found.name,
+                "version": found.version,
+                "bytes": found.bytes,
+                "tarballBytes": std::fs::metadata(folder.join("pkg.tgz")).map_err(|e| e.to_string())?.len(),
+                "meta": json(folder.join("meta.json"))?,
+                "manifest": json(found.files.join("package.json"))?,
+            }))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(json!({ "ms": ms, "packages": stored }))
+}
+
+/// `packageBundleBase {}`: the base tree bundled as PiDroid's own code is
+/// ([`Converter::bundle`]), under the converter's memory limit: `{ok, free, ms, error?}`.
+fn package_bundle_base(core: &Core) -> Result<Value, String> {
+    let tar = base_tree(core)?.to_tar();
+    let free = core.bridge.free_memory();
+    let started = std::time::Instant::now();
+    let built = core.bridge.bundle(&tar, BUNDLE_DEADLINE);
+    Ok(json!({
+        "ok": built.is_ok(),
+        "free": free,
+        "inputBytes": tar.len(),
+        "ms": started.elapsed().as_millis() as u64,
+        "error": built.err().map(|e| e.to_string()),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetBundleArgs {
+    /// The size of the generated modules, and into how many files.
+    megabytes: usize,
+    files: usize,
+    /// A package of the self-tests' store (`packageAdd`), bundled in as `stored-<name>`.
+    stored: Option<PackageArgs>,
+    /// Whether the size is stated, so that a set that cannot fit is refused at once. Without it
+    /// the converter's limit is what stops it.
+    estimate: bool,
+}
+
+/// `packageBundle {..}`: the base tree with a set added, bundled between files
+/// ([`Converter::bundle_to_file`]): `{ok, free, inputBytes, setBytes, outBytes, ms, error?}`.
+fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
+    let dir = probe_dir()?;
+    let tar = dir.join("set.tar");
+    let mut base = base_tree(core)?;
+    let base_bytes = base.to_tar().len() as u64;
+    if let Some(p) = &a.stored {
+        add_stored(&mut base, p)?;
+    }
+    let input_bytes =
+        write_probe_tar(&base, a.megabytes, a.files, &tar).map_err(|e| e.to_string())?;
+    drop(base);
+    let set_bytes = input_bytes.saturating_sub(base_bytes);
+    let size = if a.estimate {
+        BundleInput {
+            bytes: input_bytes,
+            set_bytes,
+        }
+    } else {
+        BundleInput {
+            bytes: 0,
+            set_bytes: 0,
+        }
+    };
+    let out = dir.join("set.out");
+    let input = std::fs::File::open(&tar).map_err(|e| e.to_string())?;
+    let free = core.bridge.free_memory();
+    let started = std::time::Instant::now();
+    let built = core.bridge.bundle_to_file(
+        Box::new(input),
+        size,
+        &out,
+        &DiskSpace::default(),
+        BUNDLE_DEADLINE,
+    );
+    let ms = started.elapsed().as_millis() as u64;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(json!({
+        "ok": built.is_ok(),
+        "free": free,
+        "inputBytes": input_bytes,
+        "setBytes": set_bytes,
+        "outBytes": built.as_ref().ok(),
+        "ms": ms,
+        "error": built.as_ref().err().map(ToString::to_string),
+    }))
+}
+
+/// Adds the stored package `p` to `tree` under `node_modules/stored-<name>/`, and a use of it
+/// to the entry.
+fn add_stored(tree: &mut pidroid_bundle::Tree, p: &PackageArgs) -> Result<(), String> {
+    let integrity = Integrity::parse(&p.integrity).ok_or("a bad integrity")?;
+    let store = selftest_store().join("downloaded").join(integrity.hex());
+    let files = store.join("files");
+    let folder = format!("node_modules/stored-{}", p.name);
+    let mut left = vec![files.clone()];
+    while let Some(dir) = left.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                left.push(path);
+                continue;
+            }
+            let relative = path.strip_prefix(&files).map_err(|e| e.to_string())?;
+            tree.files.insert(
+                format!("{folder}/{}", relative.display()),
+                std::fs::read(&path).map_err(|e| e.to_string())?,
+            );
+        }
+    }
+    let entry = tree.files.get_mut("src/entry.ts").ok_or("no entry")?;
+    entry.extend_from_slice(
+        format!(
+            "\nimport * as __stored from \"stored-{}\";\n(globalThis as any).__pidroidStored = __stored;\n",
+            p.name
+        )
+        .as_bytes(),
+    );
+    Ok(())
 }
 
 /// `convertStreamBundle {}`: a small tree bundled through the isolated service both ways, held
@@ -520,6 +663,7 @@ fn convert_stream_bundle(core: &Core) -> Result<Value, String> {
     let tar = tree.to_tar();
     let op = Op::Bundle {
         max_out: BUNDLE_MAX_OUTPUT_BYTES,
+        memory: 0,
     };
     let whole = core
         .bridge
@@ -557,7 +701,10 @@ fn convert_stream_kill(core: &Core) -> Result<Value, String> {
     write_probe_tar(&base_tree(core)?, 16, 160, &tar).map_err(|e| e.to_string())?;
     let input = std::fs::File::open(&tar).map_err(|e| e.to_string())?;
     let started = std::time::Instant::now();
-    let op = Op::Bundle { max_out: UNCAPPED };
+    let op = Op::Bundle {
+        max_out: UNCAPPED,
+        memory: 0,
+    };
     let stream = core
         .bridge
         .open(op, Box::new(input), BUNDLE_DEADLINE)
@@ -643,7 +790,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 "refreshes": c.refreshes,
             })
         }),
-        "packageFetch" => package_fetch(core()?, parse(op, args)?),
+        "packageAdd" => package_add(core()?, parse(op, args)?),
+        "packageBundleBase" => package_bundle_base(core()?),
+        "packageBundle" => package_bundle(core()?, parse(op, args)?),
         "packageBundleProbe" => package_bundle_probe(core()?, parse(op, args)?),
         "convertStreamBundle" => convert_stream_bundle(core()?),
         "convertStreamKill" => convert_stream_kill(core()?),

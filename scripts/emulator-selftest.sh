@@ -4,7 +4,7 @@
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
 #     suites in `all`: core, saf, notify, calendar, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle,
 #     packages (downloads from the real npm registry), packagesperf, packagesperf_bg (press Home when
-#     the log says "waiting for Home") and probe_<stream|whole>_<MiB> (bundling memory)
+#     the log says "waiting for Home") and probe_<stream|whole>_<MiB>[_data<cap MiB>] (bundling memory)
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #   scripts/emulator-selftest.sh --cards <log> [<out.md>]   # the card table from a saved `ui` log

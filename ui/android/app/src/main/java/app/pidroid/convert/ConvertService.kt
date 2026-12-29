@@ -37,7 +37,9 @@ import kotlin.concurrent.thread
  * that kills this process [WATCHDOG_MARGIN_MS] after the call's deadline. Memory has no cap of
  * its own (owner decision 2026-11-27, option a): an allocation that fails kills this process,
  * and the low-memory killer reclaims it before the app (the client binds it
- * `BIND_NOT_PERCEPTIBLE`).
+ * `BIND_NOT_PERCEPTIBLE`). A bundle is the exception: it runs streamed, in a process of its own
+ * that limits itself to the memory the phone has free ([ConvertNative.stream]'s `params`), so
+ * that a set too large fails there and takes nothing else with it.
  */
 class ConvertService : Service() {
     private val binder = object : IConvert.Stub() {

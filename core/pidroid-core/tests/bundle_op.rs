@@ -8,8 +8,10 @@ use std::time::Duration;
 use pidroid_bundle::Tree;
 use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT, UNCAPPED};
 use pidroid_core::convert::{
-    BundleError, ChildRunner, ConvertError, Converter, Op, BUNDLE_MAX_OUTPUT_BYTES,
+    bundle_memory_need, BundleError, BundleInput, ChildRunner, ConvertError, Converter, Op,
+    BUNDLE_MAX_OUTPUT_BYTES,
 };
+use pidroid_core::disk_space::DiskSpace;
 
 const CHILD: &str = env!("CARGO_BIN_EXE_pidroid-convert");
 
@@ -131,7 +133,7 @@ fn bundle_too_large_a_tar_is_refused_before_it_is_sent() {
 fn bundle_child_refuses_a_cut_input() {
     // Over the cap the child exits 3 (a cut tar would be a wrong build), as for a transpile.
     let mut child = Command::new(CHILD)
-        .args(["bundle", "1000000"])
+        .args(["bundle", "1000000", "0"])
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -171,7 +173,11 @@ fn streamed(
 ) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     runner
-        .open(Op::Bundle { max_out }, Box::new(Cursor::new(input)), stall)
+        .open(
+            Op::Bundle { max_out, memory: 0 },
+            Box::new(Cursor::new(input)),
+            stall,
+        )
         .expect("opens")
         .read_to_end(&mut out)?;
     Ok(out)
@@ -182,7 +188,12 @@ fn a_streamed_bundle_gives_the_bytes_of_a_whole_one() {
     let tar = tiny_tree("export const x: number = 1;\n").to_tar();
     let max_out = BUNDLE_MAX_OUTPUT_BYTES;
     let whole = runner()
-        .run(Op::Bundle { max_out }, &tar, max_out + 2, PATIENT)
+        .run(
+            Op::Bundle { max_out, memory: 0 },
+            &tar,
+            max_out + 2,
+            PATIENT,
+        )
         .expect("runs");
     let pieces = streamed(&runner(), max_out, tar, PATIENT).expect("streams");
     assert_eq!(pieces, whole);
@@ -258,6 +269,7 @@ fn dropping_the_stream_leaves_no_child() {
     let (runner, pid_file) = sleeper(dir.path());
     let op = Op::Bundle {
         max_out: BUNDLE_MAX_OUTPUT_BYTES,
+        memory: 0,
     };
     let reader = runner
         .open(op, Box::new(std::io::empty()), PATIENT)
@@ -276,4 +288,163 @@ fn dropping_the_stream_leaves_no_child() {
     drop(reader);
     // Killed and reaped: not even a zombie is left.
     assert!(!proc.exists(), "process {pid} is still there");
+}
+
+/// The memory a bundle is refused or stopped for: what it was thought to need and what was free.
+fn memory_of(got: Result<(), BundleError>) -> (u64, u64, bool) {
+    match got {
+        Err(BundleError::Memory {
+            needed,
+            free,
+            started,
+        }) => (needed, free, started),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_set_that_cannot_fit_is_refused_at_once_with_both_numbers() {
+    // No converter is there to start: the refusal comes first.
+    let runner = ChildRunner::new("/nonexistent/pidroid-convert").with_free_memory(10 << 20);
+    let tar = vec![0u8; 1 << 20];
+    let (needed, free, started) = memory_of(runner.bundle(&tar, PATIENT).map(drop));
+    assert_eq!(
+        (needed, free, started),
+        (bundle_memory_need(tar.len() as u64, 0), 10 << 20, false)
+    );
+    let said = BundleError::Memory {
+        needed,
+        free,
+        started,
+    }
+    .to_string();
+    assert!(said.contains("21 MB") && said.contains("10 MB"), "{said}");
+}
+
+#[test]
+fn a_set_of_packages_is_estimated_at_48_bytes_a_byte() {
+    assert_eq!(bundle_memory_need(1000, 0), 20_000);
+    assert_eq!(bundle_memory_need(1000, 600), 400 * 20 + 600 * 48);
+    assert_eq!(bundle_memory_need(u64::MAX, u64::MAX), u64::MAX);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_over_its_memory_limit_is_stopped_and_says_how_much() {
+    let tar = tiny_tree("export const x = 1;\n").to_tar();
+    // Enough by the estimate, far too little for the converter and its threads.
+    let free = bundle_memory_need(tar.len() as u64, 0) + 1;
+    let got = runner().with_free_memory(free).bundle(&tar, PATIENT);
+    let (needed, said_free, started) = memory_of(got.map(drop));
+    assert_eq!((said_free, started), (free, true));
+    assert!(needed < free);
+}
+
+#[test]
+fn a_build_with_room_is_the_build_without_a_limit() {
+    let tar = tiny_tree("export const x: number = 1;\n").to_tar();
+    let limited = runner()
+        .with_free_memory(4 << 30)
+        .bundle(&tar, PATIENT)
+        .expect("builds");
+    assert_eq!(limited, runner().bundle(&tar, PATIENT).expect("builds"));
+}
+
+fn to_file(
+    runner: &ChildRunner,
+    tar: Vec<u8>,
+    disk: &DiskSpace,
+    dir: &std::path::Path,
+) -> Result<Vec<u8>, BundleError> {
+    let to = dir.join("bundle.out");
+    let size = BundleInput {
+        bytes: tar.len() as u64,
+        set_bytes: 0,
+    };
+    let got = runner.bundle_to_file(Box::new(Cursor::new(tar)), size, &to, disk, PATIENT);
+    match got {
+        Ok(n) => {
+            let out = std::fs::read(&to).expect("the file");
+            assert_eq!(out.len() as u64, n);
+            Ok(out)
+        }
+        Err(e) => {
+            assert!(!to.exists(), "a failed build left {}", to.display());
+            Err(e)
+        }
+    }
+}
+
+#[test]
+fn a_bundle_to_a_file_holds_the_build_and_has_no_size_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    // Over the cap on a build held in memory.
+    let mut tree = tiny_tree("export const x = 1;\n");
+    for name in ["src/a.bin", "src/b.bin"] {
+        tree.files
+            .insert(name.into(), vec![0; BUNDLE_MAX_INPUT / 2 + 1]);
+    }
+    let out = to_file(&runner(), tree.to_tar(), &DiskSpace::default(), dir.path()).expect("built");
+    assert_eq!(out.first(), Some(&pidroid_convert_wire::BUNDLED));
+    assert_eq!(out.last(), Some(&pidroid_convert_wire::COMPLETE));
+}
+
+#[test]
+fn a_bundle_to_a_file_that_fails_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = DiskSpace::default();
+    let broken = tiny_tree("export const = ;\n").to_tar();
+    let got = to_file(&runner(), broken, &disk, dir.path());
+    assert!(matches!(got, Err(BundleError::Refused(_))), "{got:?}");
+    let full = DiskSpace::new(|_| Ok(0));
+    let tar = tiny_tree("export const x = 1;\n").to_tar();
+    let got = to_file(&runner(), tar.clone(), &full, dir.path());
+    assert!(
+        matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("storage")),
+        "{got:?}"
+    );
+    let got = to_file(
+        &runner().with_memory(8 << 20),
+        tar.clone(),
+        &disk,
+        dir.path(),
+    );
+    assert_eq!(got.map(drop), Err(BundleError::Killed));
+    let small = runner().with_free_memory(1);
+    memory_of(to_file(&small, tar, &disk, dir.path()).map(drop));
+}
+
+/// A converter that exits as a Rust panic does.
+#[cfg(unix)]
+#[test]
+fn a_panic_under_a_memory_limit_is_still_a_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("panics.sh");
+    std::fs::write(&exe, "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 101\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let got = ChildRunner::new(exe)
+        .with_free_memory(1 << 30)
+        .bundle(b"tar", PATIENT);
+    assert!(matches!(got, Err(BundleError::Refused(_))), "{got:?}");
+}
+
+/// Wherever under its limit a build runs out, it says memory, never that the source is at fault:
+/// an allocator that panics for it is a kill as one that aborts is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_real_build_that_runs_out_under_its_limit_is_never_a_refusal() {
+    let Some(tree) = real_tree() else { return };
+    let tar = tree.to_tar();
+    let need = bundle_memory_need(tar.len() as u64, 0);
+    for step in 0..12u64 {
+        let free = need + 1 + step * (24 << 20);
+        match runner()
+            .with_free_memory(free)
+            .bundle(&tar, BUNDLE_DEADLINE)
+        {
+            Ok(_) | Err(BundleError::Memory { started: true, .. }) => {}
+            other => panic!("with {free} free: {:?}", other.map(drop)),
+        }
+    }
 }

@@ -37,4 +37,7 @@ serde_json = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true, optional = true }
+
+# The converter's limit on its own memory (memory.rs).
+[target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

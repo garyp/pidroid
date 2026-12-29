@@ -15,6 +15,6 @@ last-checked: 2026-12-23
   `core/convert/src/bundle.rs` (`init_threads`) and `Tree::from_tar` in `core/bundle/src/lib.rs`.
 - The child clears its environment (`env_clear`), and the result can differ with it: try by hand under `env -i`.
 - To try the child by hand: `env -i RAYON_NUM_THREADS=4 prlimit --as=$((MB<<20)) core/target/debug/pidroid-convert
-  bundle 33554432 < tree.tar`. Build the binary with `cargo build -p pidroid-core --features test-hooks,convert-child
+  bundle 33554432 0 < tree.tar`. Build the binary with `cargo build -p pidroid-core --features test-hooks,convert-child
   --bin pidroid-convert`, and the tar with `tar --format=gnu -C runtime-js/dist/base -cf tree.tar src node_modules
   build-config.json` (paths starting `./` are refused).

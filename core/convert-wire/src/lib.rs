@@ -201,7 +201,12 @@ pub enum Op {
     /// A tree's tar built into PiDroid's agent bundle (Rolldown), at most `max_out` bytes
     /// of encoded output. The input is at most [`BUNDLE_MAX_INPUT`], unless `max_out` is
     /// [`UNCAPPED`].
-    Bundle { max_out: usize },
+    Bundle {
+        max_out: usize,
+        /// The bytes of memory the converter may take beyond what it holds when it starts, which
+        /// it limits itself to before a streamed build; 0 sets no limit.
+        memory: u64,
+    },
     /// An npm tarball unpacked into [`UnpackRecord`]s, as it is read. Streamed only.
     Unpack,
 }
@@ -256,7 +261,7 @@ impl Op {
                 ],
             ),
             Self::Transpile { max_out } => (Self::TRANSPILE, vec![n(max_out as u64)]),
-            Self::Bundle { max_out } => (Self::BUNDLE, vec![n(max_out as u64)]),
+            Self::Bundle { max_out, memory } => (Self::BUNDLE, vec![n(max_out as u64), n(memory)]),
             Self::Unpack => (Self::UNPACK, Vec::new()),
         }
     }
@@ -271,8 +276,9 @@ impl Op {
             (Self::TRANSPILE, 1) => Some(Self::Transpile {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
-            (Self::BUNDLE, 1) => Some(Self::Bundle {
+            (Self::BUNDLE, 2) => Some(Self::Bundle {
                 max_out: usize::try_from(u(0)?).ok()?,
+                memory: u(1)?,
             }),
             (Self::UNPACK, 0) => Some(Self::Unpack),
             (Self::IMAGE, 5) => Some(Self::Image {
@@ -876,7 +882,10 @@ mod tests {
                 reencode: true,
             },
             Op::Transpile { max_out: 1 << 21 },
-            Op::Bundle { max_out: 32 << 20 },
+            Op::Bundle {
+                max_out: 32 << 20,
+                memory: 1 << 30,
+            },
         ] {
             let (code, params) = op.encode();
             assert_eq!(Op::decode(code, &params), Some(op));

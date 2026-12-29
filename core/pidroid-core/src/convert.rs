@@ -10,7 +10,8 @@
 //!   capped (`RLIMIT_AS`, per op) and its CPU time at the deadline plus a margin (`RLIMIT_CPU`);
 //! - Android: Kotlin's isolated `ConvertService` (`android:isolatedProcess`), reached through
 //!   `HostBridge.convert` (`jni/bridge.rs`); its process is killed at the deadline, and the
-//!   system's low-memory killer bounds its memory (owner decision 2026-11-27).
+//!   system's low-memory killer bounds its memory (owner decision 2026-11-27). A bundle's
+//!   process instead limits itself to the memory the phone has free.
 //!
 //! Every output ends in a status byte (`pidroid-convert-wire`): one without it is a crash.
 //!
@@ -21,11 +22,16 @@
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub use pidroid_bundle::BuildOutput;
 pub use pidroid_convert_wire::{ImageLimits, Op};
+
+use pidroid_convert_wire::{BUNDLED, COMPLETE, REFUSED, UNCAPPED};
+
+use crate::disk_space::DiskSpace;
 
 /// The child's address space cap for HTML (`RLIMIT_AS`, desktop). Real 4 MiB pages peak at
 /// about 160 MB of address space and the densest synthetic 4 MiB page measured at about 350 MB
@@ -43,11 +49,41 @@ pub const TRANSPILE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 /// The child's address space cap for a bundle (desktop): 2 GiB. The isolated process is at
 /// +228 MB resident for the base tree; with `RLIMIT_AS` 768 MiB the build
 /// fails and 1 GiB passes with little room (Rolldown's runtime threads, arenas and the mapped
-/// binary all count), so the cap has a factor of two over the passing value. On Android no cap
-/// is added: the service process is already isolated.
+/// binary all count), so the cap has a factor of two over the passing value. On Android the
+/// limit is what the phone has free ([`Converter::free_memory`]).
 pub const BUNDLE_CHILD_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The most encoded output a bundle may return: 32 MiB, four times the base tree's 7.6 MB output.
 pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
+
+/// The converter's memory for each byte of PiDroid's own code in a build's input: measured at
+/// about 20 on the base tree, which is real code with comments
+/// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`).
+const OWN_MEMORY_PER_BYTE: u64 = 20;
+/// The same for each byte of a set of packages, measured on dense generated code, the worst of
+/// what was tried.
+const SET_MEMORY_PER_BYTE: u64 = 48;
+
+/// What a build of `input_bytes` of input, `set_bytes` of them packages, is expected to need of
+/// the converter's memory, beyond what an idle converter holds.
+pub fn bundle_memory_need(input_bytes: u64, set_bytes: u64) -> u64 {
+    let set = set_bytes.min(input_bytes);
+    (input_bytes - set)
+        .saturating_mul(OWN_MEMORY_PER_BYTE)
+        .saturating_add(set.saturating_mul(SET_MEMORY_PER_BYTE))
+}
+
+/// The size of a build's input, a tar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleInput {
+    /// The tar's length.
+    pub bytes: u64,
+    /// Of those, the bytes of a set of packages.
+    pub set_bytes: u64,
+}
+
+/// One build at a time where memory is limited: each takes what is free as its limit, which two
+/// would count twice.
+static BUILDING: Mutex<()> = Mutex::new(());
 
 /// Why a conversion gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +130,14 @@ pub enum BundleError {
     Unavailable(String),
     /// The converter died (a signal, running out of memory): retryable.
     Killed,
+    /// The build does not fit in the memory that is free: retryable, since what is free changes.
+    Memory {
+        /// What it was expected to need ([`bundle_memory_need`]).
+        needed: u64,
+        free: u64,
+        /// It was started, and the converter died under its limit; else it was not tried.
+        started: bool,
+    },
 }
 
 impl std::fmt::Display for BundleError {
@@ -105,6 +149,21 @@ impl std::fmt::Display for BundleError {
                 f,
                 "the JS build was stopped (the converter ran out of memory or crashed)"
             ),
+            Self::Memory {
+                needed,
+                free,
+                started,
+            } => {
+                let (needed, free) = (needed.div_ceil(1_000_000), free / 1_000_000);
+                if *started {
+                    write!(f, "the JS build was stopped (it ran out of memory or crashed): it was expected to need about {needed} MB, and {free} MB was free")
+                } else {
+                    write!(
+                        f,
+                        "the JS build needs about {needed} MB of memory and {free} MB is free"
+                    )
+                }
+            }
         }
     }
 }
@@ -136,9 +195,17 @@ pub trait Converter: Send + Sync {
         Err(ConvertError::Failed("no converter".into()))
     }
 
+    /// The bytes of memory a build may take now; None where nothing limits it (desktop).
+    fn free_memory(&self) -> Option<u64> {
+        None
+    }
+
     /// PiDroid's JS build of the tree in `tree_tar` (`pidroid_bundle::Tree::to_tar`), Rolldown
     /// run in the converter, within about `timeout` ([`BUNDLE_DEADLINE`](pidroid_convert_wire::BUNDLE_DEADLINE)
     /// is the usual). Blocking. The tree's own failure is [`BundleError::Refused`].
+    ///
+    /// This process holds the input and the build whole, so both are capped. Where memory is
+    /// limited ([`Converter::free_memory`]), the converter limits itself to what is free.
     fn bundle(&self, tree_tar: &[u8], timeout: Duration) -> Result<BuildOutput, BundleError> {
         use pidroid_convert_wire::{bundle_read_limit, decode_bundle, WireError, BUNDLE_MAX_INPUT};
         if tree_tar.len() > BUNDLE_MAX_INPUT {
@@ -148,46 +215,217 @@ pub trait Converter: Send + Sync {
             )));
         }
         let max_out = BUNDLE_MAX_OUTPUT_BYTES;
-        let out = self
-            .run(
-                Op::Bundle { max_out },
-                tree_tar,
-                bundle_read_limit(max_out),
-                timeout,
-            )
-            .map_err(|e| {
-                log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
-                match e {
-                    // A panic is the build tool failing on this very tree: asking again gives
-                    // the same answer, so it is a refusal, not a kill. A signal or another exit
-                    // (the allocator aborting under the cap, the low-memory killer) may not
-                    // repeat. On a child the exit code says so; on Android the JNI entry
-                    // catches the panic and throws, which arrives as `Failed` (a refusal).
-                    ConvertError::Panicked(m) => {
-                        BundleError::Refused(format!(
-                            "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
-                        ))
-                    }
-                    ConvertError::Crashed(_) => BundleError::Killed,
-                    ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
-                    ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
-                    // The converter could not run at all: not the tree's fault.
-                    ConvertError::Failed(m)
-                        if [CANNOT_START, "wait: ", "no converter", BRIDGE_ERROR]
-                            .iter()
-                            .any(|p| m.starts_with(p)) =>
-                    {
-                        BundleError::Unavailable(m)
-                    }
-                    ConvertError::Failed(m) => BundleError::Refused(m),
-                }
-            })?;
-        match decode_bundle(out, max_out) {
+        let read_limit = bundle_read_limit(max_out);
+        let size = BundleInput {
+            bytes: tree_tar.len() as u64,
+            set_bytes: 0,
+        };
+        let limited = self.free_memory().is_some();
+        let _one = limited.then(|| BUILDING.lock().unwrap_or_else(|e| e.into_inner()));
+        let limit = MemoryLimit::of(self.free_memory(), size)?;
+        let out = match &limit {
+            None => self
+                .run(
+                    Op::Bundle { max_out, memory: 0 },
+                    tree_tar,
+                    read_limit,
+                    timeout,
+                )
+                .map_err(bundle_error),
+            // A converter of its own, which the limit can be put on.
+            Some(limit) => self
+                .open(
+                    Op::Bundle {
+                        max_out,
+                        memory: limit.free,
+                    },
+                    Box::new(io::Cursor::new(tree_tar.to_vec())),
+                    timeout,
+                )
+                .map_err(bundle_error)
+                .and_then(|out| {
+                    let mut all = Vec::new();
+                    out.take(read_limit as u64)
+                        .read_to_end(&mut all)
+                        .map_err(read_error)?;
+                    Ok(all)
+                }),
+        };
+        let built = out.and_then(|out| match decode_bundle(out, max_out) {
             Ok(Ok(build)) => Ok(build),
             Ok(Err(text)) => Err(BundleError::Refused(text)),
             Err(WireError::Incomplete) => Err(BundleError::Killed),
             Err(e @ WireError::Invalid(_)) => Err(BundleError::Unavailable(e.to_string())),
+        });
+        built.map_err(|e| {
+            log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
+            stopped_for(e, limit)
+        })
+    }
+
+    /// [`Converter::bundle`] between a stream and a file: the build of the tar `input` gives, of
+    /// the `size` stated, written to `to` as the converter's wire format
+    /// ([`pidroid_convert_wire::encode_bundle`]); returns its length. This process holds
+    /// neither, so neither is capped: the converter's memory and `disk` are the limits. It ends
+    /// when no output comes for `stall`. Blocking. On a failure there is no file.
+    fn bundle_to_file(
+        &self,
+        input: Box<dyn Read + Send>,
+        size: BundleInput,
+        to: &Path,
+        disk: &DiskSpace,
+        stall: Duration,
+    ) -> Result<u64, BundleError> {
+        let limited = self.free_memory().is_some();
+        let _one = limited.then(|| BUILDING.lock().unwrap_or_else(|e| e.into_inner()));
+        let limit = MemoryLimit::of(self.free_memory(), size)?;
+        let op = Op::Bundle {
+            max_out: UNCAPPED,
+            memory: limit.map_or(0, |l| l.free),
+        };
+        let built = self
+            .open(op, input, stall)
+            .map_err(bundle_error)
+            .and_then(|out| write_build(out, to, disk));
+        built.map_err(|e| {
+            // Not there when the converter did not start.
+            let _ = std::fs::remove_file(to);
+            log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", size.bytes);
+            stopped_for(e, limit)
+        })
+    }
+}
+
+/// The memory limit of one build.
+#[derive(Debug, Clone, Copy)]
+struct MemoryLimit {
+    needed: u64,
+    free: u64,
+}
+
+impl MemoryLimit {
+    /// The limit for a build of `size`, or why it is not to be started.
+    fn of(free: Option<u64>, size: BundleInput) -> Result<Option<Self>, BundleError> {
+        let Some(free) = free else { return Ok(None) };
+        let needed = bundle_memory_need(size.bytes, size.set_bytes);
+        if needed > free {
+            return Err(BundleError::Memory {
+                needed,
+                free,
+                started: false,
+            });
         }
+        // No bytes free would read as no limit.
+        Ok(Some(Self {
+            needed,
+            free: free.max(1),
+        }))
+    }
+}
+
+/// `e`, naming the numbers if the converter died under a limit.
+fn stopped_for(e: BundleError, limit: Option<MemoryLimit>) -> BundleError {
+    match (e, limit) {
+        (BundleError::Killed, Some(MemoryLimit { needed, free })) => BundleError::Memory {
+            needed,
+            free,
+            started: true,
+        },
+        (e, _) => e,
+    }
+}
+
+/// What a converter that gave no output means for a build.
+fn bundle_error(e: ConvertError) -> BundleError {
+    match e {
+        // A panic is the build tool failing on this very tree: asking again gives
+        // the same answer, so it is a refusal, not a kill. A signal or another exit
+        // (the allocator aborting under the cap, the low-memory killer) may not
+        // repeat. On a child the exit code says so; on Android the JNI entry
+        // catches the panic and throws, which arrives as `Failed` (a refusal).
+        ConvertError::Panicked(m) => BundleError::Refused(format!(
+            "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
+        )),
+        ConvertError::Crashed(_) => BundleError::Killed,
+        ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
+        ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
+        // The converter could not run at all: not the tree's fault.
+        ConvertError::Failed(m)
+            if [CANNOT_START, "wait: ", "no converter", BRIDGE_ERROR]
+                .iter()
+                .any(|p| m.starts_with(p)) =>
+        {
+            BundleError::Unavailable(m)
+        }
+        ConvertError::Failed(m) => BundleError::Refused(m),
+    }
+}
+
+/// What a failed read of a streamed build means.
+fn read_error(e: io::Error) -> BundleError {
+    if e.kind() == io::ErrorKind::TimedOut {
+        return BundleError::Unavailable("timed out".into());
+    }
+    match e.get_ref().and_then(|i| i.downcast_ref::<ConvertError>()) {
+        Some(inner) => bundle_error(inner.clone()),
+        None => BundleError::Killed,
+    }
+}
+
+/// Copies a streamed build to the new file `to`, keeping storage's reserve, and checks that it is
+/// a whole build.
+fn write_build(
+    mut from: impl Read,
+    to: &Path,
+    disk: &DiskSpace,
+) -> Result<u64, BundleError> {
+    /// The most of a refusal's text that is kept.
+    const TEXT: usize = 64 << 10;
+    let failed = |e: io::Error| {
+        BundleError::Unavailable(if e.kind() == io::ErrorKind::StorageFull {
+            "there is not enough free storage".into()
+        } else {
+            format!("writing the build: {e}")
+        })
+    };
+    let mut file = std::fs::File::create(to).map_err(failed)?;
+    let mut piece = vec![0; 64 << 10];
+    let (mut length, mut first, mut last) = (0u64, None, 0u8);
+    let mut text = Vec::new();
+    loop {
+        let n = match from.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(read_error(e)),
+        };
+        first.get_or_insert(piece[0]);
+        last = piece[n - 1];
+        if first == Some(REFUSED) {
+            text.extend_from_slice(&piece[..n.min(TEXT - text.len())]);
+        }
+        let room = disk.claim(to, n as u64).map_err(failed)?;
+        file.write_all(&piece[..n]).map_err(failed)?;
+        drop(room);
+        length += n as u64;
+    }
+    if length < 2 || last != COMPLETE {
+        return Err(BundleError::Killed);
+    }
+    match first {
+        Some(BUNDLED) => Ok(length),
+        Some(REFUSED) => {
+            // The status byte, if all of the text was kept.
+            if text.len() as u64 == length {
+                text.pop();
+            }
+            Err(BundleError::Refused(
+                String::from_utf8_lossy(&text[1..]).into_owned(),
+            ))
+        }
+        _ => Err(BundleError::Unavailable(
+            "the converter's output is not a build".into(),
+        )),
     }
 }
 
@@ -250,6 +488,8 @@ pub struct ChildRunner {
     exe: PathBuf,
     /// An address space cap for every op instead of the per-op ones (tests).
     memory: Option<u64>,
+    /// What a build may take, as a phone states it (tests).
+    free: Option<u64>,
 }
 
 /// The converter binary's file name.
@@ -261,12 +501,19 @@ impl ChildRunner {
         Self {
             exe: exe.into(),
             memory: None,
+            free: None,
         }
     }
 
     /// The same runner with an address space cap of `bytes` for every op.
     pub fn with_memory(mut self, bytes: u64) -> Self {
         self.memory = Some(bytes);
+        self
+    }
+
+    /// The same runner, limiting each build to `bytes` as if that were what is free.
+    pub fn with_free_memory(mut self, bytes: u64) -> Self {
+        self.free = Some(bytes);
         self
     }
 
@@ -418,6 +665,10 @@ impl Drop for ChildStream {
 }
 
 impl Converter for ChildRunner {
+    fn free_memory(&self) -> Option<u64> {
+        self.free
+    }
+
     #[cfg(unix)]
     fn run(
         &self,

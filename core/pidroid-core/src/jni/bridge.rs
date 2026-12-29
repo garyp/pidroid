@@ -423,6 +423,28 @@ impl SharedFs for AndroidBridge {
 /// caller), 1 timeout, 2 crashed, 3 failed (`message`), 4 busy (an earlier call held the
 /// converter until the deadline).
 impl Converter for AndroidBridge {
+    /// `HostBridge.freeMemory()`: what Android has free before it starts killing. A phone that
+    /// does not answer counts as one with none, so no build runs unlimited.
+    fn free_memory(&self) -> Option<u64> {
+        let free = upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("freeMemory"),
+                jni_sig!("()J"),
+                &[],
+            )
+            .and_then(|v| v.j())
+            .map_err(|e| caught(env, e))
+        });
+        Some(match free {
+            Ok(bytes) => u64::try_from(bytes).unwrap_or(0),
+            Err(e) => {
+                log::warn!("freeMemory: {e}");
+                0
+            }
+        })
+    }
+
     fn run(
         &self,
         op: Op,

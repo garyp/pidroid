@@ -2,6 +2,7 @@
 //! `app.pidroid.convert.ConvertService` process (`ConvertNative`).
 
 use std::fs::File;
+use std::io::Write as _;
 use std::os::fd::FromRawFd;
 
 use jni::errors::ThrowRuntimeExAndDefault;
@@ -9,6 +10,7 @@ use jni::objects::{JByteArray, JLongArray, JObject, JString, ReleaseMode};
 use jni::sys::jint;
 use jni::{Env, EnvUnowned};
 
+use crate::memory::{limit, Counted};
 use crate::Op;
 
 type JniResult<T> = Result<T, jni::errors::Error>;
@@ -71,10 +73,38 @@ pub extern "system" fn Java_app_pidroid_convert_ConvertNative_stream<'caller>(
             let p = params(env, &params_array)?;
             let op = Op::decode(op, &p)
                 .ok_or_else(|| jni::errors::Error::ParseFailed(format!("bad op {op} {p:?}")))?;
-            crate::run_stream(op, input, output)
-                .map_err(|e| jni::errors::Error::ParseFailed(e.to_string()))
+            crate::memory::limit_op(op).map_err(jni::errors::Error::ParseFailed)?;
+            stream(op, input, output).map_err(jni::errors::Error::ParseFailed)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// [`crate::run_stream`], with a build that panics or is refused saying so in its output: the
+/// reader sees only the output, and one without its status byte reads as a kill, which may not
+/// repeat, while these would.
+fn stream(op: Op, input: File, output: File) -> Result<(), String> {
+    let report = output.try_clone().map_err(|e| e.to_string())?;
+    let run = std::panic::AssertUnwindSafe(|| crate::run_stream(op, input, output));
+    let failed = match std::panic::catch_unwind(run) {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e @ crate::StreamError::Io(..))) => return Err(e.to_string()),
+        Ok(Err(e)) => e.to_string(),
+        // A build writes its output when it is made, so none is there to spoil.
+        Err(panic) => format!("panicked: {}", panic_text(&*panic)),
+    };
+    if matches!(op, Op::Bundle { .. }) {
+        let wire = pidroid_convert_wire::encode_bundle(&Err(failed.clone()));
+        let _ = (&report).write_all(&wire);
+    }
+    Err(failed)
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("no message")
 }
 
 /// `String ConvertNative.limitMemory(int kind, long headroomBytes)`: lowers this process's own
@@ -95,30 +125,13 @@ pub extern "system" fn Java_app_pidroid_convert_ConvertNative_limitMemory<'calle
 }
 
 fn limit_memory(kind: jint, headroom: u64) -> String {
-    use rustix::process::{setrlimit, Resource, Rlimit};
-
-    let (name, field, resource) = match kind {
-        0 => ("RLIMIT_AS", "VmSize:", Resource::As),
-        1 => ("RLIMIT_DATA", "VmData:", Resource::Data),
+    let (name, counted) = match kind {
+        0 => ("RLIMIT_AS", Counted::AddressSpace),
+        1 => ("RLIMIT_DATA", Counted::Data),
         _ => return format!("no limit of kind {kind}"),
     };
-    let held = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix(field))
-                .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
-        });
-    let Some(held_kb) = held else {
-        return format!("{field} cannot be read");
-    };
-    let cap = held_kb * 1024 + headroom;
-    let limit = Rlimit {
-        current: Some(cap),
-        maximum: Some(cap),
-    };
-    match setrlimit(resource, limit) {
-        Ok(()) => format!("{name} set to {cap} bytes ({field} {held_kb} kB, headroom {headroom})"),
+    match limit(counted, headroom) {
+        Ok(cap) => format!("{name} set to {cap} bytes (headroom {headroom})"),
         Err(e) => format!("{name} refused: {e}"),
     }
 }

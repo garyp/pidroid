@@ -37,7 +37,14 @@ const MAX_OUT: usize = 32 << 20;
 fn bundle_op_round_trips() {
     let tree = tiny_tree(ENTRY);
     let direct = build_agent(&tree).expect("builds directly");
-    let wire = run(Op::Bundle { max_out: MAX_OUT }, &tree.to_tar()).expect("the op runs");
+    let wire = run(
+        Op::Bundle {
+            max_out: MAX_OUT,
+            memory: 0,
+        },
+        &tree.to_tar(),
+    )
+    .expect("the op runs");
     let got = decode_bundle(wire, MAX_OUT)
         .expect("a well formed output")
         .expect("a build, not a refusal");
@@ -52,7 +59,14 @@ fn bundle_op_round_trips() {
 fn bundle_error_text_survives() {
     let tree = tiny_tree("import './nope.ts';\nexport const x = 1;\n");
     let direct = build_agent(&tree).expect_err("fails directly").to_string();
-    let wire = run(Op::Bundle { max_out: MAX_OUT }, &tree.to_tar()).expect("the op runs");
+    let wire = run(
+        Op::Bundle {
+            max_out: MAX_OUT,
+            memory: 0,
+        },
+        &tree.to_tar(),
+    )
+    .expect("the op runs");
     let refused = decode_bundle(wire, MAX_OUT)
         .expect("a well formed output")
         .expect_err("a refusal");
@@ -63,7 +77,14 @@ fn bundle_error_text_survives() {
 #[test]
 fn bundle_output_over_max_out_is_refused_with_a_message() {
     let tree = tiny_tree(ENTRY);
-    let wire = run(Op::Bundle { max_out: 100 }, &tree.to_tar()).expect("the op runs");
+    let wire = run(
+        Op::Bundle {
+            max_out: 100,
+            memory: 0,
+        },
+        &tree.to_tar(),
+    )
+    .expect("the op runs");
     assert!(wire.len() <= bundle_read_limit(100), "{} bytes", wire.len());
     let refused = decode_bundle(wire, 100)
         .expect("well formed")
@@ -73,7 +94,14 @@ fn bundle_output_over_max_out_is_refused_with_a_message() {
 
 #[test]
 fn bundle_op_refuses_a_bad_tar() {
-    let wire = run(Op::Bundle { max_out: MAX_OUT }, b"not a tar at all").expect("the op runs");
+    let wire = run(
+        Op::Bundle {
+            max_out: MAX_OUT,
+            memory: 0,
+        },
+        b"not a tar at all",
+    )
+    .expect("the op runs");
     let refused = decode_bundle(wire, MAX_OUT)
         .expect("well formed")
         .expect_err("a refusal");

@@ -199,6 +199,11 @@ object SelfTest {
         PACKAGES to listOf(
             "packages_real_download" to ::packagesRealDownload,
             "packages_real_wrong_hash" to ::packagesRealWrongHash,
+            "packages_real_set" to ::packagesRealSet,
+            "packages_real_bundle" to ::packagesRealBundle,
+            "bundle_base_limited" to ::bundleBaseLimited,
+            "bundle_set_too_large_refused" to ::bundleSetRefused,
+            "bundle_set_over_limit_fails_alone" to ::bundleSetOverLimit,
             "convert_stream_bundle" to ::convertStreamBundle,
             "convert_stream_kill" to ::convertStreamKill,
         ),
@@ -340,6 +345,8 @@ object SelfTest {
     private const val YAML_INTEGRITY =
         "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="
     private const val YAML_BYTES = 112114L
+    private const val GIT_INTEGRITY =
+        "sha512-Hze1WieQMOuvVsrG1EIo8KP1XJvhQSTvoSLPLSQTK9ySgBzWfQcOTvvZA/DLeTtKPp5uAfUwSmZJZxWsqBQ3cg=="
     /** The upgrade test's conversation title (`mockSeedConversation`). */
     private const val UPDATE_TITLE = "update-check"
 
@@ -356,11 +363,13 @@ object SelfTest {
 
     /**
      * Suite `probe_<mode>_<megabytes>`: one bundling measurement on its own, for the app's memory
-     * in a process that has made no other.
+     * in a process that has made no other. With `_data<MiB>`, the converter's memory is capped
+     * (`RLIMIT_DATA`) at that much over what it holds at its start.
      */
     private fun singleProbe(suite: String): List<Pair<String, (Ctx) -> Unit>>? {
-        val (mode, megabytes) = Regex("probe_(stream|whole)_([0-9]{1,3})").matchEntire(suite)?.destructured ?: return null
-        val p = Probe(megabytes.toInt(), modules(megabytes.toInt()), mode)
+        val (mode, megabytes, data) =
+            Regex("probe_(stream|whole)_([0-9]{1,3})(?:_data([0-9]{1,4}))?").matchEntire(suite)?.destructured ?: return null
+        val p = Probe(megabytes.toInt(), modules(megabytes.toInt()), mode, data.toIntOrNull()?.let { 1 to it })
         return listOf(
             p.name to { _: Ctx ->
                 // What the app's start allocated is given back first.
@@ -439,19 +448,87 @@ object SelfTest {
         Log.i(TAG, "INFO $name: $detail")
     }
 
-    private fun yaml(integrity: String) =
-        JSONObject().put("name", "yaml").put("version", "2.9.1").put("integrity", integrity)
+    private fun locked(name: String, version: String, integrity: String) =
+        JSONObject().put("name", name).put("version", version).put("integrity", integrity)
+
+    private fun yaml(integrity: String = YAML_INTEGRITY) = locked("yaml", "2.9.1", integrity)
+
+    private fun addArgs(vararg packages: JSONObject) = JSONObject().put("packages", JSONArray(packages.toList()))
+
+    /** Checks what `packageAdd` says of a stored package, and returns the line to record. */
+    private fun checkStored(p: JSONObject, name: String, version: String): String {
+        val meta = p.getJSONObject("meta")
+        val manifest = p.getJSONObject("manifest")
+        check(meta.getString("name") == name && meta.getString("version") == version && meta.getInt("format") == 1) { "$meta" }
+        check(manifest.getString("name") == name && manifest.getString("version") == version) { "$p" }
+        check(meta.getLong("bytes") == p.getLong("bytes") && p.getLong("bytes") > 0) { "$p" }
+        return "$name@$version: ${p.getLong("tarballBytes")} bytes downloaded, ${p.getLong("bytes")} unpacked"
+    }
 
     private fun packagesRealDownload(ctx: Ctx) {
-        val out = call("packageFetch", yaml(YAML_INTEGRITY))
-        check(out.getLong("bytes") == YAML_BYTES) { "$out" }
-        info("packages_real_download", "${out.getLong("bytes")} bytes in ${out.getLong("ms")} ms")
+        val out = call("packageAdd", addArgs(yaml()))
+        val p = out.getJSONArray("packages").getJSONObject(0)
+        check(p.getLong("tarballBytes") == YAML_BYTES) { "$p" }
+        info("packages_real_download", "${checkStored(p, "yaml", "2.9.1")} in ${out.getLong("ms")} ms")
     }
 
     private fun packagesRealWrongHash(ctx: Ctx) {
         val wrong = YAML_INTEGRITY.replace("sha512-3", "sha512-4")
-        val out = JSONObject(DebugNative.debugCall("packageFetch", yaml(wrong).toString()))
-        check(out.optString("error") == "the download did not match what was expected") { "$out" }
+        val out = JSONObject(DebugNative.debugCall("packageAdd", addArgs(yaml(wrong)).toString()))
+        check(out.optString("error") == "Could not add yaml@2.9.1: the download did not match what was expected.") { "$out" }
+    }
+
+    private fun packagesRealSet(ctx: Ctx) {
+        val git = locked("isomorphic-git", "1.46.0", GIT_INTEGRITY)
+        val out = call("packageAdd", addArgs(yaml(), git))
+        val stored = out.getJSONArray("packages")
+        val lines = listOf(
+            checkStored(stored.getJSONObject(0), "yaml", "2.9.1"),
+            checkStored(stored.getJSONObject(1), "isomorphic-git", "1.46.0"),
+        )
+        info("packages_real_set", "${lines.joinToString("; ")}; ${out.getLong("ms")} ms")
+    }
+
+    private fun setArgs(megabytes: Int, estimate: Boolean, stored: JSONObject? = null) = JSONObject()
+        .put("megabytes", megabytes)
+        .put("files", modules(megabytes))
+        .put("estimate", estimate)
+        .put("stored", stored ?: JSONObject.NULL)
+
+    /** A downloaded package bundled from the store with the base tree, under the memory limit. */
+    private fun packagesRealBundle(ctx: Ctx) {
+        call("packageAdd", addArgs(yaml()))
+        val out = call("packageBundle", setArgs(0, estimate = true, stored = yaml()))
+        check(out.getBoolean("ok") && out.getLong("setBytes") > 100_000) { "$out" }
+        info("packages_real_bundle", "$out")
+    }
+
+    /** PiDroid's own code still builds with its converter limited to what is free. */
+    private fun bundleBaseLimited(ctx: Ctx) {
+        val out = call("packageBundleBase")
+        check(out.getBoolean("ok") && out.getLong("free") > 0) { "$out" }
+        info("bundle_base_limited", "$out")
+    }
+
+    private fun bundleSetRefused(ctx: Ctx) {
+        val out = call("packageBundle", setArgs(64, estimate = true))
+        val error = out.optString("error")
+        check(!out.getBoolean("ok") && Regex("needs about \\d+ MB of memory and \\d+ MB is free").containsMatchIn(error)) { "$out" }
+        info("bundle_set_too_large_refused", "$out")
+    }
+
+    /** A set whose size is not stated: the converter's limit stops it, and nothing else is hurt. */
+    private fun bundleSetOverLimit(ctx: Ctx) {
+        val app = Process.myPid()
+        val runtime = RuntimeEvidence.runtimePids()
+        val out = call("packageBundle", setArgs(64, estimate = false))
+        check(!out.getBoolean("ok") && out.getString("error").contains("ran out of memory")) { "$out" }
+        val after = RuntimeEvidence.runtimePids()
+        check(Process.myPid() == app && after == runtime) { "runtime $runtime to $after" }
+        storeTestKey()
+        val turn = call("turn", JSONObject().put("text", "hello after the limit"))
+        check(turn.getString("outcome") == "answered") { "turn: ${turn.getString("outcome")}" }
+        info("bundle_set_over_limit_fails_alone", "$out; app $app, runtime $after unchanged")
     }
 
     private fun convertStreamBundle(ctx: Ctx) {

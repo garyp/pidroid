@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub mod bundle;
 pub mod html;
 pub mod image;
+#[cfg(unix)]
+pub mod memory;
 pub mod transpile;
 pub mod unpack;
 
@@ -29,7 +31,9 @@ mod android;
 /// The most input `op` reads.
 pub fn max_input(op: Op) -> usize {
     match op {
-        Op::Bundle { max_out: UNCAPPED } => UNCAPPED,
+        Op::Bundle {
+            max_out: UNCAPPED, ..
+        } => UNCAPPED,
         Op::Html { .. } => html::MAX_INPUT_BYTES as usize,
         Op::Image { .. } => image::MAX_INPUT_BYTES,
         Op::Transpile { .. } => {
@@ -75,7 +79,7 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
             });
             Ok(pidroid_convert_wire::encode_transpiled(&outcome))
         }
-        Op::Bundle { max_out } => bundle::bundle(input, max_out),
+        Op::Bundle { max_out, .. } => bundle::bundle(input, max_out),
         Op::Unpack => Err("unpacking is streamed".into()),
     }
 }
@@ -140,18 +144,23 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
 
 /// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image
 /// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` or `pidroid-convert
-/// transpile <max_out>`, `pidroid-convert bundle <max_out>` or `pidroid-convert unpack` reads its input from stdin and
+/// transpile <max_out>`, `pidroid-convert bundle <max_out> <memory>` or `pidroid-convert unpack` reads its input from stdin and
 /// writes the wire format to stdout ([`run_stream`]). Exits 0 on success, 2 on bad
-/// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline and
-/// caps its memory; nothing here limits either.
+/// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline; a
+/// bundle that states its memory limits itself to it ([`memory::limit_op`]).
 pub fn child_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = args.first().map_or(0, |a| Op::code_of(a));
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> | unpack");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> <memory> | unpack");
         return ExitCode::from(2);
     };
+    #[cfg(unix)]
+    if let Err(e) = memory::limit_op(op) {
+        eprintln!("{e}");
+        return ExitCode::from(3);
+    }
     match run_stream(op, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

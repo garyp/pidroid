@@ -137,7 +137,10 @@ pub fn bundle_probe(
 }
 
 fn op() -> Op {
-    Op::Bundle { max_out: UNCAPPED }
+    Op::Bundle {
+        max_out: UNCAPPED,
+        memory: 0,
+    }
 }
 
 /// `(output bytes, output files)` of a streamed bundle.
