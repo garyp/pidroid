@@ -36,11 +36,13 @@ pub mod result;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::broker::capability::FsOp;
 use crate::broker::path::{self, Verb};
 use crate::broker::{Broker, CapabilityError, Clock, ItemsAuth, Request};
+use crate::host_args;
 use crate::policy::{AuditEvent, AuditKind};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::{FsError, Vfs};
@@ -64,11 +66,19 @@ pub trait Device: Send + Sync {
 }
 
 /// Host function `device_online` `{}` -> `{online}`: whether a run could reach a model off the
-/// device. The schedule task asks before it delivers a prompt. `true` without a device.
+/// device. The schedule task asks before it delivers a prompt. `true` without a device. Any argument
+/// is refused as `BadHandle`.
 pub(crate) fn online_host_fn(device: Option<Arc<dyn Device>>) -> HostFn {
-    json_host_fn(move |_json: String| {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NoArgs {}
+
+    json_host_fn(move |json: String| {
         let device = device.clone();
         async move {
+            serde_json::from_str(&json)
+                .and_then(|v: Value| host_args::parse::<NoArgs>(&v))
+                .map_err(|e| format!("BadHandle: bad device_online arguments: {e}"))?;
             let online = tokio::task::spawn_blocking(move || device.is_none_or(|d| d.online()))
                 .await
                 .unwrap_or(true);
