@@ -99,6 +99,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
           ('Device', [?i.deviceManufacturer, m].join(' ')),
         if (i.buildFingerprint case final b?) ('System build', b),
         ('Core target', i.target),
+        if (i.trustedProcess case final t?) ..._trustedRows(t),
       ],
     ];
     return SectionScaffold(
@@ -124,4 +125,54 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       ),
     );
   }
+}
+
+/// The rows about the trusted process: how often it and PiDroid's other processes were
+/// stopped, and what it costs.
+List<(String, String)> _trustedRows(UiTrustedProcess t) {
+  String times(int n) => n == 1 ? '1 time' : '$n times';
+  String mb(int kb) => '${(kb / 1024).toStringAsFixed(1)} MB';
+  String ms(int us) => '${(us / 1000).toStringAsFixed(1)} ms';
+  final state = [
+    t.running ? 'Running.' : 'Not running.',
+    if (t.lastRestartMs case final last?)
+      'Restarted ${times(t.restarts)}, last at ${formatTime(last)}.'
+    else
+      'Never restarted.',
+    if (t.spawnFailures > 0) 'Failed to start ${times(t.spawnFailures)}.',
+    if (t.unanswered > 0) 'Failed to answer in time ${times(t.unanswered)}.',
+  ].join(' ');
+  final memory = [
+    if ((t.pssKb, t.pssHighestKb) case (final now?, final most?))
+      '${mb(now)} now, ${mb(most)} at most.',
+    if ((t.privateKb, t.privateHighestKb) case (final now?, final most?))
+      'Its own: ${mb(now)} now, ${mb(most)} at most.',
+  ].join(' ');
+  final speed = [
+    if ((t.startMs, t.startHighestMs) case (final now?, final most?))
+      'Started in $now ms (at most $most ms).',
+    if ((t.pingUs, t.pingHighestUs, t.bigPingUs, t.bigPingHighestUs) case (
+      final small?,
+      final smallMost?,
+      final big?,
+      final bigMost?,
+    ))
+      'Answers in ${ms(small)} (at most ${ms(smallMost)}), '
+          'with 4 KB in ${ms(big)} (at most ${ms(bigMost)}).',
+    if ((t.readyAfterReturnMs, t.readyAfterReturnHighestMs) case (
+      final now?,
+      final most?,
+    ))
+      'Ready $now ms after you came back (at most $most ms).',
+  ].join(' ');
+  return [
+    ('Trusted process', state),
+    if (memory.isNotEmpty) ('Trusted process memory', memory),
+    if (speed.isNotEmpty) ('Trusted process speed', speed),
+    (
+      'Since ${formatTime(t.sinceMs)}',
+      'PiDroid started ${times(t.appStarts)}. '
+          'Android stopped its other processes ${times(t.otherStops)}.',
+    ),
+  ];
 }

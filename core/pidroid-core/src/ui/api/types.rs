@@ -1422,6 +1422,35 @@ pub struct UiDebugInfo {
     pub device_model: Option<String>,
     /// `ro.build.fingerprint`: the system image's build id, shared by every phone of its build.
     pub build_fingerprint: Option<String>,
+    /// What the process record holds (`trusted_supervisor::record`); `None` without one.
+    pub trusted_process: Option<UiTrustedProcess>,
+}
+
+/// The trusted process's record, for Settings → Diagnostics. Times are ms since the epoch,
+/// durations ms or µs, sizes kB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiTrustedProcess {
+    pub since_ms: i64,
+    pub running: bool,
+    pub app_starts: u32,
+    pub restarts: u32,
+    pub last_restart_ms: Option<i64>,
+    pub spawn_failures: u32,
+    pub unanswered: u32,
+    /// Unexpected ends of PiDroid's other processes.
+    pub other_stops: u32,
+    pub start_ms: Option<i64>,
+    pub start_highest_ms: Option<i64>,
+    pub ready_after_return_ms: Option<i64>,
+    pub ready_after_return_highest_ms: Option<i64>,
+    pub ping_us: Option<i64>,
+    pub ping_highest_us: Option<i64>,
+    pub big_ping_us: Option<i64>,
+    pub big_ping_highest_us: Option<i64>,
+    pub pss_kb: Option<i64>,
+    pub pss_highest_kb: Option<i64>,
+    pub private_kb: Option<i64>,
+    pub private_highest_kb: Option<i64>,
 }
 
 /// A skill, for Settings → Skills: the `skills` built-in's index as it last pushed it

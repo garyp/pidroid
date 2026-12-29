@@ -649,6 +649,77 @@ void main() {
     expect(gateway.calls.any((c) => c.startsWith('debugInfo(')), isTrue);
   });
 
+  testWidgets('diagnostics_shows_the_trusted_process', (tester) async {
+    final at = DateTime(2026, 12, 29, 10, 30).millisecondsSinceEpoch;
+    final gateway = FakeGateway()
+      ..nextDebugInfo = UiDebugInfo(
+        appVersionName: '2.5.0-trial1',
+        appVersionCode: 20501,
+        coreVersion: '0.9.1',
+        gitCommit: 'unknown',
+        runtimeBuild: '00',
+        apiStamp: '',
+        policySchema: 10,
+        surfacesSchema: 2,
+        platform: 'test',
+        target: 'linux-x86_64',
+        trustedProcess: UiTrustedProcess(
+          sinceMs: at,
+          running: true,
+          appStarts: 3,
+          restarts: 2,
+          lastRestartMs: at,
+          spawnFailures: 0,
+          unanswered: 1,
+          otherStops: 4,
+          startMs: 90,
+          startHighestMs: 120,
+          readyAfterReturnMs: 100,
+          readyAfterReturnHighestMs: 100,
+          pingUs: 300,
+          pingHighestUs: 2500,
+          bigPingUs: 500,
+          bigPingHighestUs: 3000,
+          pssKb: 20480,
+          pssHighestKb: 22528,
+          privateKb: 15360,
+          privateHighestKb: 16384,
+        ),
+      );
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    await pumpPage(tester, DiagnosticsPage(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    expect(
+      find.text(
+        'Running. Restarted 2 times, last at 2026-12-29 10:30:00. '
+        'Failed to answer in time 1 time.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        '20.0 MB now, 22.0 MB at most. '
+        'Its own: 15.0 MB now, 16.0 MB at most.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Started in 90 ms (at most 120 ms). '
+        'Answers in 0.3 ms (at most 2.5 ms), with 4 KB in 0.5 ms (at most 3.0 ms). '
+        'Ready 100 ms after you came back (at most 100 ms).',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'PiDroid started 3 times. Android stopped its other processes 4 times.',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('settings_lists_sections', (tester) async {
     await pumpPage(
       tester,

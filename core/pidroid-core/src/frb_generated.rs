@@ -5599,6 +5599,19 @@ impl SseDecode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiTrustedProcess> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiTrustedProcess>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::ui::api::types::UiWider> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6051,6 +6064,8 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
         let mut var_deviceManufacturer = <Option<String>>::sse_decode(deserializer);
         let mut var_deviceModel = <Option<String>>::sse_decode(deserializer);
         let mut var_buildFingerprint = <Option<String>>::sse_decode(deserializer);
+        let mut var_trustedProcess =
+            <Option<crate::ui::api::types::UiTrustedProcess>>::sse_decode(deserializer);
         return crate::ui::api::types::UiDebugInfo {
             app_version_name: var_appVersionName,
             app_version_code: var_appVersionCode,
@@ -6068,6 +6083,7 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
             device_manufacturer: var_deviceManufacturer,
             device_model: var_deviceModel,
             build_fingerprint: var_buildFingerprint,
+            trusted_process: var_trustedProcess,
         };
     }
 }
@@ -7599,6 +7615,54 @@ impl SseDecode for crate::ui::api::types::UiToolView {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiTrustedProcess {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_sinceMs = <i64>::sse_decode(deserializer);
+        let mut var_running = <bool>::sse_decode(deserializer);
+        let mut var_appStarts = <u32>::sse_decode(deserializer);
+        let mut var_restarts = <u32>::sse_decode(deserializer);
+        let mut var_lastRestartMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_spawnFailures = <u32>::sse_decode(deserializer);
+        let mut var_unanswered = <u32>::sse_decode(deserializer);
+        let mut var_otherStops = <u32>::sse_decode(deserializer);
+        let mut var_startMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_startHighestMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_readyAfterReturnMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_readyAfterReturnHighestMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pingUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pingHighestUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_bigPingUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_bigPingHighestUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pssKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pssHighestKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_privateKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_privateHighestKb = <Option<i64>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiTrustedProcess {
+            since_ms: var_sinceMs,
+            running: var_running,
+            app_starts: var_appStarts,
+            restarts: var_restarts,
+            last_restart_ms: var_lastRestartMs,
+            spawn_failures: var_spawnFailures,
+            unanswered: var_unanswered,
+            other_stops: var_otherStops,
+            start_ms: var_startMs,
+            start_highest_ms: var_startHighestMs,
+            ready_after_return_ms: var_readyAfterReturnMs,
+            ready_after_return_highest_ms: var_readyAfterReturnHighestMs,
+            ping_us: var_pingUs,
+            ping_highest_us: var_pingHighestUs,
+            big_ping_us: var_bigPingUs,
+            big_ping_highest_us: var_bigPingHighestUs,
+            pss_kb: var_pssKb,
+            pss_highest_kb: var_pssHighestKb,
+            private_kb: var_privateKb,
+            private_highest_kb: var_privateHighestKb,
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiWaiting {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8336,6 +8400,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiDebugInfo {
             self.device_manufacturer.into_into_dart().into_dart(),
             self.device_model.into_into_dart().into_dart(),
             self.build_fingerprint.into_into_dart().into_dart(),
+            self.trusted_process.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10238,6 +10303,47 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiToolView>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiTrustedProcess {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.since_ms.into_into_dart().into_dart(),
+            self.running.into_into_dart().into_dart(),
+            self.app_starts.into_into_dart().into_dart(),
+            self.restarts.into_into_dart().into_dart(),
+            self.last_restart_ms.into_into_dart().into_dart(),
+            self.spawn_failures.into_into_dart().into_dart(),
+            self.unanswered.into_into_dart().into_dart(),
+            self.other_stops.into_into_dart().into_dart(),
+            self.start_ms.into_into_dart().into_dart(),
+            self.start_highest_ms.into_into_dart().into_dart(),
+            self.ready_after_return_ms.into_into_dart().into_dart(),
+            self.ready_after_return_highest_ms
+                .into_into_dart()
+                .into_dart(),
+            self.ping_us.into_into_dart().into_dart(),
+            self.ping_highest_us.into_into_dart().into_dart(),
+            self.big_ping_us.into_into_dart().into_dart(),
+            self.big_ping_highest_us.into_into_dart().into_dart(),
+            self.pss_kb.into_into_dart().into_dart(),
+            self.pss_highest_kb.into_into_dart().into_dart(),
+            self.private_kb.into_into_dart().into_dart(),
+            self.private_highest_kb.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiTrustedProcess
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiTrustedProcess>
+    for crate::ui::api::types::UiTrustedProcess
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiTrustedProcess {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiWaiting {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11176,6 +11282,16 @@ impl SseEncode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiTrustedProcess> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiTrustedProcess>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiWider> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -11477,6 +11593,10 @@ impl SseEncode for crate::ui::api::types::UiDebugInfo {
         <Option<String>>::sse_encode(self.device_manufacturer, serializer);
         <Option<String>>::sse_encode(self.device_model, serializer);
         <Option<String>>::sse_encode(self.build_fingerprint, serializer);
+        <Option<crate::ui::api::types::UiTrustedProcess>>::sse_encode(
+            self.trusted_process,
+            serializer,
+        );
     }
 }
 
@@ -12466,6 +12586,32 @@ impl SseEncode for crate::ui::api::types::UiToolView {
         <String>::sse_encode(self.summary, serializer);
         <Option<String>>::sse_encode(self.components_json, serializer);
         <bool>::sse_encode(self.builtin, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiTrustedProcess {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.since_ms, serializer);
+        <bool>::sse_encode(self.running, serializer);
+        <u32>::sse_encode(self.app_starts, serializer);
+        <u32>::sse_encode(self.restarts, serializer);
+        <Option<i64>>::sse_encode(self.last_restart_ms, serializer);
+        <u32>::sse_encode(self.spawn_failures, serializer);
+        <u32>::sse_encode(self.unanswered, serializer);
+        <u32>::sse_encode(self.other_stops, serializer);
+        <Option<i64>>::sse_encode(self.start_ms, serializer);
+        <Option<i64>>::sse_encode(self.start_highest_ms, serializer);
+        <Option<i64>>::sse_encode(self.ready_after_return_ms, serializer);
+        <Option<i64>>::sse_encode(self.ready_after_return_highest_ms, serializer);
+        <Option<i64>>::sse_encode(self.ping_us, serializer);
+        <Option<i64>>::sse_encode(self.ping_highest_us, serializer);
+        <Option<i64>>::sse_encode(self.big_ping_us, serializer);
+        <Option<i64>>::sse_encode(self.big_ping_highest_us, serializer);
+        <Option<i64>>::sse_encode(self.pss_kb, serializer);
+        <Option<i64>>::sse_encode(self.pss_highest_kb, serializer);
+        <Option<i64>>::sse_encode(self.private_kb, serializer);
+        <Option<i64>>::sse_encode(self.private_highest_kb, serializer);
     }
 }
 

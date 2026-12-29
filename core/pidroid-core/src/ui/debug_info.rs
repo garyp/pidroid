@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use crate::ui::api::types::UiDebugInfo;
+use crate::trusted_supervisor::record::{self, Range, Record};
+use crate::ui::api::types::{UiDebugInfo, UiTrustedProcess};
 
 /// What the host says: the app's version and the operating system.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +94,41 @@ pub fn collect_with(
         device_manufacturer: prop("ro.product.manufacturer"),
         device_model: prop("ro.product.model"),
         build_fingerprint: prop("ro.build.fingerprint"),
+        trusted_process: trusted_process(root),
     }
+}
+
+/// The process record of the data directory `root`.
+fn trusted_process(root: &Path) -> Option<UiTrustedProcess> {
+    let path = record::path(root);
+    if !path.exists() {
+        return None;
+    }
+    let r = Record::load(&path, 0);
+    let latest = |v: Option<Range>| v.map(|r| r.latest as i64);
+    let highest = |v: Option<Range>| v.map(|r| r.highest as i64);
+    Some(UiTrustedProcess {
+        since_ms: r.since_ms as i64,
+        running: r.running,
+        app_starts: r.app_starts,
+        restarts: r.restarts,
+        last_restart_ms: r.last_restart_ms.map(|v| v as i64),
+        spawn_failures: r.spawn_failures,
+        unanswered: r.unanswered,
+        other_stops: r.other_stops.values().sum(),
+        start_ms: latest(r.start_ms),
+        start_highest_ms: highest(r.start_ms),
+        ready_after_return_ms: latest(r.ready_after_return_ms),
+        ready_after_return_highest_ms: highest(r.ready_after_return_ms),
+        ping_us: latest(r.ping_us),
+        ping_highest_us: highest(r.ping_us),
+        big_ping_us: latest(r.big_ping_us),
+        big_ping_highest_us: highest(r.big_ping_us),
+        pss_kb: latest(r.pss_kb),
+        pss_highest_kb: highest(r.pss_kb),
+        private_kb: latest(r.private_kb),
+        private_highest_kb: highest(r.private_kb),
+    })
 }
 
 /// `info` as the bug report's manifest `build` object.
@@ -128,6 +163,21 @@ mod tests {
             version_code: 1,
             platform: "p".into(),
         }
+    }
+
+    #[test]
+    fn reads_the_process_record_beside_the_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("pidroid");
+        assert_eq!(collect(&host(), &data).trusted_process, None);
+        let mut r = Record::load(&record::path(&data), 7);
+        r.restarted(8, None, "gone", serde_json::Value::Null);
+        r.other_stops.insert("runtime".into(), 2);
+        r.other_stops.insert("convert".into(), 1);
+        r.save(&record::path(&data)).unwrap();
+        let t = collect(&host(), &data).trusted_process.unwrap();
+        assert_eq!((t.since_ms, t.restarts, t.other_stops), (7, 1, 3));
+        assert_eq!(t.last_restart_ms, Some(8));
     }
 
     #[test]

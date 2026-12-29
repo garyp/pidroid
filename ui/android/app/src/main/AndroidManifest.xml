@@ -143,6 +143,14 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":runtime" />
+        <!-- The trusted side's process (trusted_supervisor): isolated, apart from the agent
+             runtime's, bound only by TrustedClient and, as the runtime, without
+             BIND_NOT_PERCEPTIBLE. Its bundle only answers pings. -->
+        <service
+            android:name=".trusted.TrustedService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":trusted" />
         <!-- pidroid:device `share` (DeviceProvider) and the conversation menu's Share as Markdown
              (HostChannel.shareFile): content URIs for files under vfs/files, vfs/workspace,
              vfs/inbox and the cache's staged export directory only (res/xml/file_paths.xml), each

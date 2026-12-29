@@ -38,6 +38,9 @@ use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Alert, Platform, WakePlan};
 
+mod trusted;
+pub use trusted::AndroidTrusted;
+
 /// The wrapper kind stored in the key file for a key wrapped by the Android Keystore.
 pub const KEYSTORE_KIND: u8 = 1;
 

@@ -960,6 +960,9 @@ class UiDebugInfo {
   /// `ro.build.fingerprint`: the system image's build id, shared by every phone of its build.
   final String? buildFingerprint;
 
+  /// What the process record holds (`trusted_supervisor::record`); `None` without one.
+  final UiTrustedProcess? trustedProcess;
+
   const UiDebugInfo({
     required this.appVersionName,
     required this.appVersionCode,
@@ -977,6 +980,7 @@ class UiDebugInfo {
     this.deviceManufacturer,
     this.deviceModel,
     this.buildFingerprint,
+    this.trustedProcess,
   });
 
   @override
@@ -996,7 +1000,8 @@ class UiDebugInfo {
       androidSdk.hashCode ^
       deviceManufacturer.hashCode ^
       deviceModel.hashCode ^
-      buildFingerprint.hashCode;
+      buildFingerprint.hashCode ^
+      trustedProcess.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1018,7 +1023,8 @@ class UiDebugInfo {
           androidSdk == other.androidSdk &&
           deviceManufacturer == other.deviceManufacturer &&
           deviceModel == other.deviceModel &&
-          buildFingerprint == other.buildFingerprint;
+          buildFingerprint == other.buildFingerprint &&
+          trustedProcess == other.trustedProcess;
 }
 
 /// A secret an extension declares, for Settings → Secrets' field. Never its value. `label` and `hint` are the
@@ -4378,6 +4384,105 @@ class UiToolView {
           summary == other.summary &&
           componentsJson == other.componentsJson &&
           builtin == other.builtin;
+}
+
+/// The trusted process's record, for Settings → Diagnostics. Times are ms since the epoch,
+/// durations ms or µs, sizes kB.
+class UiTrustedProcess {
+  final PlatformInt64 sinceMs;
+  final bool running;
+  final int appStarts;
+  final int restarts;
+  final PlatformInt64? lastRestartMs;
+  final int spawnFailures;
+  final int unanswered;
+
+  /// Unexpected ends of PiDroid's other processes.
+  final int otherStops;
+  final PlatformInt64? startMs;
+  final PlatformInt64? startHighestMs;
+  final PlatformInt64? readyAfterReturnMs;
+  final PlatformInt64? readyAfterReturnHighestMs;
+  final PlatformInt64? pingUs;
+  final PlatformInt64? pingHighestUs;
+  final PlatformInt64? bigPingUs;
+  final PlatformInt64? bigPingHighestUs;
+  final PlatformInt64? pssKb;
+  final PlatformInt64? pssHighestKb;
+  final PlatformInt64? privateKb;
+  final PlatformInt64? privateHighestKb;
+
+  const UiTrustedProcess({
+    required this.sinceMs,
+    required this.running,
+    required this.appStarts,
+    required this.restarts,
+    this.lastRestartMs,
+    required this.spawnFailures,
+    required this.unanswered,
+    required this.otherStops,
+    this.startMs,
+    this.startHighestMs,
+    this.readyAfterReturnMs,
+    this.readyAfterReturnHighestMs,
+    this.pingUs,
+    this.pingHighestUs,
+    this.bigPingUs,
+    this.bigPingHighestUs,
+    this.pssKb,
+    this.pssHighestKb,
+    this.privateKb,
+    this.privateHighestKb,
+  });
+
+  @override
+  int get hashCode =>
+      sinceMs.hashCode ^
+      running.hashCode ^
+      appStarts.hashCode ^
+      restarts.hashCode ^
+      lastRestartMs.hashCode ^
+      spawnFailures.hashCode ^
+      unanswered.hashCode ^
+      otherStops.hashCode ^
+      startMs.hashCode ^
+      startHighestMs.hashCode ^
+      readyAfterReturnMs.hashCode ^
+      readyAfterReturnHighestMs.hashCode ^
+      pingUs.hashCode ^
+      pingHighestUs.hashCode ^
+      bigPingUs.hashCode ^
+      bigPingHighestUs.hashCode ^
+      pssKb.hashCode ^
+      pssHighestKb.hashCode ^
+      privateKb.hashCode ^
+      privateHighestKb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiTrustedProcess &&
+          runtimeType == other.runtimeType &&
+          sinceMs == other.sinceMs &&
+          running == other.running &&
+          appStarts == other.appStarts &&
+          restarts == other.restarts &&
+          lastRestartMs == other.lastRestartMs &&
+          spawnFailures == other.spawnFailures &&
+          unanswered == other.unanswered &&
+          otherStops == other.otherStops &&
+          startMs == other.startMs &&
+          startHighestMs == other.startHighestMs &&
+          readyAfterReturnMs == other.readyAfterReturnMs &&
+          readyAfterReturnHighestMs == other.readyAfterReturnHighestMs &&
+          pingUs == other.pingUs &&
+          pingHighestUs == other.pingHighestUs &&
+          bigPingUs == other.bigPingUs &&
+          bigPingHighestUs == other.bigPingHighestUs &&
+          pssKb == other.pssKb &&
+          pssHighestKb == other.pssHighestKb &&
+          privateKb == other.privateKb &&
+          privateHighestKb == other.privateHighestKb;
 }
 
 /// A message the composer sent that is not in the transcript yet. Runtime-reported, so the UI draws it as agent

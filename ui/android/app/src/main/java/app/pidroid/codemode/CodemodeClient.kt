@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import app.pidroid.trusted.ProcessFacts
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -37,6 +38,7 @@ object CodemodeClient {
         val service = CompletableFuture<ICodemode>()
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            ProcessFacts.watch(binder)
             service.complete(ICodemode.Stub.asInterface(binder))
         }
 
