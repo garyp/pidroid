@@ -35,3 +35,7 @@ Applying a review holds the agent slot for its whole duration, so a long apply b
 **2026-12-29T18:37:58Z**
 
 Tasks 7 to 9 are on claude/project-thread-1nvyk3; Task 10 (emulator run of add) is next. Open: ENTRY_BYTES (4096, core/pidroid-core/src/staged.rs) is an estimate, the amendment asks for it to be measured on a phone's file system; streamed unpack has not run on Android; a Stop while the converter is silent ends the unpack thread only at its next output or after 60 s (the store gains nothing meanwhile). disk_space.rs is the file of 3a293025 (claude/project-thread-ho193m).
+
+**2026-12-29T21:00:00Z**
+
+On claude/project-thread-1nvyk3: the converter's memory limit (amendment item 3) and Task 10. A build's converter limits its data to availMem less the threshold; Converter::bundle_to_file streams a build to a file with no size cap. On a 2.4 GiB emulator, `scripts/emulator-selftest.sh packages` passed 9 of 9: add of yaml 2.9.1 and isomorphic-git 1.46.0 from registry.npmjs.org, the stored yaml bundled, a set too large failing only the converter. Not held: the size caps stay on Converter::bundle (the app holds tree, tar and build whole); the low-memory killer still took other apps' cached processes in two of three over-limit runs; PiDroid's own build needs between 384 and 448 MiB of the limit, so a phone with less than about 470 MB free now fails to build it. ENTRY_BYTES is still unmeasured; no phone measured. Still to do before a PR: fresh review.

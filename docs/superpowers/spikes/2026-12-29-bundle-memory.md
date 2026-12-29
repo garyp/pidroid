@@ -94,9 +94,9 @@ A build's converter limits its own data (`RLIMIT_DATA`) to what it holds at its 
 - The base tree needs between 384 and 448 MiB of the limit, so the estimate takes 28 bytes for each byte of
   PiDroid's own code. A phone with less than about 470 MB free does not build it, where without a limit the
   low-memory killer would have made room.
-- The limit does not keep the low-memory killer away. In one of two runs of the set that was not stated, it killed
-  cached processes of other apps (`oom_score_adj` 905 and up) just before the converter aborted; in the other it
-  killed nothing. No PiDroid process was killed in either.
+- The limit does not keep the low-memory killer away. In two of three runs of the set that was not stated, it killed
+  cached processes of other apps (`oom_score_adj` 905 and up) while the converter filled its limit; in the other it
+  killed nothing. No PiDroid process was killed in any.
 - To repeat the caps: `scripts/emulator-selftest.sh probe_stream_0_data<MiB>`.
 
 ## For the caps (pid-1l8y)
