@@ -107,12 +107,14 @@ impl LockEntry {
         }
         // Compared as text, so no URL normalisation can widen what is accepted.
         if self.resolved != tarball_url(&self.name, &self.version) {
-            return Err(refuse("its address is not the npm registry's address for it"));
+            return Err(refuse(
+                "its address is not the npm registry's address for it",
+            ));
         }
-        let url = url::Url::parse(&self.resolved)
-            .map_err(|_| refuse("its address cannot be read"))?;
-        let integrity =
-            Integrity::parse(&self.integrity).ok_or_else(|| refuse("it has no sha512 integrity"))?;
+        let url =
+            url::Url::parse(&self.resolved).map_err(|_| refuse("its address cannot be read"))?;
+        let integrity = Integrity::parse(&self.integrity)
+            .ok_or_else(|| refuse("it has no sha512 integrity"))?;
         Ok(CheckedEntry {
             name: self.name.clone(),
             version: self.version.clone(),
@@ -142,7 +144,10 @@ mod tests {
     #[test]
     fn a_plain_and_a_scoped_package_are_accepted() {
         let yaml = entry("yaml", "2.9.1").check().unwrap();
-        assert_eq!((yaml.name.as_str(), yaml.version.as_str()), ("yaml", "2.9.1"));
+        assert_eq!(
+            (yaml.name.as_str(), yaml.version.as_str()),
+            ("yaml", "2.9.1")
+        );
         assert_eq!(
             yaml.url.as_str(),
             "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz"
@@ -159,7 +164,9 @@ mod tests {
     #[test]
     fn a_name_that_is_not_one_package_is_refused() {
         let long = "a".repeat(215);
-        for name in ["../x", "a/b", ".a", "_a", "@s/", "@/a", "@s/a/b", "", "a b", "a%2f", &long] {
+        for name in [
+            "../x", "a/b", ".a", "_a", "@s/", "@/a", "@s/a/b", "", "a b", "a%2f", &long,
+        ] {
             assert!(!name_ok(name), "{name}");
             assert!(entry(name, "1.0.0").check().is_err(), "{name}");
         }

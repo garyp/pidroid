@@ -474,9 +474,7 @@ fn package_fetch(core: &Core, a: PackageArgs) -> Result<Value, String> {
     let out = core.rt.block_on(async {
         let (fetch, broker) = core
             .app
-            .with_agent(async |agent: &Agent| {
-                (agent.private_fetch().await, agent.broker().clone())
-            })
+            .with_agent(async |agent: &Agent| (agent.private_fetch().await, agent.broker().clone()))
             .await
             .map_err(|e| e.to_string())?;
         let fetch = fetch.map_err(|e| e.to_string())?;
