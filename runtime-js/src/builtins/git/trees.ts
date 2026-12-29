@@ -3,7 +3,7 @@ import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
 import { eachEntry, ENTRY_HEAD, type IndexReader } from "./git-index.ts";
-import { FOLDER_TOO_LARGE, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES } from "./iso.ts";
+import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES } from "./iso.ts";
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
 import { MAX_READ, type ObjectStore } from "./objects.ts";
@@ -262,6 +262,18 @@ async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found:
  */
 const leadsTo = (path: string, wanted: string): boolean => wanted === "." || path.startsWith(wanted) || wanted.startsWith(path);
 
+/** A folder's name and the folder it is in. The top folder has none. */
+interface FolderName {
+  name: Uint8Array;
+  up: FolderName | undefined;
+}
+
+const folderPath = (folder: FolderName | undefined): string => {
+  const names: string[] = [];
+  for (; folder !== undefined; folder = folder.up) names.push(new TextDecoder().decode(folder.name));
+  return names.reverse().join("/");
+};
+
 /**
  * Refuses the tree `root` when it has more files, more of them in one folder, or longer paths, than a command that
  * loads all of them takes. A folder that is in the tree many times counts each time. With `filepaths` only the folders on the way to them, and
@@ -269,7 +281,7 @@ const leadsTo = (path: string, wanted: string): boolean => wanted === "." || pat
  */
 export async function checkTree(store: ObjectStore, root: string, pace: Pace, filepaths?: string[]): Promise<void> {
   /** `path` is of a folder that is on the way to one of `filepaths`; all below any other counts. */
-  const todo: { tree: string; length: number; path?: string | undefined }[] = [{ tree: root, length: 0, path: filepaths && "" }];
+  const todo: { tree: string; length: number; folder?: FolderName | undefined; path?: string | undefined }[] = [{ tree: root, length: 0, path: filepaths && "" }];
   let files = 0;
   // A folder counts as well, by itself: a small repository can have endless ones with no file in them.
   let folders = 0;
@@ -279,7 +291,7 @@ export async function checkTree(store: ObjectStore, root: string, pace: Pace, fi
     let entries = 0;
     for (let at = 0; at < t.length; at = entry.to + 21) {
       readEntry(t, at);
-      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLarge(FOLDER_TOO_LARGE);
+      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLarge(folderTooLarge(folderPath(next.folder)));
       const folder = entry.mode === FOLDER;
       if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
       const length = next.length + entry.to - entry.from + 1;
@@ -293,7 +305,9 @@ export async function checkTree(store: ObjectStore, root: string, pace: Pace, fi
         if (on.length === 0) continue;
         if (on.every(wanted => wanted.length > here.length)) path = `${here}/`;
       }
-      todo.push({ tree: hex(t.subarray(entry.to + 1, entry.to + 21)), length, path });
+      // A copy of the name, so that the chain does not hold each folder's whole tree.
+      const own = { name: new Uint8Array(t.subarray(entry.from, entry.to)), up: next.folder };
+      todo.push({ tree: hex(t.subarray(entry.to + 1, entry.to + 21)), length, folder: own, path });
     }
     if (pace.due()) await pace.pause();
   }

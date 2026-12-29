@@ -24,8 +24,9 @@ export const MAX_INDEX_BYTES = 2_500_000;
 export const MAX_FOLDER_ENTRIES = 3_000;
 export const TOO_MANY_FILES =
   "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
-export const FOLDER_TOO_LARGE =
-  "This repository has a folder with more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
+/** `folder` is the path of the folder in the repository, empty for the top one. */
+export const folderTooLarge = (folder: string): string =>
+  `${folder === "" ? "The top folder of this repository" : `The folder ${folder}`} has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.`;
 export const PATHS_TOO_LONG =
   "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work.";
 /** The most bytes a server sends before a pack. A fetch from a very large repository has about 50 for each shallow commit. */

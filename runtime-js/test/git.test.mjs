@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
@@ -594,4 +595,20 @@ test("an_interrupted_pruning_fetch_keeps_a_ref_that_a_folder_of_refs_would_repla
     run("fetch", dir, { url, singleBranch: false, prune: true }));
   assert.equal(r.isError, true, r.text);
   assert.equal(read(), before);
+});
+
+test("a_folder_of_too_many_files_is_named", async () => {
+  const rest = " has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
+  for (const [folder, named] of [["", "The top folder of this repository"], ["a/b/", "The folder a/b"]]) {
+    const dir = fresh();
+    fs.mkdirSync(path.join(dir, folder), { recursive: true });
+    for (let i = 0; i <= 3000; i++) fs.writeFileSync(path.join(dir, folder, `f${i}`), "");
+    const real = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e", ...args], { cwd: dir });
+    real("init", "-q");
+    real("add", "-A");
+    real("commit", "-q", "-m", "wide");
+    const r = await run("statusMatrix", dir);
+    assert.equal(r.isError, true, r.text);
+    assert.ok(r.text.includes(named + rest), r.text);
+  }
 });

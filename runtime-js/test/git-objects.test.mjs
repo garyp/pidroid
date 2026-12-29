@@ -556,7 +556,7 @@ test("whole_tree_commands_refuse_a_large_commit", async () => {
 });
 
 test("whole_tree_commands_refuse_a_folder_of_more_than_3000_files", async () => {
-  const text = "This repository has a folder with more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
+  const text = "The folder wide has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
   const dir = fresh();
   await good("clone", dir, { url });
   const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();

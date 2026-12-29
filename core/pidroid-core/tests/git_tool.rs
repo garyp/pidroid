@@ -873,7 +873,7 @@ async fn whole_tree_commands_on_the_most_files_they_take() {
 /// The same with as many files in one folder as they take, and with one more. All else works above that too.
 #[tokio::test(flavor = "multi_thread")]
 async fn whole_tree_commands_on_the_widest_folder_they_take() {
-    let refused = "This repository has a folder with more than 3,000 files.";
+    let refused = "The folder src/d0/e0 has more than 3,000 files.";
     let url = format!("{REMOTE}/demo.git");
     let file = "src/d0/e0/file1.txt";
     let pull = json!({"op": "pull", "args": {"url": url, "ref": "many"}});
