@@ -6,7 +6,8 @@ links: []
 created: 2026-12-29T17:54:58Z
 type: feature
 priority: 3
-tags: [ui, limits, owner-observations]
+parent: pid-4lgq  # Limits come from the environment
+tags: [ui, limits]
 ---
 # Fold the composer's attachment chips when there are many
 
