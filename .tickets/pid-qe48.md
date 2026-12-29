@@ -16,3 +16,9 @@ Owner decision 39: one consistent surface per area. docs/superpowers/specs/2026-
 
 Design passed by a fresh reviewer; then the additions built, git deflating through Deflater, and the guide updated.
 
+
+## Notes
+
+**2026-12-29T13:49:26Z**
+
+2026-12-29, owner decision 40: state the native memory each open inflater holds and consider a byte budget in place of the count of 64 per extension and 256 in all; no fixed ceiling on the caller's max in one-call inflate.

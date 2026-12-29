@@ -23,3 +23,7 @@ Hostile and wrong packages are refused in tests, and nothing is half stored.
 **2026-12-28T14:23:07Z**
 
 From the spike (pid-98fe): packages need their own unpacker, canonical tarball addresses and name checks (design section 5.2). Architect, 2026-12-28: of pid-btix only its build step 1 (the shared review and the extension kind) is needed.
+
+**2026-12-29T13:49:26Z**
+
+2026-12-29, owner decision 40: no fixed cap on download or unpack. Stream to storage; the limit is free storage with a reserve, and the lock's hash stops a wrong download. See the note of this date on pid-8far and wait for the architect's changed design text.

@@ -70,3 +70,7 @@ Product ranking of the build tickets for 2.6.0, 2026-12-28: pid-98fe (spike, P1,
 **2026-12-29T12:36:42Z**
 
 2026-12-29, owner decision 39 (extension APIs follow web standards, then Node, then our own, consistent within an area). Four 2.6.0 tickets from it, ranked with the packages work: pid-g4yv (time zone in Date and Intl) and pid-u9h8 (node:path) sit beside the loader (pid-1l8y), since npm libraries expect both; pid-g4yv's design can start now. pid-qe48 (pidroid:bytes) after its design passes a fresh reviewer, in parallel, as it touches only bytes and git. pid-g0fy (DeviceError export, P3) with the other 2.6.0 breaks.
+
+**2026-12-29T13:49:26Z**
+
+2026-12-29, owner decision 40 (limits come from the environment). docs/superpowers/specs/2026-12-29-limits-from-the-environment.md section 4 finds that this design does not meet it in places, and the architect changes the design text before the steps that build them, once the limits audit brings today's numbers: the converter's 64 MiB input limit becomes a limit on the converter process's memory, measured; download and unpack stream to storage, limited by free storage with a reserve, with no fixed cap. Applies to pid-u2z3 and pid-1l8y: do not build those caps as first written.
