@@ -986,10 +986,7 @@ fn header_asker(run: &RunRecord, by: &[String]) -> String {
     if named.is_empty() {
         return "Assistant".to_string();
     }
-    let named: Vec<String> = named
-        .into_iter()
-        .map(|e| extension_asker(e))
-        .collect();
+    let named: Vec<String> = named.into_iter().map(|e| extension_asker(e)).collect();
     format!("Assistant ({})", named.join(", "))
 }
 
