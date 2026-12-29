@@ -2,7 +2,7 @@
 # Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b),
 # libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) and
 # libpidroid_runtime.so (the JS runtime's isolated processes, Phase 4 Task 7) for the Android app
-# (called by the Gradle tasks buildRustDebug and buildRustRelease; see ui/android/README.md).
+# (called by the Gradle tasks buildRustDebug, buildRustDev and buildRustRelease; see ui/android/README.md).
 #
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks] [trusted-process]
 #

@@ -381,7 +381,7 @@ echo "== libpidroid_core.so: no test hooks, no converter, codemode VM or JS engi
 syms="$("$nm" -D --defined-only "$so")"
 # The positive check proves llvm-nm read the exports at all.
 grep Java_app_pidroid_core_Native_init <<<"$syms" >/dev/null || fail "llvm-nm read no Java_app_pidroid_core_Native_init in $so"
-for entry in Java_app_pidroid_debug_ Java_app_pidroid_convert_ Java_app_pidroid_codemode_ Java_app_pidroid_runtime_; do
+for entry in Java_app_pidroid_debug_ Java_app_pidroid_convert_ Java_app_pidroid_codemode_ Java_app_pidroid_runtime_ Java_app_pidroid_trusted_; do
   if grep "$entry" <<<"$syms"; then fail "the release libpidroid_core.so exports $entry*"; fi
 done
 check_journey_hooks "$so"
@@ -426,6 +426,7 @@ echo "== libpidroid_codemode.so and libpidroid_runtime.so: their own code only =
 "$nm" -D --defined-only "$cm" | grep Java_app_pidroid_codemode_CodemodeNative_serve >/dev/null || fail "no codemode entry in $cm"
 grep -a -q -F '(function (bridge,' "$cm" || fail "no codemode prelude in $cm: the prelude check reads nothing"
 "$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_runtime_RuntimeNative_serve >/dev/null || fail "no runtime entry in $rtl"
+"$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_trusted_TrustedNative_serve >/dev/null || fail "no trusted entry in $rtl"
 for lib in "$cm" "$rtl"; do
   if grep -a -q 'pidroid-core/src/' "$lib"; then
     fail "a codemode or runtime library contains pidroid-core ($lib)"
