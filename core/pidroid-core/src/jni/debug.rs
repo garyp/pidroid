@@ -1505,6 +1505,7 @@ fn source_loop_install(core: &Core) -> Result<Value, String> {
                 smoke: Default::default(),
                 snapshot_digest: "journey".into(),
                 description: "Loops at load (journey)".into(),
+                changes: Vec::new(),
             },
         )
         .map_err(|e| format!("sourceLoopInstall: {e}"))?;

@@ -25,3 +25,9 @@ Product requirements (product manager, 2026-12-29):
 
 On an emulator against the mock GitHub server: the form shows what will be sent and can be edited, nothing is sent before the tap, the pull request is created and its link shows on the change; without a sign-in the button explains and the patch file can be shared. One quick check against real GitHub. Design checked by the architect first.
 
+
+## Notes
+
+**2026-12-29T13:30:07Z**
+
+Design: docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md. No pull request state on the screen in 2.6.0 (the link opens it in the browser). Step 4 depends on pid-h045 step 1 and on isomorphic-git being an official dependency for extensions; it shares one job runner with pid-oe8z.

@@ -1326,6 +1326,7 @@ mod tests {
             smoke: super::super::generations::SmokeResults { results: vec![] },
             snapshot_digest: "d".into(),
             description: "d".into(),
+            changes: Vec::new(),
         }
     }
 

@@ -505,6 +505,7 @@ async fn install_is_refused_when_the_installed_source_moved_on() {
                 smoke: SmokeResults { results: vec![] },
                 snapshot_digest: "x".into(),
                 description: "x".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap();

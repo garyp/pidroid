@@ -1847,6 +1847,7 @@ mod overlay_backup {
             smoke: Default::default(),
             snapshot_digest: format!("digest-{tag}"),
             description: format!("change {tag}"),
+            changes: Vec::new(),
         }
     }
 

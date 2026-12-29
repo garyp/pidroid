@@ -240,6 +240,7 @@ mod tests {
                     smoke: Default::default(),
                     snapshot_digest: tag.into(),
                     description: tag.into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap()

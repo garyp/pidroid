@@ -686,6 +686,7 @@ mod pipeline_tests {
             smoke: Default::default(),
             snapshot_digest: "x".into(),
             description: "x".into(),
+            changes: Vec::new(),
         };
         store.install(&Overlay::default(), meta).unwrap();
         let stale = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;

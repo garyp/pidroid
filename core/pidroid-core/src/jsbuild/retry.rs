@@ -257,6 +257,7 @@ mod tests {
     use super::*;
     use crate::broker::SystemClock;
     use crate::disk_space::DiskSpace;
+    use crate::jsbuild::generations::Change;
     use crate::jsbuild::install::{set_generation, InstallHost, RestartFailure};
     use crate::jsbuild::reconcile::tests::{fixture, Fake, Fixture, A0, A1, A_EDIT};
     use crate::jsbuild::reconcile::Evaluate;
@@ -495,6 +496,40 @@ mod tests {
             .path()
             .join("js/overlay/reconcile-notice.json")
             .exists());
+    }
+
+    /// The version "Try again" carries forward keeps what was approved, and the changes an update dropped.
+    #[tokio::test]
+    async fn a_carried_forward_version_keeps_its_record() {
+        let f = earlier();
+        let change = |commit: Option<&str>, approved: &str| Change {
+            commit: commit.map(Into::into),
+            approved: approved.into(),
+        };
+        let (dropped, approved) = ("d".repeat(40), "a".repeat(40));
+        let store = GenerationStore::open(f.dir.path()).unwrap();
+        let (_, mut meta) = store.read_generation(f.old_id).unwrap();
+        meta.changes = vec![
+            change(None, &dropped),
+            change(Some(&f.commits[0]), &approved),
+        ];
+        let path = format!("js/overlay/{}/meta.json", f.old_id);
+        std::fs::write(f.dir.path().join(path), serde_json::to_vec(&meta).unwrap()).unwrap();
+        set_aside(&f, "old reason");
+        let (env, _) = env(&f, Fake::passing());
+        try_again(&env, f.old_id).await.unwrap();
+        let (_, _, carried) = GenerationStore::open(f.dir.path())
+            .unwrap()
+            .active()
+            .unwrap();
+        assert_ne!(carried.commit, f.commits[0]);
+        assert_eq!(
+            carried.changes,
+            [
+                change(None, &dropped),
+                change(Some(&carried.commit), &approved)
+            ]
+        );
     }
 
     #[tokio::test]

@@ -21,7 +21,9 @@ use pidroid_core::app::{App, AppConfig};
 use pidroid_core::disk_space::DiskSpace;
 use pidroid_core::jsbuild::test_support::BaseConverter;
 use pidroid_core::jsbuild::InstallError;
-use pidroid_core::jsbuild::{list_generations, BaseManifest, GenMeta, GenerationStore, Overlay};
+use pidroid_core::jsbuild::{
+    list_generations, BaseManifest, Change, GenMeta, GenerationStore, Overlay,
+};
 use pidroid_core::runtime::{Message, SandboxError, SandboxJob, SandboxRuntime};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -490,6 +492,71 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
     );
 }
 
+/// An install records what the user approved: the commit itself for a new change, and for a change the version before
+/// already records, what that record says. The changes an update dropped stay where they were.
+#[tokio::test]
+async fn an_install_records_the_approved_commit_of_each_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(
+        dir.path(),
+        scripts(&[propose_call("first"), propose_call("second")]),
+        Build::Base,
+    )
+    .await;
+    let first = rig.propose_comment("\n// one\n").await;
+    rig.agent.answer_source_proposal(&first, true).unwrap();
+    rig.booted(2).await;
+    let one = active_meta(dir.path());
+    assert_eq!(
+        one.changes,
+        [Change {
+            commit: Some(one.commit.clone()),
+            approved: one.commit.clone(),
+        }]
+    );
+
+    // As after an update: what the version holds is not the commit the user approved.
+    let approved = "a".repeat(40);
+    let path = dir.path().join("js/overlay/1/meta.json");
+    let mut meta = one.clone();
+    meta.changes[0].approved = approved.clone();
+    let dropped = |c: &str| Change {
+        commit: None,
+        approved: c.repeat(40),
+    };
+    meta.changes.insert(0, dropped("b"));
+    meta.changes.push(dropped("c"));
+    std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    commit_append(dir.path(), HOST, "// two\n");
+    rig.step().await;
+    let second = rig
+        .agent
+        .source_proposals()
+        .card()
+        .expect("a card")
+        .id
+        .clone();
+    rig.agent.answer_source_proposal(&second, true).unwrap();
+    rig.booted(3).await;
+    let two = active_meta(dir.path());
+    assert_eq!(
+        two.changes,
+        [
+            dropped("b"),
+            Change {
+                commit: Some(one.commit),
+                approved,
+            },
+            dropped("c"),
+            Change {
+                commit: Some(two.commit.clone()),
+                approved: two.commit,
+            },
+        ]
+    );
+}
+
 /// Installs a generation with no edits, as the active one.
 fn install_empty_generation(dir: &Path) -> u64 {
     let base = pidroid_core::jsbuild::install_base(dir).unwrap();
@@ -505,6 +572,7 @@ fn install_empty_generation(dir: &Path) -> u64 {
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "kept".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap()
@@ -633,6 +701,7 @@ async fn rollback_is_reachable_with_the_agent_down() {
                         smoke: Default::default(),
                         snapshot_digest: "d".into(),
                         description: tag.into(),
+                        changes: Vec::new(),
                     },
                 )
                 .unwrap();
@@ -696,6 +765,7 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
                     description: "damaged".into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap();
@@ -918,6 +988,7 @@ fn an_update(
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "my change".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap();
@@ -1359,6 +1430,7 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "edit from another build".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap();
@@ -1449,6 +1521,159 @@ async fn restore_under_a_newer_apk_replays_the_generation() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// A change installed on top of the version an update made keeps that version's record, whether it runs, the original
+/// code was switched on, or it was set aside.
+#[tokio::test]
+async fn an_install_after_an_update_keeps_the_record() {
+    #[derive(Debug, Clone, Copy)]
+    enum Was {
+        Running,
+        SwitchedOff,
+        SetAside,
+    }
+    for was in [Was::Running, Was::SwitchedOff, Was::SetAside] {
+        let dir = tempfile::tempdir().unwrap();
+        pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+        let fs = base_text(dir.path(), FS_SEARCH);
+        let host = base_text(dir.path(), HOST);
+        let u = an_update(
+            dir.path(),
+            &[
+                ("Drop the old line", &[(HOST, Some(host))]),
+                ("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
+            ],
+            0,
+        );
+        let rig = start(dir.path(), scripts(&[propose_call("more")]), Build::Base).await;
+        let carried = active_meta(dir.path());
+        let id = active(dir.path()).unwrap();
+        let store = GenerationStore::open(dir.path()).unwrap();
+        match was {
+            Was::Running => {}
+            Was::SwitchedOff => store.activate(None).unwrap(),
+            Was::SetAside => {
+                store.park(id, "it kept PiDroid from starting").unwrap();
+                store.activate(None).unwrap();
+            }
+        }
+        drop(store);
+        git_env(
+            &working_copy(dir.path()),
+            &["reset", "-q", "--hard", &u.rebased_ref()],
+            &[],
+        );
+        commit_append(dir.path(), HOST, "\n// two\n");
+        rig.step().await;
+        let card = rig
+            .agent
+            .source_proposals()
+            .card()
+            .expect("a card")
+            .id
+            .clone();
+        rig.agent.answer_source_proposal(&card, true).unwrap();
+        rig.booted(2).await;
+        let meta = active_meta(dir.path());
+        assert_eq!(
+            meta.changes,
+            [
+                Change {
+                    commit: None,
+                    approved: u.commits[0].clone(),
+                },
+                Change {
+                    commit: Some(carried.commit),
+                    approved: u.commits[1].clone(),
+                },
+                Change {
+                    commit: Some(meta.commit.clone()),
+                    approved: meta.commit,
+                },
+            ],
+            "{was:?}"
+        );
+    }
+}
+
+/// What the user approved travels with a backup: restored under another build, the carried version still names it,
+/// and the store holds its commit and that commit's parent.
+#[tokio::test]
+async fn restore_under_a_newer_apk_keeps_the_approved_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    pidroid_core::jsbuild::install_base(&src).unwrap();
+    let fs = base_text(&src, FS_SEARCH);
+    let u = an_update(
+        &src,
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    // As after an earlier update: the approved commit is not one the version holds.
+    let approved = commit_tree(
+        &src,
+        &u.old_base,
+        &[&u.old_base],
+        &[("README.md", Some("as approved\n"))],
+        "As approved",
+    );
+    let oid = |h: &str| gix::ObjectId::from_hex(h.as_bytes()).unwrap();
+    let open = |p: PathBuf| pidroid_core::jsbuild::git::open_isolated(&p).unwrap();
+    pidroid_core::jsbuild::git::import(
+        &open(working_copy(&src)),
+        &open(src.join("js/git")),
+        oid(&approved),
+        oid(&u.base.repo_commit),
+        Default::default(),
+    )
+    .unwrap();
+    let mut meta = active_meta(&src);
+    meta.changes = vec![Change {
+        commit: Some(u.tip().into()),
+        approved: approved.clone(),
+    }];
+    std::fs::write(
+        src.join("js/overlay/1/meta.json"),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+
+    pidroid_core::export::debug_set_work_factor(Some(10));
+    let archive = tmp.path().join("backup.age");
+    pidroid_core::export::export_dir(&src, &archive, "pass").unwrap();
+    let digest = pidroid_core::export::inspect_archive(&archive, "pass")
+        .unwrap()
+        .digest;
+    pidroid_core::export::restore(
+        &dest,
+        &archive,
+        "pass",
+        pidroid_core::export::RestoreConfirm::Digest(digest),
+    )
+    .unwrap();
+    let cfg = || config(&dest, "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(&dest, cfg).await;
+    let meta = active_meta(&dest);
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_eq!(
+        meta.changes,
+        [Change {
+            commit: Some(meta.commit.clone()),
+            approved: approved.clone(),
+        }]
+    );
+    let store = dest.join("js/git");
+    git_env(
+        &store,
+        &["cat-file", "-e", &format!("{approved}^^{{tree}}")],
+        &[],
+    );
+    assert_eq!(
+        git_env(&store, &["show", &format!("{approved}:README.md")], &[]),
+        "as approved"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Installs a generation (as the active one) that replaces `from` (which occurs once) with `to` in `file` of the
 /// installed base.
 fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &str) -> u64 {
@@ -1476,6 +1701,7 @@ fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &s
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: description.into(),
+                changes: Vec::new(),
             },
         )
         .unwrap()
