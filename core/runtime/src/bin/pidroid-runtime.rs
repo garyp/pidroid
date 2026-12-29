@@ -8,6 +8,7 @@
 //!
 //! - `pidroid-runtime sandbox`: one sandbox job ([`pidroid_runtime::child::serve_sandbox`]).
 //! - `pidroid-runtime runtime`: the agent's runtime ([`pidroid_runtime::child::serve_runtime`]).
+//! - `pidroid-runtime trusted`: the trusted process ([`pidroid_runtime::trusted_child`]).
 //! - `pidroid-runtime hostile <case>` and `hostile-runtime <case>` (test hooks only): send the core
 //!   bad frames; `hostile-runtime ignore-stop` is the agent's runtime that never answers a Stop.
 
@@ -44,6 +45,7 @@ fn main() {
             pidroid_runtime::child::serve_sandbox(input, output)
         }
         ["runtime"] => pidroid_runtime::child::serve_runtime(input, output),
+        ["trusted"] => pidroid_runtime::trusted_child::serve_trusted(input, output),
         #[cfg(feature = "test-hooks")]
         ["hostile", case] => pidroid_runtime::child::serve_hostile(case, input, output),
         #[cfg(feature = "test-hooks")]
@@ -55,7 +57,7 @@ fn main() {
             pidroid_runtime::child::serve_hostile_runtime(case, input, output)
         }
         _ => {
-            eprintln!("usage: pidroid-runtime sandbox|runtime");
+            eprintln!("usage: pidroid-runtime sandbox|runtime|trusted");
             std::process::exit(2)
         }
     }

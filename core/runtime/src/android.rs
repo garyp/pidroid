@@ -1,5 +1,6 @@
 //! The JNI entry of `libpidroid_runtime.so`, loaded only by Android's isolated
-//! `app.pidroid.runtime.RuntimeService` process (`RuntimeNative`), as pidroid-codemode's.
+//! `app.pidroid.runtime.RuntimeService` process (`RuntimeNative`), as pidroid-codemode's, and by
+//! the isolated `app.pidroid.trusted.TrustedService` process (`TrustedNative`).
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
@@ -36,4 +37,21 @@ pub extern "system" fn Java_app_pidroid_runtime_RuntimeNative_serve<'caller>(
     } else {
         crate::child::serve_sandbox(input, output)
     }
+}
+
+/// `void TrustedNative.serve(int inFd, int outFd)`: [`crate::trusted_child::serve_trusted`] on
+/// the two pipe ends the service detached for it. Never returns.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_trusted_TrustedNative_serve<'caller>(
+    _env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    input: jint,
+    output: jint,
+) {
+    if input < 0 || output < 0 {
+        crate::child::exit_now();
+    }
+    // SAFETY: TrustedService detached both descriptors for this call alone.
+    let (input, output) = unsafe { (File::from_raw_fd(input), File::from_raw_fd(output)) };
+    crate::trusted_child::serve_trusted(input, output)
 }
