@@ -1,6 +1,6 @@
 ---
 id: pid-pqqz
-status: open
+status: in_progress
 deps: []
 links: [pid-nz33]
 created: 2026-12-28T13:58:17Z
