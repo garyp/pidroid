@@ -296,6 +296,23 @@ test("own_code_doc_listed_and_names_real_tools", () => {
   for (const name of ["propose_source_change", "git"]) assert.ok(readme.includes(`\`${name}\``), name);
 });
 
+test("own_code_doc_says_what_a_change_comes_with", () => {
+  const page = fs.readFileSync("agent-docs/docs/own-code.md", "utf8");
+  const start = page.indexOf("\n## What a change comes with\n");
+  assert.ok(start >= 0 && start < page.indexOf("\n## Change the code\n"), "read before the steps");
+  const rules = page.slice(start, page.indexOf("\n## ", start + 1));
+  const tools = new Set(Object.values(describeDerived().builtins).flat());
+  for (const name of ["grep", "ticket_write", "tool_search", "render_ui", "codemode", "propose_source_change"]) {
+    assert.ok(rules.includes(`\`${name}\``), name);
+    // `tool_search` is pi-durable's own, not a built-in's.
+    if (name !== "tool_search") assert.ok(tools.has(name), `${name} is not a built-in tool`);
+  }
+  for (const file of [".agents/skills/tickets/SKILL.md", ".tickets", "runtime-js/test"]) {
+    assert.ok(rules.includes(file), file);
+    assert.ok(fs.existsSync(`../${file}`), file);
+  }
+});
+
 // The extension UI page is PiDroid's own: no pi-coding-agent attribution, linked from the README, extensions.md and the
 // import table, and its limits are the core's.
 test("extension_ui_doc_is_linked_and_matches_the_core", () => {

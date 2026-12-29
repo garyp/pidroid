@@ -8,6 +8,25 @@ You can also push your commits to a branch and open a pull request.
 Two things are not editable here: npm packages (Pi Durable, pi-ai and the rest) and the build configuration. Only
 files under `runtime-js/src/` are.
 
+## What a change comes with
+
+Whoever reads your change takes what it says as checked, so before you propose it or open a pull request:
+
+1. **A ticket.** Tickets are files in `/files/repos/pidroid/.tickets/`; the conventions are in
+   `.agents/skills/tickets/SKILL.md` there. Search them with `grep` first and reuse one that fits. Otherwise create one
+   with `ticket_write` (`dir: "/files/repos/pidroid"`; `tool_search` loads it). Commit the ticket file with the change.
+2. **A test** that fails without the change, in `runtime-js/test/`. This covers text the model reads too: a test can
+   check that a skill's examples compile. The phone has no Node.js, so you cannot run these tests; CI runs them on a
+   pull request.
+3. **Examples you have run**, exactly as written: an A2UI block with `render_ui` (afterwards `deleteSurface` what it
+   drew), JavaScript with `codemode`. `propose_source_change` builds the code under `runtime-js/src` without checking
+   types, and builds no example in a comment or Markdown file. Do not run an example that changes or sends something.
+4. **Only claims you have checked.** State what the software does only if you ran it or read it in the code, and say
+   which.
+
+A pull request's `body` says what changes and why, names the ticket, and has two lists: **Checked** (each thing run or
+read in the code) and **Not checked** (everything else it relies on, including tests and examples you could not run).
+
 ## Change the code
 
 1. PiDroid's source is a git repository at `/files/repos/pidroid`. The JavaScript is in `runtime-js/src` there, for
