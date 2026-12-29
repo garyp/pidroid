@@ -31,3 +31,7 @@ Applying a review holds the agent slot for its whole duration, so a long apply b
 **2026-12-29T13:49:26Z**
 
 2026-12-29, owner decision 40: no fixed cap on download or unpack. Stream to storage; the limit is free storage with a reserve, and the lock's hash stops a wrong download. See the note of this date on pid-8far and wait for the architect's changed design text.
+
+**2026-12-29T18:37:58Z**
+
+Tasks 7 to 9 are on claude/project-thread-1nvyk3; Task 10 (emulator run of add) is next. Open: ENTRY_BYTES (4096, core/pidroid-core/src/staged.rs) is an estimate, the amendment asks for it to be measured on a phone's file system; streamed unpack has not run on Android; a Stop while the converter is silent ends the unpack thread only at its next output or after 60 s (the store gains nothing meanwhile). disk_space.rs is the file of 3a293025 (claude/project-thread-ho193m).
