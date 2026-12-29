@@ -8,13 +8,15 @@ type: feature
 priority: 2
 tags: [core, runtime-js, security, owner-observations, release-2-7]
 ---
-# Reviewed change, step 2: the reviewed folder, pidroid.stores, pidroid:review and the plain kind
+# Reviewed change, step 2: pidroid:review and the plain kind (approve content by its digest)
 
-Build step 2 of docs/superpowers/specs/2026-12-28-reviewed-change-design.md: the /reviewed/<extension>/<store>/<item> tree (read by default, written only by an installed review, removal of one whole item through an ordinary approval card that names the item in words; section 4.3), the manifest key pidroid.stores with noun, the module pidroid:review with propose (section 4.4), the plain kind with its one fixed line in the app's voice ('(Extension name) decides how this is used. The assistant may follow it as instructions, or it may run as code.'), what happens when the owner is turned off, updated, deleted or its name reused (section 4.5), and a small example extension with agent docs. One item per review in this step.
+Build step 2 of the reviewed change as revised by docs/superpowers/specs/2026-12-29-review-without-a-folder.md (it replaces sections 4.3 to 4.5 and the folder parts of docs/superpowers/specs/2026-12-28-reviewed-change-design.md). There is no reviewed folder and no pidroid.stores key. Build: the module pidroid:review with propose, status, digest and forget, and their public host functions; the plain kind (prepare a snapshot, describe with the one fixed line in the app's voice, '(Extension name) decides how this is used. The assistant may follow it as instructions, or it may run as code.', apply by recording the digest); several items on one card, listed and opened item by item; the optional destination `to`, written by Rust on Add, with the card showing the difference when that would replace files the user changed since the last approval; the kept snapshot of the latest approval of each item so a later card can show a diff; per-file digests in status; and a small example extension with agent docs. The plan says how the reviews rows allow what pid-a55s's migration needs (section 4 of the revision).
+
+Product requirements (product manager, 2026-12-29): a user's own add (git, file import) ends in the same card with a headline that is the user's action ('Add 4 skills from (address)?', source address, folder and commit under it, no 'asks to' wording), shown on the screen the user is on and sent to the Inbox with a notification only if they left it; an item changed since it was approved is shown as waiting with the reason in plain words.
 
 ## Acceptance Criteria
 
-On an emulator: the example extension proposes an item, the card shows the fixed line and the extension's name as asker, Install puts it where the extension can read and not write it, the delete dialog offers both choices. Architect review of the new surface; product review of the cards and dialogs.
+On an emulator: the example extension proposes one item and several items (one card); the card shows the fixed line and the extension's name as asker; after Add, status reports the approved digest; a file changed afterwards no longer matches and a new review shows a diff; forget drops the approval; Add over files the user edited shows that difference. Architect review of the new surface; product review of the cards.
 
 
 ## Notes
@@ -30,3 +32,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-29T13:55:12Z**
 
 2026-12-29: docs/superpowers/specs/2026-12-28-reviewed-change-design.md has an amendment for owner decision 40 (its last section): a snapshot is stored as files and the card pages; the 2 MiB and 4 MiB sizes, file counts and depth go, by the plain kind (pid-c5au) at the latest. It needs a fresh reviewer before it is built. Product: 'this change is very large' is said on the card and the user decides.
+
+**2026-12-29T17:16:23Z**
+
+2026-12-29: rewritten to the scope of docs/superpowers/specs/2026-12-29-review-without-a-folder.md after the owner's question on skill review (quoted in that spec, section 1). Earlier notes that speak of the reviewed folder, removeItem or one item per review are superseded; openReview stays.

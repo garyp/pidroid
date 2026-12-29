@@ -249,3 +249,129 @@ Settings. The project coordinator chose it (2026-12-28), not the owner; it is ea
 Nothing was run. Check before planning build step 1, the idle suspension first. Not checked: whether `SurfaceView` keeps typed text across a data update in every component;
 whether the runtime's idle suspension needs telling that a page call is live; whether an approval card with no
 conversation renders well outside the Inbox.
+
+## Amendment, 2026-12-29: an extension declares the documents it keeps
+
+Software architect, second version. This replaces the last bullet of section 5.1 ("Settings the extension keeps
+...") of `docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md`, adds to section 7, and wins where
+they differ. A fresh reviewer checked the first version
+(project files `architecture/review-2.7.0/skills-review-and-extension-documents.md`): yes, with four changes, all taken and listed at the end.
+Read from the design and Pi Durable 1.12.0; the reviewer ran the retire test, I ran nothing.
+
+### The owner's question
+
+Owner, 2026-12-29: "What do you think of having the extension register the document schema that it uses for its
+settings? That would allow the runtime to associate the document with the extension and clean it up later. And
+perhaps there are other benefits from knowing the schema that the extension is using for its settings?"
+
+**Yes.** It removes the weakest rule in the design: that the core does not know whose documents are whose, so an
+extension's saved settings are kept for ever and a later extension can read them.
+
+### What upstream has
+
+Pi Durable's `defineDoc` gives a document a `kind`, a `version`, an `initial()` and an optional
+`migrate(value, fromVersion)`. So a change of shape between versions already has upstream's answer. It has no
+schema, and an extension object has no place to list its documents. `tx.retireDoc(token)` removes a session
+document, finding it by kind and scope and never checking the version (`#findRetirement` in
+`dist/session/transaction.js`, `checkRecordScope` in `dist/documents.js`; the reviewer retired a version 3 document
+with a bare version 1 definition on SQLite). So the declaration is ours; storage, versions and migration stay
+upstream's.
+
+### The design
+
+In `package.json`, read by Rust before any code runs:
+
+```json
+"pidroid": {
+  "documents": {
+    "skills.settings": {
+      "title": "Skills settings",
+      "schema": { "type": "object", "properties": { "off": { "type": "array", "title": "Turned off", "items": { "type": "string" } } } }
+    }
+  }
+}
+```
+
+- **A key is the document's `kind`.** It must begin with the extension's name and a dot; Rust refuses the install
+  otherwise. That is what ties a document to its owner. The code defines the document with `defineDoc` as today,
+  using that kind.
+- **A declared kind is one plain session document.** A keyed family of documents (`defineDocFamily`) cannot be
+  declared: retiring by kind leaves its members in place, silently. The guide says that keyed documents are not
+  cleaned up.
+- **`pidroid` and `pi` are reserved as extension names.** An extension called `pidroid` could otherwise declare
+  `pidroid.conversations`, the app's own conversation list, and deleting it with its settings would delete that
+  list. An extension of such a name already installed is refused the declaration. The cleanup also refuses any
+  kind outside the extension's own prefix, whatever the record says.
+- **`schema` is optional, and is JSON Schema** (the standard, by owner decision 39). Each property can carry
+  `title`, `description` and `default`. In 2.7.0 the core stores it and does nothing else with it: it does not
+  check what the extension writes against it, so declaring one does not limit what the user's chosen extension may
+  store (product manager's condition; owner decisions 36 and 40).
+- **An extension that keeps nothing declares nothing.**
+- **In the manifest and not in the extension object,** because the core must know the documents when the extension
+  is turned off, fails to load, or is being deleted, and when the runtime is suspended.
+
+### What the user gets
+
+1. **Deleting an extension can delete what it saved.** The dialog offers "Also delete its saved settings", off by
+   default. Turning an extension off never deletes. An update keeps them.
+2. **The app can name saved settings by extension** where it lists what a backup's Conversations part holds, and
+   the update card says when an update adds or removes a declared document. It says nothing about a changed
+   schema in 2.7.0: that means little to most users (owner decision 37) and nothing uses it yet (owner decision 8).
+3. **Later, a ticket only:** a simple settings page drawn by the app from the schema (approach 2 of section 4,
+   beside approach 1), so a small extension draws nothing. The schema shape above already carries what that needs.
+4. **Later:** a power-user view of the raw saved settings, and the assistant changing a setting through an
+   approved path, checked against the schema.
+
+### Cleanup, in order
+
+- The documents are retired by the core runtime from the kinds Rust has on record, so it works when the extension
+  no longer loads.
+- **Only after the extension is unloaded and its runs have ended.** A late write would otherwise make the document
+  again.
+- **The kinds of every version that was installed** are cleaned, not only the last one's.
+- If the runtime is suspended, Rust keeps the request. **At a start, waiting cleanups are done before any extension
+  loads,** so an extension installed again meanwhile does not lose its new settings to an old request.
+- **Waiting cleanups are dropped on a restore.**
+
+### Rules
+
+- A change of shape between versions is upstream's: the extension raises the document's `version` and gives
+  `migrate`. The manifest's schema describes the newest shape.
+- **After a rollback,** an older version of the extension that opens a document stored by a newer one is refused by
+  Pi Durable ("has newer version 3 than 2"). Retry cannot help. The page's failure banner then offers "Delete its
+  saved settings" beside Retry. Retiring ignores the version, so that works.
+- **Backup and restore.** These documents live in the conversations' database, so they come back with the
+  Conversations part of a restore, not with Settings, and cannot be restored alone.
+- Ownership by name prefix is honest-extension only, as every per-extension rule is (OD-13): all JavaScript shares
+  one runtime. What it buys is cleanup and naming, not secrecy. Nothing secret belongs in a document.
+- Session documents an extension does not declare still work and are still kept, as today. The guide tells
+  extensions to declare them.
+- If the user keeps the settings and later installs another extension of the same name, it reads them. The delete
+  dialog says so.
+- Conversation documents an extension writes need none of this: they go with their conversation.
+
+### New surface (added to section 7)
+
+- Manifest key `pidroid.documents`: a map from document kind to `{ title?, schema? }`.
+- The extension names `pidroid` and `pi` are reserved.
+- Stored in Rust: the declared kinds of every installed version of an extension (with the manifests it already
+  stores), and a list of cleanups waiting for the runtime.
+- A call from Rust into the runtime to retire documents by kind.
+- No new module, permission, verb or grant kind.
+
+### Also changed by the reviewed-change revision of the same day
+
+The Skills page no longer reads a reviewed folder: skills are ordinary files, and the page asks `pidroid:review`
+for each item's state (`docs/superpowers/specs/2026-12-29-review-without-a-folder.md`). In section 6, "Remove one" becomes an ordinary file
+delete followed by `forget`, and `removeItem` leaves the catalog in section 7. `openReview` stays.
+
+### Changed after the fresh reviewer's check
+
+| Reviewer's point | Taken as |
+|---|---|
+| 1. Reserve `pidroid` and `pi` | Reserved names; cleanup refuses a kind outside the extension's prefix |
+| 2. Keyed documents silently stay | A declared kind is one plain session document |
+| 3. Order of cleanup | After unload and the end of runs; before extensions load at a start; every installed version's kinds; dropped on restore |
+| 4. Restore wording | The documents follow the Conversations part and cannot be restored alone |
+| 5. Rollback | The failing page offers "Delete its saved settings" beside Retry |
+| 6. Schema on the update card | Only documents added or removed are mentioned in 2.7.0 |
