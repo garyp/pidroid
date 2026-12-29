@@ -169,6 +169,7 @@ fn version_view(v: crate::jsbuild::history::VersionDetail) -> crate::ui::api::ty
                 .into(),
                 files: files(c.files),
                 approved_files: files(c.approved_files),
+                differing_files: c.differing_files,
                 commit: c.commit,
                 approved: c.approved,
             })
@@ -3542,6 +3543,7 @@ mod tests {
                 moved: Moved::Unreadable,
                 files: vec![file.clone()],
                 approved_files: Vec::new(),
+                differing_files: Vec::new(),
             }],
             files: vec![file],
         });

@@ -5562,8 +5562,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiJsChange dco_decode_ui_js_change(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return UiJsChange(
       commit: dco_decode_opt_String(arr[0]),
       approved: dco_decode_String(arr[1]),
@@ -5573,6 +5573,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       moved: dco_decode_String(arr[5]),
       files: dco_decode_list_ui_js_file(arr[6]),
       approvedFiles: dco_decode_list_ui_js_file(arr[7]),
+      differingFiles: dco_decode_list_String(arr[8]),
     );
   }
 
@@ -8387,6 +8388,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_moved = sse_decode_String(deserializer);
     var var_files = sse_decode_list_ui_js_file(deserializer);
     var var_approvedFiles = sse_decode_list_ui_js_file(deserializer);
+    var var_differingFiles = sse_decode_list_String(deserializer);
     return UiJsChange(
       commit: var_commit,
       approved: var_approved,
@@ -8396,6 +8398,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       moved: var_moved,
       files: var_files,
       approvedFiles: var_approvedFiles,
+      differingFiles: var_differingFiles,
     );
   }
 
@@ -11247,6 +11250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.moved, serializer);
     sse_encode_list_ui_js_file(self.files, serializer);
     sse_encode_list_ui_js_file(self.approvedFiles, serializer);
+    sse_encode_list_String(self.differingFiles, serializer);
   }
 
   @protected

@@ -6385,6 +6385,7 @@ impl SseDecode for crate::ui::api::types::UiJsChange {
         let mut var_files = <Vec<crate::ui::api::types::UiJsFile>>::sse_decode(deserializer);
         let mut var_approvedFiles =
             <Vec<crate::ui::api::types::UiJsFile>>::sse_decode(deserializer);
+        let mut var_differingFiles = <Vec<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiJsChange {
             commit: var_commit,
             approved: var_approved,
@@ -6394,6 +6395,7 @@ impl SseDecode for crate::ui::api::types::UiJsChange {
             moved: var_moved,
             files: var_files,
             approved_files: var_approvedFiles,
+            differing_files: var_differingFiles,
         };
     }
 }
@@ -8769,6 +8771,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiJsChange {
             self.moved.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
             self.approved_files.into_into_dart().into_dart(),
+            self.differing_files.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11673,6 +11676,7 @@ impl SseEncode for crate::ui::api::types::UiJsChange {
         <String>::sse_encode(self.moved, serializer);
         <Vec<crate::ui::api::types::UiJsFile>>::sse_encode(self.files, serializer);
         <Vec<crate::ui::api::types::UiJsFile>>::sse_encode(self.approved_files, serializer);
+        <Vec<String>>::sse_encode(self.differing_files, serializer);
     }
 }
 

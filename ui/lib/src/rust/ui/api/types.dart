@@ -1761,6 +1761,9 @@ class UiJsChange {
   /// The files of the approved commit, when `moved` is `changed`.
   final List<UiJsFile> approvedFiles;
 
+  /// When `moved` is `changed`, the paths of the files that differ from what the user approved.
+  final List<String> differingFiles;
+
   const UiJsChange({
     this.commit,
     required this.approved,
@@ -1770,6 +1773,7 @@ class UiJsChange {
     required this.moved,
     required this.files,
     required this.approvedFiles,
+    required this.differingFiles,
   });
 
   @override
@@ -1781,7 +1785,8 @@ class UiJsChange {
       timeMs.hashCode ^
       moved.hashCode ^
       files.hashCode ^
-      approvedFiles.hashCode;
+      approvedFiles.hashCode ^
+      differingFiles.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1795,7 +1800,8 @@ class UiJsChange {
           timeMs == other.timeMs &&
           moved == other.moved &&
           files == other.files &&
-          approvedFiles == other.approvedFiles;
+          approvedFiles == other.approvedFiles &&
+          differingFiles == other.differingFiles;
 }
 
 /// One file a version of PiDroid's own code changes.

@@ -47,6 +47,9 @@ const _kindLabels = {
 const asApprovedLabel = 'As you approved it';
 const nowLabel = 'Now';
 
+/// Under a file of a changed change that is not as the user approved it.
+const differsLabel = 'Differs from what you approved';
+
 /// Under a file that is not part of the code PiDroid runs.
 const notRunLabel = 'Not run by PiDroid';
 
@@ -287,6 +290,9 @@ class _VersionPageState extends State<VersionPage> {
     };
     final approved = {for (final f in c.approvedFiles) f.path: f};
     final now = {for (final f in c.files) f.path: f};
+    final differing = c.differingFiles.toSet();
+    // The title is the message's first line.
+    final body = c.message.split('\n').skip(1).join('\n').trim();
     // A dropped change has only what was approved.
     final commit = c.commit ?? c.approved;
     return ExpansionTile(
@@ -304,15 +310,16 @@ class _VersionPageState extends State<VersionPage> {
       ),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SelectableText(c.message),
-        ),
+        if (body.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SelectableText(body),
+          ),
         for (final path in {...now.keys, ...approved.keys}.toList()..sort())
           _fileTile(
             now[path] ?? approved[path]!,
             now: now[path] == null ? null : (now[path]!, commit),
-            approved: c.moved == 'changed'
+            approved: differing.contains(path)
                 ? (approved[path], c.approved)
                 : null,
           ),
@@ -324,8 +331,8 @@ class _VersionPageState extends State<VersionPage> {
   static bool _toCheck(UiJsChange c) =>
       c.moved == 'changed' || c.moved == 'unreadable';
 
-  /// A file's row. [now] is the diff a tap opens and, for a changed change, [approved] the one the
-  /// user approved (no file there: that commit does not touch it).
+  /// A file's row. [now] is the diff a tap opens and, for a file that differs from what the user
+  /// approved, [approved] that one (no file there: that commit does not touch it).
   Widget _fileTile(
     UiJsFile file, {
     required (UiJsFile, String?)? now,
@@ -345,6 +352,7 @@ class _VersionPageState extends State<VersionPage> {
         if (file.change == 'added') 'new file',
         if (file.change == 'deleted') 'deleted',
         if (!file.run) notRunLabel,
+        if (approved != null) differsLabel,
       ].join(' · '),
     ),
     onTap: () => Navigator.of(context).push(
@@ -364,8 +372,8 @@ class _VersionPageState extends State<VersionPage> {
   );
 }
 
-/// One file's diff. A changed change's has a switch between what the user approved and what the
-/// version holds now.
+/// One file's diff. A file that differs from what the user approved has a switch between that and
+/// what the version holds now.
 class FileDiffPage extends StatefulWidget {
   const FileDiffPage({
     super.key,
@@ -410,7 +418,8 @@ class _FileDiffPageState extends State<FileDiffPage> {
 
   @override
   Widget build(BuildContext context) => SectionScaffold(
-    title: widget.file.shown,
+    // The name alone: a long path would be cut before it. The whole path is below.
+    title: widget.file.shown.split('/').last,
     body: SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(

@@ -94,6 +94,9 @@ pub struct ChangeDetail {
     pub files: Vec<FileStat>,
     /// The files of the approved commit, for a [`Moved::Changed`] change; empty otherwise.
     pub approved_files: Vec<FileStat>,
+    /// For a [`Moved::Changed`] change, the paths of the files it changes differently from the approved commit; empty
+    /// otherwise.
+    pub differing_files: Vec<String>,
 }
 
 /// What a version changes.
@@ -215,47 +218,51 @@ impl Source {
             .collect()
     }
 
-    /// Whether commits `a` and `b` change the same files in the same way: the same kinds of change and modes, and per
-    /// file the same removed and added lines in the same order (a binary file: the same result). Line numbers and the
-    /// surrounding lines do not count.
-    fn same_lines(&self, a: ObjectId, b: ObjectId) -> Result<bool, String> {
+    /// The files that commits `a` and `b` do not change in the same way: the same kind of change and modes, and the
+    /// same removed and added lines in the same order (a binary file: the same result). Line numbers and the
+    /// surrounding lines do not count. A file only one of them changes is one.
+    fn differing(&self, a: ObjectId, b: ObjectId) -> Result<Vec<String>, String> {
         let (pa, pb) = (self.parent(a)?, self.parent(b)?);
-        let paths = self.paths(pa, a)?;
-        if paths != self.paths(pb, b)? {
-            return Ok(false);
-        }
-        for path in &paths {
+        let in_a: BTreeSet<String> = self.paths(pa, a)?.into_iter().collect();
+        let in_b: BTreeSet<String> = self.paths(pb, b)?.into_iter().collect();
+        let mut differing = Vec::new();
+        for path in in_a.union(&in_b) {
+            if !(in_a.contains(path) && in_b.contains(path)) {
+                differing.push(path.clone());
+                continue;
+            }
             let (x, y) = (self.sides(pa, a, path)?, self.sides(pb, b, path)?);
             let mode = |s: &Sides| (s.old.map(|e| e.1), s.new.map(|e| e.1));
-            if mode(&x) != mode(&y) {
-                return Ok(false);
-            }
             let (xo, xn) = (self.content(x.old)?, self.content(x.new)?);
             let (yo, yn) = (self.content(y.old)?, self.content(y.new)?);
             let text = |b| std::str::from_utf8(b).ok();
-            let same = match (text(&xo), text(&xn), text(&yo), text(&yn)) {
-                (Some(xo), Some(xn), Some(yo), Some(yn)) => {
-                    lines_changed(xo, xn) == lines_changed(yo, yn)
-                }
-                _ => x.new.map(|e| e.0) == y.new.map(|e| e.0),
-            };
+            let same = mode(&x) == mode(&y)
+                && match (text(&xo), text(&xn), text(&yo), text(&yn)) {
+                    (Some(xo), Some(xn), Some(yo), Some(yn)) => {
+                        lines_changed(xo, xn) == lines_changed(yo, yn)
+                    }
+                    _ => x.new.map(|e| e.0) == y.new.map(|e| e.0),
+                };
             if !same {
-                return Ok(false);
+                differing.push(path.clone());
             }
         }
-        Ok(true)
+        Ok(differing)
     }
 
-    fn compare(&self, change: &Change) -> Result<Moved, String> {
+    /// What an update did to `change`, and the files that differ when it is [`Moved::Changed`].
+    fn compare(&self, change: &Change) -> Result<(Moved, Vec<String>), String> {
         Ok(match &change.commit {
-            None => Moved::Dropped,
-            Some(c) if *c == change.approved => Moved::No,
+            None => (Moved::Dropped, Vec::new()),
+            Some(c) if *c == change.approved => (Moved::No, Vec::new()),
             Some(c) => {
-                if self.same_lines(id_of(&change.approved)?, id_of(c)?)? {
+                let differing = self.differing(id_of(&change.approved)?, id_of(c)?)?;
+                let moved = if differing.is_empty() {
                     Moved::Same
                 } else {
                     Moved::Changed
-                }
+                };
+                (moved, differing)
             }
         })
     }
@@ -307,18 +314,18 @@ impl Source {
             Ok(_) => message.lines().next().unwrap_or_default().to_string(),
             Err(_) => format!("Change {}", shown.chars().take(12).collect::<String>()),
         };
-        let compared = self.compare(&change).and_then(|moved| {
+        let compared = self.compare(&change).and_then(|(moved, differing)| {
             let approved_files = if moved == Moved::Changed {
                 self.commit_stats(&change.approved)?
             } else {
                 Vec::new()
             };
-            Ok((moved, approved_files))
+            Ok((moved, approved_files, differing))
         });
         let files = self.commit_stats(shown);
-        let (moved, approved_files) = match (&files, compared) {
+        let (moved, approved_files, differing_files) = match (&files, compared) {
             (Ok(_), Ok(compared)) => compared,
-            _ => (Moved::Unreadable, Vec::new()),
+            _ => (Moved::Unreadable, Vec::new(), Vec::new()),
         };
         ChangeDetail {
             subject,
@@ -329,6 +336,7 @@ impl Source {
             moved,
             files: files.unwrap_or_default(),
             approved_files,
+            differing_files,
         }
     }
 
@@ -384,9 +392,7 @@ pub fn detail(root: &Path, id: u64) -> Result<VersionDetail, String> {
         release: source.release(base),
         changes,
         // Empty when unreadable: the change that cannot be read says so.
-        files: source
-            .stats(base, id_of(&meta.commit)?)
-            .unwrap_or_default(),
+        files: source.stats(base, id_of(&meta.commit)?).unwrap_or_default(),
     })
 }
 
@@ -601,6 +607,7 @@ mod tests {
         let change = &f.detail(id).changes[0];
         assert_eq!(change.moved, Moved::Same);
         assert!(change.approved_files.is_empty());
+        assert!(change.differing_files.is_empty());
         assert_eq!(changed_in_update(f.dir.path(), &held), None);
     }
 
@@ -614,7 +621,11 @@ mod tests {
             let change = &f.detail(id).changes[0];
             assert_eq!(change.moved, Moved::Changed);
             assert_eq!(change.approved_files.len(), 1);
-            assert_eq!(changed_in_update(f.dir.path(), &held), Some(found(id, 1, 0)));
+            assert_eq!(change.differing_files, [SRC]);
+            assert_eq!(
+                changed_in_update(f.dir.path(), &held),
+                Some(found(id, 1, 0))
+            );
             let text = |c: &str| {
                 file_diff(f.dir.path(), id, Some(c), SRC)
                     .unwrap()
@@ -626,6 +637,21 @@ mod tests {
             assert!(text(&approved).contains(&"+THREE".to_string()));
             assert!(!text(&held).contains(&"+THREE".to_string()));
         }
+    }
+
+    #[test]
+    fn only_the_files_that_differ_are_named() {
+        let f = Fixture::new();
+        let old = f.commit(None, &[("a", A), ("b", A)], "PiDroid 1");
+        let approved = f.commit(Some(&old), &[("a", A_EDIT), ("b", A_EDIT)], "Shout");
+        let new = f.commit(None, &[("a", A), ("b", A), ("c", "c\n")], "PiDroid 2");
+        let held = f.commit(
+            Some(&new),
+            &[("a", A_EDIT), ("b", "two\n"), ("c", "C\n")],
+            "Shout",
+        );
+        let id = f.install(&new, &held, &[(Some(&held), &approved)]);
+        assert_eq!(f.detail(id).changes[0].differing_files, ["b", "c"]);
     }
 
     #[test]
@@ -697,7 +723,11 @@ mod tests {
         let run = |args: &[&str]| test_git::run(f.dir.path(), args, &env);
         run(&["read-tree", parent]);
         let blob = run(&["rev-parse", &format!("{parent}:{path}")]);
-        run(&["update-index", "--cacheinfo", &format!("{mode},{blob},{path}")]);
+        run(&[
+            "update-index",
+            "--cacheinfo",
+            &format!("{mode},{blob},{path}"),
+        ]);
         let tree = run(&["write-tree"]);
         run(&["commit-tree", &tree, "-p", parent, "-m", "mode"])
     }
@@ -711,10 +741,30 @@ mod tests {
         let link = with_mode(&f, &plain, SRC, "120000");
         let file = with_mode(&f, &link, SRC, "100644");
         for (from, to, change, line) in [
-            (&base, &exec, FileChange::Executable, "This file is now executable."),
-            (&exec, &plain, FileChange::NotExecutable, "This file is no longer executable."),
-            (&plain, &link, FileChange::Symlink, "This file is now a symbolic link."),
-            (&link, &file, FileChange::File, "This file is now a regular file."),
+            (
+                &base,
+                &exec,
+                FileChange::Executable,
+                "This file is now executable.",
+            ),
+            (
+                &exec,
+                &plain,
+                FileChange::NotExecutable,
+                "This file is no longer executable.",
+            ),
+            (
+                &plain,
+                &link,
+                FileChange::Symlink,
+                "This file is now a symbolic link.",
+            ),
+            (
+                &link,
+                &file,
+                FileChange::File,
+                "This file is now a regular file.",
+            ),
         ] {
             let id = f.install(from, to, &[]);
             assert_eq!(f.detail(id).files[0].change, change);
@@ -731,7 +781,11 @@ mod tests {
         let f = Fixture::new();
         let base = f.commit(None, &[(SRC, A)], "PiDroid");
         let one = f.commit(Some(&base), &[(SRC, A_EDIT)], "Shout");
-        let id = f.install(&base, &one, &[(Some(MISSING), MISSING), (Some(&one), MISSING)]);
+        let id = f.install(
+            &base,
+            &one,
+            &[(Some(MISSING), MISSING), (Some(&one), MISSING)],
+        );
         let d = f.detail(id);
         // The held commit is readable, what was approved is not: what can be read is shown.
         assert_eq!(d.changes[0].moved, Moved::Unreadable);

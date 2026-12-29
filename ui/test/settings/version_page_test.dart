@@ -37,6 +37,9 @@ UiJsChange _change(String subject, String moved, {String? commit = 'c1'}) =>
       moved: moved,
       files: [_file('runtime-js/src/a.ts'), _file('README.md', run: false)],
       approvedFiles: moved == 'changed' ? [_file('runtime-js/src/a.ts')] : [],
+      differingFiles: moved == 'changed'
+          ? ['runtime-js/src/a.ts', 'README.md']
+          : [],
     );
 
 FakeGateway _gateway(List<UiJsChange> changes) => FakeGateway()
@@ -111,6 +114,68 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('+approved'), findsOneWidget);
     expect(find.textContaining('+now'), findsNothing);
+  });
+
+  testWidgets('only_a_file_that_differs_is_marked_and_has_the_switch', (
+    tester,
+  ) async {
+    final files = [_file('a.ts'), _file('b.ts')];
+    final gateway = _gateway([
+      UiJsChange(
+        commit: 'c1',
+        approved: 'a1',
+        subject: 'Shout',
+        message: 'Shout',
+        timeMs: 1750000000000,
+        moved: 'changed',
+        files: files,
+        approvedFiles: files,
+        differingFiles: const ['b.ts'],
+      ),
+    ]);
+    await _pump(tester, gateway, showChanged: true);
+    final marked = find.ancestor(
+      of: find.textContaining(differsLabel),
+      matching: find.byType(ListTile),
+    );
+    expect(marked, findsOneWidget);
+    expect(
+      find.descendant(of: marked, matching: find.text('b.ts')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('a.ts'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('+now'), findsOneWidget);
+    expect(find.text(asApprovedLabel), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('b.ts'));
+    await tester.pumpAndSettle();
+    expect(find.text(asApprovedLabel), findsOneWidget);
+  });
+
+  testWidgets('a_file_page_is_titled_by_its_name_with_the_path_below', (
+    tester,
+  ) async {
+    final gateway = _gateway([_change('Shout', 'none')]);
+    await _pump(tester, gateway);
+    await tester.tap(find.text('Shout'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('runtime-js/src/a.ts'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(AppBar), matching: find.text('a.ts')),
+      findsOneWidget,
+    );
+    expect(find.text('runtime-js/src/a.ts'), findsOneWidget);
+  });
+
+  testWidgets('an_open_change_does_not_repeat_its_subject', (tester) async {
+    await _pump(tester, _gateway([_change('Shout', 'none')]));
+    await tester.tap(find.text('Shout'));
+    await tester.pumpAndSettle();
+    expect(find.text('The long story.'), findsOneWidget);
+    expect(find.textContaining('Shout'), findsOneWidget);
   });
 
   testWidgets('a_dropped_change_shows_what_was_approved', (tester) async {
@@ -201,6 +266,7 @@ void main() {
           moved: 'changed',
           files: only == 'now' ? [other] : [],
           approvedFiles: only == 'approved' ? [other] : [],
+          differingFiles: const ['b.ts'],
         ),
       ]);
       await _pump(tester, gateway, showChanged: true);
@@ -232,6 +298,7 @@ void main() {
             moved: 'unreadable',
             files: [],
             approvedFiles: [],
+            differingFiles: [],
           ),
         ],
         files: const [],

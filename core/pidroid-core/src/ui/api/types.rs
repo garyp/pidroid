@@ -809,6 +809,8 @@ pub struct UiJsChange {
     pub files: Vec<UiJsFile>,
     /// The files of the approved commit, when `moved` is `changed`.
     pub approved_files: Vec<UiJsFile>,
+    /// When `moved` is `changed`, the paths of the files that differ from what the user approved.
+    pub differing_files: Vec<String>,
 }
 
 /// One file a version of PiDroid's own code changes.
