@@ -17,10 +17,10 @@ const MODULE: &str = "trusted";
 
 static BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trusted.qbc"));
 
-/// `(PSS, private)` memory of this process in kB, from `/proc/self/smaps_rollup`.
-fn memory() -> (Option<u64>, Option<u64>) {
+/// `(PSS, private, swapped PSS)` memory of this process in kB, from `/proc/self/smaps_rollup`.
+fn memory() -> (Option<u64>, Option<u64>, Option<u64>) {
     let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") else {
-        return (None, None);
+        return (None, None, None);
     };
     let kb = |name: &str| {
         text.lines()
@@ -32,7 +32,7 @@ fn memory() -> (Option<u64>, Option<u64>) {
         (Some(c), Some(d)) => Some(c + d),
         _ => None,
     };
-    (kb("Pss:"), private)
+    (kb("Pss:"), private, kb("SwapPss:"))
 }
 
 /// Serves the trusted process (module doc).
@@ -85,11 +85,12 @@ pub fn serve_trusted(mut input: File, mut output: File) -> ! {
             let Ok(echo) = serde_json::from_str::<String>(&reply.json) else {
                 exit_now();
             };
-            let (pss_kb, private_kb) = memory();
+            let (pss_kb, private_kb, swap_pss_kb) = memory();
             let pong = TrustedChild::Pong {
                 id,
                 pss_kb,
                 private_kb,
+                swap_pss_kb,
             };
             if write_frame(&mut output, &pong, &[echo.into_bytes()]).is_err() {
                 exit_now();

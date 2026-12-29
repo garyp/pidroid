@@ -13,6 +13,8 @@ core:
   - rust-toolchain.toml
   # pidroid-core's crate_rules test checks a version this pins.
   - runtime-js/package.json
+  # pidroid-runtime's build.rs embeds it.
+  - runtime-js/trusted/**
 js:
   - *shared
   - runtime-js/**

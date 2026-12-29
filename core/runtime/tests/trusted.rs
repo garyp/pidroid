@@ -39,6 +39,7 @@ fn it_loads_its_bundle_and_echoes_a_ping() {
             id: got,
             pss_kb,
             private_kb,
+            swap_pss_kb,
         } = pong
         else {
             panic!("{pong:?}");
@@ -47,6 +48,7 @@ fn it_loads_its_bundle_and_echoes_a_ping() {
         assert_eq!(bufs, vec![payload.clone().into_bytes()]);
         if cfg!(target_os = "linux") {
             assert!(pss_kb.unwrap() > 0 && private_kb.unwrap() > 0);
+            assert!(swap_pss_kb.is_some());
         }
     }
     drop(to);

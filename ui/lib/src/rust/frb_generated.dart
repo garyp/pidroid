@@ -6483,8 +6483,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiTrustedProcess dco_decode_ui_trusted_process(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 20)
-      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
+    if (arr.length != 23)
+      throw Exception('unexpected arr length: expect 23 but see ${arr.length}');
     return UiTrustedProcess(
       sinceMs: dco_decode_i_64(arr[0]),
       running: dco_decode_bool(arr[1]),
@@ -6494,18 +6494,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       spawnFailures: dco_decode_u_32(arr[5]),
       unanswered: dco_decode_u_32(arr[6]),
       otherStops: dco_decode_u_32(arr[7]),
-      startMs: dco_decode_opt_box_autoadd_i_64(arr[8]),
-      startHighestMs: dco_decode_opt_box_autoadd_i_64(arr[9]),
-      readyAfterReturnMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
-      readyAfterReturnHighestMs: dco_decode_opt_box_autoadd_i_64(arr[11]),
-      pingUs: dco_decode_opt_box_autoadd_i_64(arr[12]),
-      pingHighestUs: dco_decode_opt_box_autoadd_i_64(arr[13]),
-      bigPingUs: dco_decode_opt_box_autoadd_i_64(arr[14]),
-      bigPingHighestUs: dco_decode_opt_box_autoadd_i_64(arr[15]),
-      pssKb: dco_decode_opt_box_autoadd_i_64(arr[16]),
-      pssHighestKb: dco_decode_opt_box_autoadd_i_64(arr[17]),
-      privateKb: dco_decode_opt_box_autoadd_i_64(arr[18]),
-      privateHighestKb: dco_decode_opt_box_autoadd_i_64(arr[19]),
+      otherCrashes: dco_decode_u_32(arr[8]),
+      startMs: dco_decode_opt_box_autoadd_i_64(arr[9]),
+      startHighestMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      readyAfterReturnMs: dco_decode_opt_box_autoadd_i_64(arr[11]),
+      readyAfterReturnHighestMs: dco_decode_opt_box_autoadd_i_64(arr[12]),
+      pingUs: dco_decode_opt_box_autoadd_i_64(arr[13]),
+      pingHighestUs: dco_decode_opt_box_autoadd_i_64(arr[14]),
+      bigPingUs: dco_decode_opt_box_autoadd_i_64(arr[15]),
+      bigPingHighestUs: dco_decode_opt_box_autoadd_i_64(arr[16]),
+      pssKb: dco_decode_opt_box_autoadd_i_64(arr[17]),
+      pssHighestKb: dco_decode_opt_box_autoadd_i_64(arr[18]),
+      privateKb: dco_decode_opt_box_autoadd_i_64(arr[19]),
+      privateHighestKb: dco_decode_opt_box_autoadd_i_64(arr[20]),
+      swapPssKb: dco_decode_opt_box_autoadd_i_64(arr[21]),
+      swapPssHighestKb: dco_decode_opt_box_autoadd_i_64(arr[22]),
     );
   }
 
@@ -9530,6 +9533,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_spawnFailures = sse_decode_u_32(deserializer);
     var var_unanswered = sse_decode_u_32(deserializer);
     var var_otherStops = sse_decode_u_32(deserializer);
+    var var_otherCrashes = sse_decode_u_32(deserializer);
     var var_startMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_startHighestMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_readyAfterReturnMs = sse_decode_opt_box_autoadd_i_64(deserializer);
@@ -9544,6 +9548,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_pssHighestKb = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_privateKb = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_privateHighestKb = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_swapPssKb = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_swapPssHighestKb = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiTrustedProcess(
       sinceMs: var_sinceMs,
       running: var_running,
@@ -9553,6 +9559,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       spawnFailures: var_spawnFailures,
       unanswered: var_unanswered,
       otherStops: var_otherStops,
+      otherCrashes: var_otherCrashes,
       startMs: var_startMs,
       startHighestMs: var_startHighestMs,
       readyAfterReturnMs: var_readyAfterReturnMs,
@@ -9565,6 +9572,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pssHighestKb: var_pssHighestKb,
       privateKb: var_privateKb,
       privateHighestKb: var_privateHighestKb,
+      swapPssKb: var_swapPssKb,
+      swapPssHighestKb: var_swapPssHighestKb,
     );
   }
 
@@ -12117,6 +12126,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.spawnFailures, serializer);
     sse_encode_u_32(self.unanswered, serializer);
     sse_encode_u_32(self.otherStops, serializer);
+    sse_encode_u_32(self.otherCrashes, serializer);
     sse_encode_opt_box_autoadd_i_64(self.startMs, serializer);
     sse_encode_opt_box_autoadd_i_64(self.startHighestMs, serializer);
     sse_encode_opt_box_autoadd_i_64(self.readyAfterReturnMs, serializer);
@@ -12129,6 +12139,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_i_64(self.pssHighestKb, serializer);
     sse_encode_opt_box_autoadd_i_64(self.privateKb, serializer);
     sse_encode_opt_box_autoadd_i_64(self.privateHighestKb, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.swapPssKb, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.swapPssHighestKb, serializer);
   }
 
   @protected

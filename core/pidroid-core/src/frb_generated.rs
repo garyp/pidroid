@@ -7626,6 +7626,7 @@ impl SseDecode for crate::ui::api::types::UiTrustedProcess {
         let mut var_spawnFailures = <u32>::sse_decode(deserializer);
         let mut var_unanswered = <u32>::sse_decode(deserializer);
         let mut var_otherStops = <u32>::sse_decode(deserializer);
+        let mut var_otherCrashes = <u32>::sse_decode(deserializer);
         let mut var_startMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_startHighestMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_readyAfterReturnMs = <Option<i64>>::sse_decode(deserializer);
@@ -7638,6 +7639,8 @@ impl SseDecode for crate::ui::api::types::UiTrustedProcess {
         let mut var_pssHighestKb = <Option<i64>>::sse_decode(deserializer);
         let mut var_privateKb = <Option<i64>>::sse_decode(deserializer);
         let mut var_privateHighestKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_swapPssKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_swapPssHighestKb = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiTrustedProcess {
             since_ms: var_sinceMs,
             running: var_running,
@@ -7647,6 +7650,7 @@ impl SseDecode for crate::ui::api::types::UiTrustedProcess {
             spawn_failures: var_spawnFailures,
             unanswered: var_unanswered,
             other_stops: var_otherStops,
+            other_crashes: var_otherCrashes,
             start_ms: var_startMs,
             start_highest_ms: var_startHighestMs,
             ready_after_return_ms: var_readyAfterReturnMs,
@@ -7659,6 +7663,8 @@ impl SseDecode for crate::ui::api::types::UiTrustedProcess {
             pss_highest_kb: var_pssHighestKb,
             private_kb: var_privateKb,
             private_highest_kb: var_privateHighestKb,
+            swap_pss_kb: var_swapPssKb,
+            swap_pss_highest_kb: var_swapPssHighestKb,
         };
     }
 }
@@ -10314,6 +10320,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiTrustedProcess {
             self.spawn_failures.into_into_dart().into_dart(),
             self.unanswered.into_into_dart().into_dart(),
             self.other_stops.into_into_dart().into_dart(),
+            self.other_crashes.into_into_dart().into_dart(),
             self.start_ms.into_into_dart().into_dart(),
             self.start_highest_ms.into_into_dart().into_dart(),
             self.ready_after_return_ms.into_into_dart().into_dart(),
@@ -10328,6 +10335,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiTrustedProcess {
             self.pss_highest_kb.into_into_dart().into_dart(),
             self.private_kb.into_into_dart().into_dart(),
             self.private_highest_kb.into_into_dart().into_dart(),
+            self.swap_pss_kb.into_into_dart().into_dart(),
+            self.swap_pss_highest_kb.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12600,6 +12609,7 @@ impl SseEncode for crate::ui::api::types::UiTrustedProcess {
         <u32>::sse_encode(self.spawn_failures, serializer);
         <u32>::sse_encode(self.unanswered, serializer);
         <u32>::sse_encode(self.other_stops, serializer);
+        <u32>::sse_encode(self.other_crashes, serializer);
         <Option<i64>>::sse_encode(self.start_ms, serializer);
         <Option<i64>>::sse_encode(self.start_highest_ms, serializer);
         <Option<i64>>::sse_encode(self.ready_after_return_ms, serializer);
@@ -12612,6 +12622,8 @@ impl SseEncode for crate::ui::api::types::UiTrustedProcess {
         <Option<i64>>::sse_encode(self.pss_highest_kb, serializer);
         <Option<i64>>::sse_encode(self.private_kb, serializer);
         <Option<i64>>::sse_encode(self.private_highest_kb, serializer);
+        <Option<i64>>::sse_encode(self.swap_pss_kb, serializer);
+        <Option<i64>>::sse_encode(self.swap_pss_highest_kb, serializer);
     }
 }
 

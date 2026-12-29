@@ -147,6 +147,8 @@ List<(String, String)> _trustedRows(UiTrustedProcess t) {
       '${mb(now)} now, ${mb(most)} at most.',
     if ((t.privateKb, t.privateHighestKb) case (final now?, final most?))
       'Its own: ${mb(now)} now, ${mb(most)} at most.',
+    if ((t.swapPssKb, t.swapPssHighestKb) case (final now?, final most?))
+      'Swapped out: ${mb(now)} now, ${mb(most)} at most.',
   ].join(' ');
   final speed = [
     if ((t.startMs, t.startHighestMs) case (final now?, final most?))
@@ -172,7 +174,8 @@ List<(String, String)> _trustedRows(UiTrustedProcess t) {
     (
       'Since ${formatTime(t.sinceMs)}',
       'PiDroid started ${times(t.appStarts)}. '
-          'Android stopped its other processes ${times(t.otherStops)}.',
+          'Android stopped its other processes ${times(t.otherStops)}. '
+          'Its other processes crashed ${times(t.otherCrashes)}.',
     ),
   ];
 }

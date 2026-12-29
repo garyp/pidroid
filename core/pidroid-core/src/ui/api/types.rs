@@ -1437,8 +1437,10 @@ pub struct UiTrustedProcess {
     pub last_restart_ms: Option<i64>,
     pub spawn_failures: u32,
     pub unanswered: u32,
-    /// Unexpected ends of PiDroid's other processes.
+    /// PiDroid's other processes that Android stopped.
     pub other_stops: u32,
+    /// PiDroid's other processes that crashed or stopped responding.
+    pub other_crashes: u32,
     pub start_ms: Option<i64>,
     pub start_highest_ms: Option<i64>,
     pub ready_after_return_ms: Option<i64>,
@@ -1451,6 +1453,8 @@ pub struct UiTrustedProcess {
     pub pss_highest_kb: Option<i64>,
     pub private_kb: Option<i64>,
     pub private_highest_kb: Option<i64>,
+    pub swap_pss_kb: Option<i64>,
+    pub swap_pss_highest_kb: Option<i64>,
 }
 
 /// A skill, for Settings → Skills: the `skills` built-in's index as it last pushed it

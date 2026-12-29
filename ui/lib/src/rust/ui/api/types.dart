@@ -4397,8 +4397,11 @@ class UiTrustedProcess {
   final int spawnFailures;
   final int unanswered;
 
-  /// Unexpected ends of PiDroid's other processes.
+  /// PiDroid's other processes that Android stopped.
   final int otherStops;
+
+  /// PiDroid's other processes that crashed or stopped responding.
+  final int otherCrashes;
   final PlatformInt64? startMs;
   final PlatformInt64? startHighestMs;
   final PlatformInt64? readyAfterReturnMs;
@@ -4411,6 +4414,8 @@ class UiTrustedProcess {
   final PlatformInt64? pssHighestKb;
   final PlatformInt64? privateKb;
   final PlatformInt64? privateHighestKb;
+  final PlatformInt64? swapPssKb;
+  final PlatformInt64? swapPssHighestKb;
 
   const UiTrustedProcess({
     required this.sinceMs,
@@ -4421,6 +4426,7 @@ class UiTrustedProcess {
     required this.spawnFailures,
     required this.unanswered,
     required this.otherStops,
+    required this.otherCrashes,
     this.startMs,
     this.startHighestMs,
     this.readyAfterReturnMs,
@@ -4433,6 +4439,8 @@ class UiTrustedProcess {
     this.pssHighestKb,
     this.privateKb,
     this.privateHighestKb,
+    this.swapPssKb,
+    this.swapPssHighestKb,
   });
 
   @override
@@ -4445,6 +4453,7 @@ class UiTrustedProcess {
       spawnFailures.hashCode ^
       unanswered.hashCode ^
       otherStops.hashCode ^
+      otherCrashes.hashCode ^
       startMs.hashCode ^
       startHighestMs.hashCode ^
       readyAfterReturnMs.hashCode ^
@@ -4456,7 +4465,9 @@ class UiTrustedProcess {
       pssKb.hashCode ^
       pssHighestKb.hashCode ^
       privateKb.hashCode ^
-      privateHighestKb.hashCode;
+      privateHighestKb.hashCode ^
+      swapPssKb.hashCode ^
+      swapPssHighestKb.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4471,6 +4482,7 @@ class UiTrustedProcess {
           spawnFailures == other.spawnFailures &&
           unanswered == other.unanswered &&
           otherStops == other.otherStops &&
+          otherCrashes == other.otherCrashes &&
           startMs == other.startMs &&
           startHighestMs == other.startHighestMs &&
           readyAfterReturnMs == other.readyAfterReturnMs &&
@@ -4482,7 +4494,9 @@ class UiTrustedProcess {
           pssKb == other.pssKb &&
           pssHighestKb == other.pssHighestKb &&
           privateKb == other.privateKb &&
-          privateHighestKb == other.privateHighestKb;
+          privateHighestKb == other.privateHighestKb &&
+          swapPssKb == other.swapPssKb &&
+          swapPssHighestKb == other.swapPssHighestKb;
 }
 
 /// A message the composer sent that is not in the transcript yet. Runtime-reported, so the UI draws it as agent

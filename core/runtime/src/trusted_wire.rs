@@ -21,11 +21,12 @@ pub enum TrustedCore {
 pub enum TrustedChild {
     /// The bundle is loaded.
     Ready { version: u32, pid: u32 },
-    /// Carries one buffer: what `ping` returned. `pss_kb` and `private_kb` are the process's
-    /// memory from `/proc/self/smaps_rollup`, or `None` where it cannot be read.
+    /// Carries one buffer: what `ping` returned. `pss_kb`, `private_kb` and `swap_pss_kb` are
+    /// the process's memory from `/proc/self/smaps_rollup`, or `None` where it cannot be read.
     Pong {
         id: u64,
         pss_kb: Option<u64>,
         private_kb: Option<u64>,
+        swap_pss_kb: Option<u64>,
     },
 }

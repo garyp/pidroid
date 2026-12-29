@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.RemoteException
+import android.system.Os
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -98,6 +99,7 @@ object ProcessFacts {
             .put("importance", process.importance)
             .put("screenOn", context.getSystemService(PowerManager::class.java).isInteractive)
             .put("availableBytes", memory.availMem)
+            .put("thresholdBytes", memory.threshold)
             .put("lowMemory", memory.lowMemory)
             .put("lastTrim", lastTrim ?: JSONObject.NULL)
             .put("lastLowMemoryMs", lastLowMemoryMs ?: JSONObject.NULL)
@@ -116,6 +118,7 @@ object ProcessFacts {
         ApplicationExitInfo.REASON_OTHER -> "OTHER"
         ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
         ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_UNKNOWN -> "UNKNOWN"
         ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
         ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
         else -> "reason $reason"
@@ -158,6 +161,7 @@ object ProcessFacts {
                 JSONObject()
                     .put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
                     .put("android", Build.VERSION.RELEASE)
+                    .put("kernel", Os.uname().release)
                     .put("totalBytes", memory.totalMem),
             )
             .put("now", now(context))

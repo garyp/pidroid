@@ -7,7 +7,7 @@ Design: `docs/superpowers/specs/2026-12-28-trusted-side-design.md` sections 4 to
 The process answers pings only and decides nothing. Nothing waits on it. No stored format changes: the record is one
 new file, `process-record.json`, beside the data directory.
 
-1. `pidroid-runtime`: the trusted bundle (`runtime-js/src/trusted/`, plus generated filler to 1 MB of source,
+1. `pidroid-runtime`: the trusted bundle (`runtime-js/trusted/`, plus generated filler to 1 MB of source,
    `PIDROID_TRUSTED_FILLER_BYTES`) compiled to stripped bytecode by `build.rs` and embedded in the library; frames
    (`trusted_wire`), the child (`trusted_child`), the JNI entry and the desktop `trusted` mode. Test: the binary
    answers a ping with its payload and reports memory.

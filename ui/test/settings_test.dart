@@ -672,6 +672,7 @@ void main() {
           spawnFailures: 0,
           unanswered: 1,
           otherStops: 4,
+          otherCrashes: 1,
           startMs: 90,
           startHighestMs: 120,
           readyAfterReturnMs: 100,
@@ -684,6 +685,8 @@ void main() {
           pssHighestKb: 22528,
           privateKb: 15360,
           privateHighestKb: 16384,
+          swapPssKb: 1024,
+          swapPssHighestKb: 2048,
         ),
       );
     tester.view.physicalSize = const Size(1200, 4000);
@@ -700,7 +703,8 @@ void main() {
     expect(
       find.text(
         '20.0 MB now, 22.0 MB at most. '
-        'Its own: 15.0 MB now, 16.0 MB at most.',
+        'Its own: 15.0 MB now, 16.0 MB at most. '
+        'Swapped out: 1.0 MB now, 2.0 MB at most.',
       ),
       findsOneWidget,
     );
@@ -714,7 +718,8 @@ void main() {
     );
     expect(
       find.text(
-        'PiDroid started 3 times. Android stopped its other processes 4 times.',
+        'PiDroid started 3 times. Android stopped its other processes 4 times. '
+        'Its other processes crashed 1 time.',
       ),
       findsOneWidget,
     );

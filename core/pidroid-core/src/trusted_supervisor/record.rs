@@ -3,6 +3,8 @@
 //! process names, times, sizes and Android's exit reasons, and nothing of a conversation.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,13 @@ pub const MAX_EVENTS: usize = 200;
 const MAX_SEEN: usize = 256;
 /// How far apart an exit's time and a death's snapshot may be and still be one event.
 const SNAPSHOT_MS: u64 = 10_000;
+/// How long Android may report an exit's reason as UNKNOWN before it fills it in: it writes the
+/// record at the death and the reason when it has worked it out. A minute is a wide margin over
+/// that, not a measured figure.
+const UNKNOWN_SETTLE_MS: u64 = 60_000;
+/// The signals of a fault in the process: ILL, TRAP, ABRT, BUS, FPE, SEGV, SYS.
+const CRASH_SIGNALS: [i64; 7] = [4, 5, 6, 7, 8, 11, 31];
+const SIGKILL: i64 = 9;
 
 /// The record's path for the data directory `data_dir`.
 pub fn path(data_dir: &Path) -> PathBuf {
@@ -25,6 +34,14 @@ pub fn path(data_dir: &Path) -> PathBuf {
         .parent()
         .unwrap_or(data_dir)
         .join("process-record.json")
+}
+
+/// The trusted process's own memory figures, kB.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Memory {
+    pub pss_kb: Option<u64>,
+    pub private_kb: Option<u64>,
+    pub swap_pss_kb: Option<u64>,
 }
 
 /// A latest value and the largest (or, for free memory, any other extreme) seen.
@@ -61,8 +78,12 @@ pub struct Record {
     pub spawn_failures: u32,
     /// Pings not answered in time.
     pub unanswered: u32,
-    /// Unexpected ends of the other processes, by kind (`runtime`, `codemode`, `convert`).
+    /// The other processes Android stopped, by kind (`runtime`, `codemode`, `convert`).
     pub other_stops: BTreeMap<String, u32>,
+    /// The other processes that crashed or stopped responding, by kind.
+    pub other_crashes: BTreeMap<String, u32>,
+    /// When a record that could not be read was started over.
+    pub reset_ms: Option<u64>,
     /// From asking for the process to its bundle being loaded, ms.
     pub start_ms: Option<Range>,
     /// From the app coming to the front with the process ended to its being ready, ms.
@@ -72,8 +93,16 @@ pub struct Record {
     pub big_ping_us: Option<Range>,
     pub pss_kb: Option<Range>,
     pub private_kb: Option<Range>,
+    /// The process's proportional share of swapped-out memory.
+    pub swap_pss_kb: Option<Range>,
     /// The phone's available memory at the latest reading, bytes.
     pub available_bytes: Option<u64>,
+    /// The available memory below which Android counts the phone as low on memory, bytes.
+    pub threshold_bytes: Option<u64>,
+    /// The latest reading taken just after the app came to the front, and the latest taken
+    /// while it stayed there.
+    pub after_return: Option<Value>,
+    pub in_front: Option<Value>,
     seen: VecDeque<(u64, i64)>,
     pub events: VecDeque<Value>,
 }
@@ -95,6 +124,10 @@ fn kind_of(process: &str) -> Option<&'static str> {
 
 /// Whether PiDroid itself ended the process: unbinding an isolated process makes Android kill it
 /// as "isolated not needed", and a child whose pipe closed exits with status 0.
+///
+/// The count of the other processes' stops can be too low by this: a stop of Android's own that
+/// it describes the same way is not told apart. The trusted process's own restarts are counted
+/// as the supervisor sees them, so this takes nothing from them.
 fn intended(kind: &str, exit: &Value) -> bool {
     if kind == "app" {
         return false;
@@ -107,25 +140,70 @@ fn intended(kind: &str, exit: &Value) -> bool {
         || (reason == "EXIT_SELF" && exit["status"].as_i64() == Some(0))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Cause {
+    Android,
+    Crash,
+    /// PiDroid's own doing, the user's, or unknown.
+    Other,
+}
+
+/// Who or what ended one of the other processes. The converter's watchdog ends it with SIGKILL
+/// (`ConvertService`), so that signal is not counted as Android's there.
+fn cause(kind: &str, exit: &Value) -> Cause {
+    let status = exit["status"].as_i64().unwrap_or_default();
+    match exit["reason"].as_str().unwrap_or_default() {
+        "CRASH" | "CRASH_NATIVE" | "ANR" | "INITIALIZATION_FAILURE" => Cause::Crash,
+        "SIGNALED" if CRASH_SIGNALS.contains(&status) => Cause::Crash,
+        "SIGNALED" if status == SIGKILL && kind != "convert" => Cause::Android,
+        "LOW_MEMORY"
+        | "EXCESSIVE_RESOURCE_USAGE"
+        | "FREEZER"
+        | "DEPENDENCY_DIED"
+        | "PERMISSION_CHANGE"
+        | "OTHER" => Cause::Android,
+        _ => Cause::Other,
+    }
+}
+
 impl Record {
-    /// The record at `path`, or a new one starting at `now_ms`.
+    /// The record at `path`, or a new one starting at `now_ms`. A file that is there and cannot
+    /// be read as this format is logged, and the new record says it was started over.
     pub fn load(path: &Path, now_ms: u64) -> Record {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
-            .filter(|r| r.version == VERSION)
-            .unwrap_or_else(|| Record {
-                version: VERSION,
-                since_ms: now_ms,
-                ..Record::default()
-            })
+        let fresh = Record {
+            version: VERSION,
+            since_ms: now_ms,
+            ..Record::default()
+        };
+        let why = match std::fs::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return fresh,
+            Err(e) => e.to_string(),
+            Ok(bytes) => match serde_json::from_slice::<Record>(&bytes) {
+                Ok(record) if record.version == VERSION => return record,
+                Ok(record) => format!("its version is {}", record.version),
+                Err(e) => e.to_string(),
+            },
+        };
+        log::warn!("the process record is started over: {why}");
+        let mut record = Record {
+            reset_ms: Some(now_ms),
+            ..fresh
+        };
+        record.event(now_ms, "recordReset", json!({"why": why}));
+        record
     }
 
-    /// Writes the record, replacing the file whole.
+    /// Writes the record, replacing the file whole, and waits for it to reach storage.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
-        std::fs::rename(tmp, path)
+        let mut file = File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)?;
+        match path.parent() {
+            Some(dir) => File::open(dir)?.sync_all(),
+            None => Ok(()),
+        }
     }
 
     pub fn event(&mut self, at_ms: u64, what: &str, mut detail: Value) {
@@ -137,6 +215,19 @@ impl Record {
         while self.events.len() > MAX_EVENTS {
             self.events.pop_front();
         }
+    }
+
+    /// A start that gave no process. One that fails the same way again and again is one event
+    /// with a count, so that it does not push the others out of the record.
+    pub fn start_failed(&mut self, at_ms: u64, why: &str) {
+        let last = self.events.iter_mut().rev().find(|e| e["event"] != "exit");
+        if let Some(last) = last.filter(|e| e["event"] == "startFailed" && e["why"] == why) {
+            let count = last["count"].as_u64().unwrap_or(1);
+            last["count"] = (count + 1).into();
+            last["atMs"] = at_ms.into();
+            return;
+        }
+        self.event(at_ms, "startFailed", json!({"why": why, "count": 1}));
     }
 
     pub fn started(&mut self, ms: u64) {
@@ -158,12 +249,35 @@ impl Record {
         );
     }
 
-    pub fn memory(&mut self, pss_kb: Option<u64>, private_kb: Option<u64>) {
-        if let Some(v) = pss_kb {
-            Range::add(&mut self.pss_kb, v);
+    pub fn memory(&mut self, memory: Memory) {
+        for (range, value) in [
+            (&mut self.pss_kb, memory.pss_kb),
+            (&mut self.private_kb, memory.private_kb),
+            (&mut self.swap_pss_kb, memory.swap_pss_kb),
+        ] {
+            if let Some(v) = value {
+                Range::add(range, v);
+            }
         }
-        if let Some(v) = private_kb {
-            Range::add(&mut self.private_kb, v);
+    }
+
+    /// Keeps a reading taken with the app at the front: the process's `memory` and the phone's,
+    /// as of the latest [`Record::facts`]. `returned` for the first after the app came back,
+    /// which is also an event.
+    pub fn front_reading(&mut self, at_ms: u64, returned: bool, memory: Memory) {
+        let reading = json!({
+            "atMs": at_ms,
+            "pssKb": memory.pss_kb,
+            "privateKb": memory.private_kb,
+            "swapPssKb": memory.swap_pss_kb,
+            "availableBytes": self.available_bytes,
+            "thresholdBytes": self.threshold_bytes,
+        });
+        if returned {
+            self.event(at_ms, "returnReading", reading.clone());
+            self.after_return = Some(reading);
+        } else {
+            self.in_front = Some(reading);
         }
     }
 
@@ -178,15 +292,23 @@ impl Record {
         );
     }
 
-    /// Takes in Android's facts (`ProcessFacts.kt`): the phone, the available memory, and the
-    /// exit records not seen before, each with the app's state at its death when it was watched.
-    pub fn facts(&mut self, facts: &Value) {
+    /// Takes in Android's facts (`ProcessFacts.kt`): the phone, its memory, and the exit
+    /// records not seen before, each with the app's state at its death when it was watched.
+    /// `running` is the trusted process's pid while the supervisor still counts it as running.
+    ///
+    /// An exit is left for a later reading while Android has not filled in its reason, or while
+    /// it is `running`'s, whose restart is to be recorded first.
+    pub fn facts(&mut self, facts: &Value, running: Option<u32>) {
         if facts["phone"].is_object() {
             self.phone = Some(facts["phone"].clone());
         }
         if let Some(v) = facts["now"]["availableBytes"].as_u64() {
             self.available_bytes = Some(v);
         }
+        if let Some(v) = facts["now"]["thresholdBytes"].as_u64() {
+            self.threshold_bytes = Some(v);
+        }
+        let now = facts["now"]["atMs"].as_u64().unwrap_or_default();
         let snapshots = facts["deaths"].as_array().cloned().unwrap_or_default();
         let mut exits = facts["exits"].as_array().cloned().unwrap_or_default();
         exits.sort_by_key(|e| e["atMs"].as_u64());
@@ -197,13 +319,25 @@ impl Record {
             if at < self.since_ms || self.seen.contains(&(at, pid)) {
                 continue;
             }
+            let kind = kind_of(exit["process"].as_str().unwrap_or_default());
+            let pending = (exit["reason"] == "UNKNOWN"
+                && now.saturating_sub(at) < UNKNOWN_SETTLE_MS)
+                || (kind == Some("trusted") && running.map(i64::from) == Some(pid));
+            if pending {
+                continue;
+            }
             self.seen.push_back((at, pid));
             while self.seen.len() > MAX_SEEN {
                 self.seen.pop_front();
             }
-            let Some(kind) = kind_of(exit["process"].as_str().unwrap_or_default()) else {
+            let Some(kind) = kind else {
                 continue;
             };
+            // Before `intended`: a restart keeps whatever Android says of it, also when
+            // PiDroid ended a process that no longer answered.
+            if kind == "trusted" && self.join_restart(pid, at, &exit) {
+                continue;
+            }
             if intended(kind, &exit) {
                 continue;
             }
@@ -213,20 +347,15 @@ impl Record {
                 .filter(|(gap, _)| *gap <= SNAPSHOT_MS)
                 .min_by_key(|(gap, _)| *gap)
                 .map(|(_, s)| s.clone());
-            // A restart already recorded when it happened gets Android's reason added.
-            if kind == "trusted" {
-                if let Some(seen) = self
-                    .events
-                    .iter_mut()
-                    .rev()
-                    .find(|e| e["event"] == "restart" && e["pid"].as_i64() == Some(pid))
-                {
-                    seen["exit"] = exit;
-                    continue;
-                }
-            }
             if matches!(kind, "runtime" | "codemode" | "convert") {
-                *self.other_stops.entry(kind.to_string()).or_default() += 1;
+                let counts = match cause(kind, &exit) {
+                    Cause::Android => Some(&mut self.other_stops),
+                    Cause::Crash => Some(&mut self.other_crashes),
+                    Cause::Other => None,
+                };
+                if let Some(counts) = counts {
+                    *counts.entry(kind.to_string()).or_default() += 1;
+                }
             }
             if let Some(o) = exit.as_object_mut() {
                 o.remove("atMs");
@@ -237,6 +366,31 @@ impl Record {
                 json!({"process": kind, "exit": exit, "state": state}),
             );
         }
+    }
+
+    /// Adds Android's record of `pid`'s exit at `at` to the restart already recorded for it;
+    /// `false` when there is none. A restart stamped well after the exit was noticed late
+    /// (the app process was frozen), so it takes Android's time and drops the state it read.
+    fn join_restart(&mut self, pid: i64, at: u64, exit: &Value) -> bool {
+        let Some(restart) = self.events.iter_mut().rev().find(|e| {
+            e["event"] == "restart"
+                && e["pid"].as_i64() == Some(pid)
+                && e["exit"].is_null()
+                // Not an earlier process that had the same pid.
+                && e["atMs"].as_u64().is_some_and(|t| t + SNAPSHOT_MS >= at)
+        }) else {
+            return false;
+        };
+        restart["exit"] = exit.clone();
+        let noticed = restart["atMs"].as_u64().unwrap_or_default();
+        if noticed > at + SNAPSHOT_MS {
+            restart["atMs"] = at.into();
+            restart["state"] = json!({"unknown": "the app was frozen"});
+            if self.last_restart_ms == Some(noticed) {
+                self.last_restart_ms = Some(at);
+            }
+        }
+        true
     }
 }
 
@@ -282,10 +436,10 @@ mod tests {
                 exit("app.pidroid", 7, 2500, "OTHER", 0, "isolated not needed"),
             ],
         });
-        r.facts(&facts);
-        r.facts(&facts);
+        r.facts(&facts, None);
+        r.facts(&facts, None);
         assert_eq!(r.other_stops.get("runtime"), Some(&1));
-        assert_eq!(r.other_stops.get("convert"), Some(&1));
+        assert_eq!(r.other_stops.get("convert"), None);
         assert_eq!(r.other_stops.get("codemode"), None);
         assert_eq!(r.restarts, 0);
         let processes: Vec<&str> = r
@@ -303,10 +457,107 @@ mod tests {
     fn androids_reason_joins_the_restart_already_recorded() {
         let mut r = record();
         r.restarted(2000, Some(42), "its pipe closed", json!({}));
-        r.facts(&json!({"exits": [exit("app.pidroid:trusted", 42, 2001, "SIGNALED", 9, "")]}));
+        let exits = json!({"exits": [exit("app.pidroid:trusted", 42, 2001, "SIGNALED", 9, "")]});
+        r.facts(&exits, None);
         assert_eq!(r.restarts, 1);
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.events[0]["exit"]["reason"], "SIGNALED");
+    }
+
+    #[test]
+    fn the_trusted_process_keeps_androids_reason_even_for_our_own_kill() {
+        let mut r = record();
+        r.restarted(2000, Some(1), "no answer to a ping", json!({}));
+        r.restarted(30_000, Some(2), "its pipe closed", json!({}));
+        let exits = json!({"exits": [
+            exit("app.pidroid:trusted", 1, 2000, "OTHER", 0, "isolated not needed"),
+            exit("app.pidroid:trusted", 2, 30_000, "EXIT_SELF", 0, ""),
+        ]});
+        r.facts(&exits, None);
+        assert_eq!(r.events.len(), 2);
+        assert_eq!(r.events[0]["exit"]["description"], "isolated not needed");
+        assert_eq!(r.events[1]["exit"]["reason"], "EXIT_SELF");
+    }
+
+    #[test]
+    fn a_restart_noticed_after_a_freeze_takes_androids_time() {
+        let mut r = record();
+        r.restarted(
+            900_000,
+            Some(1),
+            "its pipe closed",
+            json!({"screenOn": true}),
+        );
+        let exits = json!({"exits": [exit("app.pidroid:trusted", 1, 20_000, "LOW_MEMORY", 0, "")]});
+        r.facts(&exits, None);
+        assert_eq!(r.events.len(), 1);
+        assert_eq!(r.events[0]["atMs"], 20_000);
+        assert_eq!(r.last_restart_ms, Some(20_000));
+        assert_eq!(
+            r.events[0]["state"],
+            json!({"unknown": "the app was frozen"})
+        );
+    }
+
+    #[test]
+    fn counts_androids_stops_apart_from_crashes_and_our_own_kills() {
+        let mut r = record();
+        let p = |n| format!("app.pidroid:{n}");
+        r.facts(
+            &json!({"exits": [
+                exit(&p("runtime"), 1, 2000, "LOW_MEMORY", 0, ""),
+                exit(&p("runtime"), 2, 2001, "SIGNALED", 9, ""),
+                exit(&p("codemode"), 3, 2002, "OTHER", 0, "empty for too long"),
+                exit(&p("codemode"), 4, 2003, "FREEZER", 0, ""),
+                exit(&p("runtime"), 5, 2004, "CRASH_NATIVE", 6, ""),
+                exit(&p("convert"), 6, 2005, "SIGNALED", 6, ""),
+                exit(&p("codemode"), 7, 2006, "CRASH", 0, ""),
+                // The converter's watchdog, an exit of its own, the user.
+                exit(&p("convert"), 8, 2007, "SIGNALED", 9, ""),
+                exit(&p("runtime"), 9, 2008, "EXIT_SELF", 1, ""),
+                exit(&p("runtime"), 10, 2009, "USER_REQUESTED", 0, ""),
+            ]}),
+            None,
+        );
+        assert_eq!(r.other_stops.values().sum::<u32>(), 4);
+        assert_eq!(r.other_crashes.values().sum::<u32>(), 3);
+    }
+
+    #[test]
+    fn an_exit_is_left_for_later_while_its_reason_or_its_restart_is_pending() {
+        let mut r = record();
+        let facts = |now: u64, reason: &str| {
+            json!({"now": {"atMs": now},
+                   "exits": [exit("app.pidroid:runtime", 1, 2000, reason, 0, "")]})
+        };
+        r.facts(&facts(3000, "UNKNOWN"), None);
+        assert!(r.events.is_empty());
+        r.facts(&facts(4000, "LOW_MEMORY"), None);
+        assert_eq!(r.other_stops.get("runtime"), Some(&1));
+        // An UNKNOWN that stays is taken as it is.
+        let mut r = record();
+        r.facts(&facts(2000 + UNKNOWN_SETTLE_MS, "UNKNOWN"), None);
+        assert_eq!(r.events.len(), 1);
+        // The running process's exit waits for the restart to be noticed.
+        let mut r = record();
+        let exits = json!({"exits": [exit("app.pidroid:trusted", 7, 2000, "LOW_MEMORY", 0, "")]});
+        r.facts(&exits, Some(7));
+        assert!(r.events.is_empty());
+        r.restarted(2001, Some(7), "its pipe closed", json!({}));
+        r.facts(&exits, None);
+        assert_eq!(r.events.len(), 1);
+        assert_eq!(r.events[0]["exit"]["reason"], "LOW_MEMORY");
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_started_over_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("process-record.json");
+        assert_eq!(Record::load(&file, 5).reset_ms, None);
+        std::fs::write(&file, b"{\"version\":1,").unwrap();
+        let r = Record::load(&file, 9);
+        assert_eq!((r.since_ms, r.reset_ms), (9, Some(9)));
+        assert_eq!(r.events[0]["event"], "recordReset");
     }
 
     #[test]

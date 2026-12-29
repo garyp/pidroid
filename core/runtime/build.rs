@@ -38,13 +38,14 @@ fn filler(bytes: usize) -> String {
     out
 }
 
-/// Compiles `runtime-js/src/trusted/index.js` and the filler to stripped bytecode in `OUT_DIR`
+/// Compiles `runtime-js/trusted/index.js` (outside `src`, so it is not part of the JavaScript
+/// PiDroid ships as editable source) and the filler to stripped bytecode in `OUT_DIR`
 /// (`trusted_child` embeds it). QuickJS bytecode from a little-endian host loads on the phone.
 #[cfg(feature = "engine")]
 fn compile_trusted_bundle() {
     use rquickjs::{Context, Module, Runtime, WriteOptions, WriteOptionsEndianness};
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/src/trusted/index.js");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/trusted/index.js");
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-env-changed=PIDROID_TRUSTED_FILLER_BYTES");
     let bytes = match std::env::var("PIDROID_TRUSTED_FILLER_BYTES") {

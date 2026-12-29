@@ -116,6 +116,7 @@ fn trusted_process(root: &Path) -> Option<UiTrustedProcess> {
         spawn_failures: r.spawn_failures,
         unanswered: r.unanswered,
         other_stops: r.other_stops.values().sum(),
+        other_crashes: r.other_crashes.values().sum(),
         start_ms: latest(r.start_ms),
         start_highest_ms: highest(r.start_ms),
         ready_after_return_ms: latest(r.ready_after_return_ms),
@@ -128,6 +129,8 @@ fn trusted_process(root: &Path) -> Option<UiTrustedProcess> {
         pss_highest_kb: highest(r.pss_kb),
         private_kb: latest(r.private_kb),
         private_highest_kb: highest(r.private_kb),
+        swap_pss_kb: latest(r.swap_pss_kb),
+        swap_pss_highest_kb: highest(r.swap_pss_kb),
     })
 }
 
@@ -174,9 +177,11 @@ mod tests {
         r.restarted(8, None, "gone", serde_json::Value::Null);
         r.other_stops.insert("runtime".into(), 2);
         r.other_stops.insert("convert".into(), 1);
+        r.other_crashes.insert("codemode".into(), 4);
         r.save(&record::path(&data)).unwrap();
         let t = collect(&host(), &data).trusted_process.unwrap();
         assert_eq!((t.since_ms, t.restarts, t.other_stops), (7, 1, 3));
+        assert_eq!(t.other_crashes, 4);
         assert_eq!(t.last_restart_ms, Some(8));
     }
 

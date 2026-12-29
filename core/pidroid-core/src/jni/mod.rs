@@ -316,7 +316,8 @@ fn init(
     {
         agent.debug_tools = true;
     }
-    // The trusted process, started once the first boot returns; nothing waits on it.
+    // The trusted process, started once the first boot returns, or, while the user has stopped
+    // PiDroid, once the app is opened; nothing waits on it.
     let trusted = Arc::new(Supervisor::new(
         Arc::new(bridge.trusted()),
         trusted_supervisor::record::path(&agent.data_dir),
@@ -347,7 +348,9 @@ fn init(
     let after_start = trusted.clone();
     rt.spawn(async move {
         starting.start(paused).await;
-        after_start.begin();
+        if !paused {
+            after_start.begin();
+        }
     });
     let status = if paused {
         AppStatus::Paused
@@ -427,7 +430,11 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
     entry(unowned_env, |_| {
         Ok(with_core(|core| {
             let app = core.app.clone();
-            core.rt.spawn(async move { app.app_opened().await });
+            let trusted = core.trusted.clone();
+            core.rt.spawn(async move {
+                app.app_opened().await;
+                trusted.begin();
+            });
             status_json(&core.app, &core.app.status())
         }))
     })

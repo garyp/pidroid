@@ -6,6 +6,11 @@
 //!
 //! It runs on a thread of its own and takes no wakelock, alarm or service: a ping is sent only
 //! when the app process happens to be running.
+//!
+//! Android may freeze the app process at any moment, and the clock runs on meanwhile. So while a
+//! start, a load or a ping is outstanding the supervisor wakes every [`Timing::tick`]; a wake
+//! that comes much later than asked was a freeze. What was outstanding then gets its full time
+//! again, and its duration is not recorded, since it says nothing about the trusted process.
 
 pub mod record;
 
@@ -19,16 +24,12 @@ use pidroid_runtime::wire::{read_frame, write_frame};
 use serde_json::{json, Value};
 
 use crate::runtime_child::ChildProcess;
-use record::Record;
+use record::{Memory, Record};
 
 /// The payload of the larger ping, the size of a request a real trusted side would be passed.
 pub const BIG_PING_BYTES: usize = 4096;
 /// The payload of the small ping.
 const SMALL_PING: &str = "ping";
-/// A gap this far beyond the wait asked for means the app process was not running (Android froze
-/// it), so the time since a ping says nothing about the trusted process.
-const PAUSED: Duration = Duration::from_secs(5);
-
 /// What the platform does for the supervisor.
 pub trait TrustedPlatform: Send + Sync + 'static {
     /// A new trusted process. Blocking (Android binds a service).
@@ -36,6 +37,11 @@ pub trait TrustedPlatform: Send + Sync + 'static {
 
     /// Android's facts (`ProcessFacts.kt`), as JSON; `None` where there are none.
     fn facts(&self) -> Option<String>;
+
+    /// The clock the supervisor's deadlines and durations are read from.
+    fn clock(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// The supervisor's times.
@@ -54,6 +60,11 @@ pub struct Timing {
     pub steady_after: Duration,
     /// When, after a death, Android's exit record is asked for again (it is written late).
     pub facts_after_death: Duration,
+    /// How often the supervisor wakes while something is outstanding.
+    pub tick: Duration,
+    /// A wake this much later than asked means the app process was frozen: well over what a
+    /// loaded phone delays a thread by, well under the times a ping is judged by.
+    pub paused_after: Duration,
 }
 
 impl Default for Timing {
@@ -67,6 +78,8 @@ impl Default for Timing {
             backoff_max: Duration::from_secs(300),
             steady_after: Duration::from_secs(300),
             facts_after_death: Duration::from_secs(3),
+            tick: Duration::from_millis(500),
+            paused_after: Duration::from_secs(2),
         }
     }
 }
@@ -127,12 +140,16 @@ struct Ping {
     big: bool,
     sent: Instant,
     counted: bool,
+    /// The app process was frozen while it was out: its round trip is not recorded.
+    frozen: bool,
 }
 
 struct Running {
     child: ChildProcess,
     generation: u64,
     asked: Instant,
+    /// The app process was frozen while it started or loaded: the time is not recorded.
+    frozen: bool,
     ready: Option<Instant>,
     pid: Option<u32>,
     ping: Option<Ping>,
@@ -155,6 +172,12 @@ struct Loop {
     facts_at: Option<Instant>,
     /// Set while the app is at the front and the process is not yet known to answer.
     wanted: Option<Instant>,
+    /// The app process was frozen since `wanted`.
+    wanted_frozen: bool,
+    /// The app is at the front.
+    at_front: bool,
+    /// The app came to the front and no memory reading has been taken since.
+    returned: bool,
     was_ready: bool,
 }
 
@@ -167,6 +190,7 @@ impl Loop {
     ) -> Self {
         let now = now_ms();
         let record = Record::load(&path, now);
+        let retry_at = platform.clock();
         Self {
             platform,
             path,
@@ -178,9 +202,12 @@ impl Loop {
             generation: 0,
             ping_id: 0,
             failures: 0,
-            retry_at: Instant::now(),
+            retry_at,
             facts_at: None,
             wanted: None,
+            wanted_frozen: false,
+            at_front: false,
+            returned: false,
             was_ready: false,
         }
     }
@@ -191,23 +218,31 @@ impl Loop {
         self.record.event(now_ms(), "appStart", json!({}));
         self.save();
         loop {
-            let wait = self.next_due().map_or(Duration::from_secs(3600), |at| {
-                at.saturating_duration_since(Instant::now())
+            let mut wait = self.next_due().map_or(Duration::from_secs(3600), |at| {
+                at.saturating_duration_since(self.now())
             });
-            let before = Instant::now();
+            let outstanding = self.outstanding();
+            if outstanding.is_some() {
+                wait = wait.min(self.timing.tick);
+            }
+            let before = self.now();
             let msg = rx.recv_timeout(wait);
-            if before.elapsed() > wait + PAUSED {
-                if let Some(ping) = self.running.as_mut().and_then(|r| r.ping.as_mut()) {
-                    ping.sent = Instant::now();
-                }
+            if let (Some(during), Some(length)) = (outstanding, self.paused_since(before, wait)) {
+                self.frozen(during, length);
             }
             match msg {
                 Ok(Msg::Begin) => {
-                    self.begun = true;
-                    self.retry_at = Instant::now();
+                    if !self.begun {
+                        self.begun = true;
+                        self.retry_at = self.now();
+                    }
                 }
                 Ok(Msg::Front(true)) => self.front(),
-                Ok(Msg::Front(false)) => self.wanted = None,
+                Ok(Msg::Front(false)) => {
+                    self.wanted = None;
+                    self.at_front = false;
+                    self.returned = false;
+                }
                 Ok(Msg::Frame(generation, frame, bufs)) => self.frame(generation, frame, bufs),
                 Ok(Msg::Closed(generation)) => {
                     if self
@@ -226,6 +261,48 @@ impl Loop {
         if let Some(running) = self.running.take() {
             running.child.kill();
         }
+    }
+
+    fn now(&self) -> Instant {
+        self.platform.clock()
+    }
+
+    /// What a freeze would now spoil.
+    fn outstanding(&self) -> Option<&'static str> {
+        let r = self.running.as_ref()?;
+        match (r.ready, &r.ping) {
+            (None, _) => Some("load"),
+            (Some(_), Some(_)) => Some("ping"),
+            (Some(_), None) => None,
+        }
+    }
+
+    /// How long the app process was frozen, when a wait of `wait` begun at `before` shows it.
+    fn paused_since(&self, before: Instant, wait: Duration) -> Option<Duration> {
+        let late = self.now().saturating_duration_since(before + wait);
+        (late > self.timing.paused_after).then_some(late)
+    }
+
+    /// The app process was frozen for `length` during a start, load or ping.
+    fn frozen(&mut self, during: &str, length: Duration) {
+        let now = self.now();
+        if let Some(r) = self.running.as_mut() {
+            if r.ready.is_none() {
+                r.asked = now;
+                r.frozen = true;
+            }
+            if let Some(ping) = r.ping.as_mut() {
+                ping.sent = now;
+                ping.frozen = true;
+            }
+        }
+        self.wanted_frozen = true;
+        self.record.event(
+            now_ms(),
+            "frozen",
+            json!({"during": during, "ms": length.as_millis() as u64}),
+        );
+        self.save();
     }
 
     fn save(&self) {
@@ -249,7 +326,7 @@ impl Loop {
     }
 
     fn due(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         if self.facts_at.is_some_and(|at| at <= now) {
             self.facts_at = None;
             self.facts();
@@ -280,10 +357,53 @@ impl Loop {
         }
     }
 
+    /// Asks the platform for a process on a thread of its own, so that a freeze meanwhile is
+    /// seen; returns what it gave and whether there was one.
+    fn spawn_watched(&mut self) -> (Result<ChildProcess, String>, bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let platform = self.platform.clone();
+        let asked = std::thread::Builder::new()
+            .name("pidroid-trusted-spawn".into())
+            .spawn(move || {
+                // A child nobody receives is ended as it is dropped.
+                let _ = tx.send(platform.spawn());
+            });
+        if let Err(e) = asked {
+            return (Err(e.to_string()), false);
+        }
+        let mut frozen = false;
+        loop {
+            let before = self.now();
+            let got = rx.recv_timeout(self.timing.tick);
+            let waited = match got {
+                Err(RecvTimeoutError::Timeout) => self.timing.tick,
+                _ => Duration::ZERO,
+            };
+            if let Some(length) = self.paused_since(before, waited) {
+                frozen = true;
+                self.frozen("start", length);
+            }
+            match got {
+                Ok(child) => return (child, frozen),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return (Err("the start gave no answer".into()), frozen);
+                }
+            }
+        }
+    }
+
     fn spawn(&mut self) {
-        let asked = Instant::now();
-        let child = match self.platform.spawn() {
+        let asked = self.now();
+        let (child, frozen) = self.spawn_watched();
+        let child = match child {
             Ok(child) => child,
+            // A start cut short by a freeze says nothing: ask again.
+            Err(e) if frozen => {
+                log::info!("trusted process: a start during a freeze: {e}");
+                self.retry_at = self.now() + self.timing.backoff_first;
+                return;
+            }
             Err(e) => return self.failed(&e),
         };
         let mut from = match child.from_child.try_clone() {
@@ -310,11 +430,13 @@ impl Loop {
             child.kill();
             return self.failed(&e.to_string());
         }
+        let asked = if frozen { self.now() } else { asked };
         self.running = Some(Running {
             pid: child.pid(),
             child,
             generation,
             asked,
+            frozen,
             ready: None,
             ping: None,
             next_ping: asked,
@@ -325,8 +447,8 @@ impl Loop {
     fn failed(&mut self, why: &str) {
         log::warn!("trusted process: {why}");
         self.record.spawn_failures += 1;
-        self.record
-            .event(now_ms(), "startFailed", json!({"why": why}));
+        self.facts();
+        self.record.start_failed(now_ms(), why);
         self.back_off();
         self.save();
     }
@@ -338,7 +460,7 @@ impl Loop {
             .saturating_mul(1u32 << self.failures.min(16))
             .min(self.timing.backoff_max);
         self.failures += 1;
-        self.retry_at = Instant::now() + delay;
+        self.retry_at = self.now() + delay;
     }
 
     /// The running process ended, or must.
@@ -351,32 +473,43 @@ impl Loop {
         let Some(ready) = r.ready else {
             return self.failed(why);
         };
-        if ready.elapsed() >= self.timing.steady_after {
+        if self.now().saturating_duration_since(ready) >= self.timing.steady_after {
             self.failures = 0;
         }
         log::warn!("trusted process ended: {why}");
-        let state = self.facts().map_or(Value::Null, |f| f["now"].clone());
+        // Only the app's state is read here. Android's exit record is taken in later, when the
+        // restart it belongs to is in the record and its reason is filled in.
+        let state = self.read_facts().map_or(Value::Null, |f| f["now"].clone());
         self.record.restarted(now_ms(), r.pid, why, state);
         self.back_off();
         // The app is waiting at the front: start it again at once.
         if self.wanted.is_some() {
-            self.retry_at = Instant::now();
+            self.retry_at = self.now();
         }
-        self.facts_at = Some(Instant::now() + self.timing.facts_after_death);
+        self.facts_at = Some(self.now() + self.timing.facts_after_death);
         self.save();
     }
 
-    /// Takes Android's facts into the record and returns them.
-    fn facts(&mut self) -> Option<Value> {
-        let facts: Value = serde_json::from_str(&self.platform.facts()?).ok()?;
-        self.record.facts(&facts);
-        Some(facts)
+    fn read_facts(&self) -> Option<Value> {
+        serde_json::from_str(&self.platform.facts()?).ok()
+    }
+
+    /// Takes Android's facts into the record.
+    fn facts(&mut self) {
+        if let Some(facts) = self.read_facts() {
+            let running = self.running.as_ref().and_then(|r| r.pid);
+            self.record.facts(&facts, running);
+        }
     }
 
     fn front(&mut self) {
-        self.wanted = Some(Instant::now());
+        let now = self.now();
+        self.wanted = Some(now);
+        self.wanted_frozen = false;
+        self.at_front = true;
+        self.returned = true;
         match &self.running {
-            None => self.retry_at = Instant::now(),
+            None => self.retry_at = now,
             // A process Android froze or killed shows at once.
             Some(r) if r.ready.is_some() && r.ping.is_none() => self.ping(false),
             Some(_) => {}
@@ -394,7 +527,7 @@ impl Loop {
         } else {
             SMALL_PING.to_string()
         };
-        let sent = Instant::now();
+        let sent = self.platform.clock();
         if write_frame(
             &mut r.child.to_child,
             &TrustedCore::Ping { id },
@@ -409,10 +542,12 @@ impl Loop {
             big,
             sent,
             counted: false,
+            frozen: false,
         });
     }
 
     fn frame(&mut self, generation: u64, frame: TrustedChild, bufs: Vec<Vec<u8>>) {
+        let now = self.now();
         let Some(r) = self.running.as_mut().filter(|r| r.generation == generation) else {
             return;
         };
@@ -421,14 +556,22 @@ impl Loop {
                 if version != TRUSTED_VERSION {
                     return self.ended("it speaks another version");
                 }
-                let asked = r.asked;
-                r.ready = Some(Instant::now());
+                let ms = now.saturating_duration_since(r.asked).as_millis() as u64;
+                let frozen = r.frozen;
+                r.ready = Some(now);
                 r.pid = Some(pid);
-                r.next_ping = Instant::now();
+                r.next_ping = now;
                 self.record.running = true;
-                self.record.started(asked.elapsed().as_millis() as u64);
-                if let (Some(since), true) = (self.wanted.take(), self.was_ready) {
-                    let ms = since.elapsed().as_millis() as u64;
+                if frozen {
+                    self.record
+                        .event(now_ms(), "started", json!({"frozen": true}));
+                } else {
+                    self.record.started(ms);
+                    self.record.event(now_ms(), "started", json!({"ms": ms}));
+                }
+                let wanted = self.wanted.take().filter(|_| !self.wanted_frozen);
+                if let (Some(since), true) = (wanted, self.was_ready) {
+                    let ms = now.saturating_duration_since(since).as_millis() as u64;
                     self.record.ready_after_return(ms);
                     self.record
                         .event(now_ms(), "readyAfterReturn", json!({"ms": ms}));
@@ -441,13 +584,14 @@ impl Loop {
                 id,
                 pss_kb,
                 private_kb,
+                swap_pss_kb,
             } => {
                 let Some(ping) = r.ping.take_if(|p| p.id == id) else {
                     return;
                 };
-                let micros = ping.sent.elapsed().as_micros() as u64;
+                let micros = now.saturating_duration_since(ping.sent).as_micros() as u64;
                 let size = bufs.first().map_or(0, Vec::len);
-                r.next_ping = Instant::now() + self.timing.ping_every;
+                r.next_ping = now + self.timing.ping_every;
                 let want = if ping.big {
                     BIG_PING_BYTES
                 } else {
@@ -457,8 +601,25 @@ impl Loop {
                     return self.ended("a wrong answer to a ping");
                 }
                 self.wanted = None;
-                self.record.ping(ping.big, micros);
-                self.record.memory(pss_kb, private_kb);
+                if !ping.frozen {
+                    self.record.ping(ping.big, micros);
+                }
+                let memory = Memory {
+                    pss_kb,
+                    private_kb,
+                    swap_pss_kb,
+                };
+                self.record.memory(memory);
+                if self.at_front {
+                    let returned = std::mem::take(&mut self.returned);
+                    if returned {
+                        self.facts();
+                    }
+                    self.record.front_reading(now_ms(), returned, memory);
+                    if returned {
+                        self.save();
+                    }
+                }
                 if ping.big {
                     self.facts();
                     self.save();
