@@ -1,6 +1,6 @@
 ---
 id: pid-43wq
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T14:58:01Z
