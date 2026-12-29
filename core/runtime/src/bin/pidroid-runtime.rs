@@ -1,6 +1,11 @@
 //! The JS runtime's child process on desktop (pidroid-core's `runtime_child::DesktopSpawner`):
 //! frames in on stdin, frames out on stdout. It links only this crate, never pidroid-core.
 //!
+//! The frames go out on a duplicate of stdout, and descriptor 1 is then pointed at stderr: a
+//! library that prints (rquickjs does, for a promise it fails to settle, as happens to a timer
+//! still settling when its engine is stopped) would otherwise write into the frame pipe, and the
+//! core would kill the child for a bad frame.
+//!
 //! - `pidroid-runtime sandbox`: one sandbox job ([`pidroid_runtime::child::serve_sandbox`]).
 //! - `pidroid-runtime runtime`: the agent's runtime ([`pidroid_runtime::child::serve_runtime`]).
 //! - `pidroid-runtime hostile <case>` and `hostile-runtime <case>` (test hooks only): send the core
@@ -20,6 +25,10 @@ fn file(fd: std::os::fd::BorrowedFd<'_>) -> File {
 fn main() {
     let input = file(std::io::stdin().as_fd());
     let output = file(std::io::stdout().as_fd());
+    // SAFETY: both are this process's own standard descriptors, and nothing else is running yet.
+    if unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+        std::process::exit(2);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
@@ -28,6 +37,12 @@ fn main() {
         .as_slice()
     {
         ["sandbox"] => pidroid_runtime::child::serve_sandbox(input, output),
+        // A library printing to stdout, as rquickjs does for a promise it fails to settle.
+        #[cfg(feature = "test-hooks")]
+        ["sandbox", "print"] => {
+            println!("printed by a library");
+            pidroid_runtime::child::serve_sandbox(input, output)
+        }
         ["runtime"] => pidroid_runtime::child::serve_runtime(input, output),
         #[cfg(feature = "test-hooks")]
         ["hostile", case] => pidroid_runtime::child::serve_hostile(case, input, output),

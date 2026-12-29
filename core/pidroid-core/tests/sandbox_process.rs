@@ -126,6 +126,17 @@ async fn job_runs_in_child() {
     assert!(!alive(pid), "the child outlived its job");
 }
 
+/// The frames are the child's only way to the core, so what the child's libraries print to stdout
+/// must not reach them.
+#[tokio::test]
+async fn a_print_in_the_child_does_not_break_the_frames() {
+    let sb = ProcessSandbox::new(Arc::new(
+        DesktopSpawner::beside_current_exe().debug_args(&["sandbox", "print"]),
+    ));
+    let src = "export function main() { return 1; }";
+    assert_eq!(sb.run(job(src, "[]")).await, Ok(Message::json("1")));
+}
+
 /// Rust refuses a job with host functions before starting a child.
 #[tokio::test]
 async fn host_job_refused() {
