@@ -6,7 +6,7 @@ links: [pid-j4j6]
 created: 2026-12-29T13:45:27Z
 type: feature
 priority: 2
-tags: [release-2-6, ui, core, runtime-js, ux, owner-observations]
+tags: [ui, core, runtime-js, ux, owner-observations, release-2-6]
 ---
 # Archive conversations
 

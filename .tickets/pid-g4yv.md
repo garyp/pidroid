@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T12:36:42Z
 type: feature
 priority: 2
-tags: [release-2-6, runtime-js, core, design, owner-observations]
+tags: [runtime-js, core, design, owner-observations, release-2-6]
 ---
 # Date, Intl and Temporal know the phone's time zone; then remove or shrink pidroid:time
 
@@ -16,3 +16,9 @@ Owner decision 39: time is fully covered by web standards. docs/superpowers/spec
 
 A design; then Date and Intl report the phone's zone on an emulator, a zone change is picked up, and pidroid:time is removed or reduced with a migration note.
 
+
+## Notes
+
+**2026-12-29T14:06:05Z**
+
+2026-12-29: stays in 2.6.0 with the packages work (owner moved npm packages into 2.6.0). The part that must ship with packages is Date's local methods and Intl reporting the phone's zone, since date libraries from npm would otherwise silently use UTC. Removing or shrinking pidroid:time may follow in 2.7.0.

@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 2
 parent: pid-4lgq
-tags: [limits, owner-observations, runtime-js]
+tags: [limits, owner-observations, runtime-js, release-2-7]
 ---
 # Size model context and output limits from the model
 

@@ -6,7 +6,7 @@ links: [pid-pqqz]
 created: 2026-12-28T22:06:44Z
 type: bug
 priority: 2
-tags: [release-2-6, runtime-js, limits]
+tags: [runtime-js, limits, release-2-6]
 ---
 # Refuse or handle one folder of nearly 10,000 files in git status
 

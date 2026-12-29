@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 2
 parent: pid-4lgq
-tags: [limits, owner-observations, runtime-js, core, design]
+tags: [limits, owner-observations, runtime-js, core, design, release-2-7]
 ---
 # Export and show large files without holding them whole
 

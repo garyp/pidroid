@@ -7,7 +7,7 @@ created: 2026-12-29T12:36:42Z
 type: task
 priority: 2
 parent: pid-8far
-tags: [phase-9, release-2-6, runtime-js, owner-observations]
+tags: [phase-9, runtime-js, owner-observations, release-2-6]
 ---
 # node:path for extensions; remove resolvePath
 

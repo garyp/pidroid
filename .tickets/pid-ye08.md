@@ -6,7 +6,7 @@ links: [pid-9r3c]
 created: 2026-12-29T13:23:05Z
 type: feature
 priority: 3
-tags: [release-2-6, ui, core, ux, design, owner-observations]
+tags: [ui, core, ux, design, owner-observations, release-2-7]
 ---
 # Create a pull request for a change to PiDroid's own code from Settings
 

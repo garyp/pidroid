@@ -6,7 +6,7 @@ links: [pid-fixt]
 created: 2026-12-29T13:12:04Z
 type: feature
 priority: 2
-tags: [release-2-6, core, runtime-js, ui, ux, owner-observations]
+tags: [core, runtime-js, ui, ux, owner-observations, release-2-6]
 ---
 # A question and its answer show in the chat as the assistant's and the user's words
 

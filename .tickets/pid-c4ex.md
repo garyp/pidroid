@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: bug
 priority: 2
 parent: pid-4lgq
-tags: [limits, owner-observations, ui, core, runtime-js]
+tags: [limits, owner-observations, ui, core, runtime-js, release-2-6]
 ---
 # Say what was left out wherever something is cut
 

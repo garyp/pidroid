@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, runtime-js, ui, owner-observations]
+tags: [core, runtime-js, ui, owner-observations, release-2-7]
 ---
 # Ship built-in extensions as installed ones you can turn off or replace
 

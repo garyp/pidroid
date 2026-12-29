@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:42Z
 type: bug
 priority: 1
 parent: pid-4lgq
-tags: [limits, owner-observations, ui, core, runtime-js]
+tags: [limits, owner-observations, ui, core, runtime-js, release-2-6]
 ---
 # Keep all chat history and every conversation reachable
 

@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: chore
 priority: 3
 parent: pid-4lgq
-tags: [limits, owner-observations, core, runtime-js, ui]
+tags: [limits, owner-observations, core, runtime-js, ui, release-2-7]
 ---
 # Remove the small limits that guard nothing
 

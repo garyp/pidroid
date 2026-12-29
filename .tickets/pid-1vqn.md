@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 3
 parent: pid-4lgq
-tags: [limits, owner-observations, core]
+tags: [limits, owner-observations, core, release-2-7]
 ---
 # Base storage and cache quotas on free space
 

@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, runtime-js, ui, security]
+tags: [core, runtime-js, ui, security, release-2-6]
 ---
 # Build an extension from its lock and show its packages on the card
 

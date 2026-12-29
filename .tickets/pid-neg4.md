@@ -6,7 +6,7 @@ links: [pid-ruzu]
 created: 2026-12-28T20:55:52Z
 type: feature
 priority: 3
-tags: [core, runtime-js, release-2-6, limits]
+tags: [core, runtime-js, limits, release-2-6]
 ---
 # Push more than 32 MB from the git tool: stream request bodies
 

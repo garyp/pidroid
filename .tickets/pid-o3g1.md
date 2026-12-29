@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: chore
 priority: 2
 parent: pid-8far
-tags: [release-2-6, tests]
+tags: [tests, release-2-6]
 ---
 # Check npm packages end to end against the real registry on an emulator
 

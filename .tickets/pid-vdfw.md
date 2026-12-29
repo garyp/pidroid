@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, security]
+tags: [core, security, release-2-6]
 ---
 # Resolve an extension's dependencies on the phone with deno_npm
 
