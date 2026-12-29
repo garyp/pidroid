@@ -134,9 +134,15 @@ fn message_parts(commit: &gix::objs::Commit) -> (String, String) {
     let message = String::from_utf8_lossy(&commit.message);
     // A carriage return ends a line too, with a line feed or alone.
     let message = message.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines = message.trim_end().lines().skip_while(|l| l.trim().is_empty());
+    let mut lines = message
+        .trim_end()
+        .lines()
+        .skip_while(|l| l.trim().is_empty());
     // As git reads it: the first paragraph, up to a blank line, is the subject.
-    let subject: Vec<&str> = lines.by_ref().take_while(|l| !l.trim().is_empty()).collect();
+    let subject: Vec<&str> = lines
+        .by_ref()
+        .take_while(|l| !l.trim().is_empty())
+        .collect();
     let subject = subject.join(" ");
     let mut out = String::new();
     // `git am` reads headers from the first lines of the body that are not blank.

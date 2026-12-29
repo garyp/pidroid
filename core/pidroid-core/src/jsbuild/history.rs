@@ -810,7 +810,10 @@ mod tests {
             .release(id_of(&base).unwrap());
         // A version name, not the short commit id that stands in when none is found.
         assert_eq!(release.split('.').count(), 3, "{release}");
-        assert!(release.split('.').all(|n| n.parse::<u32>().is_ok()), "{release}");
+        assert!(
+            release.split('.').all(|n| n.parse::<u32>().is_ok()),
+            "{release}"
+        );
     }
 
     #[test]
