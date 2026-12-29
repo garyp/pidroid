@@ -16,3 +16,9 @@ Owner, 2026-12-29: why do we cut diffs short, is there an inherent limit? Answer
 
 A change of any size the app accepts can be read in full on every review card, in the Inbox and the conversation; scrolling a large diff stays responsive on an emulator.
 
+
+## Notes
+
+**2026-12-29T23:22:34Z**
+
+Step 1 also removes the card JSON's escaped diff: today 256 KiB of quotes or backslashes can push an extension card past MAX_CARD_BYTES (review of PR 431, not run). The preview keeps it far below; check with a test.
