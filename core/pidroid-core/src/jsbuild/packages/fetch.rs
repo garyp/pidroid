@@ -150,7 +150,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use sha2::{Digest as _, Sha512};
+    use sha2::Sha512;
     use test_support::{MockRegistry, Served};
 
     use crate::broker::capability::{Defaults, Mode};
