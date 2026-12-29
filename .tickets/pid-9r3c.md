@@ -25,3 +25,9 @@ Product requirements (product manager, 2026-12-29), for Settings, PiDroid's own 
 
 On an emulator: a version with two changes shows both, each diff, and the whole-version diff; after an update that changes one in the move, the row says so and both diffs can be read; all with no network. Design checked by the architect first.
 
+
+## Notes
+
+**2026-12-29T13:30:07Z**
+
+Design: docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md (architect: yes with changes, made; product check passed). Recording each change at install and carry (design section 3) must be in 2.6.0 whatever else slips. Product addition: after an update, if any carried change reads 'Changed in the update', the Inbox notice says how many and opens the version screen at them; otherwise it says nothing extra.

@@ -3,7 +3,9 @@
 2026-12-29. Design only, for 2.6.0 (pid-9r3c, pid-ye08). Based on main db743435 and `docs/architecture.md`; the
 product requirements are numbered in those two tickets ("9r3c-4", "ye08-3"). I read code and ran nothing.
 
-Status: for the software architect's check.
+Status: the software architect said yes with changes (all made here) and the product check passed, both 2026-12-29.
+Architect's check: `architecture/review-2.6.0/own-code-changes-and-pull-requests-architect-review.md` in the project
+files. The architect answers again on each PR's "New surface" part.
 
 ## 1. What exists
 
@@ -73,8 +75,12 @@ move onto it.)
 - "All changes compared with (release)": the files of `base_commit..commit`, each opening to its diff.
 - Every file of a commit is listed, not only `runtime-js/src`; others are labelled "Not run by PiDroid". They are
   part of what a pull request would send.
-- A set-aside version shows its reason; if a waiting review replaces it, a button opens that review. There is no
-  other review to open for a set-aside version (to confirm with the product manager).
+- A set-aside version shows its reason and its actions ("Try again"). If a waiting review replaces it, a button also
+  opens that review; there is no other review to open.
+- **After an update:** if any carried change reads "Changed in the update", the Inbox notice for the update says how
+  many and opens the carried version's screen at them. Otherwise it says nothing extra. The count is worked out by
+  `history.rs` when the Inbox item is built; the carried version is the one whose tip is the notice's `rebased`
+  commit.
 
 Everything is read from `<data>/js` only. Code: a new Rust module `jsbuild/history.rs` (list, per-file diff,
 comparison), UI API in `ui/api`, one Flutter screen.
@@ -98,53 +104,68 @@ diffs of any length arrive (pieces fetched by id), this screen's per-file call t
 shape, not who fills it. It reuses user jobs and the no-conversation handler call that pid-h045 builds.
 
 ```json
-"pidroid": { "publish": { "label": "Create pull request", "origins": ["https://github.com", "https://api.github.com"] } }
+"pidroid": { "publish": { "label": "Create pull request", "origins": ["https://github.com", "https://api.github.com"],
+                        "secret": "github-token" } }
 ```
 
 ```ts
 definePiDroidExtension({
   publish: {
-    plan(input: PublishInput): PublishPlan,                 // pure, offline: no network is reachable
+    plan(input: PublishInput): PublishPlan,                 // no network, files or secret
     send(input: PublishInput, page: SettingsContext): Promise<PublishResult>,
-    status?(url: string, page: SettingsContext): Promise<{ state: string }>,
   },
 });
-// PublishInput:  { upstream: string, target: string, branch: string, title: string, body: string,
-//                  base: string, head: string, repo: string /* folder */ }
+// PublishInput:  { upstream: string /* URL */, target: string /* as typed */, branch: string, title: string,
+//                  body: string, base: string, head: string, repo: string /* folder */ }
 // PublishPlan:   { requests: { method: string, url: string }[] } | { error: string }
 // PublishResult: { url: string } | { error: string, target?: string }  // target: a suggested other destination
 ```
 
-The core lists installed publishers from their manifests (offline, no code run). One publisher: the button is its
-`label`. Several: a chooser naming each extension. None: only the patch file.
+The core knows no forge's naming rules: `upstream` is the source's URL (`jsbuild/repo.rs` `ORIGIN`, never the
+agent-writable git config), `target` is the text in the form's destination field (prefilled with `upstream`), and
+only the publisher reads it. `plan` returns an error the form shows when the text names nothing it can send to.
+
+**`plan` runs under an empty lease** that Rust makes: no network, files or secret, and a time limit. A plan that
+throws, runs out of time or lists more than 16 requests shows as "cannot be sent", with Retry.
+
+The core lists installed publishers from their manifests (offline, no code run). The button is the publisher's
+`label`, cleaned and cut like other extension texts, and always beside it, in the app's voice, the extension's name
+and whether it shipped with PiDroid. Several publishers: a chooser of the same rows. None: only the patch file.
 
 ### 5.2 The form, and what the tap authorises
 
-The app draws it: destination repository (prefilled with the source's upstream, `jsbuild/repo.rs` `ORIGIN`, never
-the agent-writable git config), branch (`pidroid/<words-of-title>-<6 hex>`), title, description (from the version's
+The app draws it: destination, branch (`pidroid/<words-of-title>-<6 hex>`), title, description (from the version's
 description and commit messages), the commits (all of them: each one is sent, including anything a later commit
 removes again), and the diff one tap away. Below, in the app's voice:
 
 > (GitHub extension, shipped with PiDroid) sends this to **github.com** and **api.github.com** with your saved GitHub
-> sign-in. While it runs it can change anything in **owner/name** as you. A public repository can be read by anyone.
+> sign-in. While it runs it can change anything those addresses allow in **(destination as typed)** as you. A public
+> repository can be read by anyone.
 
-with the exact addresses folded under "Addresses".
+with the addresses (method and path; a job's page match ignores the query) folded under "Addresses".
 
-`plan` returns those addresses as the form is edited. Rust refuses a plan with an address outside the manifest's
-`origins` or on a private network. The tap starts a user job over exactly those method and address pairs plus one new
-job folder; then `send` runs under it. No card. No grant is stored; the lease ends with the job. A saved deny still
-refuses. This is the same account a permission card gives (an extension declares its requests up front), shown on a
-form instead.
+**The tap authorises the plan that was on screen.** The job's scope is built from the plan value the form showed,
+never from a fresh `plan` call at the tap. Editing a field plans again and shows the result before the button is
+enabled. Rust refuses a plan with an address outside the manifest's `origins` or on a private network. The tap starts
+a user job over exactly those method and address pairs plus one new job folder; then `send` runs under it. No card. No
+grant is stored; the lease ends with the job. A saved deny still refuses. In the trusted-side split, checking the plan
+and making the job belong to the trusted side.
 
-The second sentence of the notice is needed because Rust cannot tell refs apart inside `git-receive-pack`: the same
-address that pushes a new branch can delete one. The extension is untrusted, so Rust's guarantee is where it can
-send and whose sign-in it uses, not what bytes it sends.
+**One runner** serves every "a form on a trusted screen starts a user job for an extension", shared with pid-oe8z. The
+saved sign-in reaches the job through the same switch pid-h045 has for "use my saved sign-in", limited to the
+publisher's own declared secret on its own declared origins. The form's notice is the informed yes (OD-36), so there is
+no separate tick.
+
+The notice's second sentence is needed because Rust cannot tell refs apart inside `git-receive-pack`: the same address
+that pushes a new branch can delete one. The extension is untrusted, so Rust's guarantee is where it can send and
+whose sign-in it uses, not what bytes it sends.
 
 ### 5.3 What Rust hands the extension
 
 In the job folder Rust writes a small bare repository from its own store: the version's commits with their trees and
 blobs, the base commit and its tree, `shallow` naming the base, and `refs/heads/<branch>` at the tip. It is built
-from the same ids the form showed. The extension cannot read Rust's store, and the agent's working copy may not have
+from the same ids the form showed. The handler receives the folder as an ordinary file environment, so `pidroid:files`
+`envFs` works on it; there is no new file API. The extension cannot read Rust's store, and the agent's working copy may not have
 the commits. No lease but this job's reaches the folder; it is deleted when the job ends.
 
 ### 5.4 The `github` extension's side
@@ -169,7 +190,10 @@ the commits. No lease but this job's reaches the folder; it is deleted when the 
   sends a new one.
 - **Shallow push:** whether isomorphic-git sends only the new objects from such a repository, or the whole base tree
   too (a few MB, still accepted), is not verified. The first task of the build is that spike.
-- It does not import the `git` extension; it uses isomorphic-git itself. `fs` for a job folder is the ordinary one.
+- It does not import the `git` extension or bundle a private copy. isomorphic-git is not importable by an extension
+  today (only the `git` built-in bundles it, patched), so step 4 needs it as an official dependency first: through the
+  packages work (pid-8far) if that has landed, otherwise by adding `isomorphic-git` to the public import map, resolving
+  to the build the app ships. No private import.
 - Asking the assistant for a pull request works as today.
 
 ### 5.5 Author
@@ -179,11 +203,11 @@ as the user's. Changing authors would change the ids the user reviewed.
 
 ### 5.6 After, offline, and no account
 
-- Rust stores the returned link per version (`publications.json` in the version's folder: publisher, URL, time),
-  checked to be `https` on a declared origin. A failure is shown on the screen with the reason and Retry, and stays
-  until the next try.
-- State: opening the screen online calls `status` under a job holding the one `GET` it plans for that link. Offline
-  or on failure the link shows without a state.
+- The returned link is stored in the version's `meta.json` (`published`: publisher, URL, time), checked to be `https`
+  on a declared origin. It travels in backups with the version and is copied to the version an update carries it into.
+  A failure is shown on the screen with the reason and Retry, and stays until the next try.
+- The link opens the pull request in the browser, where its state is. 2.6.0 has no state on the screen: reading it
+  would run extension code with the saved sign-in without a tap. This leaves out that part of ye08-4.
 - No sign-in saved: the form says the publisher needs it and opens the existing secret card (the app knows the
   declared secret from the manifest). Nothing is planned or sent.
 - Offline: the form opens; sending fails with "No connection" and Retry.
@@ -197,13 +221,15 @@ the base and could conflict; left out unless the product manager wants it.
 
 ## 6. New surface
 
-- Manifest key `pidroid.publish` (`label`, `origins`).
-- Extension object key `publish` (`plan`, `send`, `status?`) and the types `PublishInput`, `PublishPlan`,
+- Manifest key `pidroid.publish` (`label`, `origins`, `secret`).
+- Extension object key `publish` (`plan`, `send`) and the types `PublishInput`, `PublishPlan`,
   `PublishResult`; the input's `repo` folder.
-- Host calls into the runtime for the three handlers (beside pid-h045's `runSettings`), with a lease name
-  `publish:<extension>` and a user-job scope.
-- Stored data: `GenMeta.changes`; `publications.json` per version.
-- UI API: version detail, per-file diff, publisher list, publish form and send, publish status, patch export.
+- Host calls into the runtime for the two handlers (beside pid-h045's `runSettings`), with a lease name
+  `publish:<extension>`: empty for `plan`, a user-job scope for `send`.
+- Stored data: `GenMeta.changes` (`approved` stays a plain commit id, as the trusted-side design's signed list will
+  name changes) and `GenMeta.published`; a changed count is not stored.
+- Possibly `isomorphic-git` in the public import map (5.4).
+- UI API: version detail, per-file diff, publisher list, publish form and send, patch export.
 - No new permission, verb, grant kind, `pidroid:*` export or host function.
 
 Nearest existing mechanisms not reused: the approval card (answers a tool call in a conversation; ye08 asks for one
@@ -211,7 +237,7 @@ tap on a form); slots and settings pages (pid-h045: the extension draws them, an
 `git` tool (calling one extension from the core or from another is what OD-35 rules out); `registerProvider` (same
 pattern, wrong shape). pid-oe8z's `askAddress` form is the closest: it also collects typed input in the app and starts
 a user job. It differs in who starts (a core screen, not the extension's page) and in the addresses (planned from the
-input, not "everything under the typed one"). The two should share the job-running code.
+input, not "everything under the typed one"). The two share one runner (5.2).
 
 ## 7. Build order
 
@@ -219,7 +245,7 @@ input, not "everything under the typed one"). The two should share the job-runni
 2. `history.rs`, the details screen and diffs (closes pid-9r3c). After the diff-view fix.
 3. Share as a patch file.
 4. The publish contribution, the form and the `github` implementation (closes pid-ye08). After pid-h045's step 1
-   (running a handler with no conversation). Emulator with the mock GitHub server, then one real check.
+   (running a handler with no conversation) and after isomorphic-git is an official dependency (5.4). Emulator with the mock GitHub server, then one real check.
 
 ## 8. For the owner
 
@@ -230,5 +256,4 @@ input, not "everything under the typed one"). The two should share the job-runni
 
 ## 9. Not verified
 
-The shallow push (5.4); fork creation and token limits against GitHub; that a job folder can be given to
-isomorphic-git's `fs` as it stands; that no store-pruning path exists beyond what `repo.rs` states.
+The shallow push (5.4); fork creation and token limits against GitHub; that no store-pruning path exists beyond what `repo.rs` states.
