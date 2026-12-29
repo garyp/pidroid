@@ -102,6 +102,15 @@
 - Owner decision 39 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
   against it.
 
+## Limits come from the environment (owner, 2026-12-29)
+
+- Limits come from the environment (storage, memory, time), and features scale to it: work on data of unknown size
+  streams or pages and does not hold the whole in memory. Every limit names the resource it protects and the
+  measurement behind its number. A guard against untrusted code or hostile data is set on the lower-level resource
+  where it can be.
+- Owner decision 40 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
+  against it. `docs/superpowers/specs/2026-12-29-limits-from-the-environment.md` has a table for judging a limit.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled

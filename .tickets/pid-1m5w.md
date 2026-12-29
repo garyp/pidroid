@@ -22,3 +22,7 @@ On an emulator: the example extension proposes an item, the card shows the fixed
 **2026-12-28T19:47:39Z**
 
 pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md): pidroid:review's propose must also accept a settings page's call (SettingsContext, no tool call), and the settings catalog calls this step's openReview and removeItem, so list and build both here; removeItem's confirmation words come from Rust's record of the item.
+
+**2026-12-29T13:49:26Z**
+
+2026-12-29, owner decision 40 (limits come from the environment). docs/superpowers/specs/2026-12-29-limits-from-the-environment.md section 4 finds that this design does not meet it in places, and the architect changes the design text before the steps that build them, once the limits audit brings today's numbers: the snapshot sizes of 2 MiB (extension) and 4 MiB (skill) go; store the snapshot as files and page the diff, building on pid-vzsn (review diffs of any length). The cap on waiting reviews per owner stays as a guard on the user's attention, with its number and reason stated. Applies to pid-qabj's card too.

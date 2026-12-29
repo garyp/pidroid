@@ -30,3 +30,7 @@ Requirements and a design accepted by the owner; then build tickets.
 **2026-12-28T19:47:39Z**
 
 2026-12-28: design written and reviewed by the software architect: docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md. The coordinator chose one list under Settings > Extensions (section 10). The product manager agreed the design. Cut build tickets for steps 1 and 2 after the owner has seen the summary and new surface.
+
+**2026-12-29T13:49:26Z**
+
+2026-12-29, owner decision 40: the 128 KiB limit on one settings slot entry stays for 2.6.0 as a guard on untrusted extensions' stored surfaces; the design must say what it protects (the policy database and the size of one message to the app) and why 128.

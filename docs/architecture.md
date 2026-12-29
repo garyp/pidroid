@@ -54,6 +54,10 @@ The source for this section is the
 - Pi Durable is the agent harness, used as an engine. (OD-2) The UI is decoupled from the agent through A2UI. (OD-3)
 - Use upstream's capability before building one. (`CLAUDE.md`, "Check upstream before building")
 - Don't over-engineer. (OD-8)
+- Limits come from the environment (storage, memory, time), and features scale to it: work on data of unknown size
+  streams or pages and does not hold the whole in memory. Every limit names the resource it protects and the
+  measurement behind its number. A guard against untrusted code or hostile data is set on the lower-level resource
+  where it can be. (OD-40; how to judge a limit: `docs/superpowers/specs/2026-12-29-limits-from-the-environment.md`)
 
 ## Promises to the user
 
