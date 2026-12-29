@@ -8,10 +8,12 @@
 // verbatim with only the `${…}` constants inlined; `test/fs-search.test.mjs` checks them against upstream's files.
 //
 // Differences, by plan: grep's `limit` is capped at 1,000; a cut result ends with `[limit of <n> reached; narrow the
-// search]`; grep prints absolute VFS paths; files over 1 MiB and binary files are skipped. Each file is searched in
-// Rust (`vfs_grep_file`, `VfsExecutionEnv.grepFile`) with the `regex` crate, linear in its input, on lines cut to 500
-// characters (F15). Output is kept within Durable's caps as upstream's `pushLine` does (`OutputBuffer`), so the
-// closing notes survive Durable's `outputLimits` truncation (README "Tools").
+// search]`; grep prints absolute VFS paths. Each file is searched in Rust (`vfs_grep_file`,
+// `VfsExecutionEnv.grepFile`) with the `regex` crate, linear in its input, line by line, so a file may be of any size
+// (F15). The pattern runs on the whole line and the line shown is cut to 500 characters, around the match when the
+// head does not reach it. What is not searched (binary files, a `/shared` file or a line over 32 MiB, files past the
+// listing's bounds) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
+// (`OutputBuffer`), so the closing notes survive Durable's `outputLimits` truncation (README "Tools").
 //
 // Where `listFiles` is `not_supported` (`/shared`, which the provider serves without git), the tools walk with
 // `listDir` instead: the same 50,000-entry bound, no gitignore.
@@ -20,8 +22,16 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { ExecutionEnv, FileError, FileListEntry, FileListing, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import type { GrepFileLine, SearchEnv } from "pidroid:files";
-import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, limitLine } from "./search.ts";
+import type { GrepFileLine, GrepFileResult, SearchEnv } from "pidroid:files";
+import {
+  DEFAULT_MAX_BYTES,
+  GREP_MAX_LINE_LENGTH,
+  LISTING_CUT,
+  NOT_SEARCHED_REASONS,
+  NotSearched,
+  OutputBuffer,
+  limitLine,
+} from "./search.ts";
 
 /** The most matches one `grep` returns, whatever `limit` asks (Rust's `MAX_GREP_MATCHES`). */
 export const MAX_GREP_LIMIT = 1000;
@@ -123,7 +133,24 @@ const grepOutput = obj({
       cut: opt(bool({ description: "The line was shortened." })),
     }),
   ),
-  truncated: truncated(),
+  truncated: bool({
+    description:
+      "The list was capped (limit, output size or a very large tree) or a file or line was too large to search: matches may be missing.",
+  }),
+  notSearched: opt(
+    obj(
+      {
+        count: int({ description: "Files not searched, or searched only in part." }),
+        files: arr(obj({ path: str(), reason: oneOf([...NOT_SEARCHED_REASONS]) }), {
+          description: "The files the text names; it may hold fewer than count.",
+        }),
+      },
+      {
+        description:
+          "What was not searched: binary files, `large` files (over 32MB in a shared folder) and files with a `longLine` (over 32MB).",
+      },
+    ),
+  ),
 });
 const findOutput = obj({
   root: str({ description: "The searched directory; each entry's path is relative to it." }),
@@ -136,9 +163,9 @@ const lsOutput = obj({
   truncated: truncated(),
 });
 
-/** A line as upstream prints it: `path:line: text` for a match, `path-line- text` for context; a cut line marked. */
+/** A line as upstream prints it: `path:line: text` for a match, `path-line- text` for context; a cut end or start marked. */
 function grepLine(file: string, l: GrepFileLine): string {
-  const text = l.cut ? `${l.text}... [truncated]` : l.text;
+  const text = `${l.cutStart ? "... " : ""}${l.text}${l.cut ? "... [truncated]" : ""}`;
   return l.match ? `${file}:${l.line}: ${text}` : `${file}-${l.line}- ${text}`;
 }
 
@@ -184,18 +211,24 @@ const grep = defineTool({
     let matchedFiles = 0;
     let truncated = false;
     const lines: Static<typeof grepOutput>["lines"] = [];
+    const left = new NotSearched();
+    const note = (file: string, found: GrepFileResult) => {
+      if ("skipped" in found) left.add(file, found.skipped);
+      else if (found.longLine !== undefined) left.add(file, "longLine", found.longLine);
+    };
     let i = 0;
     for (; i < files.length && matches < limit; i++) {
       // One host call per file: the CPU slice ends between files.
       const found = value(
         await env.grepFile(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 }, context),
       );
+      note(files[i], found);
       if ("skipped" in found || found.matches === 0) continue;
       matchedFiles++;
       matches += found.matches;
       for (const l of found.lines) {
         if (!out.push(grepLine(files[i], l))) continue;
-        lines.push({ path: files[i], line: l.line, text: l.text, match: l.match, ...(l.cut ? { cut: true } : {}) });
+        lines.push({ path: files[i], line: l.line, text: l.text, match: l.match, ...(l.cut || l.cutStart ? { cut: true } : {}) });
       }
       // Lines Rust counted but did not return: the buffer is past its budget too.
       if (found.bytesCut) out.cut = true;
@@ -204,12 +237,22 @@ const grep = defineTool({
     // At the limit, only another match proves that results were cut off (upstream `grep.js`).
     for (; !truncated && matches >= limit && i < files.length; i++) {
       const found = value(await env.grepFile(files[i], { ...search, maxMatches: 1, maxBytes: 0 }, context));
+      note(files[i], found);
       if (!("skipped" in found) && found.matches > 0) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
-    const structuredOutput: Static<typeof grepOutput> = { lines, truncated: truncated || out.cut || listingCut };
-    if (matches === 0) return { output: [{ type: "text", text: "No matches found" }], structuredOutput, details };
-    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], structuredOutput, details };
+    const report = left.report();
+    const structuredOutput: Static<typeof grepOutput> = {
+      lines,
+      truncated: truncated || out.cut || listingCut || left.textLeft,
+      ...(left.count > 0 ? { notSearched: { count: left.count, files: report.files } } : {}),
+    };
+    const notes = [...(listingCut ? [LISTING_CUT.grep] : []), ...report.notes];
+    const text =
+      matches === 0
+        ? ["No matches found", ...notes].join("\n")
+        : out.text([...(truncated ? [limitLine(limit)] : []), ...notes]);
+    return { output: [{ type: "text", text }], structuredOutput, details };
   },
 });
 
@@ -248,8 +291,12 @@ const find = defineTool({
     }
     const details = { results, truncated };
     const structuredOutput: Static<typeof findOutput> = { root, entries, truncated: truncated || out.cut || listing.truncated };
-    if (results === 0) return { output: [{ type: "text", text: "No files found matching pattern" }], structuredOutput, details };
-    return { output: [{ type: "text", text: out.text(truncated ? [limitLine(limit)] : []) }], structuredOutput, details };
+    const notes = listing.truncated ? [LISTING_CUT.find] : [];
+    const text =
+      results === 0
+        ? ["No files found matching pattern", ...notes].join("\n")
+        : out.text([...(truncated ? [limitLine(limit)] : []), ...notes]);
+    return { output: [{ type: "text", text }], structuredOutput, details };
   },
 });
 

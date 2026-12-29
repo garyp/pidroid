@@ -1,6 +1,6 @@
 ---
 id: pid-96gc
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T13:53:42Z
@@ -17,3 +17,9 @@ grep skips files over 1 MiB without saying so (core/pidroid-core/src/vfs/grep.rs
 
 A match past 1 MiB or past character 500 is found; anything not searched is named in the result.
 
+
+## Notes
+
+**2026-12-29T15:13:13Z**
+
+Files and lines are searched whole; binary files, /shared files over 32 MB and lines over 32 MB are named in the output.

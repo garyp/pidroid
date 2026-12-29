@@ -3,7 +3,8 @@
 //!
 //! The walk is depth first, parents before their entries, siblings in byte order of their names.
 //! `.git` is never listed. Symbolic links are listed as `symlink` and not followed; other kinds
-//! and unreadable entries are skipped.
+//! and unreadable entries are skipped. A directory the walk cannot go into because its path is
+//! too long makes the listing `truncated`.
 //!
 //! Git rules follow `ignore::WalkBuilder` with `git_global(false)`, `git_exclude(true)` and
 //! `require_git(true)`: `.gitignore` files and `.git/info/exclude` apply only inside a work tree
@@ -45,6 +46,11 @@ struct Frame {
     exclude: Gitignore,
     /// The directory holds `.git`: it is the root of a work tree.
     has_git: bool,
+}
+
+/// Whether `e` says the path is too long to name.
+fn too_long(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(libc::ENAMETOOLONG)
 }
 
 /// Lines of the regular file `p`, opened without following a symlink; `None` if unreadable.
@@ -136,8 +142,12 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// Lists `dir` (at relative path `rel`) and below; `false` once a bound ended the walk.
     fn walk(&mut self, dir: &Path, rel: &str) -> bool {
-        let Ok(read) = std::fs::read_dir(dir) else {
-            return true;
+        let read = match std::fs::read_dir(dir) {
+            Ok(read) => read,
+            Err(e) => {
+                self.truncated |= too_long(&e);
+                return true;
+            }
         };
         let mut children: Vec<(String, PathBuf)> = read
             .filter_map(Result::ok)
@@ -155,8 +165,12 @@ impl Walk<'_> {
             {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) => {
+                    self.truncated |= too_long(&e);
+                    continue;
+                }
             };
             let ft = meta.file_type();
             let kind = if ft.is_file() {
@@ -186,7 +200,9 @@ impl Walk<'_> {
             }
             self.bytes += cost;
             self.entries.push(json!({ "path": entry, "kind": kind }));
-            if is_dir && entry.len() <= MAX_DESCEND_PATH_BYTES {
+            if is_dir && entry.len() > MAX_DESCEND_PATH_BYTES {
+                self.truncated = true;
+            } else if is_dir {
                 if let Some(frames) = &mut self.frames {
                     frames.push(frame(&path));
                 }

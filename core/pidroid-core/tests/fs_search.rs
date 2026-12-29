@@ -136,6 +136,23 @@ async fn limit_note() {
     assert_eq!(details["truncated"], true);
 }
 
+#[tokio::test]
+async fn a_match_past_the_first_megabyte_is_found_and_a_binary_file_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = format!("{}needle\n", "hay\n".repeat(400_000));
+    put(dir.path(), "/files/big.txt", big.as_bytes());
+    let (text, _) = one_call(dir.path(), TOOL_GREP).await;
+    assert_eq!(text, "/files/big.txt:400001: needle");
+
+    std::fs::remove_file(dir.path().join("vfs/files/big.txt")).unwrap();
+    put(dir.path(), "/files/bin.dat", b"needle\0");
+    let (text, _) = one_call(dir.path(), TOOL_GREP).await;
+    assert_eq!(
+        text,
+        "No matches found\n[not searched, binary: /files/bin.dat]"
+    );
+}
+
 /// `/shared` asks like any other fs read (1c-R10): a picked tree grants read on its own prefix
 /// only (as `App::add_shared_tree`), so a grep of `/shared` parks on a card. Approved, grep
 /// walks the provider's tree with `listDir` (it has no `listFiles`).

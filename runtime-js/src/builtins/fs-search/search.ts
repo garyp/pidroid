@@ -11,8 +11,10 @@ export const DEFAULT_MAX_BYTES = 50 * 1024;
 /** pi-durable 1.6.1 `truncate.js` `DEFAULT_MAX_LINES`: Durable's default line cap for tool output. */
 export const DEFAULT_MAX_LINES = 2000;
 /** Room kept below both caps for the closing notes, so Durable's truncation never drops them. */
-const NOTE_BYTES = 256;
-const NOTE_LINES = 2;
+const NOTE_BYTES = 2048;
+const NOTE_LINES = 8;
+/** UTF-8 bytes the names of files not searched share: they are spent from the model's context. */
+const NOT_SEARCHED_NAME_BYTES = 1024;
 
 /** The note that ends a result cut at its limit. */
 export function limitLine(limit: number): string {
@@ -21,6 +23,85 @@ export function limitLine(limit: number): string {
 
 /** The note that ends a result whose lines went past the output budget. */
 export const BYTES_LINE = `[limit of ${DEFAULT_MAX_BYTES / 1024}KB reached; narrow the search]`;
+
+/** The note of a listing that did not reach every file (`grep`) or entry (`find`). */
+export const LISTING_CUT = {
+  grep: "[file listing cut short (very large tree): not every file was searched; search a subdirectory]",
+  find: "[file listing cut short (very large tree): there may be more matches; search a subdirectory]",
+};
+
+/** Why `grep` left a file, or a line of it, unsearched; the order of their notes. */
+export const NOT_SEARCHED_REASONS = ["binary", "large", "longLine"] as const;
+export type NotSearchedReason = (typeof NOT_SEARCHED_REASONS)[number];
+
+const NOTE_OF: Record<NotSearchedReason, string> = {
+  binary: "binary",
+  large: "over 32MB in a shared folder",
+  longLine: "lines over 32MB",
+};
+
+/**
+ * What `grep` did not search: every file counted, and as many named as `NOT_SEARCHED_NAME_BYTES` holds, the rarer
+ * reasons before binary files.
+ */
+export class NotSearched {
+  /** Files left out, or searched only in part. */
+  count = 0;
+  private readonly found: Record<NotSearchedReason, { count: number; bytes: number; files: { path: string; name: string }[] }> = {
+    binary: { count: 0, bytes: 0, files: [] },
+    large: { count: 0, bytes: 0, files: [] },
+    longLine: { count: 0, bytes: 0, files: [] },
+  };
+
+  /** Records `path`; `line` is its first line too long to search. */
+  add(path: string, reason: NotSearchedReason, line?: number): void {
+    const of = this.found[reason];
+    this.count++;
+    of.count++;
+    const name = line === undefined ? path : `${path}:${line}`;
+    const bytes = utf8Length(name) + 2;
+    // Once one name is left out, the later ones are too: the note names the first files.
+    if (of.files.length === of.count - 1 && of.bytes + bytes <= NOT_SEARCHED_NAME_BYTES) {
+      of.files.push({ path, name });
+      of.bytes += bytes;
+    }
+  }
+
+  /** Whether matches may be missing for a reason other than a file being binary. */
+  get textLeft(): boolean {
+    return this.found.large.count + this.found.longLine.count > 0;
+  }
+
+  /** One note per reason, and the files the notes name. */
+  report(): { notes: string[]; files: { path: string; reason: NotSearchedReason }[] } {
+    let room = NOT_SEARCHED_NAME_BYTES;
+    const named: Partial<Record<NotSearchedReason, { path: string; name: string }[]>> = {};
+    for (const reason of ["longLine", "large", "binary"] as const) {
+      const files = (named[reason] = [] as { path: string; name: string }[]);
+      for (const f of this.found[reason].files) {
+        const bytes = utf8Length(f.name) + 2;
+        if (bytes > room) break;
+        room -= bytes;
+        files.push(f);
+      }
+    }
+    const notes: string[] = [];
+    const files: { path: string; reason: NotSearchedReason }[] = [];
+    for (const reason of NOT_SEARCHED_REASONS) {
+      const { count } = this.found[reason];
+      if (count === 0) continue;
+      const names = named[reason]!;
+      const more = count - names.length;
+      const list =
+        names.length === 0
+          ? `${count} ${count === 1 ? "file" : "files"}`
+          : `${names.map(f => f.name).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+      notes.push(`[not searched, ${NOTE_OF[reason]}: ${list}]`);
+      files.push(...names.map(f => ({ path: f.path, reason })));
+    }
+    return { notes, files };
+  }
+}
 
 /** UTF-8 bytes of `s`. */
 export function utf8Length(s: string): number {

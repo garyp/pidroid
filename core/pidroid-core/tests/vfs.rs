@@ -2160,6 +2160,97 @@ async fn shared_grep_reserves_while_reading() {
     assert_eq!(a["ok"], json!(true), "{a}");
 }
 
+/// A `/shared` grep of a file over 1 MiB searches it; only a file over what the provider reads
+/// whole (32 MiB) is left out.
+#[tokio::test]
+async fn shared_grep_searches_up_to_the_read_cap() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    let text = format!("{}needle\n", "hay\n".repeat(600_000));
+    std::fs::write(tree_dir.path().join("big.txt"), text).unwrap();
+    let huge = std::fs::File::create(tree_dir.path().join("huge")).unwrap();
+    huge.set_len(MAX_SHARED_READER_BYTES / 2 + 1).unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), None, true);
+    let f = gated_fixture(&gated).await;
+    let grep = |name: &str| {
+        let args =
+            json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 5});
+        f.call("vfs_grep_file", args)
+    };
+    let found = grep("big.txt").await.unwrap();
+    assert_eq!(found["lines"][0]["line"], 600_001, "{found}");
+    assert_eq!(grep("huge").await.unwrap(), json!({"skipped": "large"}));
+}
+
+/// Stop reaches a search of one file: a grep whose call is aborted while it works ends without
+/// searching.
+#[tokio::test]
+async fn an_aborted_grep_stops_searching() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    std::fs::write(tree_dir.path().join("a"), "needle\n").unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), None, false);
+    let f = gated_fixture(&gated).await;
+    let grep_fn = f.agent.debug_host_fn("vfs_grep_file").await.unwrap();
+    let msg = Message::json(
+        json!({"path": "/shared/docs/a", "pattern": "needle", "maxMatches": 5, "abortId": "stop-1"})
+            .to_string(),
+    );
+    let task = tokio::spawn(async move {
+        let out = grep_fn(msg).await.unwrap();
+        serde_json::from_str::<Value>(&out.json).unwrap()
+    });
+    let reading = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while gated.reads.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let abort = f.agent.debug_host_fn("broker_abort").await.unwrap();
+    abort(Message::json(json!({"id": "stop-1"}).to_string()))
+        .await
+        .unwrap();
+    gated.open();
+    reading.expect("the grep reads");
+    let v = task.await.unwrap();
+    assert_eq!(v["error"]["code"], "aborted", "{v}");
+}
+
+/// Makes `depth` nested directories of 250-byte names under `root`, past what a path can
+/// name, with `openat`-style calls.
+fn deep_tree(root: &std::path::Path, depth: usize) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let name = std::ffi::CString::new("d".repeat(250)).unwrap();
+    let mut at: OwnedFd = std::fs::File::open(root).unwrap().into();
+    for _ in 0..depth {
+        // SAFETY: `at` is an open directory and `name` a NUL-terminated string; the new
+        // descriptor is owned by the `OwnedFd` it is wrapped in.
+        at = unsafe {
+            assert_eq!(libc::mkdirat(at.as_raw_fd(), name.as_ptr(), 0o700), 0);
+            let fd = libc::openat(at.as_raw_fd(), name.as_ptr(), libc::O_DIRECTORY);
+            assert!(fd >= 0);
+            OwnedFd::from_raw_fd(fd)
+        };
+    }
+}
+
+/// A tree too deep for the walk to name is a cut listing, not a complete one.
+#[tokio::test]
+async fn list_files_past_the_longest_path_is_truncated() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.vfs_dir().join("files/deep")).unwrap();
+    std::fs::write(f.vfs_dir().join("files/deep/a.txt"), "").unwrap();
+    let v = f
+        .call("vfs_list_files", json!({"path": "/files/deep"}))
+        .await
+        .unwrap();
+    assert_eq!(v["truncated"], false, "{v}");
+    deep_tree(&f.vfs_dir().join("files/deep"), 20);
+    let v = f
+        .call("vfs_list_files", json!({"path": "/files/deep"}))
+        .await
+        .unwrap();
+    assert_eq!(v["truncated"], true);
+}
+
 // ---- Plan 2c Task 4: a live call's fs host calls ask on its card and wait ----
 
 /// The lease token of a live tool call `task` (of tool `write`) that declared nothing.

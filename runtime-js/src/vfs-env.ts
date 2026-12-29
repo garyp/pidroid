@@ -361,13 +361,20 @@ export type GrepFileOptions = {
   maxBytes?: number;
 };
 
-/** One line `vfs_grep_file` returns: 1-based, a match or context, `cut` when it was cut to 500 characters. */
-export type GrepFileLine = { line: number; text: string; match: boolean; cut: boolean };
+/**
+ * One line `vfs_grep_file` returns: 1-based, a match or context. `text` holds at most 500 characters of the line:
+ * `cut` when the line goes on after it, `cutStart` when the line starts before it (a match the head does not reach).
+ */
+export type GrepFileLine = { line: number; text: string; match: boolean; cut: boolean; cutStart?: boolean };
 
-/** What `vfs_grep_file` found: skipped, or the lines, the match count, whether more matches follow, and whether lines past `maxBytes` were left out. */
+/**
+ * What `vfs_grep_file` found: the file skipped (`binary`, or `large`: a `/shared` file over 32 MiB), or the lines, the
+ * match count, whether more matches follow, whether lines past `maxBytes` were left out, and `longLine`, the first
+ * line over 32 MiB, which was not searched (the rest of the file was).
+ */
 export type GrepFileResult =
   | { skipped: "large" | "binary" }
-  | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean };
+  | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean; longLine?: number };
 
 /**
  * What a tool call's environment has beyond Durable's `ExecutionEnv`: searching one file and matching globs in Rust,
@@ -542,7 +549,8 @@ export class VfsExecutionEnv implements ExecutionEnv {
 
   /**
    * Searches one file in Rust (`vfs_grep_file`, the fs-search built-in's `grep`): the `regex` crate runs the
-   * agent's pattern in linear time, on lines cut to 500 characters; files over 1 MiB and binary files are skipped.
+   * agent's pattern in linear time on whole lines, reading a file of any size line by line. Binary files are skipped,
+   * as are `/shared` files over 32 MiB. An abort stops the search inside the file.
    */
   async grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>> {
     const p = this.resolve(path);
