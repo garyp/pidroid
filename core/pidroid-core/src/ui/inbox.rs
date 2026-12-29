@@ -4,6 +4,10 @@
 //! the runtime reports about a parked call (its slot's task id) may position a card in the
 //! UI, never fill it.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use crate::jsbuild::history::ToCheck;
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
@@ -408,18 +412,61 @@ pub(crate) fn carried_tip(n: &Notice) -> Option<&str> {
     }
 }
 
-/// Says that the update changed `count` of the carried-over changes, which `version` holds.
-pub(crate) fn say_changed(view: &mut UiNotice, (version, count): (u64, u64)) {
-    let were = if count == 1 { "was" } else { "were" };
-    view.body.push_str(&format!(
-        " {count} of your changes {were} changed in the update. Check that {} what you approved.",
-        if count == 1 {
-            "it still does"
-        } else {
-            "they still do"
-        }
-    ));
-    view.js_version = Some(to_i64(version));
+/// What the Inbox says to look at after each update, by the carried-over commit its notice names. A commit and its
+/// version's record do not change, so each is read once, off the async runtime.
+#[derive(Default)]
+pub(crate) struct ChangedCounts(Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<ToCheck>>>>>);
+
+impl ChangedCounts {
+    pub(crate) async fn get(
+        &self,
+        tip: &str,
+        count: impl FnOnce() -> Option<ToCheck> + Send + 'static,
+    ) -> Option<ToCheck> {
+        let cell = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tip.to_string())
+            .or_default()
+            .clone();
+        cell.get_or_try_init(|| tokio::task::spawn_blocking(count))
+            .await
+            .map_err(|e| log::error!(target: "pidroid::ui", "reading what an update changed: {e}"))
+            .ok()
+            .copied()
+            .flatten()
+    }
+
+    /// The count already read for `tip`.
+    pub(crate) fn read(&self, tip: &str) -> Option<ToCheck> {
+        let cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        cells.get(tip).and_then(|c| c.get().copied().flatten())
+    }
+}
+
+/// Says what of the carried-over changes to look at, which `found.version` holds.
+pub(crate) fn say_changed(view: &mut UiNotice, found: ToCheck) {
+    let were = |n: u64| if n == 1 { "was" } else { "were" };
+    let (changed, unreadable) = (found.changed, found.unreadable);
+    if changed > 0 {
+        view.body.push_str(&format!(
+            " {changed} of your changes {} changed in the update. Check that {} what you approved.",
+            were(changed),
+            if changed == 1 {
+                "it still does"
+            } else {
+                "they still do"
+            }
+        ));
+    }
+    if unreadable > 0 {
+        view.body.push_str(&format!(
+            " {unreadable} of your changes could not be read. Look at {}.",
+            if unreadable == 1 { "it" } else { "them" }
+        ));
+    }
+    view.js_version = Some(to_i64(found.version));
 }
 
 /// A `RunFailed` notice's conversation, as `run_failed` stored it (checked there).
@@ -1155,8 +1202,6 @@ mod tests {
         );
         assert_eq!(surface.keys_note, None);
     }
-    /// C22: a `/net` notice that offers a grant names the non-provider keys on its origin (an
-    /// origin stored with its default port still matches); any other notice names none.
     #[test]
     fn an_update_that_changed_a_carried_change_says_how_many_and_which_version() {
         let applied = notice(
@@ -1171,7 +1216,12 @@ mod tests {
         assert_eq!(carried_tip(&other), None);
         let mut view = notice_view(&applied, &[]);
         assert_eq!(view.js_version, None);
-        say_changed(&mut view, (3, 1));
+        let found = |changed, unreadable| ToCheck {
+            version: 3,
+            changed,
+            unreadable,
+        };
+        say_changed(&mut view, found(1, 0));
         assert_eq!(view.js_version, Some(3));
         assert!(
             view.body
@@ -1179,8 +1229,17 @@ mod tests {
             "{}",
             view.body
         );
+        let mut view = notice_view(&applied, &[]);
+        say_changed(&mut view, found(0, 2));
+        assert!(
+            view.body.ends_with("2 of your changes could not be read. Look at them."),
+            "{}",
+            view.body
+        );
     }
 
+    /// C22: a `/net` notice that offers a grant names the non-provider keys on its origin (an
+    /// origin stored with its default port still matches); any other notice names none.
     #[test]
     fn notice_view_carries_keys_note() {
         let bindings = [

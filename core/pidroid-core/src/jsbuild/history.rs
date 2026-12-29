@@ -9,11 +9,11 @@ use std::time::Duration;
 use gix::objs::tree::EntryKind;
 use gix::ObjectId;
 
-use super::card::{diff_lines, DiffLine};
+use super::card::{diff_lines, DiffKind, DiffLine};
 use super::generations::{Change, GenMeta};
 use super::git::{self, GitError};
 use super::reconcile::MAX_COMMITS;
-use super::{list_generations, repo};
+use super::{list_generations, repo, InstallError};
 use crate::ext::proposal::diff_detail;
 
 /// Where [`release_of`] reads the release's name from.
@@ -33,6 +33,8 @@ pub enum Moved {
     Changed,
     /// The new PiDroid already has it.
     Dropped,
+    /// Something of it cannot be read from the store, so it cannot be checked.
+    Unreadable,
 }
 
 /// What happened to a file.
@@ -41,6 +43,26 @@ pub enum FileChange {
     Added,
     Changed,
     Deleted,
+    /// The kind of entry changed, with or without the content: what the file is now.
+    Executable,
+    NotExecutable,
+    Symlink,
+    File,
+    Submodule,
+}
+
+impl FileChange {
+    /// What a diff says of a change of kind, which its lines do not show.
+    fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Added | Self::Changed | Self::Deleted => None,
+            Self::Executable => Some("This file is now executable."),
+            Self::NotExecutable => Some("This file is no longer executable."),
+            Self::Symlink => Some("This file is now a symbolic link."),
+            Self::File => Some("This file is now a regular file."),
+            Self::Submodule => Some("This file is now a submodule."),
+        }
+    }
 }
 
 /// One file a change touches.
@@ -93,8 +115,6 @@ pub struct FileDiff {
     pub left_out: u64,
 }
 
-const GONE: &str = "That version is gone.";
-
 fn read_error(e: GitError) -> String {
     format!("PiDroid could not read this version's source: {e}")
 }
@@ -119,6 +139,13 @@ impl Sides {
         match (&self.old, &self.new) {
             (None, _) => FileChange::Added,
             (_, None) => FileChange::Deleted,
+            (Some((_, old)), Some((_, new))) if old != new => match new {
+                EntryKind::BlobExecutable => FileChange::Executable,
+                EntryKind::Link => FileChange::Symlink,
+                EntryKind::Commit => FileChange::Submodule,
+                _ if *old == EntryKind::BlobExecutable => FileChange::NotExecutable,
+                _ => FileChange::File,
+            },
             _ => FileChange::Changed,
         }
     }
@@ -219,7 +246,7 @@ impl Source {
         Ok(true)
     }
 
-    fn moved(&self, change: &Change) -> Result<Moved, String> {
+    fn compare(&self, change: &Change) -> Result<Moved, String> {
         Ok(match &change.commit {
             None => Moved::Dropped,
             Some(c) if *c == change.approved => Moved::No,
@@ -238,15 +265,20 @@ impl Source {
         if !meta.changes.is_empty() {
             return Ok(meta.changes.clone());
         }
-        let chain = git::first_parent_chain(
-            &self.store,
-            id_of(&meta.base_commit)?,
-            id_of(&meta.commit)?,
-            MAX_COMMITS,
-        )
-        .map_err(read_error)?;
+        // Newest first, down to the release; an unreadable commit is listed and ends the walk.
+        let base = id_of(&meta.base_commit)?;
+        let mut at = id_of(&meta.commit)?;
+        let mut chain = Vec::new();
+        while at != base && chain.len() < MAX_COMMITS {
+            chain.push(at);
+            match self.parent(at) {
+                Ok(parent) => at = parent,
+                Err(_) => break,
+            }
+        }
         Ok(chain
             .iter()
+            .rev()
             .map(|id| Change {
                 commit: Some(id.to_string()),
                 approved: id.to_string(),
@@ -254,28 +286,50 @@ impl Source {
             .collect())
     }
 
-    fn change_detail(&self, change: Change) -> Result<ChangeDetail, String> {
-        let moved = self.moved(&change)?;
-        let shown = id_of(change.commit.as_ref().unwrap_or(&change.approved))?;
-        let commit = self.commit(shown)?;
-        let message = String::from_utf8_lossy(&commit.message).trim().to_string();
-        let files = self.stats(self.parent(shown)?, shown)?;
-        let approved_files = if moved == Moved::Changed {
-            let approved = id_of(&change.approved)?;
-            self.stats(self.parent(approved)?, approved)?
-        } else {
-            Vec::new()
+    /// The files a commit changes against its parent.
+    fn commit_stats(&self, commit: &str) -> Result<Vec<FileStat>, String> {
+        let id = id_of(commit)?;
+        self.stats(self.parent(id)?, id)
+    }
+
+    /// What can be read of `change`; [`Moved::Unreadable`] when that is not all of it.
+    fn change_detail(&self, change: Change) -> ChangeDetail {
+        let shown = change.commit.as_ref().unwrap_or(&change.approved);
+        let commit = id_of(shown).and_then(|id| self.commit(id));
+        let (message, time_ms) = match &commit {
+            Ok(c) => (
+                String::from_utf8_lossy(&c.message).trim().to_string(),
+                u64::try_from(c.author.time.seconds).unwrap_or(0) * 1000,
+            ),
+            Err(_) => (String::new(), 0),
         };
-        Ok(ChangeDetail {
-            subject: message.lines().next().unwrap_or_default().to_string(),
+        let subject = match &commit {
+            Ok(_) => message.lines().next().unwrap_or_default().to_string(),
+            Err(_) => format!("Change {}", shown.chars().take(12).collect::<String>()),
+        };
+        let compared = self.compare(&change).and_then(|moved| {
+            let approved_files = if moved == Moved::Changed {
+                self.commit_stats(&change.approved)?
+            } else {
+                Vec::new()
+            };
+            Ok((moved, approved_files))
+        });
+        let files = self.commit_stats(shown);
+        let (moved, approved_files) = match (&files, compared) {
+            (Ok(_), Ok(compared)) => compared,
+            _ => (Moved::Unreadable, Vec::new()),
+        };
+        ChangeDetail {
+            subject,
             message,
-            time_ms: u64::try_from(commit.author.time.seconds).unwrap_or(0) * 1000,
+            time_ms,
             commit: change.commit,
             approved: change.approved,
             moved,
-            files,
+            files: files.unwrap_or_default(),
             approved_files,
-        })
+        }
     }
 
     fn release(&self, base: ObjectId) -> String {
@@ -312,7 +366,7 @@ fn meta_of(root: &Path, id: u64) -> Result<GenMeta, String> {
         .into_iter()
         .find(|g| g.id == id)
         .map(|g| g.meta)
-        .ok_or_else(|| GONE.into())
+        .ok_or_else(|| InstallError::Gone.to_string())
 }
 
 /// What version `id` changes.
@@ -325,11 +379,14 @@ pub fn detail(root: &Path, id: u64) -> Result<VersionDetail, String> {
         .into_iter()
         .rev()
         .map(|c| source.change_detail(c))
-        .collect::<Result<_, _>>()?;
+        .collect();
     Ok(VersionDetail {
         release: source.release(base),
         changes,
-        files: source.stats(base, id_of(&meta.commit)?)?,
+        // Empty when unreadable: the change that cannot be read says so.
+        files: source
+            .stats(base, id_of(&meta.commit)?)
+            .unwrap_or_default(),
     })
 }
 
@@ -368,6 +425,10 @@ pub fn file_diff(
             some => BTreeMap::from([(path.to_string(), source.content(some)?)]),
         })
     };
+    let note = sides.change().note().map(|text| DiffLine {
+        kind: DiffKind::Header,
+        text: text.into(),
+    });
     let shown = diff_detail(&file(sides.old)?, &file(sides.new)?);
     let mut lines: Vec<&str> = shown.text.lines().collect();
     // `diff_detail`'s `… N more lines` ends its text when the last lines are left out; `left_out` says it.
@@ -378,26 +439,44 @@ pub fn file_diff(
         lines.pop();
     }
     Ok(FileDiff {
-        lines: diff_lines(&lines),
+        lines: note.into_iter().chain(diff_lines(&lines)).collect(),
         left_out: shown.more,
     })
 }
 
-/// The kept version an update carried the changes into, whose newest commit is `tip`, and how many of its changes the
-/// update changed. `None` when it changed none, or the version cannot be read.
-pub fn changed_in_update(root: &Path, tip: &str) -> Option<(u64, u64)> {
+/// The changes of a kept version that the user should look at after an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToCheck {
+    pub version: u64,
+    /// Changes whose lines the update changed.
+    pub changed: u64,
+    /// Changes that cannot be read.
+    pub unreadable: u64,
+}
+
+/// The kept version an update carried the changes into, whose newest commit is `tip`, and what of it to look at.
+/// `None` when there is nothing, or no such version.
+pub fn changed_in_update(root: &Path, tip: &str) -> Option<ToCheck> {
     let found = list_generations(root)
         .into_iter()
         .filter(|g| g.meta.commit == tip)
         .max_by_key(|g| g.id)?;
-    let source = Source::open(root).ok()?;
-    let changed = found
-        .meta
-        .changes
-        .iter()
-        .filter(|c| matches!(source.moved(c), Ok(Moved::Changed)))
-        .count() as u64;
-    (changed > 0).then_some((found.id, changed))
+    let moved: Vec<Moved> = match Source::open(root) {
+        Ok(source) => found
+            .meta
+            .changes
+            .into_iter()
+            .map(|c| source.change_detail(c).moved)
+            .collect(),
+        Err(_) => vec![Moved::Unreadable; found.meta.changes.len()],
+    };
+    let count = |of: Moved| moved.iter().filter(|m| **m == of).count() as u64;
+    let to_check = ToCheck {
+        version: found.id,
+        changed: count(Moved::Changed),
+        unreadable: count(Moved::Unreadable),
+    };
+    (to_check.changed + to_check.unreadable > 0).then_some(to_check)
 }
 
 #[cfg(test)]
@@ -461,6 +540,14 @@ mod tests {
     }
 
     const SRC: &str = "runtime-js/src/a.ts";
+
+    fn found(version: u64, changed: u64, unreadable: u64) -> ToCheck {
+        ToCheck {
+            version,
+            changed,
+            unreadable,
+        }
+    }
 
     #[test]
     fn a_version_lists_its_changes_newest_first_with_their_files() {
@@ -527,7 +614,7 @@ mod tests {
             let change = &f.detail(id).changes[0];
             assert_eq!(change.moved, Moved::Changed);
             assert_eq!(change.approved_files.len(), 1);
-            assert_eq!(changed_in_update(f.dir.path(), &held), Some((id, 1)));
+            assert_eq!(changed_in_update(f.dir.path(), &held), Some(found(id, 1, 0)));
             let text = |c: &str| {
                 file_diff(f.dir.path(), id, Some(c), SRC)
                     .unwrap()
@@ -597,5 +684,78 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A commit on `parent` that holds `path` as `mode`, with the content it has there.
+    fn with_mode(f: &Fixture, parent: &str, path: &str, mode: &str) -> String {
+        let git_dir = repo::store_dir(f.dir.path()).join(".git");
+        let index = f.dir.path().join("mode-index");
+        let env = [
+            ("GIT_DIR", git_dir.as_path()),
+            ("GIT_INDEX_FILE", index.as_path()),
+        ];
+        let run = |args: &[&str]| test_git::run(f.dir.path(), args, &env);
+        run(&["read-tree", parent]);
+        let blob = run(&["rev-parse", &format!("{parent}:{path}")]);
+        run(&["update-index", "--cacheinfo", &format!("{mode},{blob},{path}")]);
+        let tree = run(&["write-tree"]);
+        run(&["commit-tree", &tree, "-p", parent, "-m", "mode"])
+    }
+
+    #[test]
+    fn a_change_of_mode_alone_says_what_the_file_became() {
+        let f = Fixture::new();
+        let base = f.commit(None, &[(SRC, A)], "PiDroid");
+        let exec = with_mode(&f, &base, SRC, "100755");
+        let plain = with_mode(&f, &exec, SRC, "100644");
+        let link = with_mode(&f, &plain, SRC, "120000");
+        let file = with_mode(&f, &link, SRC, "100644");
+        for (from, to, change, line) in [
+            (&base, &exec, FileChange::Executable, "This file is now executable."),
+            (&exec, &plain, FileChange::NotExecutable, "This file is no longer executable."),
+            (&plain, &link, FileChange::Symlink, "This file is now a symbolic link."),
+            (&link, &file, FileChange::File, "This file is now a regular file."),
+        ] {
+            let id = f.install(from, to, &[]);
+            assert_eq!(f.detail(id).files[0].change, change);
+            let diff = file_diff(f.dir.path(), id, None, SRC).unwrap();
+            assert_eq!(diff.lines.len(), 1, "{line}");
+            assert_eq!(diff.lines[0].text, line);
+        }
+    }
+
+    const MISSING: &str = "0123456789012345678901234567890123456789";
+
+    #[test]
+    fn an_unreadable_change_leaves_the_others_and_is_counted() {
+        let f = Fixture::new();
+        let base = f.commit(None, &[(SRC, A)], "PiDroid");
+        let one = f.commit(Some(&base), &[(SRC, A_EDIT)], "Shout");
+        let id = f.install(&base, &one, &[(Some(MISSING), MISSING), (Some(&one), MISSING)]);
+        let d = f.detail(id);
+        // The held commit is readable, what was approved is not: what can be read is shown.
+        assert_eq!(d.changes[0].moved, Moved::Unreadable);
+        assert_eq!(d.changes[0].subject, "Shout");
+        assert_eq!(d.changes[0].files.len(), 1);
+        assert_eq!(d.changes[1].moved, Moved::Unreadable);
+        assert!(d.changes[1].files.is_empty());
+        assert_eq!(d.files.len(), 1);
+        assert_eq!(changed_in_update(f.dir.path(), &one), Some(found(id, 0, 2)));
+    }
+
+    #[test]
+    fn a_version_without_a_record_lists_what_it_can_read() {
+        let f = Fixture::new();
+        let base = f.commit(None, &[(SRC, A)], "PiDroid");
+        let one = f.commit(Some(&base), &[(SRC, A_EDIT)], "one");
+        let two = f.commit(Some(&one), &[(SRC, "two\n")], "two");
+        let three = f.commit(Some(&two), &[(SRC, "three\n")], "three");
+        let id = f.install(&base, &three, &[]);
+        let objects = repo::store_dir(f.dir.path()).join(".git/objects");
+        std::fs::remove_file(objects.join(&one[..2]).join(&one[2..])).unwrap();
+        let d = f.detail(id);
+        let moved: Vec<_> = d.changes.iter().map(|c| c.moved).collect();
+        assert_eq!(moved, [Moved::No, Moved::Unreadable, Moved::Unreadable]);
+        assert_eq!(d.changes[0].subject, "three");
     }
 }

@@ -28,6 +28,20 @@ const retryNote =
 const sameLinesLabel = 'Same lines added and removed';
 const changedLabel = 'Changed in the update';
 const alreadyPartLabel = 'Already part of PiDroid';
+const unreadableLabel = 'Could not be read';
+
+/// In place of a diff, for a side of a changed change that does not touch the file.
+const notApprovedLine = 'The change you approved did not touch this file.';
+const notNowLine = 'The change as it is now does not touch this file.';
+
+/// What a change of kind made a file.
+const _kindLabels = {
+  'executable': 'now executable',
+  'not_executable': 'no longer executable',
+  'symlink': 'now a symbolic link',
+  'file': 'now a regular file',
+  'submodule': 'now a submodule',
+};
 
 /// The switch over a changed change's diff.
 const asApprovedLabel = 'As you approved it';
@@ -168,9 +182,12 @@ class _VersionPageState extends State<VersionPage> {
     final g = _generation;
     final version = _version;
     final theme = Theme.of(context);
-    final firstChanged = version?.changes.indexWhere(
-      (c) => c.moved == 'changed',
-    );
+    final firstChanged = version?.changes.indexWhere(_toCheck);
+    // The whole version's files cannot be listed past a change that cannot be read.
+    final noFiles =
+        version != null &&
+        version.files.isEmpty &&
+        version.changes.any((c) => c.moved == 'unreadable');
     return SectionScaffold(
       title: 'Version ${widget.id}',
       body: SingleChildScrollView(
@@ -211,7 +228,11 @@ class _VersionPageState extends State<VersionPage> {
                 title: Text(
                   'All changes compared with PiDroid ${version.release}',
                 ),
-                subtitle: Text(_counted(version.files.length, 'file')),
+                subtitle: Text(
+                  noFiles
+                      ? unreadableLabel
+                      : _counted(version.files.length, 'file'),
+                ),
                 children: [
                   for (final file in version.files)
                     _fileTile(file, now: (file, null)),
@@ -261,6 +282,7 @@ class _VersionPageState extends State<VersionPage> {
       'same' => sameLinesLabel,
       'changed' => changedLabel,
       'dropped' => alreadyPartLabel,
+      'unreadable' => unreadableLabel,
       _ => null,
     };
     final approved = {for (final f in c.approvedFiles) f.path: f};
@@ -268,12 +290,14 @@ class _VersionPageState extends State<VersionPage> {
     // A dropped change has only what was approved.
     final commit = c.commit ?? c.approved;
     return ExpansionTile(
-      initiallyExpanded: widget.showChanged && c.moved == 'changed',
+      initiallyExpanded: widget.showChanged && _toCheck(c),
       title: Text(c.subject),
       subtitle: Text(
         [
-          "Assistant's words · "
-              '${DateFormat.yMMMd().format(DateTime.fromMillisecondsSinceEpoch(c.timeMs))}',
+          // No time: the commit itself could not be read.
+          if (c.timeMs != 0)
+            "Assistant's words · "
+                '${DateFormat.yMMMd().format(DateTime.fromMillisecondsSinceEpoch(c.timeMs))}',
           '${_counted(c.files.length, 'file')} · +$added −$removed',
           ?moved,
         ].join('\n'),
@@ -296,6 +320,10 @@ class _VersionPageState extends State<VersionPage> {
     );
   }
 
+  /// A change to look at after an update.
+  static bool _toCheck(UiJsChange c) =>
+      c.moved == 'changed' || c.moved == 'unreadable';
+
   /// A file's row. [now] is the diff a tap opens and, for a changed change, [approved] the one the
   /// user approved (no file there: that commit does not touch it).
   Widget _fileTile(
@@ -307,7 +335,13 @@ class _VersionPageState extends State<VersionPage> {
     title: Text(file.shown),
     subtitle: Text(
       [
-        if (file.binary) 'Binary file' else '+${file.added} −${file.removed}',
+        if (file.binary)
+          'Binary file'
+        // A change of kind alone has no lines to count.
+        else if (file.added + file.removed > 0 ||
+            !_kindLabels.containsKey(file.change))
+          '+${file.added} −${file.removed}',
+        ?_kindLabels[file.change],
         if (file.change == 'added') 'new file',
         if (file.change == 'deleted') 'deleted',
         if (!file.run) notRunLabel,
@@ -368,7 +402,7 @@ class _FileDiffPageState extends State<FileDiffPage> {
   }
 
   void _read() {
-    final side = _showApproved ? widget.approved ?? widget.now : widget.now;
+    final side = _showApproved ? widget.approved : widget.now;
     _diff = side == null
         ? null
         : widget.gateway.jsFileDiff(widget.id, side.commit, widget.file.path);
@@ -397,7 +431,7 @@ class _FileDiffPageState extends State<FileDiffPage> {
             ),
           const SizedBox(height: 8),
           if (_diff == null)
-            const Text('This file is not changed here.')
+            Text(_showApproved ? notApprovedLine : notNowLine)
           else
             FutureBuilder(
               // A new side is a new read: nothing of the other one stays.

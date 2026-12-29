@@ -183,4 +183,85 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('runtime-js/src/a.ts'), findsOneWidget);
   });
+
+  for (final (side, only, missing, shown) in [
+    // Only the approved commit touches the file, then only the held one.
+    (nowLabel, 'approved', notNowLine, '+approved'),
+    (asApprovedLabel, 'now', notApprovedLine, '+now'),
+  ]) {
+    testWidgets('a_file_only_the_${only}_side_touches_says_so', (tester) async {
+      final other = _file('b.ts');
+      final gateway = _gateway([
+        UiJsChange(
+          commit: 'c1',
+          approved: 'a1',
+          subject: 'Shout',
+          message: 'Shout',
+          timeMs: 1750000000000,
+          moved: 'changed',
+          files: only == 'now' ? [other] : [],
+          approvedFiles: only == 'approved' ? [other] : [],
+        ),
+      ]);
+      await _pump(tester, gateway, showChanged: true);
+      await tester.tap(find.text('b.ts'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(shown), findsOneWidget);
+      await tester.tap(find.text(side));
+      await tester.pumpAndSettle();
+      expect(find.text(missing), findsOneWidget);
+      expect(find.textContaining(shown), findsNothing);
+    });
+  }
+
+  testWidgets('an_unreadable_change_is_marked_beside_the_others', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextJsGenerations = const [_version]
+      ..nextJsVersion = UiJsVersion(
+        release: '2.5.0',
+        changes: [
+          _change('Shout', 'none'),
+          const UiJsChange(
+            commit: 'c2',
+            approved: 'a2',
+            subject: 'Change c2',
+            message: '',
+            timeMs: 0,
+            moved: 'unreadable',
+            files: [],
+            approvedFiles: [],
+          ),
+        ],
+        files: const [],
+      );
+    await _pump(tester, gateway);
+    expect(find.text('Shout'), findsOneWidget);
+    expect(find.textContaining(unreadableLabel), findsNWidgets(2));
+    expect(find.textContaining('1970'), findsNothing);
+  });
+
+  testWidgets('a_change_of_mode_is_named', (tester) async {
+    final gateway = _gateway([])
+      ..nextJsVersion = const UiJsVersion(
+        release: '2.5.0',
+        changes: [],
+        files: [
+          UiJsFile(
+            path: 'run.sh',
+            shown: 'run.sh',
+            change: 'executable',
+            added: 0,
+            removed: 0,
+            binary: false,
+            run: true,
+          ),
+        ],
+      );
+    await _pump(tester, gateway);
+    await tester.tap(find.text('All changes compared with PiDroid 2.5.0'));
+    await tester.pumpAndSettle();
+    expect(find.text('now executable'), findsOneWidget);
+  });
 }

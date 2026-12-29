@@ -128,6 +128,11 @@ fn version_view(v: crate::jsbuild::history::VersionDetail) -> crate::ui::api::ty
                     FileChange::Added => "added",
                     FileChange::Changed => "changed",
                     FileChange::Deleted => "deleted",
+                    FileChange::Executable => "executable",
+                    FileChange::NotExecutable => "not_executable",
+                    FileChange::Symlink => "symlink",
+                    FileChange::File => "file",
+                    FileChange::Submodule => "submodule",
                 }
                 .into(),
                 added: to_i64(f.added),
@@ -159,6 +164,7 @@ fn version_view(v: crate::jsbuild::history::VersionDetail) -> crate::ui::api::ty
                     Moved::Same => "same",
                     Moved::Changed => "changed",
                     Moved::Dropped => "dropped",
+                    Moved::Unreadable => "unreadable",
                 }
                 .into(),
                 files: files(c.files),
@@ -3257,6 +3263,21 @@ impl App {
     async fn refresh_inbox(&self) {
         let slot = self.agent.read().await;
         let Some(agent) = slot.as_ref() else { return };
+        // Before the lock, which no await may cross.
+        match agent.notices() {
+            Ok(notices) => {
+                for tip in notices.iter().filter_map(carried_tip) {
+                    let (root, tip) = (self.cfg.agent.data_dir.clone(), tip.to_string());
+                    let key = tip.clone();
+                    self.changed_counts
+                        .get(&key, move || {
+                            crate::jsbuild::history::changed_in_update(&root, &tip)
+                        })
+                        .await;
+                }
+            }
+            Err(e) => log::error!(target: LOG, "reading the Inbox: {e}"),
+        }
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.status() != AppStatus::Running {
             return;
@@ -3290,11 +3311,9 @@ impl App {
                 .iter()
                 .map(|n| {
                     let mut view = notice_view(n, &bindings);
-                    if let Some(tip) = carried_tip(n) {
-                        let root = &self.cfg.agent.data_dir;
-                        if let Some(found) = crate::jsbuild::history::changed_in_update(root, tip) {
-                            say_changed(&mut view, found);
-                        }
+                    let found = carried_tip(n).and_then(|tip| self.changed_counts.read(tip));
+                    if let Some(found) = found {
+                        say_changed(&mut view, found);
                     }
                     view
                 })
@@ -3498,6 +3517,72 @@ mod tests {
         let (_tx, rx) = watch::channel(None);
         feed.forward(rx, feed.next_generation(), Some("3".into()));
         assert_eq!(feed.live.borrow().agent, None);
+    }
+
+    /// Paths and messages are the agent's: cleaned for a card, the message cut, the path a diff is asked with kept.
+    #[test]
+    fn version_view_cleans_paths_and_messages_and_caps_the_message() {
+        use crate::jsbuild::history::{ChangeDetail, FileChange, FileStat, Moved, VersionDetail};
+        let path = "runtime-js/src/a\u{202e}.ts".to_string();
+        let file = FileStat {
+            path: path.clone(),
+            change: FileChange::Executable,
+            added: 0,
+            removed: 0,
+            binary: false,
+        };
+        let view = version_view(VersionDetail {
+            release: "2\u{202e}".into(),
+            changes: vec![ChangeDetail {
+                commit: None,
+                approved: "a".into(),
+                subject: "s\u{202e}".into(),
+                message: format!("m\u{202e}\n{}", "x".repeat(MAX_MESSAGE_CHARS)),
+                time_ms: 1,
+                moved: Moved::Unreadable,
+                files: vec![file.clone()],
+                approved_files: Vec::new(),
+            }],
+            files: vec![file],
+        });
+        let change = &view.changes[0];
+        assert_eq!(view.release, "2\u{fffd}");
+        assert_eq!(change.subject, "s\u{fffd}");
+        assert_eq!(change.moved, "unreadable");
+        assert!(change.message.starts_with("m\u{fffd}\nxx"));
+        assert_eq!(change.message.chars().count(), MAX_MESSAGE_CHARS + 1);
+        assert!(change.message.ends_with('…'));
+        assert_eq!(view.files[0].shown, "runtime-js/src/a\u{fffd}.ts");
+        assert_eq!(view.files[0].path, path);
+        assert_eq!(view.files[0].change, "executable");
+        assert!(view.files[0].run);
+    }
+
+    /// The count of what an update changed is read once per notice, off the runtime's thread.
+    #[tokio::test]
+    async fn changed_counts_are_computed_once_and_off_the_runtime() {
+        use crate::jsbuild::history::ToCheck;
+        use crate::ui::inbox::ChangedCounts;
+        let counts = ChangedCounts::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runtime = std::thread::current().id();
+        let to_check = ToCheck {
+            version: 1,
+            changed: 2,
+            unreadable: 0,
+        };
+        for _ in 0..3 {
+            let calls = calls.clone();
+            let got = counts
+                .get("tip", move || {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_ne!(std::thread::current().id(), runtime);
+                    Some(to_check)
+                })
+                .await;
+            assert_eq!(got, Some(to_check));
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     fn live_push(busy: bool) -> Arc<UiPush> {

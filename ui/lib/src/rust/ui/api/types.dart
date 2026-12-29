@@ -1752,7 +1752,7 @@ class UiJsChange {
   final String message;
   final PlatformInt64 timeMs;
 
-  /// What app updates did to it: `none`, `same` (the same lines added and removed), `changed` or `dropped`.
+  /// What app updates did to it: `none`, `same` (the same lines added and removed), `changed`, `dropped` or `unreadable`.
   final String moved;
 
   /// The files of the held commit, or of the approved one when there is no held one.
@@ -1806,7 +1806,8 @@ class UiJsFile {
   /// The path, card-safe.
   final String shown;
 
-  /// `added`, `changed` or `deleted`.
+  /// `added`, `changed` or `deleted`; or what a change of kind made it: `executable`, `not_executable`, `symlink`,
+  /// `file` or `submodule`.
   final String change;
 
   /// Lines added and removed; 0 for a binary file.

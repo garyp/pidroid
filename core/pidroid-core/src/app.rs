@@ -554,6 +554,8 @@ pub struct App {
     pub(crate) inbox: watch::Sender<Arc<UiInbox>>,
     /// Held across each Inbox publish; holds the alerts last given to [`Platform::asks`].
     pub(crate) inbox_lock: Mutex<Option<Vec<Alert>>>,
+    /// What the Inbox says of each update's carried-over changes, read once per notice.
+    pub(crate) changed_counts: crate::ui::inbox::ChangedCounts,
     /// The installed extensions ([`App::watch_extensions`]): reread on every change of the
     /// running agent's extension store; the last list stays while the agent is stopped.
     pub(crate) installed: watch::Sender<Arc<Vec<UiExtension>>>,
@@ -704,6 +706,7 @@ impl App {
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
+            changed_counts: Default::default(),
             installed: watch::Sender::new(Arc::new(Vec::new())),
             sending: std::sync::Mutex::default(),
             skills: watch::Sender::new(Arc::new(Vec::new())),

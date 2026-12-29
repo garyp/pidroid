@@ -803,7 +803,7 @@ pub struct UiJsChange {
     pub subject: String,
     pub message: String,
     pub time_ms: i64,
-    /// What app updates did to it: `none`, `same` (the same lines added and removed), `changed` or `dropped`.
+    /// What app updates did to it: `none`, `same` (the same lines added and removed), `changed`, `dropped` or `unreadable`.
     pub moved: String,
     /// The files of the held commit, or of the approved one when there is no held one.
     pub files: Vec<UiJsFile>,
@@ -818,7 +818,8 @@ pub struct UiJsFile {
     pub path: String,
     /// The path, card-safe.
     pub shown: String,
-    /// `added`, `changed` or `deleted`.
+    /// `added`, `changed` or `deleted`; or what a change of kind made it: `executable`, `not_executable`, `symlink`,
+    /// `file` or `submodule`.
     pub change: String,
     /// Lines added and removed; 0 for a binary file.
     pub added: i64,
