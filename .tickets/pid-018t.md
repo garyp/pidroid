@@ -22,3 +22,7 @@ The cause is known and the test passes reliably in a full quick-tier run.
 **2026-12-29T00:00:02Z**
 
 Seen again on 2026-12-28 (pid-omnu PR checks): jsbuild::candidate::pipeline_tests::adding_a_tool_to_a_builtin_builds_passes_smoke_and_is_listed, same message, 874 of 875 passed; 3 of 3 passes alone.
+
+**2026-12-29T04:50:05Z**
+
+Also reproduces on origin/main (917d543e's runtime-js) with ext_propose::shipped_example_installs_and_shares: 2 of 6 single-test runs failed with 'The tests could not run right now (the sandbox could not start: the sandbox stopped unexpectedly)' (2026-12-29, run without the prefilled base cache). ext_tests::reference_suite_passes_within_ten_seconds failed the same way once.
