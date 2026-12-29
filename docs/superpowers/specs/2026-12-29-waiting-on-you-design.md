@@ -49,17 +49,22 @@ one transaction for Stop, the start-up sweeps and a turned-off extension; `waits
 ```sql
 CREATE TABLE asks (
     seq INTEGER PRIMARY KEY,     -- the order of asking; a conversation's dialogs queue by it
-    id TEXT NOT NULL UNIQUE,     -- approvals.id, "<task>:<n>" for a dialog, reviews.id
+    id TEXT NOT NULL,            -- approvals.id, "<task>:<n>" for a dialog, reviews.id
     kind TEXT NOT NULL,          -- approval | dialog | review
     state TEXT NOT NULL,         -- waiting | answered
     task_id TEXT,                -- the call or run that asks; NULL: a review
     conversation TEXT,           -- NULL: a settings page, a tapped link, a review started in Settings
     created_ms INTEGER,          -- NULL: a dialog stored by a release that kept no time
     surface_json TEXT,           -- a dialog's surface
-    answer_json TEXT             -- a dialog's answer, from the tap until it is delivered; 'null': dismissed
+    answer_json TEXT,            -- a dialog's answer, from the tap until it is delivered; 'null': dismissed
+    UNIQUE (kind, id)
 );
 CREATE INDEX asks_task ON asks(task_id);
 ```
+
+An ask is named by its kind and id together, in the table, in every event below and in the answer call. A dialog's id
+starts with a task id the untrusted runtime reports, so an id alone could be made to collide with an approval's or a
+review's and block that ask.
 
 | State | Approval | Dialog | Review |
 |---|---|---|---|
@@ -92,9 +97,9 @@ each checks that the two agree.
 ```rust
 pub(crate) enum Event<'a> {
     Asked(New<'a>),                                   // a waiting dialog shown again keeps its place and time
-    Answered { id: &'a str, answer: Option<&'a str> },// waiting -> answered
-    Reopened { id: &'a str },                         // answered -> waiting
-    Ended { id: &'a str },
+    Answered { kind: Kind, id: &'a str, answer: Option<&'a str> }, // waiting -> answered
+    Reopened { kind: Kind, id: &'a str },             // answered -> waiting
+    Ended { kind: Kind, id: &'a str },
     TaskEnded { task: &'a str },
 }
 fn decide(rows: &[Ask], event: &Event<'_>) -> Result<Vec<Change>, Refusal>;          // pure
@@ -173,8 +178,8 @@ is told today, and pid-jrvy writes no entry, or the chat would say the user dism
 Whether a tool asked, which decides if there is an entry, is in `ext_runs.tool`; that row outlives the ask.
 
 `answer_json` can hold what the user typed, a secret field included. Pi Durable stores the same value with the
-signal, so this is a second copy for a short time, not a new place to leak from. The bug report export leaves out
-both JSON columns.
+signal, so this is a second copy for a short time, not a new place to leak from. The bug report export and a backup
+file leave out both JSON columns (a restore drops waiting asks anyway).
 
 ### 3.7 Callers without a conversation
 
@@ -336,13 +341,18 @@ the channel id, `ask`, `ask_user`, `UiCustomInput`, `ui_custom_show`, and both s
 
 ## 6. The trusted side
 
-This is decision code, so in 2.7.0 it goes to the trusted side with its table. `decide` moves as it is; `apply`'s
+This is decision code, so in 2.7.0 it goes to the trusted side with its table. Ending a call is the exception
+(trusted-side design, section 4.4): the kernel does it in one transaction whether the trusted process is up or not.
+So `TaskEnded`, and the sweep at start, are a fixed statement with no decision and no kind's logic in it, and those
+writes to `asks` are the kernel's. Delivering at start the asks left `answered` is an effect the kernel starts.
+
+`decide` moves as it is; `apply`'s
 write becomes the kernel's commit of the reply's row changes, with the revision check (trusted-side design,
 section 4). Proposed owners, for step 1's plan to confirm:
 
 | Table | Written by | Owner after the split |
 |---|---|---|
-| `asks` | `asks/` | Trusted side |
+| `asks` | `asks/` | Trusted side; the kernel for ending a call and the sweep at start |
 | `approvals`, `grants` | `broker/` | Trusted side |
 | `reviews`, `review_notes` | `review/store.rs` | Trusted side; the snapshots' files are the kernel's |
 | `ext_runs` | `ui_runs.rs` | Kernel: it says which run a call belongs to, and holds no decision once the dialog has left it |
@@ -456,15 +466,14 @@ merges: they are what this change can break. The Rust approval suites (`approval
 
 ## 13. Open questions
 
-1. **For the architect: may approvals keep the request's sentence in their notification?** Recommended: yes (5.3).
-   Otherwise the Allow actions go too, and the owner should be told, since he will notice.
-2. **For the architect: is `ext_runs` the kernel's after the split?** Recommended: yes (section 6). It does not hold
-   up this ticket.
-3. **Should a review pop up on screen, or only make a sound?** Recommended: only a sound. It can be lowered in a later
+The software architect agreed (2026-12-29) that approval notifications keep the request's sentence (5.3), and that
+`ext_runs` is the kernel's after the split.
+
+1. **Should a review pop up on screen, or only make a sound?** Recommended: only a sound. It can be lowered in a later
    release but not raised [A3].
-4. **Should skill and own-code proposals notify too?** Recommended: not here. Own-code proposals join when pid-c5au
+2. **Should skill and own-code proposals notify too?** Recommended: not here. Own-code proposals join when pid-c5au
    makes them reviews.
-5. **A review the user has just seen makes a sound when they leave the app.** Approvals do this today. Recommended:
+3. **A review the user has just seen makes a sound when they leave the app.** Approvals do this today. Recommended:
    accept it for both now.
 
 ## Sources
