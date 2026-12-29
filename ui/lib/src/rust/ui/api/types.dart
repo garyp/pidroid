@@ -2460,8 +2460,8 @@ class UiNotice {
   /// other notice.
   final String? mcpServer;
 
-  /// For a `SourceUpdate` notice of an update that changed some of the carried-over changes: the version of
-  /// PiDroid's own code that holds them.
+  /// For a `SourceUpdate` notice of an update that changed some of the carried-over changes, or could not carry
+  /// them over: the version of PiDroid's own code that holds them.
   final PlatformInt64? jsVersion;
 
   const UiNotice({

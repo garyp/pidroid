@@ -386,11 +386,12 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                 if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
             ),
         ),
+        // The assistant learns how from the source folder's own note; the user needs no git terms.
         Some("conflict") => (
-            "Your code changes need rebasing".into(),
+            "Your code changes could not be carried over".into(),
             format!(
-                "PiDroid was updated, and your change \"{}\" conflicts with the new version{}. PiDroid is running \
-                 without your changes for now. {rebase}",
+                "PiDroid was updated, and your change \"{}\" clashes with the new version{}. PiDroid is running \
+                 without your changes for now. Ask the assistant to carry them over to the new version.",
                 clean(detail["subject"].as_str().unwrap_or_default()),
                 if list.is_empty() { String::new() } else { format!(" in {list}") }
             ),
@@ -559,7 +560,14 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
         conversation_id: notice_conversation(n)
             .filter(|id| crate::ui::conversation::visible_conversation_id(id))
             .map(str::to_owned),
-        js_version: None,
+        // A change that clashed is shown in the version the update set aside; [`say_changed`] names the one for
+        // carried-over changes.
+        js_version: match n.kind {
+            NoticeKind::SourceUpdate if n.detail["result"] == "conflict" => {
+                n.detail["generation"].as_i64().filter(|g| *g > 0)
+            }
+            _ => None,
+        },
         // The server whose `Sign in` the card starts (P12).
         mcp_server: match n.kind {
             NoticeKind::McpSignInNeeded => n.detail["server"].as_str().map(str::to_owned),
@@ -1390,16 +1398,22 @@ mod tests {
             json!({
                 "result": "conflict",
                 "base": "0123456789ab",
+                "generation": 2,
                 "subject": "Make it \u{202e}blue",
                 "files": ["runtime-js/src/a.ts", "runtime-js/src/b.ts"],
                 "count": 3,
             }),
         ));
-        assert_eq!(title, "Your code changes need rebasing");
+        assert_eq!(title, "Your code changes could not be carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" conflicts with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
+            "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" clashes with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to carry them over to the new version."
         );
+        let conflict = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "conflict", "generation": 2}),
+        );
+        assert_eq!(notice_view(&conflict, &[]).js_version, Some(2));
         let (title, body) = notice_text(&notice(
             NoticeKind::SourceUpdate,
             json!({

@@ -801,6 +801,19 @@ mod tests {
     }
 
     #[test]
+    fn the_release_is_read_from_the_apps_own_gradle_file() {
+        let gradle = include_str!("../../../../ui/android/app/build.gradle.kts");
+        let f = Fixture::new();
+        let base = f.commit(None, &[(VERSION_FILE, gradle)], "PiDroid");
+        let release = Source::open(f.dir.path())
+            .unwrap()
+            .release(id_of(&base).unwrap());
+        // A version name, not the short commit id that stands in when none is found.
+        assert_eq!(release.split('.').count(), 3, "{release}");
+        assert!(release.split('.').all(|n| n.parse::<u32>().is_ok()), "{release}");
+    }
+
+    #[test]
     fn a_version_without_a_record_lists_what_it_can_read() {
         let f = Fixture::new();
         let base = f.commit(None, &[(SRC, A)], "PiDroid");

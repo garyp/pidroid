@@ -11,7 +11,7 @@ import '../src/rust/ui/api/types.dart';
 import 'keys_note.dart';
 import 'trusted_frame.dart';
 
-/// The button of an update's notice that opens the changes it changed.
+/// The button of an update's notice that opens the version it is about.
 const seeChangesLabel = 'See the changes';
 
 /// What a failed Retry shows, in the Inbox and the conversation: Rust's own refusals (`invalid`,
@@ -34,7 +34,8 @@ String retryFailure(UiError e) => switch (e.code) {
 /// for the server Rust put in [UiNotice.mcpServer] (P12): it starts the same finding, confirm
 /// and browser steps as Settings ([startMcpSignIn]), and answers nothing by itself (the
 /// confirm sheet arms its own buttons), so it is not armed. An update that changed some of the
-/// carried-over changes has **See the changes**, which opens their version ([VersionPage]).
+/// carried-over changes, or could not carry them over, has **See the changes**, which opens
+/// their version ([VersionPage]).
 /// One action runs at a time: a double tap sends one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({

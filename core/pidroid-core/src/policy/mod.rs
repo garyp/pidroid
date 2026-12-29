@@ -313,6 +313,30 @@ impl PolicyStore {
         Ok(id)
     }
 
+    /// Adds a `SourceUpdate` notice. One that says what became of the user's changes (any result but `behind`, which
+    /// is about the source folder) replaces an open notice that an earlier update carried them over, which would send
+    /// the user to a version this one supersedes.
+    pub fn add_source_update_notice(&self, detail: Value) -> Result<i64, PolicyError> {
+        let kind = NoticeKind::SourceUpdate.as_str();
+        let id = self.with_tx(|tx| {
+            if detail["result"] != "behind" {
+                tx.execute(
+                    "UPDATE notices SET dismissed = 1 WHERE kind = ?1 AND dismissed = 0 \
+                     AND json_extract(detail_json, '$.result') = 'applied'",
+                    [kind],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                 VALUES (?1, ?2, NULL, ?3)",
+                params![now_ms(), kind, detail.to_string()],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })?;
+        self.notices_changed();
+        Ok(id)
+    }
+
     /// Adds a notice unless one of the same `kind` and `key` was already added on
     /// `local_day` (the caller's local calendar date, e.g. `"2026-11-25"`), dismissed or not.
     /// Returns the new notice's id, or `None` if it was a duplicate.
@@ -676,5 +700,24 @@ mod tests {
             NoticeKind::DevicePermissionOff
         );
         assert!(NoticeKind::parse("Nope").is_err());
+    }
+
+    #[test]
+    fn a_later_update_notice_replaces_the_carried_over_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let add = |result: &str| {
+            store
+                .add_source_update_notice(serde_json::json!({ "result": result }))
+                .unwrap()
+        };
+        let open = || -> Vec<i64> { store.notices().unwrap().iter().map(|n| n.id).collect() };
+        let first = add("applied");
+        let behind = add("behind");
+        assert_eq!(open(), [behind, first]);
+        let second = add("applied");
+        assert_eq!(open(), [second, behind]);
+        let conflict = add("conflict");
+        assert_eq!(open(), [conflict, behind]);
     }
 }

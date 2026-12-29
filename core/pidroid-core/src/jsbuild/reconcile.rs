@@ -547,6 +547,9 @@ pub enum UpdateNotice {
     Conflict {
         base: String,
         commit: String,
+        /// The set-aside version that holds the changes.
+        #[serde(default)]
+        generation: u64,
         /// The first line of `commit`'s message.
         subject: String,
         paths: Vec<String>,
@@ -600,12 +603,14 @@ impl StartReport {
             }),
             UpdateNotice::Conflict {
                 base,
+                generation,
                 subject,
                 paths,
                 ..
             } => serde_json::json!({
                 "result": "conflict",
                 "base": short(base),
+                "generation": generation,
                 "subject": subject,
                 "files": files(paths),
                 "count": paths.len(),
@@ -853,6 +858,7 @@ pub(super) fn persist(
                 Outcome::Conflict { commit, paths } => UpdateNotice::Conflict {
                     base: repo_commit,
                     commit,
+                    generation: old_id,
                     subject: rec.subject,
                     paths,
                 },

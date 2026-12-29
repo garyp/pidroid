@@ -1492,7 +1492,7 @@ async fn reconcile_after_update(
             .unwrap_or(false);
             detail["current"] = current.into();
         }
-        match policy.add_notice(NoticeKind::SourceUpdate, detail) {
+        match policy.add_source_update_notice(detail) {
             Ok(_) => {
                 // Filed: the record that it was owed goes. A cut between the two files it again, once more. The item
                 // says how to catch up, so none is owed for the source folder.

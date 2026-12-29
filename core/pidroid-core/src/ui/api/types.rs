@@ -687,8 +687,8 @@ pub struct UiNotice {
     /// The MCP server an `McpSignInNeeded` notice signs in to (Phase 5 P12); `None` for every
     /// other notice.
     pub mcp_server: Option<String>,
-    /// For a `SourceUpdate` notice of an update that changed some of the carried-over changes: the version of
-    /// PiDroid's own code that holds them.
+    /// For a `SourceUpdate` notice of an update that changed some of the carried-over changes, or could not carry
+    /// them over: the version of PiDroid's own code that holds them.
     pub js_version: Option<i64>,
 }
 

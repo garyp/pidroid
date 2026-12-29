@@ -23,6 +23,9 @@ const UNREADABLE: &str =
 /// The commits of version `id` on top of the release's commit, oldest first, as one mbox. A commit that changes no file
 /// is left out, since `git am` stops at it. Refused when a commit changes a binary file (one that is not UTF-8 text) or
 /// there is no commit with a change.
+///
+/// The changed files and the patch are each held whole in memory. That is acceptable only because this is PiDroid's
+/// own source, and at most [`MAX_COMMITS`] commits are read.
 pub fn patch_file(root: &Path, id: u64) -> Result<String, String> {
     let meta = meta_of(root, id)?;
     let source = Source::open(root)?;
@@ -93,25 +96,52 @@ fn mail_head(
          MIME-Version: 1.0\n\
          Content-Type: text/plain; charset=UTF-8\n\
          Content-Transfer-Encoding: {encoding}\n\n",
-        header(&commit.author.name),
-        header(&commit.author.email),
+        encoded(header(&commit.author.name)),
+        header(&commit.author.email).replace("=?", "= ?"),
         commit.author.time.format_or_unix(GIT_RFC2822),
     );
+}
+
+/// `text` as a mail header holds it: `git am` decodes what reads as an encoded word (RFC 2047), so text holding the
+/// start of one is itself sent as encoded words, folded between characters.
+fn encoded(text: String) -> String {
+    if !text.contains("=?") {
+        return text;
+    }
+    let mut words = vec![String::new()];
+    for c in text.chars() {
+        let mut bytes = [0; 4];
+        let mut one = String::new();
+        for &b in c.encode_utf8(&mut bytes).as_bytes() {
+            if b.is_ascii_alphanumeric() {
+                one.push(b.into());
+            } else {
+                let _ = write!(one, "={b:02X}");
+            }
+        }
+        match words.last_mut() {
+            Some(word) if word.len() + one.len() <= 60 => word.push_str(&one),
+            _ => words.push(one),
+        }
+    }
+    let words: Vec<String> = words.iter().map(|w| format!("=?UTF-8?q?{w}?=")).collect();
+    words.join("\n ")
 }
 
 /// The subject of one commit, and the mail body up to its diff. The message is the agent's: nothing in it may add to
 /// what `git am` applies, or change the author, date or subject.
 fn message_parts(commit: &gix::objs::Commit) -> (String, String) {
     let message = String::from_utf8_lossy(&commit.message);
-    let message = message.trim_end();
-    // As git reads it: the first paragraph is the subject.
-    let (subject, body) = message.split_once("\n\n").unwrap_or((message, ""));
-    let subject = subject.split('\n').collect::<Vec<_>>().join(" ");
+    // A carriage return ends a line too, with a line feed or alone.
+    let message = message.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = message.trim_end().lines().skip_while(|l| l.trim().is_empty());
+    // As git reads it: the first paragraph, up to a blank line, is the subject.
+    let subject: Vec<&str> = lines.by_ref().take_while(|l| !l.trim().is_empty()).collect();
+    let subject = subject.join(" ");
     let mut out = String::new();
     // `git am` reads headers from the first lines of the body that are not blank.
     let mut at_start = true;
-    for line in body.lines() {
-        let line = line.trim_end_matches('\r');
+    for line in lines {
         if at_start && line.is_empty() {
             continue;
         }
@@ -139,7 +169,7 @@ fn message_parts(commit: &gix::objs::Commit) -> (String, String) {
         out.push('\n');
     }
     out.push_str("---\n\n");
-    (subject, out)
+    (encoded(subject), out)
 }
 
 /// Whether `git mailinfo` takes `line` for a header when it starts the body. Header names match in any letter case.
@@ -180,8 +210,8 @@ fn is_scissors(line: &str) -> bool {
             in_perforation = true;
             perforation += 2;
             marks += 2;
+            // git steps over the second byte of a mark, so it does not count as the last visible one.
             i += 1;
-            last = i;
         } else {
             in_perforation = false;
         }
@@ -575,6 +605,7 @@ mod tests {
             format!("text\n- - - >% - - -\n{eve}"),
             format!("text\n---%<---\n{eve}"),
             format!("8<8<8<8<\n[PATCH] evil"),
+            format!("text\nx\t aa  >%\n{eve}"),
         ];
         for body in &bodies {
             for am in [&[][..], &["--scissors"]] {
@@ -604,6 +635,37 @@ mod tests {
                         .trim()
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn git_am_reads_the_subject_and_author_as_written() {
+        let cases = [
+            ("=?utf-8?q?evil?=", "=?utf-8?q?evil?=", ""),
+            (
+                "Say =?UTF-8?B?ZXZpbA==?= \u{e9}t\u{e9}, at a length that takes more than one encoded word to hold",
+                "Say =?UTF-8?B?ZXZpbA==?= \u{e9}t\u{e9}, at a length that takes more than one encoded word to hold",
+                "",
+            ),
+            ("Subject\r\n\r\nThe body\r\n", "Subject", "The body"),
+            ("Subject\r\rThe body\r", "Subject", "The body"),
+        ];
+        for (message, subject, body) in cases {
+            let f = Fixture::new();
+            let base = f.commit(None, &[("a", file(b"a\n"))], "PiDroid", &[]);
+            let name = "=?utf-8?q?Eve?=";
+            let one = f.commit(
+                Some(&base),
+                &[("a", file(b"b\n"))],
+                message,
+                &[("GIT_AUTHOR_NAME", name)],
+            );
+            let id = f.install(&base, &one);
+            let (clone, _) = f.apply(id, &base, &[]);
+            let log = |format: &str| test_git::run(&clone, &["log", "-1", format, "HEAD"], &[]);
+            assert_eq!(log("--format=%s"), subject, "{message:?}");
+            assert_eq!(log("--format=%b").trim_end(), body, "{message:?}");
+            assert_eq!(log("--format=%an"), name, "{message:?}");
         }
     }
 
