@@ -39,7 +39,7 @@
 //! each of them in that order (`review:1`, `review:2`), and each listed command's id names its extension, so running
 //! it (`App::run_command`) starts a command run of the extension that registered it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -865,6 +865,10 @@ struct ShowArgs {
     surface: ShowSurface,
     #[serde(default)]
     title: Option<String>,
+    /// The installed extensions behind a tool call besides its tool's owner, as the runtime
+    /// reports them (`asked-by.ts`).
+    #[serde(default)]
+    by: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -877,7 +881,7 @@ struct ShowSurface {
 }
 
 /// Host function `ui_custom_show` `{call, n, surface: {catalogId, components, data?},
-/// title?}` -> `{}`: the run or tool call `call` (its lease token) shows `surface` as its dialog
+/// title?, by?}` -> `{}`: the run or tool call `call` (its lease token) shows `surface` as its dialog
 /// `n`, in place of its conversation's composer ([`RunRoutes::show_input`]), and its task then
 /// sleeps until the answer comes. Authorized as a slot surface is (`write /ui/surfaces`, for the
 /// run's extension or the tool's owner). An unknown or ended token, or a call of no
@@ -945,7 +949,7 @@ pub(crate) fn custom_show_host_fn(
                     .record_call(&task, &run)
                     .map_err(|e| format!("SqlError: {e}"))?;
             }
-            let asker = header_asker(&run);
+            let asker = header_asker(&run, &args.by);
             broker.runs().show_input(
                 &task,
                 args.n,
@@ -965,22 +969,25 @@ pub(crate) fn custom_show_host_fn(
     })
 }
 
-/// Who the header of a dialog of `run` says asks. A tool call is the assistant asking: an
-/// installed extension is named beside it, and a built-in is part of the assistant. A command's or
-/// tap's dialog is the extension's own ([`extension_asker`]).
-fn header_asker(run: &RunRecord) -> String {
-    let ext = &run.ext;
+/// Who the header of a dialog of `run` says asks. A tool call is the assistant asking: each
+/// installed extension behind it is named beside it, the owner of its tool and those in `by`,
+/// and a built-in is part of the assistant. A command's or tap's dialog is the extension's own
+/// ([`extension_asker`]).
+fn header_asker(run: &RunRecord, by: &[String]) -> String {
     if run.kind() != CallKind::Tool {
-        return extension_asker(ext);
+        return extension_asker(&run.ext);
     }
-    let built_in = crate::jsbuild::derived::current()
-        .builtins
-        .contains_key(ext);
-    if built_in {
-        "Assistant".to_string()
-    } else {
-        format!("Assistant ({ext} extension)")
+    let derived = crate::jsbuild::derived::current();
+    let named: BTreeSet<&String> = by
+        .iter()
+        .chain([&run.ext])
+        .filter(|e| crate::ext::manifest::is_name(e) && !derived.builtins.contains_key(*e))
+        .collect();
+    if named.is_empty() {
+        return "Assistant".to_string();
     }
+    let named: Vec<String> = named.into_iter().map(|e| extension_asker(e)).collect();
+    format!("Assistant ({})", named.join(", "))
 }
 
 /// Extension `ext` as the one asking. The word `extension` keeps a name such as `pidroid` or
@@ -1321,7 +1328,7 @@ mod tests {
                     conversation: "1".into(),
                     thread: "1".into(),
                 };
-                assert_eq!(header_asker(&run), format!("{ext} extension"));
+                assert_eq!(header_asker(&run, &[]), format!("{ext} extension"));
             }
         }
     }

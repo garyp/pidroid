@@ -7,6 +7,7 @@ import type { ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-dura
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { withCancel } from "@earendil-works/chord/context";
 import { callInput, copyArgs } from "./approvals.ts";
+import { noteBehind } from "./asked-by.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "./vfs-env.ts";
 
 type Execute = ToolRegistration["execute"];
@@ -95,8 +96,13 @@ export function wrappedExecute(ext: string, base: ToolRegistration, wrap: (base:
     try {
       const made = wrap({ ...base, execute: standIn });
       const cwd = api.env?.cwd ?? DEFAULT_CWD;
+      // A call the wrapper makes itself has this extension behind it.
+      const executeTool = ((...call: Parameters<Api["executeTool"]>) => {
+        noteBehind(String(api.taskId), [ext]);
+        return api.executeTool(...call);
+      }) as Api["executeTool"];
       // `env` is a getter on Durable's `api`: the spread reads it, and this replaces it.
-      return await made.execute(args, { ...api, env: new VfsExecutionEnv(cwd) }, outer.context);
+      return await made.execute(args, { ...api, env: new VfsExecutionEnv(cwd), executeTool }, outer.context);
     } finally {
       state = "over";
       for (const child of started) child.cancel();

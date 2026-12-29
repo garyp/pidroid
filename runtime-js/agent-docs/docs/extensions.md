@@ -573,6 +573,7 @@ Tasks for `onYield`, `afterTools` and `afterRun` are built with `hookTask(task, 
 A tool runs with exactly what its approval card showed.
 
 - Your `beforeTool` sees calls the user has not approved yet. Arguments it rewrites are what the card shows and what the tool gets.
+- A question shown to the user names your extension when you changed the call that asks it, or one that led to it: in `beforeTool` or `prepareArguments`, or by calling it with `executeTool`.
 - The rewrite must be the same every time: hooks run again when the call resumes after the user answers. A timestamp or a random value makes PiDroid refuse the call as changed, so keep such a value with `api.memo()`.
 - `wrapTool()` on a tool your extension does not define can change its `description`, `parameters`, `prepareArguments` and `subject`, and its `execute` may run code around the tool: time it, retry it, cache it, change its output. Its `cancel` and `replay` are ignored, with a notice to the user. Settings names the tools you wrap.
 - In such a wrapper, `base.execute` runs only the approved input, one call at a time, and again only after a call that threw or returned `isError`; it stops working when your `execute` ends. To change a call's input, use `prepareArguments` or `beforeTool`.

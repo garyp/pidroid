@@ -18,6 +18,7 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { callOf } from "../approvals.ts";
+import { behindOf } from "../asked-by.ts";
 import { hostCall, hostCallUntil } from "../host.ts";
 import { customAnswer, dialogKey, showDialog, UiAnswerSignal } from "../runs/dialogs.ts";
 
@@ -61,7 +62,7 @@ export async function ask(
   if (stored?.kind === "value") return { answer: customAnswer(stored.value) };
   const lease = callOf(context);
   if (lease === undefined) throw new Error("invalid: ask takes the tool call's own context");
-  await showDialog(lease, 1, surface, opts.title);
+  await showDialog(lease, 1, surface, opts.title, behindOf(String(api.taskId)));
   return { park: { kind: "sleep", signals: [UiAnswerSignal.key(dialogKey(1))] } };
 }
 

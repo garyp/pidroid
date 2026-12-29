@@ -5,6 +5,7 @@
 import { ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
 import type { ToolExecutionResult, ToolHookCall } from "@earendil-works/pi-durable";
 import { forgetLease, toolTraits, UNTRUSTED_FRAME } from "../../approvals.ts";
+import { forgetBehind } from "../../asked-by.ts";
 import { hostCall } from "../../host.ts";
 
 /**
@@ -24,6 +25,7 @@ export const ApprovalResults = defineExtension({
     hook(ToolTask, {
       afterTool: async (call, result, api) => {
         forgetLease(String(api.taskId));
+        forgetBehind(String(api.taskId));
         await hostCall("broker_task_ended", { taskId: String(api.taskId) });
         return framed(call, result);
       },

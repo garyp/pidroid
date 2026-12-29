@@ -40,8 +40,11 @@ export function customAnswer(stored: { value?: unknown; cancelled: boolean }): C
   return { name: isString(name) ? name : "", context: isObject(context) ? context : {} };
 }
 
-/** Has Rust show `surface` as dialog `n` of the run or tool call holding `lease` (`ui_custom_show`). */
-export async function showDialog(lease: string, n: number, surface: CustomSurface, title?: string): Promise<void> {
+/**
+ * Has Rust show `surface` as dialog `n` of the run or tool call holding `lease` (`ui_custom_show`). `by`: the installed
+ * extensions behind a tool call besides its tool's owner (asked-by.ts), which the dialog's header names.
+ */
+export async function showDialog(lease: string, n: number, surface: CustomSurface, title?: string, by: string[] = []): Promise<void> {
   if (surface === null || typeof surface !== "object" || !Array.isArray(surface.components)) {
     throw new Error("invalid: a custom input is {components, data?, catalogId?}");
   }
@@ -50,6 +53,7 @@ export async function showDialog(lease: string, n: number, surface: CustomSurfac
     n,
     surface: { catalogId: surface.catalogId ?? APP_CATALOG, components: surface.components, data: surface.data ?? {} },
     ...(title === undefined ? {} : { title: String(title) }),
+    ...(by.length === 0 ? {} : { by }),
   });
 }
 

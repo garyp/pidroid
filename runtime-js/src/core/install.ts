@@ -18,6 +18,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
 import { DEFAULT_CWD } from "../vfs-env.ts";
 import { bindCall, bindSignal, callInput, copyArgs, declareCapabilities, declareToolTraits, ensureBound, leaseOf, threadOf } from "../approvals.ts";
+import { restoreBehind } from "../asked-by.ts";
 import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
 import type { PiDroidExtension, SlotDeclaration } from "../pidroid/extension.ts";
 import { setExtensionUi } from "../pidroid/ui.ts";
@@ -55,6 +56,7 @@ export function stampTool(tool: ToolRegistration, ext: string, ver: string): Too
       const input = callInput(tool.name, { ext, ver }, args, cwd);
       const thread = await threadOf(api, context);
       await ensureBound(String(api.taskId), String(api.conversationId), thread, tool.name, context, input);
+      await restoreBehind(api, context);
       const child = withCancel(context);
       const lease = leaseOf(String(api.taskId));
       if (lease !== undefined) {

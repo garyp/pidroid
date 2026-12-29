@@ -22,6 +22,8 @@ import {
   holdLease,
   threadOf,
 } from "../../approvals.ts";
+import { behindOf, keepBehind, noteBehind, preparersOf } from "../../asked-by.ts";
+import { isInstalledExtension } from "../../extensions.ts";
 import type { Request } from "../../approvals.ts";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
@@ -38,6 +40,14 @@ export const Approvals = defineExtension({
         const agent = await api.agent(context);
         const tool = (call.parent === undefined ? agent.tools : agent.callable).find(t => t.name === call.name);
         if (tool === undefined) return { block: `Tool ${call.name} is not available` };
+        // The installed extensions behind this call, which a question asked from it names (asked-by.ts). The hooks
+        // before this one have recorded what they changed.
+        const owner = ownerOf(call.name)?.ext;
+        noteBehind(String(api.taskId), [
+          ...(call.parent === undefined ? [] : behindOf(String(call.parent.taskId))),
+          ...preparersOf(tool.prepareArguments),
+          ...(owner !== undefined && isInstalledExtension(owner) ? [owner] : []),
+        ]);
         let args: JsonObject;
         try {
           args = copyJson(validateToolArguments(tool, call), { omitUndefinedProperties: true }) as JsonObject;
@@ -72,6 +82,7 @@ export const Approvals = defineExtension({
         );
         switch (gate.kind) {
           case "run":
+            await keepBehind(api, context);
             // The call's host calls name it by the token, so its leases cover them (ruling O9).
             bindCall(context, gate.lease);
             holdLease(String(api.taskId), gate.lease);
