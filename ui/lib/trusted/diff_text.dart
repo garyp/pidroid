@@ -44,7 +44,9 @@ List<(String, String)> unifiedDiffLines(String diff) {
 }
 
 /// Most words, spaces and marks of a line that is compared word by word, and of all the lines compared in one diff.
-/// Lines past either have their line colour only, which keeps a diff of minified or very large files quick to draw.
+/// Lines past either have their line colour only. Both protect the time a card takes to draw on the phone: comparing
+/// [maxDiffEmphasisTokens] in lines of [maxEmphasisTokens] took 230 ms on a 4-core x86 desktop VM (Flutter test, debug),
+/// and in lines of 80 took 18 ms, once per card. No phone has been measured.
 const maxEmphasisTokens = 1500;
 const maxDiffEmphasisTokens = 20000;
 
@@ -214,12 +216,28 @@ class _DiffTextState extends State<DiffText> {
       return TextSpan(children: parts);
     }
 
+    // Spaces at the very end of a line get no shade or underline, so an invisible character follows them: a change
+    // of trailing spaces shows.
+    TextSpan whole(int i, String kind, String text) {
+      final line = span(i, kind, text);
+      final spaced =
+          (kind == 'added' || kind == 'removed') && text.trimRight() != text;
+      return spaced
+          ? TextSpan(
+              children: [
+                line,
+                TextSpan(text: '\u2060', style: style(kind)),
+              ],
+            )
+          : line;
+    }
+
     return Text.rich(
       TextSpan(
         children: [
           for (final (i, (kind, text)) in lines.indexed) ...[
             if (i > 0) const TextSpan(text: '\n'),
-            span(i, kind, text),
+            whole(i, kind, text),
           ],
         ],
       ),

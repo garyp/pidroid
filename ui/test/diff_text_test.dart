@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/trusted/diff_text.dart';
@@ -133,6 +136,49 @@ void main() {
     ]);
     expect(out.first, isNotEmpty);
     expect(out[out.length - 3], isEmpty);
+  });
+
+  testWidgets('a_change_of_trailing_spaces_is_painted', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RepaintBoundary(
+            key: const Key('boundary'),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: DiffText(pair('a b', 'a b   ')),
+            ),
+          ),
+        ),
+      ),
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byType(RichText).last,
+    );
+    final text = paragraph.text.toPlainText();
+    final at = text.indexOf('+a b') + '+a b'.length;
+    final spaces = paragraph
+        .getBoxesForSelection(
+          TextSelection(baseOffset: at, extentOffset: at + 3),
+        )
+        .first
+        .toRect()
+        .center;
+    // What is painted there: the text does not cover spaces, so any colour is their shade.
+    final alpha = await tester.runAsync(() async {
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const Key('boundary')),
+      );
+      final image = await boundary.toImage();
+      final data = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      final point = paragraph.localToGlobal(spaces);
+      return data.getUint8(
+        (point.dy.round() * image.width + point.dx.round()) * 4 + 3,
+      );
+    });
+    expect(alpha, greaterThan(0));
   });
 
   for (final brightness in Brightness.values) {
