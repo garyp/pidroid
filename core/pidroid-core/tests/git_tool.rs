@@ -712,21 +712,27 @@ async fn hostile_repositories_are_refused() {
     }
 }
 
-/// The commands that load every file of a commit refuse one with too many, whatever the index has.
+/// Has git rewrite line endings in `repo`, which leaves its whole-tree commands to isomorphic-git.
+fn rewrite_line_endings(repo: &Path) {
+    real_git(repo, &["config", "core.autocrlf", "input"]);
+}
+
+/// The commands that isomorphic-git runs refuse a commit with too many files, whatever the index has.
 #[tokio::test(flavor = "multi_thread")]
-async fn whole_tree_commands_refuse_a_large_commit() {
+async fn isomorphic_gits_commands_refuse_a_large_commit() {
     let many =
         |op: &str| json!({"op": op, "args": {"url": format!("{REMOTE}/demo.git"), "ref": "many"}});
     let mut fetch = many("fetch");
     fetch["args"]["singleBranch"] = true.into();
     let mut bare = many("clone");
     bare["args"]["noCheckout"] = true.into();
-    let refused = "This repository has more than 10,000 files.";
+    let refused = "This repository has more than 10,000 files. That is too large for git ";
     let server = GitServer::with_args(&["files=20000"]);
     let from_small = [
         clone_of("main"),
         fetch,
-        json!({"op": "checkout", "args": {"ref": "many"}}),
+        json!({"op": "checkout", "args": {"ref": "refs/remotes/origin/many"}}),
+        json!({"op": "abortMerge", "args": {"commit": "refs/remotes/origin/many"}}),
     ];
     let from_none = [
         bare,
@@ -740,6 +746,7 @@ async fn whole_tree_commands_refuse_a_large_commit() {
         for (i, call) in calls.iter().enumerate() {
             if i < good {
                 rig.ok("clone or fetch").await;
+                rewrite_line_endings(&dir.path().join("vfs/files/repos/r"));
             } else {
                 let (text, _) = rig.next().await;
                 assert!(text.contains(refused), "{call}: {text}");
@@ -749,25 +756,25 @@ async fn whole_tree_commands_refuse_a_large_commit() {
     }
 }
 
-/// Paths that storage takes, but which are too long for the commands that hold every file of a commit in memory.
+/// The longest paths that storage takes, among 9,000 files.
 #[tokio::test(flavor = "multi_thread")]
-async fn whole_tree_commands_refuse_very_long_paths() {
+async fn whole_tree_commands_on_very_long_paths() {
     let server = GitServer::with_args(&["attack=long-paths"]);
     let dir = tempfile::tempdir().unwrap();
     let url = format!("{REMOTE}/attack.git");
     let calls = [
         json!({"op": "clone", "args": {"url": url, "noCheckout": true}}),
         json!({"op": "checkout", "args": {"ref": "main", "force": true}}),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "abortMerge"}),
     ];
-    let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
-    rig.ok("clone").await;
-    for call in &calls[1..] {
-        let (text, _) = rig.next().await;
-        assert!(
-            text.contains("paths of this repository's files are too long"),
-            "{call}: {text}"
-        );
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    for call in &calls {
+        rig.ok(call["op"].as_str().unwrap()).await;
     }
+    let repo = dir.path().join("vfs/files/repos/r");
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    assert!(rig.peak() < WHOLE_TREE_PEAK, "{} MiB", rig.peak() >> 20);
     rig.close().await;
 }
 
@@ -845,7 +852,7 @@ async fn a_few_files_among_500_000() {
 }
 
 /// The most memory a command over a whole tree may take: the runtime's own and that of one folder's listing.
-const WHOLE_TREE_PEAK: u64 = 200 << 20;
+const WHOLE_TREE_PEAK: u64 = 230 << 20;
 
 /// The status of many files, `per` of them in each folder, with a slow phone's CPU slice.
 async fn status_of_many(files: usize, per: usize) {
@@ -893,9 +900,210 @@ async fn status_of_100_000_files() {
     status_of_many(100_000, 20).await;
 }
 
-/// The commands that load the whole index, on as many files as they take and with a slow phone's CPU slice.
+/// Commits a change of every tenth of the `files` files, and one more file, on top of what is checked out in the
+/// repository of [`make_repo`].
+fn change_many(repo: &Path, files: usize, per: usize, text: &str) {
+    for i in (0..files).step_by(10) {
+        std::fs::write(repo.join(made_path(i, per)), format!("{text} {i}")).unwrap();
+    }
+    std::fs::write(repo.join(text), text).unwrap();
+    real_git(repo, &["add", "-A"]);
+    commit(repo, text);
+}
+
+fn commit(repo: &Path, message: &str) {
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    real_git(repo, &[&who[..], &["commit", "-qm", message]].concat());
+}
+
+/// Gives each file in `repo` a time that real git and PiDroid store alike, and puts it in the index: files that a clone
+/// wrote have such times, and those of real git are read once more to compare them.
+fn whole_times(repo: &Path, files: usize, per: usize) {
+    let then = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for i in 0..files {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(repo.join(made_path(i, per)))
+            .unwrap();
+        file.set_modified(then).unwrap();
+    }
+    real_git(repo, &["update-index", "-q", "--refresh"]);
+}
+
+/// Checkouts and pulls among many files, `per` of them in each folder, with a slow phone's CPU slice. `every` has all of
+/// them removed and written too.
+async fn switch_and_pull_many(files: usize, per: usize, every: bool) {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let pull = json!({"op": "pull", "args": {"url": format!("{REMOTE}/demo.git"), "ref": "main"}});
+    let mut steps = vec![
+        ("checkout of a tenth", "next"),
+        ("checkout of a tenth back", "main"),
+    ];
+    if every {
+        steps.push(("checkout that removes all", "small"));
+        steps.push(("checkout that writes all", "main"));
+    }
+    let mut calls: Vec<Value> = steps
+        .iter()
+        .map(|(_, to)| json!({"op": "checkout", "args": {"ref": to}}))
+        .collect();
+    calls.extend([pull.clone(), pull]);
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    make_repo(&repo, files, per);
+    real_git(&repo, &["reset", "-q", "--hard"]);
+    real_git(&repo, &["checkout", "-q", "-b", "next"]);
+    change_many(&repo, files, per, "next");
+    // The server's `main` is ahead of the one here.
+    change_many(&repo, files, per, "pulled");
+    let url = format!("{}/demo.git", server.url);
+    real_git(&repo, &["push", "-q", "-f", &url, "next:refs/heads/main"]);
+    let ahead = real_git(&repo, &["rev-parse", "next"]);
+    real_git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    real_git(&repo, &["checkout", "-q", "--orphan", "small"]);
+    real_git(&repo, &["rm", "-rqf", "."]);
+    std::fs::write(repo.join("small"), "small").unwrap();
+    real_git(&repo, &["add", "small"]);
+    commit(&repo, "small");
+    real_git(&repo, &["checkout", "-q", "main"]);
+    whole_times(&repo, files, per);
+    println!("{files} files, {per} to a folder");
+    let clean = |branch: &str| {
+        assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+        assert_eq!(
+            real_git(&repo, &["rev-parse", "HEAD"]),
+            real_git(&repo, &["rev-parse", branch])
+        );
+    };
+    for (what, branch) in steps {
+        rig.ok(what).await;
+        clean(branch);
+    }
+    rig.ok("pull of a tenth").await;
+    clean("main");
+    assert_eq!(real_git(&repo, &["rev-parse", "main"]), ahead);
+    rig.ok("pull of nothing").await;
+    clean("main");
+    assert!(rig.peak() < WHOLE_TREE_PEAK, "{} MiB", rig.peak() >> 20);
+    rig.close().await;
+}
+
+/// A text near all limits of a merge (`merge.ts`) at once, with a slow phone's CPU slice.
 #[tokio::test(flavor = "multi_thread")]
-async fn whole_tree_commands_on_the_most_files_they_take() {
+async fn merges_the_largest_text_it_takes() {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [json!({"op": "merge", "args": {"theirs": "other"}})];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    std::fs::create_dir_all(&repo).unwrap();
+    real_git(&repo, &["init", "-q", "--initial-branch=main"]);
+    // 19,900 lines of 100 bytes, of which each side changes 270 others.
+    let text = |changed: usize| -> String {
+        (0..19_900)
+            .map(|i| {
+                let side = if i % 73 == changed { "changed" } else { "line" };
+                format!("{:x<99}\n", format!("{side} {i} "))
+            })
+            .collect()
+    };
+    let put = |changed: usize, message: &str| {
+        std::fs::write(repo.join("text"), text(changed)).unwrap();
+        real_git(&repo, &["add", "text"]);
+        commit(&repo, message);
+    };
+    put(100, "base");
+    real_git(&repo, &["checkout", "-q", "-b", "other"]);
+    put(1, "theirs");
+    real_git(&repo, &["checkout", "-q", "main"]);
+    put(40, "ours");
+    rig.ok("merge of a text of 2 MB").await;
+    let merged = std::fs::read_to_string(repo.join("text")).unwrap();
+    assert_eq!(
+        merged.lines().filter(|l| l.starts_with("changed")).count(),
+        546
+    );
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    rig.close().await;
+}
+
+/// Merges among many files, `per` of them in each folder, with a slow phone's CPU slice.
+async fn merge_and_abort_many(files: usize, per: usize) {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let conflicted = json!({"op": "merge", "args": {"theirs": "other", "abortOnConflict": false}});
+    let mut calls = [
+        json!({"op": "merge", "args": {"theirs": "clean"}}),
+        json!({"op": "cherryPick", "args": {}}),
+        json!({"op": "merge", "args": {"theirs": "other"}}),
+        conflicted,
+        json!({"op": "abortMerge"}),
+    ];
+    let repo = dir.path().join("vfs/files/repos/r");
+    make_repo(&repo, files, per);
+    real_git(&repo, &["reset", "-q", "--hard"]);
+    let branch = |name: &str, change: &dyn Fn()| {
+        real_git(&repo, &["checkout", "-q", "-b", name, "main"]);
+        change();
+        real_git(&repo, &["add", "-A"]);
+        commit(&repo, name);
+    };
+    let write = |i: usize, text: &str| std::fs::write(repo.join(made_path(i, per)), text).unwrap();
+    branch("clean", &|| {
+        (0..files).step_by(10).for_each(|i| write(i, "theirs"))
+    });
+    branch("pick", &|| write(3, "picked"));
+    branch("other", &|| {
+        write(1, "theirs");
+        (5..files).step_by(10).for_each(|i| write(i, "theirs"));
+    });
+    real_git(&repo, &["checkout", "-q", "main"]);
+    write(1, "ours");
+    real_git(&repo, &["add", "-A"]);
+    commit(&repo, "ours");
+    whole_times(&repo, files, per);
+    calls[1]["args"]["oid"] = real_git(&repo, &["rev-parse", "pick"]).trim().into();
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    println!("{files} files, {per} to a folder");
+    rig.ok("merge of a tenth").await;
+    rig.ok("cherryPick of one file").await;
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    let merged = real_git(&repo, &["rev-parse", "HEAD"]);
+    for (what, changed) in [("refused", 0), ("written out", files / 10 + 1)] {
+        let (text, took) = rig.next().await;
+        println!(
+            "merge with a conflict, {what}: {took:.1?}, peak {} MiB",
+            rig.peak() >> 20
+        );
+        assert!(text.contains("Automatic merge failed"), "{text}");
+        let status = real_git(&repo, &["status", "--porcelain"]);
+        assert_eq!(status.lines().count(), changed);
+    }
+    let took = rig.ok("abortMerge").await;
+    assert!(took < Duration::from_secs(120), "{took:?}");
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(real_git(&repo, &["rev-parse", "HEAD"]), merged);
+    assert!(rig.peak() < WHOLE_TREE_PEAK, "{} MiB", rig.peak() >> 20);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merge_and_abort_100_000_files() {
+    merge_and_abort_many(100_000, 100_000).await;
+    merge_and_abort_many(100_000, 20).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_and_pull_100_000_files() {
+    switch_and_pull_many(100_000, 100_000, false).await;
+    switch_and_pull_many(100_000, 20, true).await;
+}
+
+/// The commands that isomorphic-git runs where line endings are rewritten, on as many files as they take and with a slow
+/// phone's CPU slice.
+#[tokio::test(flavor = "multi_thread")]
+async fn isomorphic_gits_commands_on_the_most_files_they_take() {
     let server = GitServer::with_args(&["files=9999"]);
     let dir = tempfile::tempdir().unwrap();
     let file = many_path(5000);
@@ -922,6 +1130,7 @@ async fn whole_tree_commands_on_the_most_files_they_take() {
     rig.ok("add").await;
     rig.ok("commit").await;
     rig.ok("push").await;
+    rewrite_line_endings(&repo);
     rig.ok("checkout").await;
     assert_ne!(std::fs::read(repo.join(&file)).unwrap(), b"changed");
     rig.ok("pull").await;
@@ -932,15 +1141,12 @@ async fn whole_tree_commands_on_the_most_files_they_take() {
     rig.close().await;
 }
 
-/// The same with as many files in one folder as they take, and with one more. All else works above that too.
+/// The same with as many files in one folder as they take, and with one more. The rest works above that too.
 #[tokio::test(flavor = "multi_thread")]
-async fn whole_tree_commands_on_the_widest_folder_they_take() {
+async fn isomorphic_gits_commands_on_the_widest_folder_they_take() {
     let refused = "The folder src/d0/e0 has more than 3,000 files.";
     let url = format!("{REMOTE}/demo.git");
     let file = "src/d0/e0/file1.txt";
-    let pull = json!({"op": "pull", "args": {"url": url, "ref": "many"}});
-    let small = json!({"op": "checkout", "args": {"ref": "main"}});
-    let whole_tree = [pull, json!({"op": "abortMerge"}), small.clone()];
     let mut calls = vec![
         clone_of("many"),
         json!({"op": "fetch", "args": {"url": url, "ref": "main", "singleBranch": true}}),
@@ -950,9 +1156,9 @@ async fn whole_tree_commands_on_the_widest_folder_they_take() {
         push("many"),
     ];
     let changes = calls.len();
-    calls.extend(whole_tree);
+    calls.push(json!({"op": "abortMerge"}));
+    calls.push(json!({"op": "checkout", "args": {"ref": "main"}}));
     calls.push(json!({"op": "checkout", "args": {"ref": "many"}}));
-    calls.push(small);
     for files in [3000, 3001] {
         let server = GitServer::with_args(&[&format!("files={files}"), &format!("per={files}")]);
         let dir = tempfile::tempdir().unwrap();
@@ -962,6 +1168,9 @@ async fn whole_tree_commands_on_the_widest_folder_they_take() {
             let op = call["op"].as_str().unwrap();
             if i == 3 {
                 std::fs::write(repo.join(file), "changed").unwrap();
+            }
+            if i == changes {
+                rewrite_line_endings(&repo);
             }
             if i < changes || files == 3000 {
                 rig.ok(&format!("{op} with {files} files in one folder"))

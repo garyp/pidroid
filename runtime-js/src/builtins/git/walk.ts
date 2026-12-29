@@ -23,14 +23,14 @@ export const LAST = new Uint8Array([0xff]);
  * The most files and folders of a commit. A folder is stored once however often it is in a tree, so a small pack can
  * stand for a billion files. So many take 40 GB of storage at one block of 4 KiB each.
  */
-const MAX_ENTRIES = 10_000_000;
-const TOO_MANY = "This repository has more than 10,000,000 files and folders, more than PiDroid can look through.";
-const PATH_TOO_LONG = "This repository has a file with a path longer than 4,096 bytes, more than storage takes.";
+export const MAX_ENTRIES = 10_000_000;
+export const TOO_MANY_ENTRIES = "This repository has more than 10,000,000 files and folders, more than PiDroid can look through.";
+export const PATH_TOO_LONG = "This repository has a file with a path longer than 4,096 bytes, more than storage takes.";
 /**
  * The most bytes of the trees of all folders that are open at once, about a quarter of the heap. A folder of 250,000
  * files, as many as one listing holds, has about 10 MB.
  */
-const MAX_OPEN_TREES = 64 << 20;
+export const MAX_OPEN_TREES = 64 << 20;
 const TOO_DEEP = "The folders of this repository have too many files for PiDroid's memory.";
 
 /** What is known of a file or folder of the work tree. */
@@ -243,6 +243,8 @@ export interface Staged extends TreeEntry {
   intentToAdd: boolean;
   /** Whether the work tree has the file as it was staged, as its size and time tell for certain. */
   clean: boolean;
+  /** The entry as a new index can take it. */
+  bytes: Uint8Array;
 }
 
 /** Something else in the place of a file or folder. */
@@ -286,6 +288,8 @@ export interface Sources {
   work: boolean;
   /** Files and folders from the top of the repository, where `""` is the top; all when it is missing. */
   filepaths?: string[] | undefined;
+  /** Is given each entry of the index that is not in `filepaths`, as a new index can take it. */
+  passed?: ((entry: Uint8Array) => Promise<void> | void) | undefined;
 }
 
 /** A tree at one of its entries. */
@@ -357,7 +361,10 @@ export async function walk(repo: Repo, sources: Sources, visit: Visit, leave?: (
     last = { b: i.b, from: i.from, to: i.to, stage: i.stage };
   };
   const passBelow = async (folder: Uint8Array): Promise<void> => {
-    while (more && (index as IndexReader).isBelow(folder)) await advance();
+    while (more && (index as IndexReader).isBelow(folder)) {
+      await sources.passed?.((index as IndexReader).bytes());
+      await advance();
+    }
   };
   /** Whether `path` is one of `filepaths` or below one, or a folder on the way to one, or none of these. */
   const choice = (path: Uint8Array, folder: boolean): "chosen" | "way" | undefined => {
@@ -467,7 +474,7 @@ export async function walk(repo: Repo, sources: Sources, visit: Visit, leave?: (
       c.at = c.to + 21;
       if (!read(c)) trees[i] = undefined;
     }
-    if (inTree && ++entries > MAX_ENTRIES) throw new TooLarge(TOO_MANY);
+    if (inTree && ++entries > MAX_ENTRIES) throw new TooLarge(TOO_MANY_ENTRIES);
     if (item !== undefined && isHere(item, 0, item.length, items.isFolder(level.next))) at.work = items.work(level.next++);
     if (inIndex && isHere((index as IndexReader).b, ifrom, ito, ifolder)) {
       if (folder) at.tracked = true;
@@ -477,7 +484,7 @@ export async function walk(repo: Repo, sources: Sources, visit: Visit, leave?: (
           const { stage, intentToAdd } = i;
           const { work } = at;
           const staged: Staged = {
-            mode: i.mode, oid: i.oid, size: i.size, stage, skip: i.skip, intentToAdd,
+            mode: i.mode, oid: i.oid, size: i.size, stage, skip: i.skip, intentToAdd, bytes: i.bytes(),
             clean: work !== undefined && stage === 0 && !intentToAdd && !i.racy && i.size === work.size % 2 ** 32 && i.isFrom(work.mtimeMs),
           };
           if (at.index === undefined) at.index = staged;
@@ -529,7 +536,10 @@ export async function walk(repo: Repo, sources: Sources, visit: Visit, leave?: (
         const wait = visit(at);
         go = (typeof wait === "object" ? await wait : wait) !== false;
       }
-      if (!at.folder) continue;
+      if (!at.folder) {
+        if (!at.chosen) for (const { bytes } of at.stages ?? (at.index === undefined ? [] : [at.index])) await sources.passed?.(bytes);
+        continue;
+      }
       if (go) stack.push(await enter(at));
       else await passBelow(at.path);
     }

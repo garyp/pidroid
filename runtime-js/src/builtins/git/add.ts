@@ -253,7 +253,8 @@ export async function onlyPath(repo: Repo, path: string): Promise<{ index: Uint8
   const info = await env.fileInfo(`${dir}/${path}`, context);
   await eachEntry(env, context, gitdir, pace, e => {
     if (e.compare(want) !== 0) return;
-    parts.push(e.bytes());
+    // A copy, as it is changed below.
+    parts.push(e.bytes().slice());
     if (e.extended) extended = true;
     if (e.stage === 0 && !e.intentToAdd) whole = true;
     same = info.ok && !e.racy && e.size === info.value.size % 2 ** 32 && e.isFrom(info.value.mtimeMs);

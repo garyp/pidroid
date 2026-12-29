@@ -536,190 +536,82 @@ test("a_repository_with_a_60_mb_pack_in_shared", async () => {
   assert.deepEqual(fs.readdirSync(dir, { recursive: true }).filter(name => /tmp_|\.lock$/.test(name)), []);
 });
 
-test("whole_tree_commands_refuse_a_large_index", async () => {
-  const dir = fresh();
-  await good("clone", dir, { url, depth: 2 });
-  await remoteGit(dir, "branch", "other", "HEAD~1");
-  const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
-  const lines = count => Array.from({ length: count }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
-  git(dir, ["read-tree", "--empty"]);
-  git(dir, ["update-index", "--index-info"], lines(10_000));
-  assert.equal((await good("listFiles", dir)).length, 10_000);
-  git(dir, ["update-index", "--index-info"], lines(10_001));
-  await pushUpstream({ "large.txt": "large" });
-  const before = snapshot(dir);
-  const text = "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
-  const requests = server.requests.length;
-  for (const [op, args] of [
-    ["checkout", { ref: "other" }], ["checkout", { ref: "HEAD", force: true }], ["pull", { url, ref: "main" }], ["fastForward", { url, ref: "main" }],
-    ["cherryPick", { oid: "HEAD" }], ["stash", { op: "push" }], ["abortMerge"],
-    ["updateIndex", { filepath: "README.md" }],
-  ]) {
-    const r = await run(op, dir, args);
-    assert.deepEqual([r.isError, r.text], [true, text], op);
-    assert.deepEqual(snapshot(dir), before, op);
-  }
-  assert.equal(server.requests.length, requests, "nothing is asked of the server");
-  // What does not load the index still runs.
-  await good("log", dir);
-  await good("fetch", dir, { url, ref: "main" });
-  await good("branch", dir, { ref: "new" });
-});
-
-const TOO_MANY = "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
 /** Makes commits on `branch` of the repository `dir`, whose trees are `trees` as `git mktree` takes them. */
 function commitTree(dir, lines, ...parents) {
   const tree = git(dir, ["mktree"], lines).toString().trim();
   return git(dir, ["commit-tree", tree, "-m", "m", ...parents.flatMap(p => ["-p", p])]).toString().trim();
 }
 
-test("whole_tree_commands_refuse_a_large_commit", async () => {
+test("what_stays_isomorphic_gits_refuses_what_is_too_large", async () => {
   const dir = fresh();
   await good("clone", dir, { url });
   const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
-  const main = git(dir, ["rev-parse", "main"]).toString().trim();
   const root = git(dir, ["ls-tree", "main"]).toString();
   const files = count => Array.from({ length: count }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("");
-  const folder = count => git(dir, ["mktree"], files(count)).toString().trim();
-  // One folder of 1,001 files, ten times over: 1,001 objects at most, and more files than the limit.
-  const same = folder(1001);
-  const many = commitTree(dir, root + Array.from({ length: 10 }, (_, i) => `040000 tree ${same}\tmany${i}\n`).join(""), main);
+  const folder = lines => git(dir, ["mktree"], lines).toString().trim();
+  const same = folder(files(1001));
   // Folders that double at each level.
-  let twice = folder(1);
-  for (let i = 0; i < 40; i++) twice = git(dir, ["mktree"], `040000 tree ${twice}\ta\n040000 tree ${twice}\tb\n`).toString().trim();
-  const endless = commitTree(dir, `040000 tree ${twice}\ttwice\n`, main);
-  let hollow = git(dir, ["mktree"], "").toString().trim();
-  for (let i = 0; i < 40; i++) hollow = git(dir, ["mktree"], `040000 tree ${hollow}\ta\n040000 tree ${hollow}\tb\n`).toString().trim();
-  const noFiles = commitTree(dir, `040000 tree ${hollow}\thollow\n`, main);
-  const fits = commitTree(dir, root + [0, 1, 2].map(i => `040000 tree ${folder(3000)}\tmany${i}\n`).join(""), main);
-  const side = commitTree(dir, `${root}100644 blob ${blob}\tside\n`, main);
-  const back = commitTree(dir, root, many);
-  const beside = commitTree(dir, `${root}100644 blob ${blob}\tside\n`, many);
-  for (const [name, oid] of Object.entries({ many, endless, noFiles, fits, side, back, beside })) git(dir, ["update-ref", `refs/heads/${name}`, oid]);
-  git(dir, ["update-ref", "refs/remotes/origin/tracked", many]);
-  // The server's `large` is ahead of the local one, and its `diverged` is beside it.
-  await remoteGit(dir, "push", "-q", url, "many:refs/heads/large", "many:refs/heads/diverged");
-  git(dir, ["update-ref", "refs/heads/large", main]);
-  git(dir, ["update-ref", "refs/heads/diverged", side]);
-  const refused = async (at, op, args) => {
-    const state = () => {
-      const { index, ...rest } = snapshot(at);
-      return Object.fromEntries(Object.entries(rest).filter(([p]) => !/objects|remotes|FETCH_HEAD|\.git\/(config|shallow)$/.test(p)));
-    };
+  let twice = folder(files(1));
+  for (let i = 0; i < 40; i++) twice = folder(`040000 tree ${twice}\ta\n040000 tree ${twice}\tb\n`);
+  let long = folder(files(1000));
+  long = folder([0, 1, 2, 3, 4].map(i => `040000 tree ${long}\t${i}\n`).join(""));
+  for (let i = 0; i < 8; i++) long = folder(`040000 tree ${long}\t${"d".repeat(250)}\n`);
+  const trees = {
+    many: [Array.from({ length: 10 }, (_, i) => `040000 tree ${same}\tmany${i}\n`).join(""), "This repository has more than 10,000 files."],
+    twice: [`040000 tree ${twice}\ttwice\n`, "This repository has more than 10,000 files."],
+    wide: [`040000 tree ${folder(files(3001))}\twide\n`, "The folder wide has more than 3,000 files."],
+    long: [`040000 tree ${long}\tx\n`, "The paths of this repository's files take more than 2.5 MB."],
+  };
+  for (const [name, [lines]] of Object.entries(trees)) git(dir, ["update-ref", `refs/heads/${name}`, commitTree(dir, root + lines, "main")]);
+  git(dir, ["update-ref", "refs/heads/fits", commitTree(dir, root + [0, 1, 2].map(i => `040000 tree ${folder(files(2999))}\tfits${i}\n`).join(""), "main")]);
+  const refused = async (at, op, args, text) => {
+    const state = () => [snapshotOf(at), git(at, ["for-each-ref"]).toString()];
     const before = state();
     const r = await run(op, at, args);
-    assert.deepEqual([r.isError, r.text], [true, TOO_MANY], `${op} ${JSON.stringify(args)}`);
+    assert.deepEqual([r.isError, r.text], [true, text], `${op} ${JSON.stringify(args)}`);
     assert.deepEqual(state(), before, op);
   };
-  for (const [op, args] of [
-    ["checkout", { ref: "many" }], ["checkout", { ref: many }], ["checkout", { ref: "tracked" }], ["checkout", { ref: "endless" }], ["checkout", { ref: "noFiles" }],
-    ["merge", { theirs: "many" }], ["merge", { ours: "side", theirs: "many" }], ["merge", { ours: "beside", theirs: "back" }], ["merge", { theirs: "many", dryRun: true }],
-    ["cherryPick", { oid: many }], ["cherryPick", { oid: back }], ["abortMerge", { commit: "many" }],
-  ]) await refused(dir, op, args);
-  for (const branch of ["large", "diverged"]) {
-    git(dir, ["checkout", "-q", branch]);
-    for (const op of ["pull", "fastForward"]) {
-      // A fast-forward of a branch that went another way fails for that.
-      if (branch === "diverged" && op === "fastForward") continue;
-      await refused(dir, op, { url, ref: branch });
+  const snapshotOf = at => [git(at, ["symbolic-ref", "HEAD"]).toString(), git(at, ["ls-files", "-s"]).toString(), fs.readdirSync(at)];
+  // The setting with which line endings are rewritten.
+  git(dir, ["config", "core.autocrlf", "input"]);
+  for (const [name, [, text]] of Object.entries(trees)) {
+    for (const [op, args] of [["checkout", { ref: name }], ["merge", { theirs: name }], ["abortMerge", { commit: name }]]) {
+      await refused(dir, op, args, `${text} That is too large for git ${op} in a repository whose git settings have core.autocrlf. Without that setting it works.`);
     }
-    await refused(dir, "merge", { theirs: "many" });
-    git(dir, ["checkout", "-q", "main"]);
   }
-  // What fits still works, and so does one file of a large commit.
-  await good("checkout", dir, { ref: "many", filepaths: ["README.md"], noUpdateHead: true });
-  await refused(dir, "checkout", { ref: "many", filepaths: ["README.md", "many"], noUpdateHead: true });
   await good("checkout", dir, { ref: "fits" });
-  await good("merge", dir, { theirs: "side" });
+  await good("checkout", dir, { ref: "main" });
+  git(dir, ["config", "--unset", "core.autocrlf"]);
+  // Without it all of them work, but for `stash` and `updateIndex`.
+  await good("checkout", dir, { ref: "wide" });
+  await refused(dir, "stash", { op: "push" }, "The folder wide has more than 3,000 files. That is too large for git stash in PiDroid. Other git commands still work.");
+  await good("checkout", dir, { ref: "many" });
+  for (const [op, args] of [["stash", { op: "push" }], ["updateIndex", { filepath: "README.md" }]]) {
+    await refused(dir, op, args, `This repository has more than 10,000 files. That is too large for git ${op} in PiDroid. Other git commands still work.`);
+  }
+  await good("merge", dir, { theirs: "wide" });
+  await good("abortMerge", dir);
+  assert.equal(git(dir, ["status", "--porcelain"]).toString(), "");
+  await good("checkout", dir, { ref: "long" });
   await good("checkout", dir, { ref: "main" });
   assert.equal(git(dir, ["status", "--porcelain"]).toString(), "");
-  // A clone without its files has no index to look at.
-  const bare = fresh();
-  await good("clone", bare, { url, ref: "large", noCheckout: true });
-  for (const [op, args] of [["checkout", {}], ["checkout", { ref: "large" }], ["stash"], ["abortMerge"], ["pull", { url, ref: "large" }], ["fastForward", { url, ref: "large" }]]) {
-    await refused(bare, op, args);
-  }
-  await good("listFiles", bare);
+  // An index alone can be too large.
+  git(dir, ["update-index", "--index-info"], Array.from({ length: 10_001 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join(""));
+  await refused(dir, "updateIndex", { filepath: "README.md" }, "This repository has more than 10,000 files. That is too large for git updateIndex in PiDroid. Other git commands still work.");
 });
 
-test("whole_tree_commands_refuse_a_folder_of_more_than_3000_files", async () => {
-  const text = "The folder wide has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
+test("a_repeated_folder_can_be_stopped_or_ends", async () => {
   const dir = fresh();
   await good("clone", dir, { url });
   const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
-  const main = git(dir, ["rev-parse", "main"]).toString().trim();
-  const root = git(dir, ["ls-tree", "main"]).toString();
-  const empty = git(dir, ["mktree"], "").toString().trim();
-  // 2,999 files and one folder, which counts too, and then one file more.
-  const folder = count => git(dir, ["mktree"], `${Array.from({ length: count - 1 }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("")}040000 tree ${empty}\tz\n`).toString().trim();
-  const fits = commitTree(dir, `${root}040000 tree ${folder(3000)}\twide\n`, main);
-  const wide = commitTree(dir, `${root}040000 tree ${folder(3001)}\twide\n`, main);
-  const side = commitTree(dir, `${root}100644 blob ${blob}\tside\n`, main);
-  const back = commitTree(dir, root, wide);
-  for (const [name, oid] of Object.entries({ fits, wide, side, back })) git(dir, ["update-ref", `refs/heads/${name}`, oid]);
-  await remoteGit(dir, "push", "-q", url, "wide:refs/heads/wide", "wide:refs/heads/ahead");
-  git(dir, ["update-ref", "refs/heads/ahead", main]);
-  const state = at => [git(at, ["rev-parse", "HEAD"]).toString(), git(at, ["symbolic-ref", "HEAD"]).toString(), git(at, ["ls-files", "-s"]).toString(), git(at, ["status", "--porcelain"]).toString()];
-  const refused = async (at, op, args) => {
-    const before = state(at);
-    const r = await run(op, at, args);
-    assert.deepEqual([r.isError, r.text], [true, text], `${op} ${JSON.stringify(args)}`);
-    assert.deepEqual(state(at), before, op);
-  };
-  // From a small commit to the large one.
-  for (const [op, args] of [
-    ["checkout", { ref: "wide" }], ["merge", { theirs: "wide" }], ["merge", { ours: "side", theirs: "wide" }], ["cherryPick", { oid: wide }],
-    ["cherryPick", { oid: back }], ["abortMerge", { commit: "wide" }],
-  ]) await refused(dir, op, args);
-  git(dir, ["checkout", "-q", "ahead"]);
-  for (const op of ["pull", "fastForward"]) await refused(dir, op, { url, ref: "ahead" });
-  git(dir, ["checkout", "-q", "main"]);
-  await good("checkout", dir, { ref: "fits" });
-  await good("statusMatrix", dir);
-  await good("checkout", dir, { ref: "main" });
-  // From the large one.
-  const at = fresh();
-  await good("clone", at, { url, ref: "wide" });
-  await remoteGit(at, "fetch", "-q", url, "main:main");
-  const requests = server.requests.length;
-  for (const [op, args] of [
-    ["checkout", { ref: "main" }], ["checkout", {}], ["pull", { url, ref: "wide" }], ["fastForward", { url, ref: "wide" }],
-    ["merge", { theirs: "main" }], ["cherryPick", { oid: "HEAD" }], ["abortMerge"], ["abortMerge", { commit: "main" }], ["stash", { op: "push" }],
-  ]) await refused(at, op, args);
-  assert.equal(server.requests.length, requests, "nothing is asked of the server");
-  // One file beside the folder can still be looked at and put back, and the rest works.
-  await good("checkout", at, { filepaths: ["README.md"], force: true });
-  fs.writeFileSync(path.join(at, "wide/f1"), "changed");
-  await good("add", at, { filepath: "wide/f1" });
-  await good("commit", at, { message: "changed" });
-  await good("push", at, { url, ref: "wide" });
-  assert.equal(git(at, ["status", "--porcelain"]).toString(), "");
-  // Without an index, a small commit can still be checked out.
-  const bare = fresh();
-  await good("clone", bare, { url, ref: "wide", noCheckout: true });
-  await remoteGit(bare, "fetch", "-q", url, "main:main");
-  await good("checkout", bare, { ref: "main" });
-});
-
-test("whole_tree_commands_refuse_paths_too_long_to_hold", async () => {
-  const dir = fresh();
-  await good("clone", dir, { url });
-  const blob = git(dir, ["hash-object", "-w", "--stdin"], "x").toString().trim();
-  const below = (tree, depth) => {
-    for (let i = 0; i < depth; i++) tree = git(dir, ["mktree"], `040000 tree ${tree}\t${"d".repeat(250)}\n`).toString().trim();
-    return tree;
-  };
-  const folder = git(dir, ["mktree"], Array.from({ length: 1000 }, (_, i) => `100644 blob ${blob}\tf${i}\n`).join("")).toString().trim();
-  const files = git(dir, ["mktree"], [0, 1, 2, 3, 4].map(i => `040000 tree ${folder}\t${i}\n`).join("")).toString().trim();
-  for (const [name, tree] of [["long", below(files, 17)], ["wide", below(files, 8)]]) {
-    git(dir, ["update-ref", `refs/heads/${name}`, commitTree(dir, `040000 tree ${tree}\tx\n`)]);
-    const r = await run("checkout", dir, { ref: name });
-    assert.deepEqual([r.isError, r.text], [true, "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work."]);
-  }
-  // An index of a clone may have such paths.
-  git(dir, ["read-tree", "wide"]);
-  const r = await run("checkout", dir, { ref: "main" });
-  assert.match(r.text, /^The paths of this repository's files are too long/);
+  let twice = git(dir, ["mktree"], `100644 blob ${blob}\tf\n`).toString().trim();
+  for (let i = 0; i < 40; i++) twice = git(dir, ["mktree"], `040000 tree ${twice}\ta\n040000 tree ${twice}\tb\n`).toString().trim();
+  git(dir, ["update-ref", "refs/heads/twice", commitTree(dir, `040000 tree ${twice}\ttwice\n`, "main")]);
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(new Error("stopped")), 300);
+  await assert.rejects(run("checkout", dir, { ref: "twice" }, { signal: stop.signal }), /stopped|aborted/);
+  assert.equal(git(dir, ["status", "--porcelain"]).toString(), "");
+  assert.ok(!fs.existsSync(path.join(dir, "twice")));
 });
 
 test("an_object_made_from_deltas_over_2_gb_is_not_made", async () => {

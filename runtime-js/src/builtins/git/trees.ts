@@ -3,7 +3,7 @@ import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
 import { eachEntry, ENTRY_HEAD, type IndexReader } from "./git-index.ts";
-import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES } from "./iso.ts";
+import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES, TooLargeForIso } from "./iso.ts";
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
 import { MAX_READ, type ObjectStore } from "./objects.ts";
@@ -142,12 +142,34 @@ export async function checkMerged({ env, context, gitdir, pace }: Repo): Promise
   throw e;
 }
 
-/** A tree under construction. */
-interface Making {
-  /** Where its folder's name starts in the path at hand. */
-  from: number;
+/** A tree under construction: the first `n` bytes of `b`. */
+export interface Making {
   b: Uint8Array;
   n: number;
+}
+
+/** Adds an entry to `t`; they have to come in the order of `compareNames`. */
+export function addEntry(t: Making, mode: number, name: Uint8Array, id: Uint8Array): void {
+  const digits = mode.toString(8);
+  const need = t.n + digits.length + name.length + 22;
+  if (need > t.b.length) {
+    const b = new Uint8Array(Math.max(need, t.b.length * 2));
+    b.set(t.b.subarray(0, t.n));
+    t.b = b;
+  }
+  for (let i = 0; i < digits.length; i++) t.b[t.n++] = digits.charCodeAt(i);
+  t.b[t.n++] = 32;
+  t.b.set(name, t.n);
+  t.n += name.length;
+  t.b[t.n++] = 0;
+  t.b.set(id, t.n);
+  t.n += 20;
+}
+
+/** The tree of a folder of the index under construction. */
+interface MakingFolder extends Making {
+  /** Where its folder's name starts in the path at hand. */
+  from: number;
   /** The id of the folder at the same path in the last commit, and the folders in it when they have been looked up. */
   was?: string;
   folders?: Map<string, string>;
@@ -176,25 +198,9 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
   /** The path of the folder at hand, each name with a slash after it. */
   let path = new Uint8Array(1024);
   let length = 0;
-  const stack: Making[] = [{ from: 0, b: new Uint8Array(4096), n: 0, was: head }];
+  const stack: MakingFolder[] = [{ from: 0, b: new Uint8Array(4096), n: 0, was: head }];
 
-  const add = (t: Making, mode: number, name: Uint8Array, id: Uint8Array): void => {
-    const digits = mode.toString(8);
-    const need = t.n + digits.length + name.length + 22;
-    if (need > t.b.length) {
-      const b = new Uint8Array(Math.max(need, t.b.length * 2));
-      b.set(t.b.subarray(0, t.n));
-      t.b = b;
-    }
-    for (let i = 0; i < digits.length; i++) t.b[t.n++] = digits.charCodeAt(i);
-    t.b[t.n++] = 32;
-    t.b.set(name, t.n);
-    t.n += name.length;
-    t.b[t.n++] = 0;
-    t.b.set(id, t.n);
-    t.n += 20;
-  };
-  const finish = async (t: Making): Promise<Uint8Array> => {
+  const finish = async (t: MakingFolder): Promise<Uint8Array> => {
     const bytes = t.b.subarray(0, t.n);
     const id = new Hasher("SHA-1").update(`tree ${t.n}\0`).update(bytes).finish();
     if (!dryRun && hex(id) !== t.was) await storeBytes(repo, "tree", bytes);
@@ -202,8 +208,8 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
   };
   /** Completes the folder at hand, and goes back to the one it is in. */
   const leave = async (): Promise<void> => {
-    const t = stack.pop() as Making;
-    add(stack[stack.length - 1], FOLDER, path.subarray(t.from, length - 1), await finish(t));
+    const t = stack.pop() as MakingFolder;
+    addEntry(stack[stack.length - 1], FOLDER, path.subarray(t.from, length - 1), await finish(t));
     length = t.from;
   };
   const isHere = (e: IndexReader): boolean => {
@@ -212,7 +218,7 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
     for (let i = length - 1; i >= 0; i--) if (e.b[e.from + i] !== path[i]) return false;
     return true;
   };
-  const file = (e: IndexReader): void => add(stack[stack.length - 1], e.mode, e.b.subarray(e.from + length, e.to), e.oid);
+  const file = (e: IndexReader): void => addEntry(stack[stack.length - 1], e.mode, e.b.subarray(e.from + length, e.to), e.oid);
   const folderEnd = (e: IndexReader): number => {
     const end = e.b.indexOf(47, e.from + length);
     return end < e.to ? end : -1;
@@ -361,12 +367,12 @@ export async function checkTree(store: ObjectStore, root: string, pace: Pace, fi
     let entries = 0;
     for (let at = 0; at < t.length; at = entry.to + 21) {
       readEntry(t, at);
-      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLarge(folderTooLarge(folderPath(next.folder)));
+      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLargeForIso(folderTooLarge(folderPath(next.folder)));
       const folder = entry.mode === FOLDER;
-      if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
+      if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLargeForIso(TOO_MANY_FILES);
       const length = next.length + entry.to - entry.from + 1;
       bytes += ENTRY_HEAD + length;
-      if (bytes > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
+      if (bytes > MAX_INDEX_BYTES) throw new TooLargeForIso(PATHS_TOO_LONG);
       if (!folder) continue;
       let path: string | undefined;
       if (next.path !== undefined) {
@@ -393,11 +399,6 @@ export async function treeAt(store: ObjectStore, oid: string): Promise<string | 
   }
 }
 
-/** The first parent of the commit `oid`. */
-export async function parentOf(store: ObjectStore, oid: string): Promise<string | undefined> {
-  return (await named(store, oid)).parents[0];
-}
-
 /** Refuses the files of the tree `to` that a command would write over those of `from` when one is over `MAX_READ`. */
 export async function checkFiles(store: ObjectStore, to: string, from: string | undefined, pace: Pace): Promise<void> {
   const files = new Set<string>();
@@ -412,8 +413,7 @@ export async function checkFiles(store: ObjectStore, to: string, from: string | 
   }
 }
 
-export const tooLargeToWrite = (path: string): TooLarge =>
-  new TooLarge(`${path} is over 32 MB. PiDroid can clone a file that large but not check it out later.`);
+export const tooLargeToWrite = (path: string): TooLarge => new TooLargeForIso(`${path} is over 32 MB.`);
 
 /** What a commit or tag names (https://git-scm.com/docs/git-cat-file): a commit its tree and parents, a tag its object. */
 interface Named {

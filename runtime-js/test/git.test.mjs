@@ -686,7 +686,7 @@ test("an_interrupted_pruning_fetch_keeps_a_ref_that_a_folder_of_refs_would_repla
 });
 
 test("a_folder_of_too_many_files_is_named", async () => {
-  const rest = " has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
+  const rest = " has more than 3,000 files. That is too large for git stash in PiDroid. Other git commands still work.";
   for (const [folder, named] of [["", "The top folder of this repository"], ["a/b/", "The folder a/b"]]) {
     const dir = fresh();
     fs.mkdirSync(path.join(dir, folder), { recursive: true });

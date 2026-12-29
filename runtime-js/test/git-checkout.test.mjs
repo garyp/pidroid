@@ -306,33 +306,26 @@ test("progress_never_pauses_for_a_second", async () => {
   assert.equal(status(dir), "");
 });
 
-test("a_checkout_of_a_file_over_32_mb_names_it", async () => {
+test("a_file_over_32_mb_is_checked_out_and_pulled", async () => {
   const dir = fresh();
   const big = Buffer.alloc(33 << 20, "big ");
   const oid = line(big);
-  assert.equal(oid, oidOf("blob", big).toString("hex"));
   branch("big", tree(["40000", "media", tree(["100644", "film.bin", oid])]));
+  const film = path.join(dir, "media/film.bin");
   await good("clone", dir, { url, ref: "big" });
   assert.equal(status(dir), "");
-  assert.ok(fs.readFileSync(path.join(dir, "media/film.bin")).equals(big));
+  assert.ok(fs.readFileSync(film).equals(big));
   await good("fetch", dir, { url, ref: "main", singleBranch: true });
   await good("checkout", dir, { ref: "main" });
-  assert.ok(!fs.existsSync(path.join(dir, "media/film.bin")));
-  const text = "media/film.bin is over 32 MB. PiDroid can clone a file that large but not check it out later.";
-  const refused = await run("checkout", dir, { ref: "big" });
-  assert.deepEqual([refused.isError, refused.text], [true, text]);
-  // Nothing has changed.
-  assert.equal(git(dir, ["symbolic-ref", "HEAD"]).toString().trim(), "refs/heads/main");
-  assert.equal(status(dir), "");
-  assert.ok(!fs.existsSync(path.join(dir, "media/film.bin")));
-  // A pull stops before the branch moves.
-  const main = git(dir, ["rev-parse", "main"]).toString();
+  assert.ok(!fs.existsSync(film));
+  await good("checkout", dir, { ref: "big" });
+  assert.ok(fs.readFileSync(film).equals(big));
+  await good("checkout", dir, { ref: "main" });
   const media = git(bare, ["rev-parse", "big:media"]).toString().trim();
   const root = Buffer.concat([git(bare, ["ls-tree", "main"]), Buffer.from(`40000 tree ${media}\tmedia\n`)]);
   const top = git(bare, ["mktree"], root).toString().trim();
   git(bare, ["update-ref", "refs/heads/main", git(bare, ["commit-tree", top, "-p", "main", "-m", "big"]).toString().trim()]);
-  const pulled = await run("pull", dir, { url, ref: "main" });
-  assert.deepEqual([pulled.isError, pulled.text], [true, text]);
-  assert.equal(git(dir, ["rev-parse", "main"]).toString(), main);
+  await good("pull", dir, { url, ref: "main" });
+  assert.ok(fs.readFileSync(film).equals(big));
   assert.equal(status(dir), "");
 });
