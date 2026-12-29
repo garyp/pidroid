@@ -1,6 +1,7 @@
 // Files larger than memory, over the call's `ExecutionEnv`: range reads through a page cache, and buffered writes.
-import type { Context } from "@earendil-works/chord/context";
+import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { BinaryReader, ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
+import { envFs, type FileHandle } from "pidroid:files";
 
 /** `r`'s value; a failure is thrown as an `Error` with the file error's message and `code`. */
 export function must<T>(r: Result<T, FileError>): T {
@@ -19,13 +20,10 @@ export function sizeText(bytes: number): string {
   return bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(1)} GB`;
 }
 
-/** Whether `path` is in `/shared`, where a file is written whole: it has no append and no rename. */
+/** Whether `path` is in `/shared`, where a file cannot be renamed, and is saved as a whole when it is closed. */
 export function isShared(path: string): boolean {
   return path.startsWith("/shared/");
 }
-
-/** The most bytes of a file the file layer writes in one call. */
-const MAX_WRITE = 32 << 20;
 
 /** A size the git tool refuses, whose message says what to do instead. */
 export class TooLarge extends Error {}
@@ -111,44 +109,49 @@ export function openBase(env: ExecutionEnv, path: string, context: Context, cach
 }
 
 const PIECE = 1 << 20;
+/** Starts the names of a repository's temporary files. Those in `/shared` have theirs outside it, with other files. */
+export const TEMPORARY = "tmp_";
+const SHARED_TEMPORARY = "git-tmp_";
+/** How old a temporary file is when nothing can still be writing it. */
+const STALE_MS = 3_600_000;
+
+/** Removes the temporary files that a killed command left in `dir`, whose names start with `prefix`. */
+export async function removeStale(env: ExecutionEnv, context: Context, dir: string, prefix = TEMPORARY): Promise<void> {
+  for (const e of must(await env.listDir(dir, context))) {
+    if (e.name.startsWith(prefix) && e.kind === "file" && Date.now() - e.mtimeMs > STALE_MS) await env.remove(e.path, { force: true }, context);
+  }
+}
 
 /**
- * Writes one new file in pieces of 1 MiB. A file in `/shared` is kept in memory and written by `finish`, so there it can
- * have `MAX_WRITE` bytes; past that `add` throws a `TooLarge` with the text `tooLarge`.
+ * Writes one new file in pieces of 1 MiB. `path` is where its bytes are: at first the one given, but for a file in
+ * `/shared`. There is no rename there, and an app that is killed must not leave half a file, so that one is made as a
+ * temporary file elsewhere, and `place` copies it.
  */
 export class Output {
   private buf = new Uint8Array(PIECE);
   private n = 0;
-  private started = false;
-  /** Whether the file is kept in memory until `finish`. */
-  readonly whole: boolean;
+  private file: FileHandle | undefined;
+  private finished = false;
+  /** Whether `path` is a file this has made. */
+  private made = false;
+  private readonly shared: boolean;
   /** The bytes added so far. */
   size = 0;
   constructor(
     private readonly env: ExecutionEnv,
     public path: string,
     private readonly context: Context,
-    private readonly tooLarge = "A file in /shared can be up to 32 MB. Use a folder in /files.",
   ) {
-    this.whole = isShared(path);
+    this.shared = isShared(path);
   }
 
   /** Copies `b`. Settled work gives `undefined`, so a caller awaits only when there is something to wait for. */
   add(b: Uint8Array): Promise<void> | undefined {
-    if (this.whole) this.makeRoom(b.length);
-    if (b.length > this.buf.length - this.n) return this.addLong(b);
+    if (b.length > PIECE - this.n) return this.addLong(b);
     this.buf.set(b, this.n);
     this.n += b.length;
     this.size += b.length;
-    return this.n === PIECE && !this.whole ? this.write() : undefined;
-  }
-
-  private makeRoom(more: number): void {
-    const need = this.n + more;
-    if (need > MAX_WRITE) throw new TooLarge(this.tooLarge);
-    if (need > this.buf.length) {
-      this.buf = new Uint8Array(this.buf.buffer.transfer(Math.min(MAX_WRITE, Math.max(need, Math.ceil(this.buf.length * 1.5)))));
-    }
+    return this.n === PIECE ? this.write() : undefined;
   }
 
   private async addLong(b: Uint8Array): Promise<void> {
@@ -163,17 +166,90 @@ export class Output {
   }
 
   private async write(): Promise<void> {
-    const bytes = this.buf.subarray(0, this.n);
+    const { n } = this;
     this.n = 0;
-    // The first write replaces what is there.
-    must(await (this.started ? this.env.appendFile(this.path, bytes, this.context) : this.env.writeFile(this.path, bytes, this.context)));
-    this.started = true;
+    if (this.file === undefined) {
+      if (this.shared) {
+        this.path = must(await this.env.createTempFile({ prefix: SHARED_TEMPORARY }, this.context));
+        this.made = true;
+        await removeStale(this.env, this.context, this.path.slice(0, this.path.lastIndexOf("/")), SHARED_TEMPORARY);
+      }
+      this.file = await envFs(this.env, this.context).promises.open(this.path, "w");
+      this.made = true;
+    }
+    await this.file.write(this.buf, 0, n);
   }
 
-  /** Writes what is left; the file is complete. One that is kept `whole` can still get another path here. */
-  async finish(path = this.path): Promise<void> {
-    if (this.whole) this.path = path;
-    if (this.n > 0 || !this.started) await this.write();
+  /** Writes what is left; the file at `path` is complete. */
+  async finish(): Promise<void> {
+    if (this.finished) return;
+    if (this.file === undefined && !this.shared) {
+      // A small file is one call.
+      this.made = true;
+      must(await this.env.writeFile(this.path, this.buf.subarray(0, this.n), this.context));
+    } else {
+      if (this.n > 0 || this.file === undefined) await this.write();
+      const { file } = this;
+      this.file = undefined;
+      await file?.close();
+    }
+    this.end();
+  }
+
+  private end(): void {
+    this.finished = true;
     this.buf = new Uint8Array(0);
+  }
+
+  /** Completes the file, and gives it the name `path`, in place of what is there. */
+  async place(path: string): Promise<void> {
+    const { env, context } = this;
+    if (this.shared && this.size < PIECE && !this.made) {
+      must(await env.writeFile(path, this.buf.subarray(0, this.n), context));
+      this.end();
+    } else {
+      await this.finish();
+      if (this.path === path) return;
+      if (this.shared) {
+        await copy(env, context, this.path, path);
+        must(await env.remove(this.path, { force: true }, context));
+      } else must(await env.renameFile(this.path, path, context));
+    }
+    this.path = path;
+    this.made = true;
+  }
+
+  /** Removes the file if this has made it, even after Stop. */
+  async discard(): Promise<void> {
+    const { file } = this;
+    this.file = undefined;
+    this.end();
+    await file?.close().catch(() => {});
+    if (this.made) await this.env.remove(this.path, { force: true }, withoutAbortSignal(this.context));
+    this.made = false;
+  }
+}
+
+/** Copies the file `from` to `to`, which stays as it was when that fails. */
+async function copy(env: ExecutionEnv, context: Context, from: string, to: string): Promise<void> {
+  const { promises } = envFs(env, context);
+  const input = await promises.open(from);
+  try {
+    const output = await promises.open(to, "w");
+    const b = new Uint8Array(PIECE);
+    for (;;) {
+      // Closing `output` puts what it has in place, so when this fails it is left for the garbage collector to discard.
+      const { bytesRead } = await input.read(b);
+      if (bytesRead === 0) break;
+      try {
+        await output.write(b, 0, bytesRead);
+      } catch (e) {
+        await output.close().catch(() => {});
+        throw e;
+      }
+    }
+    await output.close();
+  } finally {
+    await input.close();
   }
 }

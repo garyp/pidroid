@@ -499,6 +499,43 @@ test("a_fetch_in_shared", async () => {
   assert.equal((await good("readBlob", "/shared/r", { oid: tip, filepath: "shared.txt" }, { on })).blob.text, "shared");
 });
 
+test("a_repository_with_a_60_mb_pack_in_shared", async () => {
+  const root = fresh();
+  fs.mkdirSync(root);
+  const on = withShared(env, root);
+  const dir = path.join(root, "large");
+  await pushUpstream(Object.fromEntries(["one", "two", "three"].map(name => [`${name}.bin`, randomBytes(20 << 20)])));
+  // What a clone that was killed left, and a file that is not git's.
+  const temporary = await on.createTempFile({ prefix: "git-tmp_" }, m.BACKGROUND_CONTEXT);
+  const folder = path.dirname(temporary.value);
+  fs.writeFileSync(path.join(folder, "other"), "");
+  fs.writeFileSync(path.join(folder, "git-tmp_new"), "");
+  for (const name of [path.basename(temporary.value), "other"]) fs.utimesSync(path.join(folder, name), 1, 1);
+  on.createTempFile = async options => {
+    const file = path.join(folder, `${options.prefix}${n++}`);
+    fs.writeFileSync(file, "");
+    return { ok: true, value: file };
+  };
+  await good("clone", "/shared/large", { url }, { on });
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["git-tmp_new", "other"]);
+  const [pack] = packsOf(dir).filter(name => name.endsWith(".pack"));
+  assert.ok(fs.statSync(path.join(dir, ".git/objects/pack", pack)).size > 60e6);
+  assert.equal((await remoteGit(dir, "status", "--porcelain")).trim(), "");
+  // A file larger than git keeps in memory, and a small one.
+  fs.writeFileSync(path.join(dir, "four.bin"), randomBytes(35 << 20));
+  fs.writeFileSync(path.join(dir, "note"), "note");
+  await good("add", "/shared/large", { filepath: ["four.bin", "note"] }, { on });
+  const commit = await good("commit", "/shared/large", { message: "more", author: { name: "T", email: "t@e" } }, { on });
+  assert.equal((await remoteGit(dir, "rev-parse", "HEAD")).trim(), commit);
+  const tip = await pushUpstream({ "five.bin": randomBytes(1 << 20) });
+  await good("fetch", "/shared/large", { url, ref: "main" }, { on });
+  assert.equal(refOf(dir), tip);
+  await remoteGit(dir, "fsck", "--strict");
+  assert.equal((await remoteGit(dir, "status", "--porcelain")).trim(), "");
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["git-tmp_new", "other"]);
+  assert.deepEqual(fs.readdirSync(dir, { recursive: true }).filter(name => /tmp_|\.lock$/.test(name)), []);
+});
+
 test("whole_tree_commands_refuse_a_large_index", async () => {
   const dir = fresh();
   await good("clone", dir, { url, depth: 2 });

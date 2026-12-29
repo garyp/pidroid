@@ -321,7 +321,7 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
     try {
       await write();
     } catch (error) {
-      if ((error as { code?: string }).code === "invalid") files.skip[i] = 1;
+      if ((error as { code?: string }).code === "invalid" || (error as { code?: string }).code === "EINVAL") files.skip[i] = 1;
       else failed ??= { error };
     }
   };
@@ -343,7 +343,7 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
         let large: Output | undefined;
         let at = 0;
         let refused = false;
-        await store.stream(files.oidOf(i), (type, size) => {
+        const streamed = store.stream(files.oidOf(i), (type, size) => {
           if (type !== "blob") throw new PackError("a file is not one");
           if (size <= SMALL) {
             const whole = (small = new Uint8Array(size));
@@ -359,8 +359,15 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
             return wait && settle(i, () => wait).then(() => void (refused = failed !== undefined || files.skip[i] === 1));
           };
         }, place(i));
+        try {
+          await streamed;
+        } catch (e) {
+          await (large as Output | undefined)?.discard();
+          throw e;
+        }
         const file = large as Output | undefined;
-        if (file !== undefined && !refused) await settle(i, () => file.finish());
+        if (file !== undefined && !refused) await settle(i, () => file.place(path));
+        if (file !== undefined && (failed !== undefined || files.skip[i] === 1)) await file.discard();
         const content = small as Uint8Array | undefined;
         if (content !== undefined) {
           bytes += content.length;

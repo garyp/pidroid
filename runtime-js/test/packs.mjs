@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
@@ -128,11 +129,40 @@ export async function* inPieces(bytes, size = 65515) {
   for (let i = 0; i < bytes.length; i += size) yield new Uint8Array(bytes.subarray(i, i + size));
 }
 
+/** An open file as PiDroid's environment gives it (`VfsExecutionEnv.openFile`). A `staged` one is in place once committed. */
+function openFile(at, flag, staged) {
+  const to = staged && flag !== "r" ? path.join(os.tmpdir(), `staged-${crypto.randomUUID()}`) : at;
+  const ok = value => ({ ok: true, value });
+  const fd = fs.openSync(to, flag);
+  return ok({
+    staged: to !== at,
+    async info() {
+      const s = fs.fstatSync(fd);
+      return ok({ name: path.basename(at), path: at, kind: "file", size: s.size, mtimeMs: s.mtimeMs });
+    },
+    async read(offset, length) {
+      const b = new Uint8Array(Math.min(length, 4 << 20));
+      return ok(b.slice(0, fs.readSync(fd, b, 0, b.length, offset)));
+    },
+    async write(offset, data) {
+      fs.writeSync(fd, data, 0, data.length, offset);
+      return ok(undefined);
+    },
+    async close(commit) {
+      fs.closeSync(fd);
+      if (to === at) return ok(undefined);
+      if (commit) fs.copyFileSync(to, at);
+      fs.rmSync(to);
+      return ok(undefined);
+    },
+  });
+}
+
 /**
- * `env` with `/shared` as Android has it, over the folder `root`: no append and no rename, a file written and read whole
- * and at most 32 MiB.
+ * `env` with `/shared` as Android has it, over the folder `root`: no append and no rename, and what an open file gets is
+ * saved when it closes. `opened` is told the path and flag of each file opened there.
  */
-export function withShared(env, root) {
+export function withShared(env, root, opened = () => {}) {
   const real = p => (p === "/shared" || p.startsWith("/shared/") ? root + p.slice(7) : p);
   const back = p => (p.startsWith(root) ? `/shared${p.slice(root.length)}` : p);
   const refuse = (p, what) => ({ ok: false, error: Object.assign(new Error(`${p}: ${what} is not supported on /shared`), { code: "not_supported" }) });
@@ -141,12 +171,15 @@ export function withShared(env, root) {
   for (const name of ["readTextFile", "readBinaryFile", "openBinaryReader", "fileInfo", "exists", "createDir", "remove", "listDir", "writeFile", "appendFile"]) {
     on[name] = async (p, ...rest) => {
       if (shared(p) && name === "appendFile") return refuse(p, "appending");
-      if (shared(p) && name === "writeFile") assert.ok(rest[0].length <= 32 << 20, "a write over 32 MiB");
       const r = await env[name](real(p), ...rest);
       if (name === "listDir" && r.ok) return { ok: true, value: r.value.map(e => ({ ...e, path: back(e.path) })) };
       return r;
     };
   }
+  on.openFile = async (p, flag) => {
+    if (shared(p)) opened(p, flag);
+    return openFile(real(p), flag, shared(p));
+  };
   on.absolutePath = async (p, ...rest) => (shared(p) ? { ok: true, value: p } : env.absolutePath(p, ...rest));
   on.renameFile = async (a, b, ...rest) => (shared(a) || shared(b) ? refuse(a, "renaming") : env.renameFile(a, b, ...rest));
   return on;

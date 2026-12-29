@@ -102,7 +102,8 @@ async function good(...args) {
   assert.equal(r.isError, false, r.text);
   return r.value;
 }
-const status = dir => git(dir, ["status", "--porcelain", "-z"]).toString();
+// It leaves the index as it is: git would note its own numbers of each file there.
+const status = dir => git(dir, ["--no-optional-locks", "status", "--porcelain", "-z"]).toString();
 
 test("real_git_sees_a_clean_status", async () => {
   for (const ref of ["modes", "v1", "light"]) {

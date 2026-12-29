@@ -1,10 +1,10 @@
 // The index of a repository (https://git-scm.com/docs/index-format), read and written as a stream, so that its size does
 // not matter.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
-import { isShared, must, Output, Pages, TooLarge } from "./files.ts";
+import { must, Output, Pages, TooLarge } from "./files.ts";
 import type { Pace } from "./pace.ts";
 
 /** The bytes of an entry before its path, without the extended flags. */
@@ -19,7 +19,6 @@ const INTENT_TO_ADD = 0x2000;
 const MAX_CHANGES = 100 << 20;
 const TOO_MANY_CHANGES = "This adds more files than PiDroid can add at once. Add one folder at a time.";
 const UNKNOWN_FORMAT = "This repository's index is in a format PiDroid cannot read.";
-const SHARED_TOO_LARGE = "This repository's index is over 32 MB, too large for a folder in /shared. Clone it into /files.";
 
 /** What the index says of a file. */
 export interface EntryData {
@@ -72,13 +71,13 @@ export class NewIndex {
 
   /** `extended` is whether an entry may have extended flags. */
   constructor(
-    private readonly env: ExecutionEnv,
-    private readonly context: Context,
+    env: ExecutionEnv,
+    context: Context,
     private readonly gitdir: string,
     count: number,
     extended: boolean,
   ) {
-    this.out = new Output(env, `${gitdir}/index.lock`, context, SHARED_TOO_LARGE);
+    this.out = new Output(env, `${gitdir}/index.lock`, context);
     this.view.setUint32(0, 0x44495243);
     this.view.setUint32(4, extended ? 3 : 2);
     this.view.setUint32(8, count);
@@ -115,14 +114,12 @@ export class NewIndex {
   async finish(): Promise<void> {
     await this.flush();
     await this.out.add(this.sum.finish());
-    const { env, context, gitdir } = this;
-    await this.out.finish(`${gitdir}/index`);
-    if (!isShared(gitdir)) must(await env.renameFile(`${gitdir}/index.lock`, `${gitdir}/index`, context));
+    await this.out.place(`${this.gitdir}/index`);
   }
 
   /** Removes what was written, even after Stop. */
-  async abandon(): Promise<void> {
-    if (!isShared(this.gitdir)) await this.env.remove(`${this.gitdir}/index.lock`, { force: true }, withoutAbortSignal(this.context));
+  abandon(): Promise<void> {
+    return this.out.discard();
   }
 }
 

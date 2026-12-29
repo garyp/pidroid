@@ -265,7 +265,11 @@ async fn a_40_mib_file_is_read_written_and_copied() {
         )
         .await;
     }
-    copy("probeCopyWhole", json!(["/workspace/a", "/workspace/t", true])).await;
+    copy(
+        "probeCopyWhole",
+        json!(["/workspace/a", "/workspace/t", true]),
+    )
+    .await;
     for name in ["b", "b2", "d", "d2", "t"] {
         same(workspace.join(name));
     }

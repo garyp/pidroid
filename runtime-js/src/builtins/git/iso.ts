@@ -263,6 +263,12 @@ export function needsIndexFirst(op: string, options: Record<string, unknown>): b
 }
 
 /**
+ * The largest file isomorphic-git is given. It holds a file's content several times over, to hash, compress or merge it,
+ * and memory that runs out restarts the runtime.
+ */
+const MAX_FILE = 32 << 20;
+
+/**
  * `fs` for a command on `gitdir`. One that loads the index gets none that `checkIndex` refuses, and files are read only
  * while `writes` has room.
  */
@@ -273,6 +279,9 @@ export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Contex
     async readFile(path, options) {
       if (path === index) await checkIndex(env, context, gitdir);
       await writes.room();
+      // What is not there or cannot be read is `readFile`'s to tell.
+      const info = await env.fileInfo(path, context);
+      if (info.ok && info.value.size > MAX_FILE) throw new TooLarge(`${path} is over ${MAX_FILE >> 20} MB, too large for this git command in PiDroid.`);
       return fs.readFile(path, options);
     },
     writeFile(path, data, options) {

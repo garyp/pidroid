@@ -722,8 +722,10 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     const { dir, gitdir } = repo;
     const filepath = pathInTree(dir, options.filepath);
     if (!filepath) throw new Error("status needs args.filepath, a file in the repository.");
-    const index = await onlyPath(repo, filepath);
-    return git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+    const { index, changed } = await onlyPath(repo, filepath);
+    const status = await git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+    // "*": the work tree has what is not staged.
+    return changed ? `*${status}` : status;
   }],
   ["commit", async (repo, base, options) => {
     await checkMerged(repo);

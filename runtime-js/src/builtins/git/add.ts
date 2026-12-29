@@ -3,7 +3,7 @@
 import type { FileInfo } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import type { NodeFsPromises } from "pidroid:files";
-import { must, TooLarge } from "./files.ts";
+import { must } from "./files.ts";
 import { eachEntry, Entries, IndexReader, smallIndex, split, updateIndex, type Removal } from "./git-index.ts";
 import { fileId, storeFile, type Repo } from "./loose.ts";
 import { MAX_READ } from "./objects.ts";
@@ -333,15 +333,17 @@ export async function addPaths(repo: Repo, fs: NodeFsPromises, paths: unknown[],
 
 /**
  * An index that has only the file `path` of the repository's, if it does, for isomorphic-git's `status` of that file. It
- * reads a file whose time is not that of the index, up to `MAX_READ`: a larger one is looked at here.
+ * reads a file whose time is not that of the index into memory, so one over `MAX_READ` is looked at here, and the index
+ * says what it has. `changed` is whether that is not what is staged.
  */
-export async function onlyPath(repo: Repo, path: string): Promise<Uint8Array> {
+export async function onlyPath(repo: Repo, path: string): Promise<{ index: Uint8Array; changed: boolean }> {
   const { env, context, dir, gitdir, pace } = repo;
   const want = encoder.encode(path);
   const parts: Uint8Array[] = [];
   let extended = false;
   let whole = false;
   let same = false;
+  let changed = false;
   const info = await env.fileInfo(`${dir}/${path}`, context);
   await eachEntry(env, context, gitdir, pace, e => {
     if (e.compare(want) !== 0) return;
@@ -350,18 +352,19 @@ export async function onlyPath(repo: Repo, path: string): Promise<Uint8Array> {
     if (e.stage === 0 && !e.intentToAdd) whole = true;
     same = info.ok && !e.racy && e.size === info.value.size % 2 ** 32 && e.isFrom(info.value.mtimeMs);
   });
-  if (info.ok && info.value.kind !== "directory" && info.value.size > MAX_READ && whole && !same) {
+  if (info.ok && info.value.kind !== "directory" && info.value.size > MAX_READ && whole) {
     const [entry] = parts;
-    const id = await fileId(repo, `${dir}/${path}`, info.value.size);
-    if (hex(id) !== hex(entry.subarray(40, 60))) throw new TooLarge(`${path} is over 32 MB and has changed since it was added. PiDroid cannot compare a file that large with the last commit. Add it to stage the change.`);
+    if (!same) {
+      const id = await fileId(repo, `${dir}/${path}`, info.value.size);
+      changed = hex(id) !== hex(entry.subarray(40, 60));
+      entry.set(id, 40);
+    }
+    // All it compares, as the file layer's `stat` gives it: another git leaves other numbers (`encodeEntry`).
     const v = new DataView(entry.buffer, entry.byteOffset);
     const { seconds, nanos } = split(info.value.mtimeMs);
-    for (const at of [0, 8]) {
-      v.setUint32(at, seconds);
-      v.setUint32(at + 4, nanos);
-    }
+    for (const [at, n] of [[0, seconds], [4, nanos], [8, seconds], [12, nanos], [20, 0], [28, 1], [32, 1], [36, info.value.size]]) v.setUint32(at, n);
   }
-  return smallIndex(parts, extended);
+  return { index: smallIndex(parts, extended), changed };
 }
 
 /** The functions of isomorphic-git that `addKeepingSymlinks` uses. */

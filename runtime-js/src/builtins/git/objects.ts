@@ -1,12 +1,12 @@
 // Reads a repository's objects from its packs and its loose files (https://git-scm.com/docs/pack-format), without
 // holding a pack or its index in memory.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { Hasher, Inflater } from "pidroid:bytes";
 import { applyDelta, checkMade, deltaResult, streamDelta } from "./delta.ts";
 import { headerAt, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, REF_DELTA, TYPES, type Sink } from "./entries.ts";
-import { BASE_CACHE_MAX, baseCache, isShared, must, openBase, Output, Pages } from "./files.ts";
+import { BASE_CACHE_MAX, baseCache, must, openBase, Output, Pages, TEMPORARY } from "./files.ts";
 import type { Pace } from "./pace.ts";
 import { hex, IN_MEMORY } from "./receive.ts";
 
@@ -120,10 +120,8 @@ export class ObjectStore {
     private readonly pace: Pace,
     private readonly room: () => Promise<void> | undefined,
   ) {
-    // An open reader in /shared holds its whole file.
-    const few = isShared(gitdir);
-    this.packFiles = new OpenFiles(env, context, few ? 1 : PACKS_OPEN, PACK_PAGE, PACK_PAGES);
-    this.indexFiles = new OpenFiles(env, context, few ? 1 : INDEXES_OPEN, INDEX_PAGE, INDEX_PAGES);
+    this.packFiles = new OpenFiles(env, context, PACKS_OPEN, PACK_PAGE, PACK_PAGES);
+    this.indexFiles = new OpenFiles(env, context, INDEXES_OPEN, INDEX_PAGE, INDEX_PAGES);
   }
 
   /** `room` is waited for before each object is read: it says when there is memory for one more. */
@@ -459,13 +457,14 @@ export class ObjectStore {
     const key = (offset: number): string => `${pack.number}:${offset}`;
     /** The deltas from the object down to its base. */
     const deltas: { offset: number; at: number; size: number }[] = [];
-    let base: { type: string; size: number; bytes?: Uint8Array; path?: string } | undefined;
-    const temporary = new Set<string>();
+    let base: { type: string; size: number; bytes?: Uint8Array; file?: Output } | undefined;
+    const temporary = new Set<Output>();
     /** A new file for an object too large for memory. */
     const output = (): Output => {
-      const path = `${this.gitdir}/objects/pack/tmp_object_${Math.random().toString(36).slice(2, 12)}`;
-      temporary.add(path);
-      return new Output(this.env, path, this.context);
+      const path = `${this.gitdir}/objects/pack/${TEMPORARY}object_${Math.random().toString(36).slice(2, 12)}`;
+      const file = new Output(this.env, path, this.context);
+      temporary.add(file);
+      return file;
     };
     try {
       for (let offset = at; base === undefined; ) {
@@ -492,7 +491,7 @@ export class ObjectStore {
             const whole = output();
             await inflateTo(file, data, end, size, piece => whole.add(piece), z, pace);
             await whole.finish();
-            base = { type: name, size, path: whole.path };
+            base = { type: name, size, file: whole };
           }
           break;
         }
@@ -518,7 +517,7 @@ export class ObjectStore {
             continue;
           }
         }
-        const from = base.path === undefined ? undefined : await openBase(this.env, base.path, this.context, baseCache(base.size, BASE_CACHE_MAX));
+        const from = base.file === undefined ? undefined : await openBase(this.env, base.file.path, this.context, baseCache(base.size, BASE_CACHE_MAX));
         const whole = i > 0 ? output() : undefined;
         let size = 0;
         try {
@@ -532,16 +531,15 @@ export class ObjectStore {
         if (whole === undefined) return undefined;
         await whole.finish();
         // Its base is of no more use: so with a long chain of deltas no more than two objects are on storage at once.
-        if (base.path !== undefined) {
-          must(await this.env.remove(base.path, { force: true }, this.context));
-          temporary.delete(base.path);
+        if (base.file !== undefined) {
+          await base.file.discard();
+          temporary.delete(base.file);
         }
-        base = { type, size, path: whole.path };
+        base = { type, size, file: whole };
       }
       return { type: base.type, bytes: base.bytes as Uint8Array };
     } finally {
-      const context = withoutAbortSignal(this.context);
-      for (const path of temporary) await this.env.remove(path, { force: true }, context);
+      for (const file of temporary) await file.discard();
     }
   }
 

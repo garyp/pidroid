@@ -64,6 +64,10 @@ What stands where a limit below was removed or changed, copied here from section
 | `readFile` of a whole file | the 256 MiB heap | Asked of the engine at the time. In the desktop tests about 60 MiB is in use at rest, so about 165 MiB of bytes or 55 MiB of text fits. A handle has no limit | pid-7ej0, pid-tvw6 | files rows 3 and 4, app row 22 |
 | `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole | pid-7ej0 | files row 3, app row 22 |
 | 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 | pid-7ej0 | files row 37 |
+| 32 MiB for a file that `edit` changes | the 256 MiB heap | As before 2.6.0, when `readTextFile` had it. The tool holds the text whole several times and once in lines; not measured yet | pid-it8j | files row 3 |
+| 32 MiB for a file that isomorphic-git is given | the 256 MiB heap | As before 2.6.0, when `readFile` had it. It holds a file at least twice, to hash it, and reads many at once. The message says "this git command". C takes `status`, `checkout`, `pull` and `merge` off it | pid-pqqz | git rows 11, 13 and 31 |
+
+Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone.
 
 ## Area details
 

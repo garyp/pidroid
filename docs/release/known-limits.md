@@ -72,5 +72,7 @@ surprise you.
   history of more than 1.5 million objects cannot be cloned whole, only its newest part. In some repositories near
   these limits, such as several folders of thousands of files, or thousands of new files staged in one folder, those
   commands can still make PiDroid restart and stop what it was doing.
+- **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
+  `/workspace/recovered`. Ask the AI to copy it back.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

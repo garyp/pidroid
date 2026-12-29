@@ -62,6 +62,24 @@ function imageRead(): ToolRegistration {
   };
 }
 
+/** Largest file `edit` changes: it holds the file's text several times over, whole and in lines, to change and compare it. */
+const MAX_EDIT = 32 << 20;
+
+/** Upstream `edit`, which refuses a file that would not leave it room for its work. */
+function boundedEdit(): ToolRegistration {
+  const edit = createEditTool() as unknown as ToolRegistration;
+  const bounded = (env: ExecutionEnv): ExecutionEnv => {
+    const on = Object.create(env) as ExecutionEnv;
+    on.readTextFile = async (path, context) => {
+      const info = await env.fileInfo(path, context);
+      if (info.ok && info.value.size > MAX_EDIT) throw new Error(`${path} is ${Math.ceil(info.value.size / 1e6)} MB. PiDroid can edit files up to ${MAX_EDIT >> 20} MB.`);
+      return env.readTextFile(path, context);
+    };
+    return on;
+  };
+  return { ...edit, execute: (args, api, context) => edit.execute(args, api.env ? { ...api, env: bounded(api.env) } : api, context) };
+}
+
 /** An environment that moves without replacing (`VfsExecutionEnv`). */
 type MoveEnv = ExecutionEnv & {
   moveFile(from: string, to: string, context: Context): Promise<Result<void, FileError>>;
@@ -109,4 +127,4 @@ const move = defineTool({
   },
 });
 
-export const FsTools = defineExtension({ name: "fs-tools", tools: [imageRead(), createWriteTool(), createEditTool(), remove, move] });
+export const FsTools = defineExtension({ name: "fs-tools", tools: [imageRead(), createWriteTool(), boundedEdit(), remove, move] });
