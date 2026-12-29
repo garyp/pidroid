@@ -666,11 +666,7 @@ pub(crate) fn diff_detail(
     if !text.is_empty() {
         text.push('\n');
     }
-    Diff {
-        text,
-        more,
-        cut,
-    }
+    Diff { text, more, cut }
 }
 
 /// The extension allowed to call `ext_propose`: the install flow's built-in.
@@ -1364,10 +1360,16 @@ mod tests {
         ]);
         let d = diff_detail(&old, &new);
         let lines: Vec<&str> = d.text.lines().collect();
-        let after = lines.iter().position(|l| *l == "+after").expect("{lines:?}");
+        let after = lines
+            .iter()
+            .position(|l| *l == "+after")
+            .expect("{lines:?}");
         assert_eq!(lines[after - 1], "… 1 lines not shown");
         assert!(lines.contains(&"+evil();"));
         assert_eq!(d.more, 1);
-        assert_eq!(d.cut, std::collections::BTreeSet::from(["a.min.js".to_string()]));
+        assert_eq!(
+            d.cut,
+            std::collections::BTreeSet::from(["a.min.js".to_string()])
+        );
     }
 }
