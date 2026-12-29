@@ -105,6 +105,8 @@ List<String> _tokens(String line) => [
   String encode(List<String> line) => String.fromCharCodes([
     for (final t in line) codes.putIfAbsent(t, () => codes.length + 1),
   ]);
+  // The lines are the agent's and this runs on the UI thread, so the work per pair is bounded to protect frame time: a
+  // comparison that runs out of time comes out as all changed, and the lines keep their colour only.
   final diffs = diff(encode(a), encode(b), checklines: false, timeout: 0.1);
 
   var words = 0, changed = 0;
@@ -217,7 +219,8 @@ class _DiffTextState extends State<DiffText> {
     }
 
     // Spaces at the very end of a line get no shade or underline, so an invisible character follows them: a change
-    // of trailing spaces shows.
+    // of trailing spaces shows. Rust replaces any U+2060 in the content (`card_unsafe`), so this one cannot be mistaken
+    // for the file's: change neither without the other.
     TextSpan whole(int i, String kind, String text) {
       final line = span(i, kind, text);
       final spaced =
