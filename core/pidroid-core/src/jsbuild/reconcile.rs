@@ -62,7 +62,7 @@ use serde::{Deserialize, Serialize};
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
 use super::card::cut_chars;
-use super::generations::{replace_atomic, GenMeta, GenerationStore, SmokeResults};
+use super::generations::{replace_atomic, Change, GenMeta, GenerationStore, SmokeResults};
 use super::git::{self, GitError, Picked};
 use super::host_compat::{retired_call, RETIRED_HOST_FUNCTIONS};
 use super::overlay::Overlay;
@@ -86,7 +86,7 @@ const DEFERRED_TRIES: u32 = 3;
 /// How long after a counted try the next failed check counts: the agent can start several times within minutes.
 const DEFERRED_SPACING_MS: u64 = 6 * 60 * 60 * 1000;
 /// Most commits replayed.
-const MAX_COMMITS: usize = 1000;
+pub(super) const MAX_COMMITS: usize = 1000;
 
 /// The reasons a generation is set aside with when the update's reconciliation replaced it: it did not fail, and
 /// [`replaced_by`] reads them back. Data written by earlier releases holds them, so their wording stays.
@@ -209,6 +209,8 @@ pub struct Reconciled {
     pub edited: Vec<String>,
     /// The passing evaluation of `overlay` (its bytecode is cached by the install); none when nothing was built.
     pub candidate: Option<CandidateReport>,
+    /// The record of the replayed version's changes ([`GenMeta::changes`]). Empty unless `replayed` has commits.
+    pub changes: Vec<Change>,
 }
 
 /// What a replay in the store came to, before any check.
@@ -221,6 +223,7 @@ enum Replay {
         overlay: Overlay,
         messages: Vec<String>,
         outside_src: usize,
+        changes: Vec<Change>,
     },
     Conflict {
         commit: ObjectId,
@@ -311,13 +314,16 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
     }
     let mut at = onto;
     let mut commits = Vec::new();
+    // Each commit of the chain, with what it became (`None`: the new base has its change).
+    let mut picks = Vec::new();
     for c in &chain {
         match git::cherry_pick(&store, *c, at) {
             Ok(Picked::Commit(new)) => {
+                picks.push((*c, Some(new)));
                 commits.push(new);
                 at = new;
             }
-            Ok(Picked::Empty) => {}
+            Ok(Picked::Empty) => picks.push((*c, None)),
             Ok(Picked::Conflict { paths }) => return conflict_of(&store, *c, Some(paths)),
             Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
             Err(e) => return replay_error("PiDroid could not carry your commits over", e),
@@ -356,7 +362,28 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
         overlay,
         messages,
         outside_src,
+        changes: carried_changes(old, &picks),
     }
+}
+
+/// The record of the version that `picks` (each commit of `old`, oldest first, with what it became) makes. The changes
+/// an earlier update dropped, which `old` records but has no commit for, stay where they were.
+fn carried_changes(old: &GenMeta, picks: &[(ObjectId, Option<ObjectId>)]) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut recorded = old.changes.iter().peekable();
+    for (from, to) in picks {
+        let from = from.to_string();
+        while let Some(dropped) = recorded.next_if(|c| c.commit.is_none()) {
+            changes.push(dropped.clone());
+        }
+        recorded.next_if(|c| c.commit.as_deref() == Some(from.as_str()));
+        changes.push(Change {
+            commit: to.map(|id| id.to_string()),
+            approved: old.approved_for(&from),
+        });
+    }
+    changes.extend(recorded.filter(|c| c.commit.is_none()).cloned());
+    changes
 }
 
 /// Replays the commits of the generation `old` (whose overlay is `overlay`) onto `new_base` and checks the result. Builds
@@ -379,6 +406,7 @@ pub async fn reconcile(
             .map(|p| format!("runtime-js/{p}"))
             .collect(),
         candidate: None,
+        changes: Vec::new(),
     };
     let (store_path, meta, manifest) = (
         repo::store_dir(&env.root),
@@ -390,7 +418,7 @@ pub async fn reconcile(
     })
     .await
     .unwrap_or_else(|e| Replay::Deferred(format!("the replay did not finish: {e}")));
-    let (commits, candidate, messages, outside_src) = match replayed {
+    let (commits, candidate, messages, outside_src, changes) = match replayed {
         Replay::Nothing => return rec,
         Replay::Conflict {
             commit,
@@ -417,7 +445,8 @@ pub async fn reconcile(
             overlay,
             messages,
             outside_src,
-        } => (commits, overlay, messages, outside_src),
+            changes,
+        } => (commits, overlay, messages, outside_src, changes),
     };
     let tip = commits.last().expect("a replay with commits").to_string();
     if !candidate.files.is_empty() {
@@ -442,6 +471,7 @@ pub async fn reconcile(
     }
     rec.replayed = commits.iter().map(ObjectId::to_string).collect();
     rec.overlay = candidate;
+    rec.changes = changes;
     rec
 }
 
@@ -885,6 +915,7 @@ pub(super) fn persist(
             }),
         snapshot_digest: hex(&rec.overlay.digest()),
         description: old.description.clone(),
+        changes: rec.changes,
     };
     let id = store.install(&rec.overlay, meta)?;
     report.generation = Some(id);
@@ -1257,6 +1288,7 @@ pub(super) mod tests {
             smoke: Default::default(),
             snapshot_digest: "d".into(),
             description: "make it blue".into(),
+            changes: Vec::new(),
         }
     }
 
@@ -1290,7 +1322,7 @@ pub(super) mod tests {
     }
 
     /// One user commit: its message and its edits (`None` deletes).
-    type Change<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
+    type UserCommit<'a> = (&'a str, &'a [(&'a str, Option<&'a str>)]);
 
     /// A data directory after an APK update: the store holds the old shipped commit (`old_files`), the user's
     /// `commits` on it and the new shipped commit (`new_files`, installed as the base at `new_interface`); the active
@@ -1316,7 +1348,7 @@ pub(super) mod tests {
 
     pub(crate) fn fixture(
         old_files: &[(&str, &str)],
-        commits: &[Change],
+        commits: &[UserCommit],
         new_files: &[(&str, &str)],
         new_interface: u32,
     ) -> Fixture {
@@ -1937,6 +1969,87 @@ pub(super) mod tests {
         assert!(matches!(report.notice, Some(UpdateNotice::Applied { .. })));
     }
 
+    fn change(commit: Option<&str>, approved: &str) -> Change {
+        Change {
+            commit: commit.map(Into::into),
+            approved: approved.into(),
+        }
+    }
+
+    /// Starts the app on the updated base and returns the carried version's commit and record.
+    async fn carried(f: &Fixture) -> (String, Vec<Change>) {
+        let env = env_for(f, Fake::passing());
+        reconcile_with(&env).await.unwrap().unwrap();
+        clear_notice_record(f.dir.path());
+        let (_, _, meta) = env.store.read_active().unwrap().unwrap();
+        (meta.commit, meta.changes)
+    }
+
+    /// A version with no record of what was approved takes each commit it was carried from as that.
+    #[tokio::test]
+    async fn an_update_records_the_commit_each_change_was_carried_from() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[
+                ("edit a", &[("src/a.ts", Some(A_EDIT))]),
+                ("add n", &[("src/n.ts", Some("n\n"))]),
+            ],
+            &[("src/a.ts", A0), ("src/b.ts", "b\n")],
+            IV,
+        );
+        let (tip, changes) = carried(&f).await;
+        let store = f.store();
+        let first = parents(&store, &tip).remove(0);
+        assert_eq!(
+            changes,
+            [
+                change(Some(&first), &f.commits[0]),
+                change(Some(&tip), &f.commits[1]),
+            ]
+        );
+    }
+
+    /// A change the new base has stays in the record, without a commit, and later updates keep it and the commits the
+    /// user approved.
+    #[tokio::test]
+    async fn a_dropped_change_is_kept_and_a_second_update_keeps_what_was_approved() {
+        let mut f = fixture(
+            &[("src/a.ts", A0)],
+            &[
+                ("edit a", &[("src/a.ts", Some(A_EDIT))]),
+                ("add n", &[("src/n.ts", Some("n\n"))]),
+            ],
+            &[("src/a.ts", A_EDIT)],
+            IV,
+        );
+        let (tip, changes) = carried(&f).await;
+        assert_eq!(
+            changes,
+            [
+                change(None, &f.commits[0]),
+                change(Some(&tip), &f.commits[1]),
+            ]
+        );
+
+        let files = [("src/a.ts", A_EDIT), ("src/b.ts", "b\n")];
+        let third = commit_files(
+            &repo::store_dir(f.dir.path()),
+            &[],
+            &files_of(&files),
+            "PiDroid 3",
+        );
+        f.new_base = write_base(f.dir.path(), &third, IV, &files);
+        let (again, changes) = carried(&f).await;
+        assert_ne!(again, tip);
+        assert_eq!(
+            changes,
+            [
+                change(None, &f.commits[0]),
+                change(Some(&again), &f.commits[1]),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn reconcile_is_idempotent_if_interrupted() {
         let f = fixture(
@@ -2454,6 +2567,7 @@ mod pipeline_tests {
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
                     description: "edit".into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap();

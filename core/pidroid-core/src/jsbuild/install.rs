@@ -24,9 +24,11 @@ use async_trait::async_trait;
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
 use super::card::cut_chars;
-use super::generations::{GenMeta, GenSummary, GenerationStore, SmokeResults};
+use super::generations::{Change, GenMeta, GenSummary, GenerationStore, SmokeResults};
+use super::git::{self, GitError};
 use super::proposal::{Approved, SourceProposals};
-use super::reconcile::Evaluate;
+use super::reconcile::{Evaluate, MAX_COMMITS};
+use super::repo;
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::Clock;
 use crate::disk_space::DiskSpace;
@@ -164,6 +166,29 @@ pub(super) fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree),
     Ok((base, tree))
 }
 
+/// The record of the changes in the commits `base_commit..commit` of Rust's source store, as the user approved them on
+/// the card: each commit is its own approval, unless `previous`, the version that was active, records an earlier one.
+fn installed_changes(
+    root: &Path,
+    base_commit: &str,
+    commit: &str,
+    previous: Option<&GenMeta>,
+) -> Result<Vec<Change>, GitError> {
+    let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| GitError::NotFound);
+    let store = git::open_isolated(&repo::store_dir(root))?;
+    let chain = git::first_parent_chain(&store, id(base_commit)?, id(commit)?, MAX_COMMITS)?;
+    Ok(chain
+        .iter()
+        .map(|c| {
+            let c = c.to_string();
+            Change {
+                approved: previous.map_or_else(|| c.clone(), |p| p.approved_for(&c)),
+                commit: Some(c),
+            }
+        })
+        .collect())
+}
+
 /// Steps 1 to 3, on a blocking thread: checks the approval, caches the candidate's build, writes the generation. Returns
 /// its id and the one active before it.
 fn write_generation(
@@ -230,6 +255,17 @@ fn write_generation(
     if let Err(e) = put {
         log::warn!(target: "pidroid::jsbuild", "caching the installed build: {e}");
     }
+    // The record says what was approved; a store that cannot be read for it does not undo the approval.
+    let changes = installed_changes(
+        root,
+        &staged.base_commit,
+        &staged.proposed.commit,
+        active.as_ref().map(|(_, _, meta)| meta),
+    )
+    .unwrap_or_else(|e| {
+        log::warn!(target: "pidroid::jsbuild", "recording the installed changes: {e}");
+        Vec::new()
+    });
     let meta = GenMeta {
         base_commit: staged.base_commit.clone(),
         commit: staged.proposed.commit.clone(),
@@ -238,6 +274,7 @@ fn write_generation(
         smoke: SmokeResults::from_steps(&report.smoke),
         snapshot_digest: hex(&pinned),
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
+        changes,
     };
     let id = store
         .install(&staged.proposed.overlay, meta)
@@ -613,6 +650,7 @@ mod tests {
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
                     description: "other".into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap();
@@ -813,6 +851,7 @@ mod tests {
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
                     description: "one".into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap();

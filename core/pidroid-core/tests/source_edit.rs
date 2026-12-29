@@ -103,6 +103,7 @@ fn install_overlay(dir: &Path) {
         smoke: SmokeResults { results: vec![] },
         snapshot_digest: "d".into(),
         description: "d".into(),
+        changes: Vec::new(),
     };
     GenerationStore::open(dir)
         .unwrap()
@@ -586,6 +587,7 @@ fn install_change(dir: &Path, description: &str, bytes: &[u8], commit: &str) -> 
         smoke: SmokeResults { results: vec![] },
         snapshot_digest: "d".into(),
         description: description.into(),
+        changes: Vec::new(),
     };
     GenerationStore::open(dir)
         .unwrap()

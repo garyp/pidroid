@@ -21,7 +21,9 @@ use pidroid_core::app::{App, AppConfig};
 use pidroid_core::disk_space::DiskSpace;
 use pidroid_core::jsbuild::test_support::BaseConverter;
 use pidroid_core::jsbuild::InstallError;
-use pidroid_core::jsbuild::{list_generations, BaseManifest, GenMeta, GenerationStore, Overlay};
+use pidroid_core::jsbuild::{
+    list_generations, BaseManifest, Change, GenMeta, GenerationStore, Overlay,
+};
 use pidroid_core::runtime::{Message, SandboxError, SandboxJob, SandboxRuntime};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -490,6 +492,63 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
     );
 }
 
+/// An install records what the user approved: the commit itself for a new change, and for a change the version before
+/// already records, what that record says.
+#[tokio::test]
+async fn an_install_records_the_approved_commit_of_each_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(
+        dir.path(),
+        scripts(&[propose_call("first"), propose_call("second")]),
+        Build::Base,
+    )
+    .await;
+    let first = rig.propose_comment("\n// one\n").await;
+    rig.agent.answer_source_proposal(&first, true).unwrap();
+    rig.booted(2).await;
+    let one = active_meta(dir.path());
+    assert_eq!(
+        one.changes,
+        [Change {
+            commit: Some(one.commit.clone()),
+            approved: one.commit.clone(),
+        }]
+    );
+
+    // As after an update: what the version holds is not the commit the user approved.
+    let approved = "a".repeat(40);
+    let path = dir.path().join("js/overlay/1/meta.json");
+    let mut meta = one.clone();
+    meta.changes[0].approved = approved.clone();
+    std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    commit_append(dir.path(), HOST, "// two\n");
+    rig.step().await;
+    let second = rig
+        .agent
+        .source_proposals()
+        .card()
+        .expect("a card")
+        .id
+        .clone();
+    rig.agent.answer_source_proposal(&second, true).unwrap();
+    rig.booted(3).await;
+    let two = active_meta(dir.path());
+    assert_eq!(
+        two.changes,
+        [
+            Change {
+                commit: Some(one.commit),
+                approved,
+            },
+            Change {
+                commit: Some(two.commit.clone()),
+                approved: two.commit,
+            },
+        ]
+    );
+}
+
 /// Installs a generation with no edits, as the active one.
 fn install_empty_generation(dir: &Path) -> u64 {
     let base = pidroid_core::jsbuild::install_base(dir).unwrap();
@@ -505,6 +564,7 @@ fn install_empty_generation(dir: &Path) -> u64 {
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "kept".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap()
@@ -633,6 +693,7 @@ async fn rollback_is_reachable_with_the_agent_down() {
                         smoke: Default::default(),
                         snapshot_digest: "d".into(),
                         description: tag.into(),
+                        changes: Vec::new(),
                     },
                 )
                 .unwrap();
@@ -696,6 +757,7 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
                     description: "damaged".into(),
+                    changes: Vec::new(),
                 },
             )
             .unwrap();
@@ -918,6 +980,7 @@ fn an_update(
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "my change".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap();
@@ -1359,6 +1422,7 @@ async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: "edit from another build".into(),
+                changes: Vec::new(),
             },
         )
         .unwrap();
@@ -1476,6 +1540,7 @@ fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &s
                 smoke: Default::default(),
                 snapshot_digest: "d".into(),
                 description: description.into(),
+                changes: Vec::new(),
             },
         )
         .unwrap()

@@ -95,6 +95,31 @@ pub struct GenMeta {
     pub snapshot_digest: String,
     /// What the agent said the change was for, as the user saw it on the card (cleaned and cut). Settings lists it.
     pub description: String,
+    /// The commits `base_commit..commit` holds, oldest first, with what the user approved for each. A change an app
+    /// update dropped stays in the list. Empty in a record that does not have it. Design:
+    /// `docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md` section 3.
+    #[serde(default)]
+    pub changes: Vec<Change>,
+}
+
+/// One change of a generation: where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// The commit the version holds, in Rust's source store (40 hex digits); `None` when an app update dropped the
+    /// change because the new shipped code already has it.
+    pub commit: Option<String>,
+    /// The commit the user last approved for this change.
+    pub approved: String,
+}
+
+impl GenMeta {
+    /// What the user approved for the change this record holds as `commit`; `commit` itself when it holds none.
+    pub(super) fn approved_for(&self, commit: &str) -> String {
+        self.changes
+            .iter()
+            .find(|c| c.commit.as_deref() == Some(commit))
+            .map_or_else(|| commit.to_string(), |c| c.approved.clone())
+    }
 }
 
 /// One row of [`GenerationStore::list`].
@@ -856,7 +881,17 @@ mod tests {
             },
             snapshot_digest: format!("digest-{tag}"),
             description: format!("change {tag}"),
+            changes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_record_without_changes_reads_as_empty() {
+        let mut json = serde_json::to_value(meta("x")).unwrap();
+        json.as_object_mut().unwrap().remove("changes");
+        let read: GenMeta = serde_json::from_value(json).unwrap();
+        assert_eq!(read, meta("x"));
+        assert!(read.changes.is_empty());
     }
 
     fn overlay(tag: &str) -> Overlay {

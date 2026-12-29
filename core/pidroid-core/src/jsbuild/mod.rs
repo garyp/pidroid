@@ -38,7 +38,7 @@ pub use derived::{
     check_catalogs, Derived, DerivedError, DerivedRegistry, JsDerived, SkillFiles, CATALOG_REFUSAL,
 };
 pub use generations::{
-    GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
+    Change, GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
 };
 pub use host_compat::RETIRED_HOST_FUNCTIONS;
 pub use install::{
