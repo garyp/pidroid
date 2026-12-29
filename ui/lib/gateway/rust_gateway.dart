@@ -97,10 +97,6 @@ class RustGateway implements Gateway {
   Stream<UiRunNotice> runNotices() => api.watchRunNotices();
 
   @override
-  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
-      api.answerCustomInput(runId: runId, n: n, actionJson: actionJson);
-
-  @override
   Future<List<UiCommand>> commands() async => api.commands();
 
   @override
@@ -300,20 +296,8 @@ class RustGateway implements Gateway {
   Future<void> unpinSurface(String id) => api.unpinSurface(id: id);
 
   @override
-  Future<void> answerApproval(
-    String id, {
-    required bool allow,
-    required UiScope scope,
-    UiReach reach = UiReach.page,
-  }) =>
-      approval.answerApproval(id: id, allow: allow, scope: scope, reach: reach);
-
-  @override
-  Future<void> answerPickedApproval(
-    String id, {
-    required UiScope scope,
-    required List<String> ids,
-  }) => approval.answerPickedApproval(id: id, scope: scope, ids: ids);
+  Future<void> answerAsk(String id, UiAnswer answer) =>
+      approval.answerAsk(id: id, answer: answer);
 
   @override
   Future<void> dismissNotice(int id) => api.dismissNotice(id: id);
@@ -448,10 +432,6 @@ class RustGateway implements Gateway {
   @override
   Future<void> answerSourceProposal(String id, bool install) =>
       api.answerSourceProposal(id: id, install: install);
-
-  @override
-  Future<void> answerReview(String id, bool accept) =>
-      api.answerReview(id: id, accept: accept);
 
   @override
   Future<void> answerSkillProposal(String id, bool add) =>

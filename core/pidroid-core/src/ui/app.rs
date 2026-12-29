@@ -1576,7 +1576,11 @@ impl App {
             let Some(action) = message.get("action") else {
                 return Ok(SubmitOutcome::Dropped);
             };
-            return match self.answer_custom_input(run, n, Some(action.clone())).await {
+            let id = crate::asks::dialog_id(run, n);
+            return match self
+                .answer_ask(&id, Answer::Dialog(Some(action.clone())))
+                .await
+            {
                 Ok(()) => Ok(SubmitOutcome::Answered),
                 Err(AppError::Invalid(why)) if why == NOT_SHOWING => Ok(SubmitOutcome::Dropped),
                 Err(e) => Err(e),
@@ -1684,34 +1688,6 @@ impl App {
             .await
             .map_err(not_found)?;
         Ok(SubmitOutcome::Answered)
-    }
-
-    /// Answers dialog `n` of extension run `run_id` (the conversation's custom input,
-    /// [`UiCustomInput`]): `action` is the tapped component's A2UI action (its `name` and
-    /// `context` reach the run), `None` a cancel. Only the dialog its conversation shows now
-    /// takes an answer; any other is [`AppError::Invalid`] with [`NOT_SHOWING`]. A suspended
-    /// agent is reopened first ([`App::slot`]); the run then wakes and goes on.
-    ///
-    /// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
-    pub async fn answer_custom_input(
-        &self,
-        run_id: &str,
-        n: u32,
-        action: Option<serde_json::Value>,
-    ) -> Result<(), AppError> {
-        if !valid_run_id(run_id) || n == 0 {
-            return Err(AppError::Invalid(NOT_SHOWING.into()));
-        }
-        let answer = action.as_ref().map(custom_answer).transpose()?;
-        let guard = self.slot().await;
-        let shown = self
-            .running(&guard)?
-            .answer_custom_input(run_id, n, answer.as_ref())
-            .await?;
-        if !shown {
-            return Err(AppError::Invalid(NOT_SHOWING.into()));
-        }
-        Ok(())
     }
 
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
@@ -1956,7 +1932,9 @@ fn valid_run_id(id: &str) -> bool {
     (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The answer a custom input's action carries to its run: its `name` and `context` only.
+/// The answer a tapped `action` is, as the dialog's ask keeps it: its `name` and `context`, which go to the run, and
+/// the `sourceComponentId` of the button when the action names one, which does not: a name and a context can be those
+/// of two buttons.
 fn custom_answer(action: &serde_json::Value) -> Result<serde_json::Value, AppError> {
     let name = action
         .get("name")
@@ -1972,13 +1950,38 @@ fn custom_answer(action: &serde_json::Value) -> Result<serde_json::Value, AppErr
         Some(c) if c.is_object() => c.clone(),
         Some(_) => return Err(AppError::Invalid("an answer's context is an object".into())),
     };
-    let answer = serde_json::json!({"name": name, "context": context});
+    let mut answer = serde_json::json!({"name": name, "context": context});
+    match action.get("sourceComponentId") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(id)) => answer["sourceComponentId"] = id.as_str().into(),
+        Some(_) => {
+            return Err(AppError::Invalid(
+                "an answer's source component is an id".into(),
+            ))
+        }
+    }
     if answer.to_string().len() > MAX_UI_MESSAGE {
         return Err(AppError::Invalid(format!(
             "an answer is at most {MAX_UI_MESSAGE} bytes"
         )));
     }
     Ok(answer)
+}
+
+/// The user's answer to an ask ([`App::answer_ask`]), by its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// To an approval card.
+    Approval(ApprovalAnswer),
+    /// To a picker card: allows its items `ids` for `scope`, one grant each
+    /// ([`crate::broker::ApprovalChannel::answer_picked`]).
+    Picked { scope: GrantScope, ids: Vec<String> },
+    /// To a dialog: the tapped component's A2UI action, or `None` to dismiss it.
+    Dialog(Option<serde_json::Value>),
+    /// To a review: whether to apply it, and the digest of the card the user saw ([`UiReview::card_digest`]).
+    ///
+    /// [`UiReview::card_digest`]: crate::ui::api::types::UiReview::card_digest
+    Review { accept: bool, card_digest: String },
 }
 
 /// Why an answer to a dialog that is not the one shown is refused.
@@ -2264,20 +2267,33 @@ impl App {
         self.cfg.agent.run_notices.hand_back(notice, rx);
     }
 
-    /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
-    /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
-    /// (the UI treats it as done).
+    /// Takes the user's answer to ask `id` ([`crate::asks`]) of the answer's kind (trusted UI only: no host function
+    /// reaches this), and carries it out. Each kind's own module checks its terms, and refuses in its words an ask
+    /// that does not wait.
     ///
-    /// A surface link's approval (task `ui-open:…`, [`App::open_link`]) is never delivered to
-    /// the runtime: on allow the link opens here (the answer's lease or grant covers it), and a
-    /// device error comes back as [`AppError::Failed`] once the answer is recorded.
+    /// - An approval: the answer is delivered to its parked call. A second one is
+    ///   [`crate::broker::BrokerError::AlreadyAnswered`] (the UI treats it as done). A surface link's (task
+    ///   `ui-open:…`, [`App::open_link`]) is never delivered to the runtime: on allow the link opens here (the
+    ///   answer's lease or grant covers it), and a device error comes back as [`AppError::Failed`] once the answer is
+    ///   recorded.
+    /// - A dialog: the run wakes and goes on. Only the one its conversation shows takes an answer; any other is
+    ///   [`AppError::Invalid`] with [`NOT_SHOWING`].
+    /// - A review: see [`App::answer_review_in`].
     ///
     /// An agent closed while it waited on the user ([`crate::app`] "Waiting on the user") is
     /// reopened first, and resumed once the answer is recorded, so the call it answers runs
     /// (or reruns) at once.
-    pub async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
+    pub async fn answer_ask(&self, id: &str, answer: Answer) -> Result<(), AppError> {
         let (slot, reopened) = self.slot_reopened().await;
-        let res = self.answer_approval_in(&slot, id, answer).await;
+        let res = match answer {
+            Answer::Approval(answer) => self.answer_approval_in(&slot, id, answer).await,
+            Answer::Picked { scope, ids } => self.answer_picked_in(&slot, id, scope, &ids).await,
+            Answer::Dialog(action) => self.answer_dialog_in(&slot, id, action).await,
+            Answer::Review {
+                accept,
+                card_digest,
+            } => self.answer_review_in(&slot, id, accept, &card_digest),
+        };
         drop(slot);
         if reopened {
             if let Some(app) = self.me.upgrade() {
@@ -2287,32 +2303,40 @@ impl App {
         res
     }
 
-    /// Answers picker card `id` with the user's pick ([`ApprovalChannel::answer_picked`]):
-    /// allows items `ids` for `scope`, one grant each, then delivers the answer to the parked
-    /// call. Reopens and resumes a closed agent as [`App::answer_approval`] does.
-    ///
-    /// [`ApprovalChannel::answer_picked`]: crate::broker::ApprovalChannel::answer_picked
-    pub async fn answer_picked_approval(
+    async fn answer_picked_in(
         &self,
+        slot: &Option<Agent>,
         id: &str,
         scope: GrantScope,
-        ids: Vec<String>,
+        ids: &[String],
     ) -> Result<(), AppError> {
-        let (slot, reopened) = self.slot_reopened().await;
-        let res = match self.running(&slot) {
-            Ok(agent) => Ok(agent
-                .approvals()
-                .answer_picked(&ApprovalId(id.to_owned()), scope, &ids)
-                .await?),
-            Err(e) => Err(e),
-        };
-        drop(slot);
-        if reopened {
-            if let Some(app) = self.me.upgrade() {
-                app.wake();
-            }
+        Ok(self
+            .running(slot)?
+            .approvals()
+            .answer_picked(&ApprovalId(id.to_owned()), scope, ids)
+            .await?)
+    }
+
+    async fn answer_dialog_in(
+        &self,
+        slot: &Option<Agent>,
+        id: &str,
+        action: Option<serde_json::Value>,
+    ) -> Result<(), AppError> {
+        let not_showing = || AppError::Invalid(NOT_SHOWING.into());
+        let (run, n) = crate::asks::parse_dialog_id(id)
+            .filter(|(run, n)| valid_run_id(run) && *n > 0)
+            .ok_or_else(not_showing)?;
+        let answer = action.as_ref().map(custom_answer).transpose()?;
+        let taken = self
+            .running(slot)?
+            .answer_custom_input(run, n, answer.as_ref())
+            .await?;
+        if taken {
+            Ok(())
+        } else {
+            Err(not_showing())
         }
-        res
     }
 
     async fn answer_approval_in(
@@ -2393,7 +2417,7 @@ impl App {
     /// with no lease: `opened` when a grant allows it (the device opened it), `denied` when one
     /// denies it, otherwise `ask` with a pending approval (task `ui-open:<16 hex>`, tool
     /// `openUrl`) that the shell shows at once. One is outstanding at most: a new ask cancels the
-    /// old one. [`App::answer_approval`] opens it.
+    /// old one. [`App::answer_ask`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
         let req = Request::device(
             "/device/open",
@@ -3457,6 +3481,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The button's id is kept with the answer: a name and a context can be those of two buttons.
+    #[test]
+    fn a_dialog_answer_keeps_the_tapped_button() {
+        let tap = |id: serde_json::Value| serde_json::json!({"name": "send", "surfaceId": "s", "context": {"value": "x"}, "sourceComponentId": id});
+        assert_eq!(
+            custom_answer(&tap("yes".into())).unwrap(),
+            serde_json::json!({"name": "send", "context": {"value": "x"}, "sourceComponentId": "yes"})
+        );
+        for none in [
+            serde_json::json!({"name": "send"}),
+            serde_json::json!({"name": "send", "sourceComponentId": null}),
+        ] {
+            assert_eq!(
+                custom_answer(&none).unwrap(),
+                serde_json::json!({"name": "send", "context": {}})
+            );
+        }
+        assert!(custom_answer(&tap(7.into())).is_err());
+        assert!(custom_answer(&tap("x".repeat(MAX_UI_MESSAGE).into())).is_err());
+    }
 
     /// A custom provider and an extension provider are badged in the picker, whatever name the
     /// extension gives; a built-in is not.

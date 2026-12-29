@@ -6,6 +6,7 @@ use std::time::Duration;
 use pidroid_core::app::App;
 use pidroid_core::ext::proposal::ProposalCard;
 use pidroid_core::ui::api::types::UiReview;
+use pidroid_core::ui::Answer;
 
 /// A waiting extension proposal: the card the app draws, and the stored card it was drawn from.
 #[derive(Debug, Clone)]
@@ -80,9 +81,23 @@ pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<()
             .find(|r| r.id == id)
             .and_then(|r| r.reason.clone())
     });
-    app.answer_review(id.clone(), accept)
-        .await
-        .map_err(|e| e.to_string())?;
+    let card_digest = app
+        .watch_inbox()
+        .borrow()
+        .reviews
+        .iter()
+        .find(|r| r.id == id)
+        .map(|r| r.card_digest.clone())
+        .unwrap_or_default();
+    app.answer_ask(
+        &id,
+        Answer::Review {
+            accept,
+            card_digest,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if !accept {
         return Ok(());
     }

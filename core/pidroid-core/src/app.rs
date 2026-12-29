@@ -89,7 +89,7 @@
 //! - **Status.** The status stays `Running`, with the slot empty, so the Inbox and the approval
 //!   notifications stay as they are; the plan keeps the alarm of a sleep the report named.
 //! - **Reopening.** The next [`App::wake`] reopens it before it resumes: an alarm, an answer
-//!   ([`App::answer_approval`], from the notification or the Inbox), [`App::app_opened`] or the
+//!   ([`App::answer_ask`], from the notification or the Inbox), [`App::app_opened`] or the
 //!   UI attaching ([`App::set_ui_visible`]). Durable then reruns the replay-safe calls. Every
 //!   other App or UI call that needs the agent (new input from a surface, opening a
 //!   conversation, Settings, a notice's action) reopens it too and waits for a reopen under way

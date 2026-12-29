@@ -106,7 +106,7 @@ use crate::ui::conversation::{
     visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui::inbox::scheduled_body;
-use crate::ui_runs::{CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
+use crate::ui_runs::{AnsweredInput, CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 // The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
@@ -3175,6 +3175,14 @@ impl Agent {
         // replay answers into changed code.
         abort_outdated_runs(&self.settings, &parts).await;
         loaded?;
+        // An answer stored while it was not loaded can be delivered.
+        deliver_dialogs(
+            &self.settings,
+            &parts,
+            &deliverable_dialogs(&self.settings),
+            false,
+        )
+        .await;
         // Its tasks that were blocked can run again.
         refresh_blocked_notice(&self.settings, &parts).await;
         Ok(())
@@ -3602,18 +3610,19 @@ impl Agent {
             .ok_or_else(|| ExtError::NotFound(format!("extension {ext}")).into())
     }
 
-    /// Delivers the user's answer to dialog `n` of extension run `run_id` (spec §5.6):
-    /// `action` is the tapped component's A2UI action (`{name, context}`), `None` a cancel.
-    /// Only the dialog its conversation shows takes an answer
-    /// ([`crate::ui_runs::RunRoutes::is_shown`]); any other is `Ok(false)` and nothing is
-    /// sent. The runtime signals the run's task (`answerRun`), which wakes and reruns its
-    /// handler; then the dialog is cleared, so the next one waiting shows. A run that ended
-    /// meanwhile is forgotten.
+    /// Takes the user's answer to dialog `n` of extension run or tool call `run_id` (spec §5.6): `answer` is the
+    /// tapped component's action (its `name` and `context` go to the handler; what else it holds is kept with the
+    /// dialog), `None` a dismissal. Only the dialog its conversation shows takes one
+    /// ([`crate::ui_runs::RunRoutes::answer_input`]); any other is `Ok(false)` and nothing is
+    /// sent. The answer is stored first, then the runtime signals the run's task ([`end_dialog`]), which wakes and
+    /// reruns its handler. A runtime that says it did not take the answer leaves the dialog waiting again, with its
+    /// error. One that died before it said so leaves the answer stored: the next runtime is given it
+    /// ([`deliver_dialogs`]), and Durable takes it once.
     pub async fn answer_custom_input(
         &self,
         run_id: &str,
         n: u32,
-        action: Option<&Value>,
+        answer: Option<&Value>,
     ) -> Result<bool, AgentError> {
         let runs = self.broker().runs();
         if !runs.is_shown(run_id, n)? {
@@ -3621,28 +3630,35 @@ impl Agent {
         }
         // An installed extension that is not loaded yet (after an app update it waits for its
         // re-test) cannot take the answer: woken without its code, the call would fail and the
-        // answer be lost. A cancel loses nothing.
+        // answer be lost. A dismissal loses nothing.
         if let Some(ext) = runs.ext_of(run_id)? {
-            let builtin = crate::jsbuild::derived::current()
-                .builtins
-                .contains_key(&ext);
-            if action.is_some() && !builtin && !self.settings.known.contains(&ext) {
+            if answer.is_some() && !is_loaded(&self.settings, &ext) {
                 return Err(ExtError::Invalid(format!(
                     "{ext} isn't loaded yet. Try again in a moment."
                 ))
                 .into());
             }
         }
-        let v = self.call("answerRun", json!([run_id, n, action])).await?;
-        match v.as_str() {
-            Some("delivered" | "duplicate") => {}
-            Some("closed" | "not_found") => {
-                self.broker().cancel_task(run_id)?;
-            }
-            _ => return Err(AgentError::BadResult(format!("answerRun: {v}"))),
+        let stored = answer.cloned().unwrap_or(Value::Null);
+        if runs.answer_input(run_id, n, &stored)?.is_err() {
+            return Ok(false);
         }
-        runs.clear_input(run_id, n)?;
-        Ok(true)
+        let end = DialogEnd::of(stored);
+        let told = end_dialog(self.broker(), run_id, n, &end, false, |args| {
+            self.call("answerRun", args)
+        })
+        .await;
+        match told {
+            Ok(()) => Ok(true),
+            Err(e @ (AgentError::Runtime(RuntimeError::Js(_)) | AgentError::BadResult(_))) => {
+                runs.reopen_input(run_id, n)?;
+                Err(e)
+            }
+            Err(e) => {
+                log::warn!(target: "pidroid::agent", "the answer to dialog {n} of {run_id} waits for the next runtime: {e}");
+                Ok(true)
+            }
+        }
     }
 
     /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
@@ -5483,18 +5499,20 @@ async fn abort_stopped(parts: &Parts, stopped: &[String]) {
 /// the work about to run, the pause flag pushed again, and answers recorded while no runtime ran
 /// delivered.
 async fn finish_parts(settings: &Settings, parts: &Parts) {
-    // Answers recorded while no runtime ran (or whose delivery failed), and questions no answer
-    // can come for, delivered below.
+    // Answers recorded while no runtime ran (or whose delivery failed), to approvals and to dialogs, and
+    // questions no answer can come for, delivered below.
     let answers = settings.broker.undelivered().unwrap_or_else(|e| {
         log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}");
         Vec::new()
     });
     let lost_questions = sweep_tool_dialogs(settings, parts).await;
+    let dialogs = deliverable_dialogs(settings);
     // Before the answers and the first `resume`, which start work: a run whose model pi-ai does
     // not list yet would end at once. One wait covers all of it, however many answers there are.
     let answered: Vec<&str> = answers
         .iter()
         .map(|a| a.task_id.as_str())
+        .chain(dialogs.iter().map(|d| d.task_id.as_str()))
         .chain(lost_questions.iter().map(String::as_str))
         .collect();
     let args = Message::json(json!([answered]).to_string());
@@ -5513,9 +5531,10 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
     for a in &answers {
         deliver_answer(&parts.rt, &settings.broker, a, true).await;
     }
+    deliver_dialogs(settings, parts, &dialogs, true).await;
     for task_id in &lost_questions {
         // A tool call asks one question, its first.
-        answer_cancel(parts, task_id, 1, true).await;
+        tell_dialog(settings, parts, task_id, 1, &DialogEnd::Lost, true).await;
     }
     sweep_runs(settings, parts).await;
     refresh_blocked_notice(settings, parts).await;
@@ -5624,22 +5643,153 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) -> Vec<String> {
         }
     }
     live.into_iter()
-        .filter(|c| c.asking && matches!(runs.pending_input(&c.task_id), Ok(None)))
+        .filter(|c| c.asking && runs.open_inputs(&c.task_id).is_ok_and(|n| n.is_empty()))
         .map(|c| c.task_id)
         .collect()
 }
 
-/// Delivers a cancel to dialog `n` of task `task_id`; whether the runtime took it. It waits for
-/// the model of the call's conversation as [`deliver_answer`] does, unless `model_awaited`.
-async fn answer_cancel(parts: &Parts, task_id: &str, n: u32, model_awaited: bool) -> bool {
-    let args = Message::json(json!([task_id, n, null, model_awaited]).to_string());
-    match parts.rt.call(MODULE, "answerRun", args).await {
-        Ok(_) => true,
-        Err(e) => {
-            log::warn!(target: "pidroid::agent", "cancelling the dialog of call {task_id}: {e}");
-            false
+/// How a dialog ends for the run or call that shows it.
+enum DialogEnd {
+    /// The user tapped: the stored answer.
+    Answered(Value),
+    /// The user dismissed it.
+    Dismissed,
+    /// Nothing can answer it: its extension was turned off or replaced, or a restore dropped it. The run is told
+    /// what a dismissal tells it, but the user did not dismiss it.
+    Lost,
+}
+
+impl DialogEnd {
+    /// The user's stored answer (`null`: dismissed).
+    fn of(answer: Value) -> Self {
+        match answer {
+            Value::Null => Self::Dismissed,
+            answer => Self::Answered(answer),
         }
     }
+
+    /// What the run's handler gets.
+    fn action(&self) -> Value {
+        match self {
+            Self::Answered(a) => json!({"name": a["name"], "context": a["context"]}),
+            Self::Dismissed | Self::Lost => Value::Null,
+        }
+    }
+}
+
+#[cfg(test)]
+mod dialog_end_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_told_the_name_and_context_only() {
+        let tap = json!({"name": "ok", "context": {"a": 1}, "sourceComponentId": "send"});
+        assert_eq!(
+            DialogEnd::of(tap).action(),
+            json!({"name": "ok", "context": {"a": 1}})
+        );
+        assert!(matches!(DialogEnd::of(Value::Null), DialogEnd::Dismissed));
+        assert_eq!(DialogEnd::Dismissed.action(), Value::Null);
+        assert_eq!(DialogEnd::Lost.action(), Value::Null);
+    }
+}
+
+/// Tells the runtime, through `call` (its `answerRun`), how dialog `n` of task `task_id` ended, then ends the dialog.
+/// Until then its ask keeps the surface and the answer, so that telling the runtime again is always possible. A task
+/// that ended meanwhile is forgotten. An error of the live runtime means that it stored nothing. The runtime waits for
+/// the model of the task's conversation as for an approval ([`deliver_answer`]), unless `model_awaited`.
+async fn end_dialog<Fut>(
+    broker: &Broker,
+    task_id: &str,
+    n: u32,
+    end: &DialogEnd,
+    model_awaited: bool,
+    call: impl FnOnce(Value) -> Fut,
+) -> Result<(), AgentError>
+where
+    Fut: Future<Output = Result<Value, AgentError>>,
+{
+    let v = call(json!([task_id, n, end.action(), model_awaited])).await?;
+    match v.as_str() {
+        Some("delivered" | "duplicate") => {}
+        Some("closed" | "not_found") => {
+            broker.cancel_task(task_id)?;
+        }
+        _ => return Err(AgentError::BadResult(format!("answerRun: {v}"))),
+    }
+    broker.runs().end_input(task_id, n)?;
+    Ok(())
+}
+
+/// [`end_dialog`] in the runtime of `parts`; a failure is logged and leaves the dialog as it is.
+async fn tell_dialog(
+    settings: &Settings,
+    parts: &Parts,
+    task_id: &str,
+    n: u32,
+    end: &DialogEnd,
+    model_awaited: bool,
+) {
+    let told = end_dialog(
+        &settings.broker,
+        task_id,
+        n,
+        end,
+        model_awaited,
+        |args| async move {
+            let out = parts
+                .rt
+                .call(MODULE, "answerRun", Message::json(args.to_string()))
+                .await
+                .and_then(json_result)?;
+            serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("answerRun: {e}")))
+        },
+    )
+    .await;
+    if let Err(e) = told {
+        log::warn!(target: "pidroid::agent", "ending dialog {n} of {task_id}: {e}");
+    }
+}
+
+/// Whether extension `ext`'s code is in the runtime: a built-in's always is.
+fn is_loaded(settings: &Settings, ext: &str) -> bool {
+    crate::jsbuild::derived::current()
+        .builtins
+        .contains_key(ext)
+        || settings.known.contains(ext)
+}
+
+/// The answered dialogs whose run was not told and can take the answer now: its extension is loaded, in the version
+/// it started on. The others keep their answer until the extension is loaded, or end with their run
+/// ([`abort_outdated_runs`]).
+fn deliverable_dialogs(settings: &Settings) -> Vec<AnsweredInput> {
+    let mut dialogs = settings
+        .broker
+        .runs()
+        .undelivered_inputs()
+        .unwrap_or_else(|e| {
+            log::error!(target: "pidroid::agent", "undelivered dialog answers unreadable: {e}");
+            Vec::new()
+        });
+    dialogs.retain(|d| {
+        is_loaded(settings, &d.ext) && !is_outdated(settings, d.kind, &d.ext, &d.version)
+    });
+    dialogs
+}
+
+/// Gives the runtime of `parts` the stored answers to `dialogs`, all at once, since each may wait for its
+/// conversation's model.
+async fn deliver_dialogs(
+    settings: &Settings,
+    parts: &Parts,
+    dialogs: &[AnsweredInput],
+    model_awaited: bool,
+) {
+    futures::future::join_all(dialogs.iter().map(|d| async move {
+        let end = DialogEnd::of(d.answer.clone());
+        tell_dialog(settings, parts, &d.task_id, d.n, &end, model_awaited).await;
+    }))
+    .await;
 }
 
 /// Aborts extension runs `ids`: Rust's records end first ([`Broker::cancel_task`]: their
@@ -5659,23 +5809,33 @@ async fn abort_runs(settings: &Settings, parts: &Parts, ids: Vec<String>) {
     }
 }
 
-/// Cancels the dialog tool call `task_id` waits on, if any: the runtime gets the answer a
-/// cancel sends, and the dialog goes.
-async fn cancel_dialog(settings: &Settings, parts: &Parts, task_id: &str) {
-    let runs = settings.broker.runs();
-    let n = match runs.pending_input(task_id) {
-        Ok(Some(n)) => n,
-        Ok(None) => return,
+/// Ends what tool call `task_id` asks, if anything, as [`DialogEnd::Lost`], an answer that was not delivered included.
+async fn lose_dialogs(settings: &Settings, parts: &Parts, task_id: &str) {
+    let open = match settings.broker.runs().open_inputs(task_id) {
+        Ok(open) => open,
         Err(e) => {
             log::error!(target: "pidroid::agent", "reading the dialog of call {task_id}: {e}");
             return;
         }
     };
-    if !answer_cancel(parts, task_id, n, false).await {
-        return;
+    for n in open {
+        tell_dialog(settings, parts, task_id, n, &DialogEnd::Lost, false).await;
     }
-    if let Err(e) = runs.clear_input(task_id, n) {
-        log::error!(target: "pidroid::agent", "clearing the dialog of call {task_id}: {e}");
+}
+
+/// Whether a run or call that `ext` started on `version` cannot go on as it began, since the extension is off or
+/// has another version now. A built-in's tool call (no version recorded) always can, and so can one whose
+/// extension cannot be looked up.
+fn is_outdated(settings: &Settings, kind: CallKind, ext: &str, version: &str) -> bool {
+    if kind == CallKind::Tool && version.is_empty() {
+        return false;
+    }
+    match current_run_version(settings, ext) {
+        Ok(current) => current.as_deref() != Some(version),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "the version of {ext}: {e}");
+            false
+        }
     }
 }
 
@@ -5685,14 +5845,7 @@ async fn cancel_dialog(settings: &Settings, parts: &Parts, task_id: &str) {
 /// runs, whose gate then refuses them. A store that cannot be read leaves the runs as they are.
 async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
     let runs = settings.broker.runs();
-    let outdated = |ext: &str, version: &str| match current_run_version(settings, ext) {
-        Ok(current) => current.as_deref() != Some(version),
-        Err(e) => {
-            log::error!(target: "pidroid::agent", "the version of {ext}: {e}");
-            false
-        }
-    };
-    runs.forget_routes_where(|r| outdated(&r.ext, &r.version));
+    runs.forget_routes_where(|r| is_outdated(settings, r.kind(), &r.ext, &r.version));
     let stored = match runs.stored_runs() {
         Ok(stored) => stored,
         Err(e) => {
@@ -5705,13 +5858,13 @@ async fn abort_outdated_runs(settings: &Settings, parts: &Parts) {
     // cancel may wait for its conversation's model.
     let cancels = stored
         .iter()
-        .filter(|r| r.kind == CallKind::Tool && !r.version.is_empty())
-        .filter(|r| outdated(&r.ext, &r.version))
-        .map(|call| cancel_dialog(settings, parts, &call.task_id));
+        .filter(|r| r.kind == CallKind::Tool)
+        .filter(|r| is_outdated(settings, r.kind, &r.ext, &r.version))
+        .map(|call| lose_dialogs(settings, parts, &call.task_id));
     futures::future::join_all(cancels).await;
     let ids = stored
         .into_iter()
-        .filter(|r| r.kind == CallKind::Run && outdated(&r.ext, &r.version))
+        .filter(|r| r.kind == CallKind::Run && is_outdated(settings, r.kind, &r.ext, &r.version))
         .map(|r| r.task_id)
         .collect();
     abort_runs(settings, parts, ids).await;
@@ -6359,6 +6512,8 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
     let parts = parts.read().await;
     // Versions the pass turned off end their runs.
     abort_outdated_runs(&settings, &parts).await;
+    // An answer the last process stored can wait for an extension this pass loaded.
+    deliver_dialogs(&settings, &parts, &deliverable_dialogs(&settings), false).await;
     refresh_blocked_notice(&settings, &parts).await;
 }
 
@@ -7390,7 +7545,7 @@ async fn deliver_answer(
 ) {
     // A surface link's approval (`App::open_link`) has no parked task in the runtime: the app
     // acts on its answer itself.
-    if a.task_id.starts_with(crate::app::UI_OPEN_PREFIX) {
+    if !crate::asks::has_task(&a.task_id) {
         if let Err(e) = broker.mark_delivered(&a.id) {
             log::error!(target: "pidroid::agent", "marking {} delivered: {e}", a.id.0);
         }

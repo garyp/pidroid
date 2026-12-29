@@ -738,29 +738,6 @@ pub async fn notification_tapped(task_id: String, key: String) -> Result<(), UiE
     run(|app| async move { app.notification_tapped(&task_id, &key).await.map(|_| ()) }).await
 }
 
-/// Answers the custom input an extension run shows (`UiSlots.custom_input`): dialog `n` of run
-/// `run_id`, with `action_json` the tapped component's A2UI action (`{name, context}`), or
-/// `None` to cancel it (Android Back, the close button). Throws `invalid` when that dialog is not
-/// the one its conversation shows now (answered already, or its run ended), and for a malformed
-/// action.
-pub async fn answer_custom_input(
-    run_id: String,
-    n: u32,
-    action_json: Option<String>,
-) -> Result<(), UiError> {
-    run(|app| async move {
-        let action =
-            match action_json {
-                None => None,
-                Some(json) => Some(serde_json::from_str::<serde_json::Value>(&json).map_err(
-                    |_| crate::app::AppError::Invalid("an answer is a JSON action".into()),
-                )?),
-            };
-        app.answer_custom_input(&run_id, n, action).await
-    })
-    .await
-}
-
 /// The commands the extensions registered, for the composer's `/` sheet (its Commands section,
 /// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`; when two
 /// extensions register `review`, `/review:1` and `/review:2` in load order), its description
@@ -992,12 +969,6 @@ pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> 
 /// below) for `scope` and dismisses it.
 pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
     run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
-}
-
-/// Answers review `id`: `accept` applies exactly what its card showed and returns once it is being applied (the
-/// outcome shows on the card); otherwise the proposal is dismissed and the assistant that made it is told.
-pub async fn answer_review(id: String, accept: bool) -> Result<(), UiError> {
-    run(move |app| async move { app.answer_review(id, accept).await }).await
 }
 
 /// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;

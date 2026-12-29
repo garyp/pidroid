@@ -32,6 +32,7 @@ use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::runtime_child::ProcessSandbox;
 use crate::secrets::{FileKeyCipher, SecretCipher};
 use crate::trusted_supervisor::{self, Supervisor};
+use crate::ui::Answer;
 use bridge::AndroidBridge;
 
 /// The Keystore alias of the key that wraps the data key (`keys/secret.key`).
@@ -626,7 +627,7 @@ fn app_error_json(e: &AppError) -> String {
 }
 
 /// `String answerApproval(String id, boolean allow, String scope)`: the user's answer from an
-/// approval notification's action ([`App::answer_approval`]); `scope` is `once`, `1h`,
+/// approval notification's action ([`App::answer_ask`]); `scope` is `once`, `1h`,
 /// `always` or `site-1h` (allow only; [`crate::ui::notification_answer`]). `{"ok":true}`,
 /// or `{"error","code"}` with the UI's error code (`already_answered` when the approval was
 /// answered already, which the caller treats as done). Blocks.
@@ -650,7 +651,10 @@ fn answer_approval(core: &Core, id: &str, allow: bool, scope: &str) -> String {
         Ok(answer) => answer,
         Err(e) => return json!({ "error": e, "code": "invalid" }).to_string(),
     };
-    match core.rt.block_on(core.app.answer_approval(id, answer)) {
+    match core
+        .rt
+        .block_on(core.app.answer_ask(id, Answer::Approval(answer)))
+    {
         Ok(()) => json!({ "ok": true }).to_string(),
         Err(e) => {
             let e = crate::ui::api::UiError::from(e);

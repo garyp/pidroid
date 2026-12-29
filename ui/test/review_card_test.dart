@@ -491,4 +491,13 @@ void main() {
       'answerReview(prop_1, true)',
     ]);
   });
+
+  testWidgets('an answer names the card it was given on', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(cardDigest: 'before'), gateway);
+    await pumpCard(tester, updateProposal(cardDigest: 'rebuilt'), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.answers.single.review?.cardDigest, 'rebuilt');
+  });
 }

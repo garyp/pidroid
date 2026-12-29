@@ -583,6 +583,7 @@ async fn runtime_signal_mints_nothing() {
     for name in [
         "broker_answer",
         "answer_approval",
+        "answer_ask",
         "deliverApproval",
         "approval_signal",
         "signal",

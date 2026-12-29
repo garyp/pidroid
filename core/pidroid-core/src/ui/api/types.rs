@@ -82,7 +82,7 @@ pub struct UiSlots {
 
 /// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
 /// conversation's composer until the user answers it
-/// ([`crate::app::App::answer_custom_input`]) or cancels it. Taps inside it use the surface
+/// ([`crate::ui::api::answer_ask`]) or cancels it. Taps inside it use the surface
 /// key `custom:<run_id>:<n>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiCustomInput {
@@ -563,7 +563,7 @@ pub struct UiApproval {
     /// Whether "Once" is a duration this card takes.
     pub once_allowed: bool,
     /// Whether "This conversation" and "1 hour" (the same conversation, for an hour) are offered
-    /// (Rust's one test for it, which `answer_approval` applies too): the call is attributed to
+    /// (Rust's one test for it, which an answer applies too): the call is attributed to
     /// a conversation's thread, the card is not a local-network hop, and its request is neither
     /// once-only (share) nor a `request_grant`.
     pub conversation_allowed: bool,
@@ -577,7 +577,7 @@ pub struct UiApproval {
     /// once" and "Deny" (Rust refuses any other answer), and `what` says so.
     pub local_network: bool,
     /// The registrable domain "Allow site and subdomains" covers, when the card offers it
-    /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
+    /// (Rust's one test for it, which an answer applies too); `None` hides the button.
     pub domain: Option<String>,
     /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
     /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
@@ -598,14 +598,14 @@ pub struct UiApproval {
     /// A picker card's heading (design "The generic picker"); `None` on every other card.
     pub choices_title: Option<String>,
     /// A picker card's items to choose from, in Rust's order, the ones `ticked` shown checked;
-    /// answered by `answer_picked_approval`. Empty on every other card.
+    /// answered with [`UiApprovalAnswer::picked`]. Empty on every other card.
     pub choices: Vec<UiChoice>,
     /// A picker card's items already allowed: shown ticked and disabled with their scope
     /// (B34: the card only adds; access is removed in Settings → Permissions). Empty on every
     /// other card.
     pub covered: Vec<UiCovered>,
     /// The most items one answer on a picker card may pick (the schema's `maxItems`, which
-    /// `answer_picked_approval` enforces): the card disables further ticks at it. 0 on every
+    /// an answer's [`UiApprovalAnswer::picked`] is held to): the card disables further ticks at it. 0 on every
     /// other card.
     pub max_pick: i64,
 }
@@ -906,8 +906,10 @@ pub struct UiSkillProposal {
 /// characters replaced: show them as untrusted plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReview {
-    /// For `answer_review`.
+    /// For `answer_ask`.
     pub id: String,
+    /// Names the card as it is: an answer carries it, and is refused when the card was built again since.
+    pub card_digest: String,
     /// What is reviewed: `extension`.
     pub kind: String,
     /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
@@ -1028,6 +1030,41 @@ pub enum UiReach {
     /// The wider scope of an extension's own permission ([`UiToolSays::wider`]), for a
     /// lasting Allow or Deny.
     Wider,
+}
+
+/// The user's answer to something that waits, for `answer_ask`. Exactly one is set, and it is of the ask's kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAnswer {
+    pub approval: Option<UiApprovalAnswer>,
+    pub dialog: Option<UiDialogAnswer>,
+    pub review: Option<UiReviewAnswer>,
+}
+
+/// An answer on an approval card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiApprovalAnswer {
+    pub allow: bool,
+    pub scope: UiScope,
+    pub reach: UiReach,
+    /// The items the user picked on a picker card ([`UiPendingApproval::choices`]), with `allow`: each gets its own
+    /// permission (`Once`: for this call only), and `reach` is not looked at. `None` takes the card as it is.
+    pub picked: Option<Vec<String>>,
+}
+
+/// An answer to a dialog ([`UiCustomInput`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDialogAnswer {
+    /// The tapped component's A2UI action, JSON; `None` dismisses the dialog.
+    pub action_json: Option<String>,
+}
+
+/// An answer on a review card ([`UiReview`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiReviewAnswer {
+    /// Apply exactly what the card showed; otherwise the proposal is dismissed.
+    pub accept: bool,
+    /// The [`UiReview::card_digest`] of the card the user answered.
+    pub card_digest: String,
 }
 
 impl From<UiScope> for GrantScope {

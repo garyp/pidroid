@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{script, tool_results, within};
+use common::{script, tool_results, within, Answers};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -302,6 +302,43 @@ async fn deny_grant_blocks_as_permission_setting() {
         )),
         "{results:?}"
     );
+}
+
+/// An approval 2.5.0 left waiting is asked about again after the update, and an answer it recorded and did not deliver
+/// reaches its call.
+#[tokio::test]
+async fn a_2_5_0_approval_goes_on_after_the_update() {
+    for answered_before in [false, true] {
+        let server = server(TOOL_WRITE).await;
+        let dir = tempfile::tempdir().unwrap();
+        let origin = server.origin();
+        let cfg = || test_config(dir.path(), &origin);
+        let agent = start(dir.path(), &server).await;
+        within("submit", agent.submit("write it", "r1", None))
+            .await
+            .unwrap();
+        within("close", agent.close()).await.unwrap();
+        let allow = async |channel: &ApprovalChannel| {
+            let card = the_card(&channel.pending().unwrap());
+            channel
+                .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+                .await
+                .unwrap();
+        };
+        if answered_before {
+            allow(&ApprovalChannel::offline(offline_broker(dir.path()))).await;
+        }
+        common::as_2_5_0(&dir.path().join("policy/policy.db"));
+
+        let agent = restart(dir.path(), cfg).await;
+        if !answered_before {
+            allow(&agent.approvals()).await;
+        }
+        within("resume", agent.resume()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+        assert_eq!(server.requests().len(), 2);
+        within("close", agent.close()).await.unwrap();
+    }
 }
 
 /// Review Focus 1: an answer recorded while no agent runs reaches the parked task at the next
