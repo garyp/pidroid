@@ -1,6 +1,6 @@
 ---
 id: pid-5cd2
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T16:30:00Z
@@ -16,3 +16,9 @@ tool_views::registry_names_are_reserved_against_the_booted_registry fails: the b
 
 The test passes and the name is refused to installed extensions.
 
+
+## Notes
+
+**2026-12-29T03:01:39Z**
+
+Listed scheduled-failure in build-config.json otherExtensions, so it is in the reserved built-in names. registry_names_are_reserved_against_the_booted_registry failed without it and passes with it.

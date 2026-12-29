@@ -101,6 +101,7 @@
     "ext-run": [],
     "fit-images": [],
     "image-budget": [],
+    "scheduled-failure": [],
     "tool-search": [
       "tool_search"
     ],
