@@ -22,9 +22,7 @@ use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, JobScope, SystemClock};
 use crate::conformance;
-use crate::convert::{
-    ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES,
-};
+use crate::convert::{ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES};
 use crate::convert_probe::{self, write_probe_tar};
 use crate::disk_space::DiskSpace;
 use crate::html_text::CONVERT_TIMEOUT;
@@ -513,10 +511,8 @@ fn convert_stream_bundle(core: &Core) -> Result<Value, String> {
         "preludeMarker": "(function (bridge,"
     });
     let mut tree = pidroid_bundle::Tree::default();
-    tree.files.insert(
-        "build-config.json".into(),
-        config.to_string().into_bytes(),
-    );
+    tree.files
+        .insert("build-config.json".into(), config.to_string().into_bytes());
     tree.files.insert(
         "src/entry.ts".into(),
         b"export const x: number = 1;\n".to_vec(),
