@@ -14,7 +14,7 @@
 // code that makes its own requests needs no more than a permission to push.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
-import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { bool, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
@@ -52,7 +52,7 @@ const IDENTITY: Record<string, readonly string[]> = {
 /** Arguments the tool supplies itself; a caller may not. */
 const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth", "corsProxy"];
 const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
-/** The most result text returned. */
+/** The most result text returned, and the most of it a script gets as `result`. */
 const MAX_OUTPUT_BYTES = 256 * 1024;
 
 class Refused extends Error {}
@@ -243,16 +243,50 @@ function longestBytes(value: unknown): number {
   return isObject(value) ? Math.max(0, ...Object.values(value).map(v => (v instanceof Uint8Array ? v.length : 0))) : 0;
 }
 
+/** How to call again for a result under the cap, by command. */
+const NARROW = new Map([
+  ["log", "Pass a smaller `depth`, or `filepath`."],
+  ["statusMatrix", "Pass `filepaths`, the files or folders to report."],
+  ["listFiles", "Use `readTree` with `filepath` to list one folder at a time."],
+  ["readTree", "Pass `filepath` to list a folder inside it."],
+  ["listServerRefs", "Pass `prefix`."],
+  ["listRefs", "Pass a longer `filepath`."],
+  ["readBlob", "For a file of the work tree, read it in parts with `read` or search it with `grep`."],
+  ["readObject", "For a file of the work tree, read it in parts with `read` or search it with `grep`."],
+]);
+
 /** `value` as JSON, and its text cut with a note past `MAX_OUTPUT_BYTES`. `json` is absent when it was cut. */
-function render(value: unknown): { text: string; json?: unknown } {
-  const json = jsonSafe(value);
-  const text = JSON.stringify(json) ?? "null";
+function render(op: string, value: unknown): { text: string; json?: unknown } {
+  const text = JSON.stringify(jsonSafe(value)) ?? "null";
+  // Read back from the text, so it is plain JSON: a number JSON lacks (a malformed commit's NaN timestamp) is null.
+  const json: unknown = JSON.parse(text);
   const bytes = new TextEncoder().encode(text);
   const file = longestBytes(value);
   if (bytes.length <= MAX_OUTPUT_BYTES && file <= MAX_OUTPUT_BYTES) return { text, json };
   const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/\ufffd$/, "");
   const whole = file > MAX_OUTPUT_BYTES ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
-  return { text: `${head}\n[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown]` };
+  const narrow = NARROW.get(op) ?? "Call with arguments that return less.";
+  return { text: `${head}\n[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown. ${narrow}]` };
+}
+
+const resultSchema = obj({
+  result: opt(unknown({ description: "The command's return value (bytes as {text} or {base64}; null when it returns nothing). Absent when over 256 KiB." })),
+  truncated: bool({ description: "Something is left out: `result` as a whole, or all but the first entries of a list in it. Narrow the request." }),
+});
+
+/**
+ * A successful call's result: the model reads `value` as JSON text, after `note`, and a script gets it as `result`.
+ * `capped` says that `value` already holds only part of a list.
+ */
+function success(op: string, value: unknown, { note, capped = false }: { note?: string; capped?: boolean } = {}) {
+  const { text, json } = render(op, value);
+  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped };
+  return {
+    // The note first, so that it stays when the text is cut.
+    output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note}\n` }]), { type: "text" as const, text }],
+    structuredOutput,
+    ...(json === undefined || json === null ? {} : { details: json as any }),
+  };
 }
 
 /** The longest isomorphic-git runs between pauses ([`progressTo`]). */
@@ -466,6 +500,7 @@ const tool = defineTool({
     dir: str({ description: "The repository's folder." }),
     args: opt(unknown({ description: "The operation's options, an object." })),
   }),
+  structuredOutputSchema: resultSchema,
   deferred: true,
   replay: "unsafe",
   execute: async (input, api, context: Context) => {
@@ -541,8 +576,8 @@ const tool = defineTool({
           return count > skipped.length ? { skipped, count } : { skipped };
         };
         const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
-        const out = render(result);
-        return { output: [{ type: "text", text: out.text }], ...(result === null ? {} : { details: out.json as any }) };
+        // `count` is there when `skipped` names only some of the files left out.
+        return success(op, result, { capped: isObject(result) && result.count !== undefined });
       }
       if (await isUnfinished(env, context, gitdir)) {
         // One that is still under way ends first.
@@ -575,7 +610,7 @@ const tool = defineTool({
         const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
         const made = await largeJob(signal, () => receive(pack).finally(() => pack.return(undefined)), waiting);
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
-        return { output: [{ type: "text", text: JSON.stringify(result) }], details: result };
+        return success(op, result);
       }
       let note: string | undefined;
       let result: unknown;
@@ -646,12 +681,7 @@ const tool = defineTool({
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
         });
       }
-      const out = render(result);
-      return {
-        // First, so that it stays when the text is cut.
-        output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note}\n` }]), { type: "text", text: out.text }],
-        ...(out.json === undefined ? {} : { details: out.json as any }),
-      };
+      return success(op, result, { note, capped: note !== undefined });
     } catch (e) {
       if (signal.aborted) throw e;
       const why = e instanceof Error ? e.message : String(e);

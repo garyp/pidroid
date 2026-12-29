@@ -1,6 +1,6 @@
 ---
 id: pid-hep8
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T15:35:08Z
@@ -31,3 +31,7 @@ The github tool is done: structuredOutput tagged by mode ('pullRequest' | 'openP
 **2026-12-28T19:54:44Z**
 
 The ticket tools are done: ticket_list is tagged by mode ('tickets' | 'cycles'), each with skipped and truncated; ticket_show is tagged by mode ('ticket' | 'tree' | 'body'). Only git remains.
+
+**2026-12-29T01:45:09Z**
+
+git is done: {result?, truncated}; result is left out over 256 KiB and the text says how to ask for less; truncated is also set on a log or a clone's skipped list that holds only some entries. All tools are done. The follow-ups keep their own tickets (release note: pid-dmog).

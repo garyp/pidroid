@@ -11,6 +11,7 @@ import { bundleNode } from "../build-plugin.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
+import { checkStructured } from "./structured.mjs";
 
 installFakeHost();
 installNativeBytes();
@@ -27,8 +28,17 @@ await bundleNode({
     'export { describeDerived } from "./src/derived.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
+    'export { default as builtin } from "./src/builtins/git/index.ts";',
+    'export { installBuiltin } from "./src/core/install.ts";',
+    'export { Harness, MemoryStorage, ToolResultEntry, createRegistry } from "@earendil-works/pi-durable";',
+    'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
+    'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
+    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
   ].join("\n"),
   out: path.join(tmp, "git.mjs"),
+  // It bundles the codemode sandbox, which holds the prelude.
+  unchecked: true,
 });
 const m = await import(pathToFileURL(path.join(tmp, "git.mjs")).href);
 const tool = m.Git.tools.find(t => t.name === "git");
@@ -53,7 +63,11 @@ async function run(op, dir, args, ctx = {}, on = env) {
   try {
     value = JSON.parse(text);
   } catch {}
-  return { text, value, isError: res.isError === true };
+  const isError = res.isError === true;
+  // An error carries no object: a script's call rejects with the text.
+  if (isError) assert.equal(res.structuredOutput, undefined);
+  const structured = isError ? undefined : checkStructured(tool, res.structuredOutput);
+  return { text, value, structured, isError };
 }
 
 test("registered_deferred_built_in", () => {
@@ -611,4 +625,155 @@ test("a_folder_of_too_many_files_is_named", async () => {
     assert.equal(r.isError, true, r.text);
     assert.ok(r.text.includes(named + rest), r.text);
   }
+});
+
+// --- what a script and the model get --------------------------------------------------------------------------------------
+
+/** A clone of `demo` with a branch, two commits by two authors, an uncommitted change and an untracked file. */
+async function workedRepo() {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "topic", checkout: true });
+  fs.mkdirSync(path.join(dir, "src"));
+  fs.writeFileSync(path.join(dir, "src/app.js"), "export const n = 1;\n");
+  await run("add", dir, { filepath: "src/app.js" });
+  await run("commit", dir, { message: "Add the app", author: { name: "Ann", email: "ann@example.com" } });
+  fs.writeFileSync(path.join(dir, "src/app.js"), "export const n = 2;\n");
+  await run("add", dir, { filepath: "src/app.js" });
+  await run("commit", dir, { message: "Count to two" });
+  fs.writeFileSync(path.join(dir, "README.md"), "# demo\nchanged\n");
+  fs.writeFileSync(path.join(dir, "notes.txt"), "new\n");
+  return dir;
+}
+
+test("every_success_path_returns_the_value_beside_whether_it_is_cut", async () => {
+  const dir = await workedRepo();
+  const whole = async (op, args, on = dir) => {
+    const r = await run(op, on, args);
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual(r.structured, { result: JSON.parse(r.text), truncated: false }, op);
+    return r.structured.result;
+  };
+  assert.equal(await whole("currentBranch"), "topic");
+  assert.deepEqual(await whole("listBranches"), ["main", "topic"]);
+  assert.equal(await whole("status", { filepath: "notes.txt" }), "*added");
+  // Commands that return nothing, and a clone that wrote every file.
+  assert.equal(await whole("add", { filepath: "notes.txt" }), null);
+  assert.equal(await whole("remove", { filepath: "notes.txt" }), null);
+  assert.equal(await whole("tag", { ref: "v1" }), null);
+  assert.equal(await whole("init", { defaultBranch: "main" }, fresh()), null);
+  assert.equal(await whole("clone", { url }, fresh()), null);
+  assert.equal(await whole("clone", { url, noCheckout: true }, fresh()), null);
+  const packs = path.join(dir, ".git/objects/pack");
+  const pack = fs.readdirSync(packs).find(name => name.endsWith(".pack"));
+  fs.copyFileSync(path.join(packs, pack), path.join(dir, "copy.pack"));
+  assert.equal(typeof (await whole("indexPack", { filepath: "copy.pack" })).objects, "number");
+});
+
+test("a_result_over_the_cap_is_left_out_and_says_how_to_ask_for_less", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  fs.writeFileSync(path.join(dir, "big.txt"), "x".repeat(300 * 1024));
+  await run("add", dir, { filepath: "big.txt" });
+  await run("commit", dir, { message: "big" });
+  const oid = (await run("resolveRef", dir, { ref: "HEAD" })).value;
+  const blob = await run("readBlob", dir, { oid, filepath: "big.txt" });
+  assert.deepEqual(blob.structured, { truncated: true });
+  assert.match(blob.text, /\[truncated: the file is 307200 bytes; only the first 262144 are shown\. .*`grep`/);
+  await run("commit", dir, { message: "m".repeat(200 * 1024) });
+  const log = await run("log", dir);
+  assert.deepEqual(log.structured, { truncated: true });
+  assert.match(log.text, /shown\. Pass a smaller `depth`/);
+});
+
+test("a_commit_with_a_malformed_timestamp_is_read_with_null_for_it", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const tree = (await run("readCommit", dir, { oid: (await run("resolveRef", dir, { ref: "HEAD" })).value })).value.commit.tree;
+  const commit = `tree ${tree}\nauthor a <b@c> x +0000\ncommitter a <b@c> x +0000\n\nodd\n`;
+  const oid = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin", "--literally"], { cwd: dir, input: commit }).toString().trim();
+  await run("writeRef", dir, { ref: "refs/heads/main", value: oid, force: true });
+  for (const [op, args] of [["readCommit", { oid }], ["log", { depth: 1 }]]) {
+    const r = await run(op, dir, args);
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual(r.structured, { result: JSON.parse(r.text), truncated: false }, op);
+    assert.equal([r.structured.result].flat()[0].commit.author.timestamp, null);
+  }
+});
+
+test("a_log_of_only_the_newest_commits_says_it_is_truncated", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  let parent = (await run("resolveRef", dir, { ref: "HEAD" })).value;
+  const tree = (await run("readCommit", dir, { oid: parent })).value.commit.tree;
+  const who = { name: "a", email: "a@b", timestamp: 1, timezoneOffset: 0 };
+  // One more than `log` gives unasked, short enough to stay under the cap on the text.
+  for (let i = 0; i < 1000; i++) {
+    parent = (await run("writeCommit", dir, { commit: { tree, parent: [parent], author: who, committer: who, message: "c" } })).value;
+  }
+  await run("writeRef", dir, { ref: "refs/heads/main", value: parent, force: true });
+  const log = await run("log", dir);
+  assert.match(log.text, /Only the newest 1,000 commits/);
+  assert.equal(log.structured.truncated, true);
+  const asked = await run("log", dir, { depth: 5 });
+  assert.deepEqual([asked.structured.result.length, asked.structured.truncated], [5, false]);
+});
+
+/** Runs one model turn that makes the call `name(args)`, the built-in installed; returns the result's text. */
+async function turn(name, args) {
+  // The built-in's gate asks the host about each call; this one allows it.
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async () => ["{}", []],
+  });
+  const wasm = await WebAssembly.compile(fs.readFileSync("node_modules/quickjs-wasi/quickjs.wasm"));
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    m.fauxAssistantMessage([m.fauxToolCall(name, args, { id: "call_0" })], { stopReason: "toolUse" }),
+    m.fauxAssistantMessage("done"),
+  ]);
+  const registry = m.createRegistry();
+  registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm }), models: false }));
+  m.installBuiltin(registry, "git", m.pkg, m.builtin);
+  const ctx = m.BACKGROUND_CONTEXT;
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry, env: () => env }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      // `git` offered directly, as it is once `tool_search` has loaded it.
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" }, modelTools: [tool, { name: "codemode" }] } },
+      ctx,
+    );
+    const done = await (await conversation.submit({ type: "input", content: "go" }, ctx)).wait(ctx);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    const page = await conversation.entries({ order: "ascending" }, 100, undefined, ctx);
+    const [result] = page.items.filter(e => m.ToolResultEntry.is(e)).flatMap(e => e.model ?? []);
+    const text = result.content.map(b => b.text ?? "").join("");
+    assert.notEqual(result.isError, true, text);
+    return text;
+  } finally {
+    await harness.close(ctx);
+  }
+}
+
+test("a_code_mode_script_reads_fields_of_git_results", async () => {
+  const dir = await workedRepo();
+  const out = await turn("codemode", {
+    code: `
+      const dir = ${JSON.stringify(dir)};
+      const git = async (op, args) => (await tools.git({ op, dir, args })).result;
+      const log = await git("log", { depth: 2 });
+      text(log.map(c => c.commit.author.name + ": " + c.commit.message.trim()).join("; "));
+      const changed = (await git("statusMatrix")).filter(([, head, workdir]) => head !== workdir).map(([path]) => path);
+      text("changed " + changed.join(","));
+      const blob = await git("readBlob", { oid: log[0].oid, filepath: "src/app.js" });
+      text(blob.blob.text.trim());
+      text("tagged " + JSON.stringify(await tools.git({ op: "tag", dir, args: { ref: "v9" } })));
+    `,
+  });
+  assert.match(out, /PiDroid agent: Count to two; Ann: Add the app/);
+  assert.match(out, /changed README\.md,notes\.txt/);
+  assert.match(out, /export const n = 2;/);
+  assert.match(out, /tagged \{"result":null,"truncated":false\}/);
 });
