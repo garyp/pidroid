@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: task
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, security]
+tags: [core, security, release-2-6]
 ---
 # Package store: shipped layer, checked download and capped unpack
 

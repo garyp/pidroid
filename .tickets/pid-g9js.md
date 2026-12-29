@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, ui, docs]
+tags: [core, ui, docs, release-2-6]
 ---
 # Show the assistant and Settings which packages are on the phone
 

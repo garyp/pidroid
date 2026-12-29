@@ -7,7 +7,7 @@ created: 2026-12-29T12:39:02Z
 type: task
 priority: 2
 parent: pid-sov5
-tags: [phase-10, core, android, security, release-2-6, owner-observations]
+tags: [phase-10, core, android, security, owner-observations, release-2-6]
 ---
 # Trusted side, preparation: an idle signed trusted process, bundle signing, the recording harness and the paper review
 

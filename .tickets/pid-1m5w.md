@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T13:05:09Z
 type: feature
 priority: 2
-tags: [core, runtime-js, security, release-2-6, owner-observations]
+tags: [core, runtime-js, security, owner-observations, release-2-7]
 ---
 # Reviewed change, step 2: the reviewed folder, pidroid.stores, pidroid:review and the plain kind
 

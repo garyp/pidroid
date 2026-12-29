@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 3
-tags: [core, runtime-js, release-2-6, owner-observations]
+tags: [core, runtime-js, owner-observations, release-2-7]
 ---
 # Move skills into an ordinary extension
 

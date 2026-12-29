@@ -6,7 +6,7 @@ links: [pid-nz33]
 created: 2026-12-28T13:58:17Z
 type: bug
 priority: 2
-tags: [release-2-6, runtime-js, owner-observations, limits]
+tags: [runtime-js, owner-observations, limits, release-2-6]
 ---
 # Run git status, checkout, switch and pull on a repository of more than 10,000 files
 

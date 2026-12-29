@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:42Z
 type: bug
 priority: 1
 parent: pid-4lgq
-tags: [limits, owner-observations, runtime-js, core]
+tags: [limits, owner-observations, runtime-js, core, release-2-6]
 ---
 # Stop grep from missing matches in large files and long lines
 

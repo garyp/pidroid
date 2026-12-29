@@ -6,7 +6,7 @@ links: [pid-ye08, pid-c5au]
 created: 2026-12-29T13:23:05Z
 type: feature
 priority: 2
-tags: [release-2-6, ui, core, ux, security, design, owner-observations]
+tags: [ui, core, ux, security, design, owner-observations, release-2-6]
 ---
 # See what a version of PiDroid's own code contains: its changes and their diffs
 

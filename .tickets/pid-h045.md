@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T10:34:21Z
 type: feature
 priority: 2
-tags: [core, ui, design, owner-observations, release-2-6]
+tags: [core, ui, design, owner-observations, release-2-7]
 ---
 # Settings pages defined by extensions
 
