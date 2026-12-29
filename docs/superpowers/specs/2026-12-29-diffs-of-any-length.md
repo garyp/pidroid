@@ -42,8 +42,13 @@ A **row** is what `DiffText` draws: `(kind, text)`, cleaned by `card_unsafe` as 
 most `CHUNK_ROWS` rows and `CHUNK_BYTES` bytes, and ends between change runs where one fits, so a removed run and its
 added run are drawn together and word highlighting works. A run longer than a chunk has line colour only.
 
-The spool is made on first use and kept by the digest of its two sides. It is a cache: deleted when its review ends,
-and rebuilt when missing. It is not in the VFS, so no JavaScript can reach it. A write that fails for lack of storage
+The spool is made on first use and named by a format number and the digest of its two sides, so a build that changes
+the row format or the cleaning makes its own. It is a cache: rebuilt when missing, deleted when its review ends, and
+all spools are removed when the app starts, which covers the diffs that have no review (a version in Settings, a skill
+import). It is not in the VFS, so no JavaScript can reach it.
+
+The module is part of the kernel: it reads files and decides nothing. Its interface is the two sides in, and a
+summary, file pages and chunks out. The `card_unsafe` cleaning happens inside it. A write that fails for lack of storage
 shows "Not enough storage to show this diff" and loses nothing.
 
 Files are compared one at a time. Comparing holds both sides in memory, so a pair is compared only if it fits the
@@ -54,21 +59,24 @@ shorter.
 ### 4.2 UI API (trusted UI only, no host function)
 
 ```rust
-enum UiDiffOf {
-    Review { id },                        // extension reviews, and later every reviewed-change kind
-    SkillProposal { id },
-    SourceProposal { id },
-    SkillImport { .. },                   // the Skills review page's fetched changes
-    JsVersion { id, commit: Option<_> },  // Settings history
+struct UiDiffOf {
+    // `review`, `skill_proposal`, `source_proposal`, `skill_import` or `js_version`
+    kind: String,
+    // The review, proposal, import or version. Every extension review and later reviewed-change kind is `review`.
+    id: String,
+    // For `js_version`: one change, or the whole version when absent.
+    commit: Option<String>,
 }
 
 async fn diff_summary(of) -> UiDiffSummary   // digest, chunk count, row count, unreadable
-async fn diff_files(of, from) -> Vec<UiDiffFile>   // a page of files, each with its first chunk
+async fn diff_files(of, digest, from) -> Vec<UiDiffFile>   // a page of files, each with its first chunk
 async fn diff_chunk(of, digest, chunk) -> Vec<UiDiffLine>
 ```
 
-Rust resolves `of` to the two sides itself; the UI never passes paths or content. `diff_chunk` with a digest that no
-longer matches is refused, and the screen says the change was replaced.
+A struct rather than an enum with payloads, which the bridge would turn into a `freezed` class (the app does not use
+`freezed`). Rust resolves `of` to the two sides itself; the UI never passes paths or content. `diff_files` and
+`diff_chunk` with a digest that no longer matches are refused, and the screen says the change was replaced, so a file
+list and its chunks never come from two versions.
 
 ### 4.3 Cards
 
@@ -77,6 +85,9 @@ longer matches is refused, and the screen says the change was replaced.
 - `preview`: the first rows, at most `collapsedDiffLines` rows' worth of one chunk;
 - `diff_rows` and `diff_digest`;
 - `diff_unreadable`: files that cannot be shown.
+
+These and `preview` are made once, when the card is prepared, and stored with it. Sending the Inbox never compares
+files: it holds the Inbox lock.
 
 So a waiting card costs the same however large its change is. `unifiedDiffLines` in Dart goes: all three send
 `UiDiffLine`.
@@ -111,8 +122,8 @@ it is the snapshot amendment's to remove.
 - A cache directory of spool files. No migration: it is rebuilt from data already stored.
 - No `pidroid:*` export, manifest key, host function or permission.
 
-A skill proposal's stored row holds `diff_from_current` and `diff_truncated`. They become unused: the diff is made
-from the stored snapshot, so a proposal waiting from the last release reads unchanged.
+A skill proposal's stored JSON record holds `diff_from_current` and `diff_truncated`. They are left unread: the diff is
+made from the stored snapshot, so a proposal waiting from the last release reads unchanged.
 
 ## 6. Order
 
