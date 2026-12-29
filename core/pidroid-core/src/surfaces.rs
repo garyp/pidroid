@@ -7,8 +7,8 @@
 //! renders without the runtime. A missing file is an empty Home.
 //!
 //! Only the trusted UI pins and unpins ([`SurfaceStore::pin`] checks the catalog id, shape and
-//! size, [`crate::a2ui::validate_components`]; the renderer checks components strictly). The
-//! runtime can change pinned surfaces, never pin or unpin them, two ways: an extension
+//! size, [`crate::a2ui::validate_components`]; the renderer checks each component against
+//! the catalog). The runtime can change pinned surfaces, never pin or unpin them, two ways: an extension
 //! refreshes pinned data through `pidroid:surface` `update()` ([`SurfaceStore::update_data`]),
 //! addressed by the A2UI `surfaceId` a surface was pinned from (its `surface_key`), scoped to
 //! the pin's conversation when the caller names one (F12); and the a2ui built-in's

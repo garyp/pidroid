@@ -10,6 +10,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'chat_fixtures.dart';
 import 'conversation_test.dart' show pumpChat;
 import 'fake_gateway.dart';
+import 'home_test.dart' show pumpHome;
 
 const basicId =
     'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
@@ -495,6 +496,76 @@ void main() {
     });
     // The snackbar and the row's footer.
     expect(find.text('Pinned to Home'), findsNWidgets(2));
+  });
+
+  testWidgets('pin_after_dropping_a_component_renders_on_home', (tester) async {
+    Map<String, Object?> text(String id, String value) => {
+      'id': id,
+      'component': 'Text',
+      'text': value,
+    };
+    Map<String, Object?> column(List<String> children) => {
+      'id': 'root',
+      'component': 'Column',
+      'children': children,
+    };
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        renderCall(
+          'c1',
+          [
+            {
+              'version': '1.0',
+              'createSurface': {
+                'surfaceId': 'main',
+                'catalogId': basicId,
+                'components': [
+                  column(['a', 'b']),
+                  text('a', 'Kept'),
+                  text('b', 'Dropped'),
+                ],
+              },
+            },
+          ],
+          surfaceIds: ['main'],
+        ),
+        renderCall(
+          'c2',
+          [
+            {
+              'version': '1.0',
+              'updateComponents': {
+                'surfaceId': 'main',
+                'components': [
+                  column(['a']),
+                ],
+              },
+            },
+          ],
+          updatedIds: ['main'],
+        ),
+      ], conversationId: '7'),
+    );
+    await tester.tap(find.text('Pin to Home'));
+    await tester.pumpAndSettle();
+    final input = gateway.pinned.single;
+
+    await pumpHome(tester, FakeGateway(), [
+      UiSurface(
+        id: 'srf_1',
+        catalogId: input.catalogId,
+        componentsJson: input.componentsJson,
+        dataJson: input.dataJson,
+        surfaceKey: input.surfaceKey,
+        conversationId: input.conversationId,
+      ),
+    ]);
+    expect(find.text("This surface can't be shown."), findsNothing);
+    expect(find.text('Kept'), findsOneWidget);
+    expect(find.text('Dropped'), findsNothing);
   });
 
   UiSurface homePin({String key = 'main', String? conversationId = '7'}) =>
