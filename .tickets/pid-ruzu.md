@@ -1,6 +1,6 @@
 ---
 id: pid-ruzu
-status: open
+status: in_progress
 deps: []
 links: [pid-neg4, pid-ddfq]
 created: 2026-12-29T13:55:12Z
