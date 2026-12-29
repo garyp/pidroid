@@ -1,6 +1,6 @@
 ---
 id: pid-38ta
-status: in_progress
+status: closed
 deps: []
 links: [pid-c1au]
 created: 2026-12-29T15:05:10Z

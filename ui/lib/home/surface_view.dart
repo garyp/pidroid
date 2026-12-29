@@ -265,12 +265,11 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
         ),
         chartsCatalog(),
       ],
-      // A stored surface is whole, so every graph check applies: a missing root, a
-      // reference to no component, a cycle or an over-deep chain is an error. Wire messages
-      // are checked one by one, so the graph checks a surface built across several messages
-      // cannot pass yet are relaxed, as upstream does for an agent's payload
-      // (a2ui_flutter-0.5.0 `test/catalog/basic/examples_test.dart` `_render`).
-      validationConfig: stored != null ? ValidationConfig.strict : _wireConfig,
+      // A stored surface is whole, so a missing root or a reference to no component is an
+      // error. Wire messages are checked one by one, so the graph checks a surface built
+      // across several messages cannot pass yet are relaxed, as upstream does for an agent's
+      // payload (a2ui_flutter-0.5.0 `test/catalog/basic/examples_test.dart` `_render`).
+      validationConfig: stored != null ? _storedConfig : _wireConfig,
       outboundListener: _outbound,
       unifiedOutbound: true,
     );
@@ -452,6 +451,12 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     );
   }
 }
+
+/// How a stored surface is checked. A2UI has no message that removes a component, so an
+/// update that rewrites a parent's children leaves the old child stored, unreachable from the
+/// root; upstream accepts it (a2ui_core 0.12.0 `ValidationConfig.allowOrphanComponents`,
+/// `@a2ui/agent` `RendererState.checkTopology`). It is not drawn.
+const _storedConfig = ValidationConfig(allowOrphanComponents: true);
 
 /// How wire messages are checked (see [_SurfaceViewState._load]).
 const _wireConfig = ValidationConfig(

@@ -5,9 +5,10 @@
 //! Rust does not check components against the catalog's schemas (owner, 2026-11-27): agent
 //! payloads are validated in JS with `@a2ui/agent`'s `validatePayload`, and the Flutter
 //! renderer refuses what its catalog does not know. A stored (pinned) surface renders with
-//! `ValidationConfig.strict`; wire messages (inline surfaces and every tool view, installed
-//! extensions' included) render with `SurfaceView`'s wire config (`ui/lib/home/surface_view.dart`
-//! `_wireConfig`: orphan components, dangling references and a missing root allowed, as
+//! `SurfaceView`'s stored config (`ui/lib/home/surface_view.dart` `_storedConfig`: strict but
+//! for orphan components, which an update leaves behind); wire messages (inline surfaces and
+//! every tool view, installed extensions' included) render with its wire config
+//! (`_wireConfig`: orphan components, dangling references and a missing root allowed, as
 //! upstream does for an agent's payload).
 
 use std::collections::{BTreeMap, HashSet};

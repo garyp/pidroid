@@ -13,7 +13,7 @@ Writing an extension that draws A2UI in the app's UI slots, in dialogs or from c
 
 A render_ui block can create surfaces and update surfaces that earlier render_ui calls in this conversation created. To change a surface, target it with surface("<id>", update=true) and write only what changes: $/path = value for data, or the component definitions to replace. The surface changes where it is, in the conversation and on Home if the user pinned it; do not draw it again.
 
-An update is a patch keyed by component id: each component you send replaces the one with that id, or adds it. The rest stay as they were, and none can be removed. So do not drop components from the tree in an update: one that nothing references any more stays behind, and although the chat still shows the surface, a copy pinned on Home then shows an error.
+An update is a patch keyed by component id: each component you send replaces the one with that id, or adds it. The rest stay as they were. No message removes a component: to take one off the screen, send its parent again without it (it stays stored under its id, unseen).
 
 To replace a surface entirely, deleteSurface("<id>") first, then create it again with surface("<id>") and a new tree, in the same block or a later call. deleteSurface leaves the user's Home pin in place (only the user unpins), and creating the same id again puts the new surface in the pin.
 

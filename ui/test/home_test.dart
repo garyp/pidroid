@@ -133,6 +133,24 @@ void main() {
     expect(find.text(_broken), findsOneWidget);
   });
 
+  testWidgets('orphan_component_still_renders', (tester) async {
+    // What Home stores after an update rewrites the root's children: `b` stays behind.
+    final surface = UiSurface(
+      id: 'srf_orphan',
+      catalogId: fixtureSurface('hello').catalogId,
+      componentsJson:
+          '[{"id":"root","component":"Column","children":["a"]},'
+          '{"id":"a","component":"Text","text":"Kept"},'
+          '{"id":"b","component":"Text","text":"Dropped"}]',
+      dataJson: '{}',
+      surfaceKey: 'main',
+    );
+    await pumpHome(tester, FakeGateway(), [surface]);
+    expect(find.text(_broken), findsNothing);
+    expect(find.text('Kept'), findsOneWidget);
+    expect(find.text('Dropped'), findsNothing);
+  });
+
   testWidgets('malformed_json_is_broken', (tester) async {
     final surface = UiSurface(
       id: 'srf_bad',
