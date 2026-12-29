@@ -1,13 +1,13 @@
 ---
 id: pid-alfp
 status: open
-deps: []
+deps: [pid-ln4k]
 links: []
 created: 2026-12-28T19:11:23Z
 type: task
-priority: 3
+priority: 2
 parent: pid-sov5
-tags: [phase-10, android, security, owner]
+tags: [phase-10, android, security, owner, release-2-6]
 ---
 # Check on a phone before the trusted JavaScript ships: start time, memory, and background kills of a long-lived process
 
@@ -27,3 +27,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-28T20:41:15Z**
 
 2026-12-28: outcome of the emulator measurement (pid-kmjn, docs/superpowers/spikes/2026-12-28-trusted-process-cost.md), with 1 MB of code: cold start 88 ms (limit 300), one event and reply 0.29 ms (limit 5), memory 22.6 MiB by PSS (limit 20). By the thresholds named beforehand, memory is over its limit and the start is over a quarter of its limit, so both call for a check on a phone. The architect's reading: neither puts the plan in doubt, and the split in 2.7.0 does not wait. So this ticket measures three things on a phone before step 2 ships (2.8.0): start time; memory (PSS) with a bundle of realistic size; and whether Android kills a long-lived process in the background. It also tries stripped bytecode, which is unmeasured and the obvious way to bring memory down. Still nothing is asked of the owner for it now.
+
+**2026-12-29T12:39:02Z**
+
+2026-12-29: moved to 2.6.0, before any slice moves (docs/superpowers/specs/2026-12-28-trusted-side-design.md step 0b). The owner runs a development build with the idle trusted process (pid-ln4k) for a day or two; it counts how often Android stopped the process and its memory. If the check fails, the plan changes before any policy has moved. This is the one thing the trusted-side work asks of the owner; ask him when the build is ready, not before.
