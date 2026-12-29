@@ -255,7 +255,11 @@ const NARROW = new Map([
   ["readObject", "For a file of the work tree, read it in parts with `read` or search it with `grep`."],
 ]);
 
-/** `value` as JSON, and its text cut with a note past `MAX_OUTPUT_BYTES`. `json` is absent when it was cut. */
+/**
+ * `value` as JSON, and its text cut with a note before it past `MAX_OUTPUT_BYTES`. `json` is absent when it was cut.
+ * Pi Durable keeps the head of a long output, so a note stays when it comes first. It also cuts back to the last
+ * newline, and the JSON is one line, so a note is separated from it by a space.
+ */
 function render(op: string, value: unknown): { text: string; json?: unknown } {
   const text = JSON.stringify(jsonSafe(value)) ?? "null";
   // Read back from the text, so it is plain JSON: a number JSON lacks (a malformed commit's NaN timestamp) is null.
@@ -266,7 +270,7 @@ function render(op: string, value: unknown): { text: string; json?: unknown } {
   const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/\ufffd$/, "");
   const whole = file > MAX_OUTPUT_BYTES ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
   const narrow = NARROW.get(op) ?? "Call with arguments that return less.";
-  return { text: `${head}\n[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown. ${narrow}]` };
+  return { text: `[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown. ${narrow}] ${head}` };
 }
 
 const resultSchema = obj({
@@ -282,8 +286,8 @@ function success(op: string, value: unknown, { note, capped = false }: { note?: 
   const { text, json } = render(op, value);
   const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped };
   return {
-    // The note first, so that it stays when the text is cut.
-    output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note}\n` }]), { type: "text" as const, text }],
+    // The note first, so that it stays when the text is cut; no newline after it (see `render`).
+    output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note} ` }]), { type: "text" as const, text }],
     structuredOutput,
     ...(json === undefined || json === null ? {} : { details: json as any }),
   };

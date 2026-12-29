@@ -1,6 +1,7 @@
 // The git tool's own object reader and fetch (src/builtins/git/objects.ts, iso.ts) over a Node-backed `ExecutionEnv`,
 // with real git for the repositories and a loopback `git http-backend` for the remote.
 import test, { after } from "node:test";
+import { boundOutput } from "@earendil-works/chord/output";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -673,10 +674,13 @@ test("a_long_log_says_that_it_is_cut", async () => {
   git(dir, ["fast-import", "--quiet"], commits);
   const cut = await run("log", dir);
   assert.equal(cut.value?.length ?? 0, 0, "over 256 KiB, so cut in the text too");
-  assert.ok(cut.text.startsWith("Only the newest 1,000 commits are shown. Pass `depth` for more.\n["), cut.text.slice(0, 100));
+  assert.ok(cut.text.startsWith("Only the newest 1,000 commits are shown. Pass `depth` for more. [truncated: "), cut.text.slice(0, 100));
   const short = await run("log", dir, { depth: 5 });
   assert.equal(short.value.length, 5);
   assert.ok(short.text.startsWith("["));
+  // Both notes and the start of the log are what the model reads after Pi Durable's cut.
+  const seen = boundOutput(cut.text, { maxBytes: 50 * 1024, maxLines: 2000, retain: "head" }).text;
+  assert.ok(seen.includes("Pass a smaller `depth`") && seen.includes('"oid":'), seen.slice(0, 300));
 });
 
 test("a_large_blob_is_shown_from_its_start", async () => {
@@ -685,9 +689,8 @@ test("a_large_blob_is_shown_from_its_start", async () => {
   fs.writeFileSync(path.join(dir, "big.bin"), Buffer.alloc(1 << 20, 0xff));
   const oid = commitAll(dir);
   const text = (await run("readBlob", dir, { oid, filepath: "big.txt" })).text;
-  assert.match(text, /^\{"oid":"[0-9a-f]{40}","blob":\{"text":"é{1000}/);
-  assert.match(text, /\[truncated: the file is 20971520 bytes; only the first 262144 are shown\. .*`grep`\.\]$/);
-  assert.match((await run("readBlob", dir, { oid, filepath: "big.bin" })).text, /"base64":"\/{1000}.*\[truncated: the file is 1048576 bytes/s);
+  assert.match(text, /^\[truncated: the file is 20971520 bytes; only the first 262144 are shown\. .*`grep`\.\] \{"oid":"[0-9a-f]{40}","blob":\{"text":"é{1000}/);
+  assert.match((await run("readBlob", dir, { oid, filepath: "big.bin" })).text, /^\[truncated: the file is 1048576 bytes.*"base64":"\/{1000}/s);
 });
 
 test("index_pack_stores_a_pack_file", async () => {

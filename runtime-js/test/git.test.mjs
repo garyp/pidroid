@@ -1,6 +1,7 @@
 // The `git` built-in: isomorphic-git over a Node-backed `ExecutionEnv` (real directories in a temp folder) and a
 // loopback `git http-backend` server.
 import test, { after } from "node:test";
+import { boundOutput } from "@earendil-works/chord/output";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -670,6 +671,9 @@ test("every_success_path_returns_the_value_beside_whether_it_is_cut", async () =
   assert.equal(typeof (await whole("indexPack", { filepath: "copy.pack" })).objects, "number");
 });
 
+/** `text` as Pi Durable gives it to the model: the head, within 50 KB and 2,000 lines. */
+const atDurableCut = text => boundOutput(text, { maxBytes: 50 * 1024, maxLines: 2000, retain: "head" }).text;
+
 test("a_result_over_the_cap_is_left_out_and_says_how_to_ask_for_less", async () => {
   const dir = fresh();
   await run("clone", dir, { url });
@@ -684,6 +688,12 @@ test("a_result_over_the_cap_is_left_out_and_says_how_to_ask_for_less", async () 
   const log = await run("log", dir);
   assert.deepEqual(log.structured, { truncated: true });
   assert.match(log.text, /shown\. Pass a smaller `depth`/);
+  // What the model reads of each, after Pi Durable's cut at its default limits.
+  for (const [text, hint] of [[blob.text, "`grep`"], [log.text, "Pass a smaller `depth`"]]) {
+    const seen = atDurableCut(text);
+    assert.ok(seen.includes(hint), seen.slice(0, 300));
+    assert.ok(seen.length > 40 * 1024, `the start of the result is kept, not only the note: ${seen.length}`);
+  }
 });
 
 test("a_commit_with_a_malformed_timestamp_is_read_with_null_for_it", async () => {
