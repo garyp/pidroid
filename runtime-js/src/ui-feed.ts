@@ -48,7 +48,8 @@ const SUBJECT_CHARS = 200;
 /** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
 export const UI_PUSH_MS = 100;
 
-export type FeedToolCall = { id: string; name: string; args?: unknown };
+/** `truncatedBytes`: what the caps cut or dropped from this call, counted on its own row, not on its entry. */
+export type FeedToolCall = { id: string; name: string; args?: unknown; truncatedBytes?: number };
 /**
  * `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). An assistant entry's
  * `thinking` is its shown reasoning ({@link joinThinking}); `thinkingRedacted` is set when the provider redacted some.
@@ -715,8 +716,11 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const toolCalls: FeedToolCall[] = [];
     for (const b of m.content) {
       if (b.type !== "toolCall" || toolCalls.length >= MAX_TOOL_CALLS) continue;
-      const args = cut.json(b.arguments);
-      toolCalls.push({ id: cut.id(b.id), name: cut.id(b.name), ...(args === undefined ? {} : { args }) });
+      const call = new Cut(caps);
+      const args = call.json(b.arguments);
+      const id = call.id(b.id);
+      const name = call.id(b.name);
+      toolCalls.push({ id, name, ...(args === undefined ? {} : { args }), ...call.field });
     }
     const error =
       m.stopReason === "error" ? cut.text(m.errorMessage ?? "error") : m.stopReason === "aborted" ? "stopped" : undefined;

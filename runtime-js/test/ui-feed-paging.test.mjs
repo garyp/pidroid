@@ -13,7 +13,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
 const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
-    'export { entriesAfterIn, entryTextIn, ENTRY_TEXT_UNITS, MAX_UI_TEXT } from "./src/ui-feed.ts";',
+    'export { shapeEntry, entriesAfterIn, entryTextIn, ENTRY_TEXT_UNITS, MAX_UI_TEXT } from "./src/ui-feed.ts";',
     'export { Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";',
     'export { obj, str } from "@earendil-works/pi-schema";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
@@ -116,5 +116,20 @@ test("entry_text_of_a_tool_call_joins_its_parts", async () => {
   assert.ok(text.includes("o".repeat(40_000)));
   assert.match(text, /Output truncated/);
   assert.match(text, /\n\nDetails\n\n\{\n {2}"note": "arg"/);
+  await harness.close(ctx);
+});
+
+test("cut_arguments_are_counted_on_their_call", async () => {
+  const { harness, conversation, say, all } = await setup();
+  const calls = m.fauxAssistantMessage(
+    [m.fauxToolCall("big", { text: "y".repeat(100_000) }, { id: "c1" }), m.fauxToolCall("big", { text: "z" }, { id: "c2" })],
+    { stopReason: "toolUse" },
+  );
+  await say("go", calls, "done");
+  const entry = (await all()).find(e => e.model?.[0]?.role === "assistant");
+  const shaped = m.shapeEntry(entry);
+  assert.equal(shaped.truncatedBytes, undefined);
+  assert.ok(shaped.toolCalls[0].truncatedBytes > 100_000);
+  assert.equal(shaped.toolCalls[1].truncatedBytes, undefined);
   await harness.close(ctx);
 });

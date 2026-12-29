@@ -445,6 +445,7 @@ impl App {
             .ext_commands
             .find(id, &self.ext_order())
             .ok_or_else(|| AppError::Invalid(NO_COMMAND.into()))?;
+        self.show_latest_of(conversation);
         let request = RunRequest::Command {
             ext,
             command,
@@ -555,6 +556,18 @@ struct FeedState {
     /// sent before the switch can still land after it. `None` (before any open, and for each
     /// new agent, whose runtime picks the conversation at boot): every push is taken.
     selected: Option<String>,
+    /// The item whose whole text is being read ([`App::entry_text`]).
+    reading: Option<Reading>,
+}
+
+/// Where the text of item `key` is stored, as found for its first piece: the pieces after it
+/// read the same entries, also once the item has left what is shown.
+#[derive(Clone)]
+struct Reading {
+    key: String,
+    conversation: String,
+    entry_ids: Vec<String>,
+    call_id: Option<String>,
 }
 
 /// What [`ConvFeed::request`] replaced.
@@ -1227,6 +1240,14 @@ impl App {
         }
     }
 
+    /// [`App::show_latest`], if `conversation` is the one shown: what the user starts there
+    /// appears at its newest end.
+    pub(crate) fn show_latest_of(&self, conversation: &str) {
+        if self.submit_target().as_deref() == Some(conversation) {
+            self.show_latest();
+        }
+    }
+
     /// Makes conversation `conversation_id`'s entry `entry_id` part of what is shown, and
     /// publishes the conversation: reveals it if held, else holds a page on each side of it.
     /// Needs a running agent, for a held entry too. `false` when the conversation shown is or
@@ -1291,44 +1312,64 @@ impl App {
     }
 
     /// A piece of the whole text of the item keyed `key` of the conversation shown, from
-    /// `offset` ([`UiEntryText::next`], or 0). An item that is not shown is
-    /// [`AppError::Invalid`]. Needs a running agent.
+    /// `offset` ([`UiEntryText::next`], or 0). An item that is not shown at offset 0 is
+    /// [`AppError::Invalid`]; later pieces are read though it has left since. Needs a running
+    /// agent.
     pub async fn entry_text(&self, key: &str, offset: i64) -> Result<UiEntryText, AppError> {
-        let (conversation, ids, call_id) = {
-            let st = self.feed.lock();
-            let gone = || AppError::Invalid("that message is no longer shown".into());
-            let conversation = st
-                .shown
-                .clone()
-                .filter(|_| !st.switching())
-                .ok_or_else(gone)?;
-            let item = st
-                .holder
-                .snapshot()
-                .items
-                .into_iter()
-                .find(|i| i.key == key)
-                .ok_or_else(gone)?;
-            match item.tool {
-                // `tool:<entry id>:<call id>`: the call's entry, then its result's.
-                Some(tool) => {
-                    let entry = key
-                        .split(':')
-                        .nth(1)
-                        .filter(|e| crate::ui::conversation::valid_entry_id(e))
-                        .ok_or_else(gone)?;
-                    let mut ids = vec![entry.to_owned()];
-                    ids.extend(tool.result_id.filter(|r| r != entry));
-                    (conversation, ids, Some(tool.call_id))
-                }
-                None => (conversation, vec![item.key], None),
-            }
-        };
+        let reading = self.reading(key, offset > 0)?;
         let slot = self.slot().await;
         self.running(&slot)?
-            .entry_text(&conversation, &ids, call_id.as_deref(), offset.max(0))
+            .entry_text(
+                &reading.conversation,
+                &reading.entry_ids,
+                reading.call_id.as_deref(),
+                offset.max(0),
+            )
             .await
             .map_err(not_found)
+    }
+
+    /// Where item `key`'s text is: as found before when `again`, else from what is shown.
+    fn reading(&self, key: &str, again: bool) -> Result<Reading, AppError> {
+        let mut st = self.feed.lock();
+        if let Some(reading) = st.reading.as_ref().filter(|r| again && r.key == key) {
+            return Ok(reading.clone());
+        }
+        let gone = || AppError::Invalid("that message is no longer shown".into());
+        let conversation = st
+            .shown
+            .clone()
+            .filter(|_| !st.switching())
+            .ok_or_else(gone)?;
+        let item = st
+            .holder
+            .snapshot()
+            .items
+            .into_iter()
+            .find(|i| i.key == key)
+            .ok_or_else(gone)?;
+        let (entry_ids, call_id) = match item.tool {
+            // `tool:<entry id>:<call id>`: the call's entry, then its result's.
+            Some(tool) => {
+                let entry = key
+                    .split(':')
+                    .nth(1)
+                    .filter(|e| crate::ui::conversation::valid_entry_id(e))
+                    .ok_or_else(gone)?;
+                let mut ids = vec![entry.to_owned()];
+                ids.extend(tool.result_id.filter(|r| r != entry));
+                (ids, Some(tool.call_id))
+            }
+            None => (vec![item.key], None),
+        };
+        let reading = Reading {
+            key: key.to_owned(),
+            conversation,
+            entry_ids,
+            call_id,
+        };
+        st.reading = Some(reading.clone());
+        Ok(reading)
     }
 
     /// The conversation the UI asked for or shows (`None` before the first push).
@@ -1677,6 +1718,12 @@ impl App {
         let message = check_ui_message(&m.message_json, &m.surface_key)?;
         let target = self.submit_target();
         let conversation = m.conversation_id.clone().or(target.clone());
+        // What a tap starts shows at the newest end.
+        if message.get("action").is_some() {
+            if let Some(conversation) = &conversation {
+                self.show_latest_of(conversation);
+            }
+        }
         if let Some(slot_key) = parse_slot_key(&m.surface_key) {
             return self.run_slot_action(slot_key, conversation, &message).await;
         }
@@ -1808,9 +1855,7 @@ impl App {
         check_conversation_id(conversation_id)?;
         let id = request_id()?;
         // The run shows at the newest end.
-        if self.submit_target().as_deref() == Some(conversation_id) {
-            self.show_latest();
-        }
+        self.show_latest_of(conversation_id);
         let slot = self.slot().await;
         match self
             .running(&slot)?

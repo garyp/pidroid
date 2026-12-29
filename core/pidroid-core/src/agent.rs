@@ -5149,7 +5149,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "run_failed".into(),
-        run_failed_fn(settings.policy.clone(), settings.conversations.clone()),
+        run_failed_fn(
+            settings.policy.clone(),
+            settings.conversations.clone(),
+            settings.data_dir.root().join("db").join(HARNESS_DB),
+        ),
     );
     host.insert(
         "ext_faulted".into(),
@@ -6904,13 +6908,17 @@ const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"]
 /// with its title and text, which the runtime posts as a notification. `conversationId` must be in
 /// the conversation list last pushed (`ui_conversations`). Only these checked values are stored,
 /// and the card's text is Rust's (F5: no free runtime text reaches it, the label cleaned).
+/// A full list leaves conversations out: `conversationId` may then be one the storage at
+/// `harness_db` holds.
 fn run_failed_fn(
     policy: Arc<PolicyStore>,
     list: Arc<watch::Sender<Option<Arc<ConversationList>>>>,
+    harness_db: PathBuf,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let policy = policy.clone();
         let list = list.clone();
+        let harness_db = harness_db.clone();
         async move {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad run_failed arguments: {e}"))?;
@@ -6918,11 +6926,10 @@ fn run_failed_fn(
                 .as_str()
                 .filter(|id| valid_conversation_id(id))
                 .ok_or("BadHandle: run_failed needs a decimal conversationId")?;
-            let listed = list
-                .borrow()
-                .as_ref()
-                .is_some_and(|l| l.full || l.rows.iter().any(|r| r.id == conversation));
-            if !listed {
+            let (listed, full) = list.borrow().as_ref().map_or((false, false), |l| {
+                (l.rows.iter().any(|r| r.id == conversation), l.full)
+            });
+            if !(listed || full && stored_conversation(&harness_db, conversation)) {
                 return Err("NotFound: run_failed names an unlisted conversation".to_string());
             }
             let task = v["taskId"]
@@ -6965,6 +6972,29 @@ fn run_failed_fn(
             Ok(json!({"title": title, "text": text}).to_string())
         }
     })
+}
+
+/// Whether the Durable storage at `db` holds `id` as a conversation of the user's own: not
+/// root, and owned by no other. The table is Pi Durable's (`dist/storage/sqlite/migrations.js`).
+fn stored_conversation(db: &Path, id: &str) -> bool {
+    let read = || -> rusqlite::Result<bool> {
+        let c = rusqlite::Connection::open_with_flags(
+            db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        c.execute_batch("PRAGMA trusted_schema=OFF")?;
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = CAST(?1 AS INTEGER) \
+             AND owner_conversation_id IS NULL AND owner_task_id IS NULL)",
+            [id],
+            |row| row.get(0),
+        )
+    };
+    visible_conversation_id(id)
+        && read().unwrap_or_else(|e| {
+            log::warn!("looking up a conversation: {e}");
+            false
+        })
 }
 
 /// Host function `ext_faulted` `{extension, taskId}` -> `{}` (plan 2a P20; spec §7.10 step

@@ -75,6 +75,9 @@ pub struct FeedToolCall {
     /// `Null` when absent (the runtime dropped it over `MAX_UI_JSON`).
     #[serde(default)]
     pub args: Value,
+    /// Bytes cut or dropped from this call by the caps, counted on its own row.
+    #[serde(default, rename = "truncatedBytes", deserialize_with = "truncated")]
+    pub truncated_bytes: u64,
 }
 
 /// One conversation entry as the runtime shapes it.
@@ -902,6 +905,7 @@ impl FeedEntry {
                 cap_opt_text(thinking, cut);
                 cap_opt_text(error, cut);
                 for c in tool_calls {
+                    let cut = &mut c.truncated_bytes;
                     cap_id(&mut c.id, cut);
                     cap_id(&mut c.name, cut);
                     cap_json(&mut c.args, cut);
@@ -1296,8 +1300,8 @@ impl ConvHolder {
     }
 
     /// Holds `entries` (a page on each side of entry `target`, oldest first) instead of what is
-    /// held: `earlier` and `later`: entries exist before and after them. The caps drop entries
-    /// farthest from `target` first.
+    /// held: `earlier` and `later`: entries exist before and after them. Past the caps, the
+    /// newest entries after `target` drop first, then the oldest.
     pub fn jump(&mut self, entries: Vec<FeedEntry>, earlier: bool, later: bool, target: &str) {
         self.ids.clear();
         self.entries.clear();
@@ -1686,7 +1690,10 @@ impl ConvHolder {
                         let mut item = tool_item(id, &c.id, &c.name, json_text(&c.args), result);
                         // An assistant entry without an item of its own reports its cuts on
                         // its first tool item.
-                        item.truncated_bytes = item.truncated_bytes.saturating_add(to_i64(own));
+                        item.truncated_bytes = item
+                            .truncated_bytes
+                            .saturating_add(to_i64(own))
+                            .saturating_add(to_i64(c.truncated_bytes));
                         own = 0;
                         items.push(item);
                     }
@@ -1920,6 +1927,7 @@ mod tests {
             thinking: None,
             thinking_redacted: false,
             tool_calls: vec![FeedToolCall {
+                truncated_bytes: 0,
                 id: call_id.into(),
                 name: "write".into(),
                 args: json!({"path": "/files/notes.md"}),
@@ -2261,6 +2269,28 @@ mod tests {
             false,
         );
         assert_eq!(outcomes(&h.snapshot()), [Some(UiRunOutcome::Failed), None]);
+    }
+
+    /// Arguments the cap drops are counted on their own call's row, not on the reply's.
+    #[test]
+    fn dropped_arguments_are_counted_on_their_call() {
+        let big = "a".repeat(MAX_UI_JSON);
+        let v = json!({"entries": [{"id": "1", "role": "assistant", "text": "on it",
+            "toolCalls": [{"id": "c1", "name": "read", "args": {}},
+                          {"id": "c2", "name": "write", "args": {"text": big}},
+                          {"id": "c3", "name": "write", "truncatedBytes": 7}]}], "more": false});
+        let mut h = ConvHolder::default();
+        h.merge_window(None, FeedPage::parse(&v).unwrap().entries);
+        let cut: Vec<(String, i64)> = h
+            .snapshot()
+            .items
+            .iter()
+            .map(|i| (i.key.clone(), i.truncated_bytes))
+            .collect();
+        assert_eq!(cut[0], ("1".to_owned(), 0));
+        assert_eq!(cut[1], ("tool:1:c1".to_owned(), 0));
+        assert!(cut[2].1 > MAX_UI_JSON as i64, "{cut:?}");
+        assert_eq!(cut[3], ("tool:1:c3".to_owned(), 7));
     }
 
     #[test]
@@ -2792,7 +2822,11 @@ mod tests {
                     (tool_calls[0].id.len(), tool_calls[0].name.len()),
                     (MAX_UI_ID, MAX_UI_ID)
                 );
-                assert_eq!(*truncated_bytes, 2 * (1000 - MAX_UI_ID) as u64);
+                assert_eq!(*truncated_bytes, 0);
+                assert_eq!(
+                    tool_calls[0].truncated_bytes,
+                    2 * (1000 - MAX_UI_ID) as u64
+                );
             }
             e => panic!("{e:?}"),
         }
@@ -3032,6 +3066,7 @@ mod tests {
         let mut h = ConvHolder::default();
         let calls: Vec<FeedToolCall> = (0..MAX_TOOL_CALLS)
             .map(|i| FeedToolCall {
+                truncated_bytes: 0,
                 id: format!("c{i}"),
                 name: "w".into(),
                 args: json!({"a": "y".repeat(MAX_UI_JSON - 16)}),

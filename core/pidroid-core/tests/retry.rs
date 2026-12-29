@@ -370,6 +370,25 @@ async fn busy_and_nothing_to_retry() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// With the list full, `run_failed` takes an unlisted conversation the storage holds, and no
+/// other id: not root, not one that does not exist.
+#[tokio::test]
+async fn run_failed_with_a_full_list_takes_only_conversations_that_exist() {
+    let server = server(vec![hello()]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    host_call(&app, "ui_conversations", json!({"items": [], "full": true}))
+        .await
+        .unwrap();
+    let report = |id: &str| json!({"conversationId": id, "taskId": "5", "reason": "faulted"});
+    for bad in ["1", "999"] {
+        let res = host_call(&app, "run_failed", report(bad)).await;
+        assert!(res.is_err(), "{bad}: {res:?}");
+    }
+    host_call(&app, "run_failed", report(FIRST)).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// `run_failed` takes only a decimal conversation id, a bounded task id and one of the three
 /// reasons; one notice per task id.
 #[tokio::test]

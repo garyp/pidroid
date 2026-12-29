@@ -4,9 +4,10 @@ use crate::common;
 
 use common::{script, within};
 
-use common::test_config;
+use common::{inline, install, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::runtime::Message;
+use pidroid_core::ui::api::types::UiRendererMessage;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
 use std::path::Path;
@@ -256,6 +257,65 @@ async fn a_detached_window_pages_back_to_the_newest_end() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A tap on a surface and a `/` command, made while away from the newest end, show it: what
+/// they start is there.
+#[tokio::test]
+async fn a_tap_and_a_command_show_the_newest_end() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let medlar = history(dir.path(), &server, 60).await;
+    install(
+        dir.path(),
+        &[inline(
+            "pinger",
+            r#"import { definePiDroidExtension } from "pidroid:extension";
+export default definePiDroidExtension({ name: "pinger", commands: {
+  ping: { description: "Ping", handler: async () => {} },
+} });
+"#,
+        )],
+    );
+    let app = running(dir.path(), &server, Some(2)).await;
+    within("commands", async {
+        while app.commands().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    let shown = || app.watch_conversation().borrow().clone();
+
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    assert!(shown().has_later);
+    within("command", app.run_command(FIRST, "pinger/ping", ""))
+        .await
+        .unwrap();
+    assert!(!shown().has_later);
+
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    assert!(shown().has_later);
+    let action = json!({"version": "1.0", "action": {"name": "save", "surfaceId": "form",
+        "sourceComponentId": "b", "timestamp": "2026-11-28T10:00:00.000Z", "context": {}}});
+    within(
+        "tap",
+        app.submit_ui_message(UiRendererMessage {
+            surface_key: "form".into(),
+            conversation_id: Some(FIRST.into()),
+            message_json: action.to_string(),
+            render_id: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!shown().has_later);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// A message over the feed's cap says what it cut, and its whole text reads in pieces.
 #[tokio::test]
 async fn a_cut_message_reads_whole_in_pieces() {
@@ -287,5 +347,17 @@ async fn a_cut_message_reads_whole_in_pieces() {
     }
     assert_eq!(whole, long);
     assert!(app.entry_text("999999", 0).await.is_err());
+
+    // The reading goes on after the message has left what is shown.
+    let next = within("first", app.entry_text(&item.key, 0))
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    within("new", app.new_conversation(None)).await.unwrap();
+    let piece = within("after", app.entry_text(&item.key, next))
+        .await
+        .unwrap();
+    assert!(!piece.text.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
