@@ -55,10 +55,10 @@ pub const BUNDLE_CHILD_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The most encoded output a bundle may return: 32 MiB, four times the base tree's 7.6 MB output.
 pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
 
-/// The converter's memory for each byte of PiDroid's own code in a build's input: measured at
-/// about 20 on the base tree, which is real code with comments
+/// The converter's memory for each byte of PiDroid's own code in a build's input, as its limit
+/// counts it: the base tree, real code with comments, needs between 24 and 28
 /// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`).
-const OWN_MEMORY_PER_BYTE: u64 = 20;
+const OWN_MEMORY_PER_BYTE: u64 = 28;
 /// The same for each byte of a set of packages, measured on dense generated code, the worst of
 /// what was tried.
 const SET_MEMORY_PER_BYTE: u64 = 48;

@@ -533,18 +533,19 @@ fn package_add(core: &Core, a: PackageAddArgs) -> Result<Value, String> {
 }
 
 /// `packageBundleBase {}`: the base tree bundled as PiDroid's own code is
-/// ([`Converter::bundle`]), under the converter's memory limit: `{ok, free, ms, error?}`.
+/// ([`Converter::bundle`]), under the converter's memory limit: `{ok, free, ms, why?}`.
 fn package_bundle_base(core: &Core) -> Result<Value, String> {
     let tar = base_tree(core)?.to_tar();
     let free = core.bridge.free_memory();
     let started = std::time::Instant::now();
     let built = core.bridge.bundle(&tar, BUNDLE_DEADLINE);
+    // `why`, not `error`: a build that fails is this op's answer.
     Ok(json!({
         "ok": built.is_ok(),
         "free": free,
         "inputBytes": tar.len(),
         "ms": started.elapsed().as_millis() as u64,
-        "error": built.err().map(|e| e.to_string()),
+        "why": built.err().map(|e| e.to_string()),
     }))
 }
 
@@ -562,7 +563,7 @@ struct SetBundleArgs {
 }
 
 /// `packageBundle {..}`: the base tree with a set added, bundled between files
-/// ([`Converter::bundle_to_file`]): `{ok, free, inputBytes, setBytes, outBytes, ms, error?}`.
+/// ([`Converter::bundle_to_file`]): `{ok, free, inputBytes, setBytes, outBytes, ms, why?}`.
 fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
     let dir = probe_dir()?;
     let tar = dir.join("set.tar");
@@ -606,7 +607,7 @@ fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
         "setBytes": set_bytes,
         "outBytes": built.as_ref().ok(),
         "ms": ms,
-        "error": built.as_ref().err().map(ToString::to_string),
+        "why": built.as_ref().err().map(ToString::to_string),
     }))
 }
 

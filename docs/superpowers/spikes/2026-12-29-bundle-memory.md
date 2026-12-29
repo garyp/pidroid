@@ -78,6 +78,27 @@ An abort under a limit came with no low-memory kills at all. `VmSize` is about 1
 before any work, so the limit has to be set relative to them. `VmData` grew by about 1.5 times the resident growth,
 and the room a given set needs was not searched for.
 
+## Under the limit each build sets
+
+A build's converter limits its own data (`RLIMIT_DATA`) to what it holds at its start plus what the phone has free
+(`availMem` less `threshold`). Same emulator, same day, with 610 to 640 MB free:
+
+| What | Result |
+|---|---|
+| Base tree, limit of 256, 336 or 384 MiB | converter aborts |
+| Base tree, limit of 448 or 512 MiB | built |
+| Base tree, and a downloaded `yaml` 2.9.1 bundled from the store, limit of what was free | built |
+| 64 MiB set, size stated | refused at once: "needs about 3590 MB of memory and 632 MB is free" |
+| 64 MiB set, size not stated | converter aborts; app and runtime keep their pids, a turn is answered |
+
+- The base tree needs between 384 and 448 MiB of the limit, so the estimate takes 28 bytes for each byte of
+  PiDroid's own code. A phone with less than about 470 MB free does not build it, where without a limit the
+  low-memory killer would have made room.
+- The limit does not keep the low-memory killer away. In one of two runs of the set that was not stated, it killed
+  cached processes of other apps (`oom_score_adj` 905 and up) just before the converter aborted; in the other it
+  killed nothing. No PiDroid process was killed in either.
+- To repeat the caps: `scripts/emulator-selftest.sh probe_stream_0_data<MiB>`.
+
 ## For the caps (pid-1l8y)
 
 - No size took down the app, so the amendment's input stand-in is not needed to protect the app process, on the

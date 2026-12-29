@@ -512,8 +512,8 @@ object SelfTest {
 
     private fun bundleSetRefused(ctx: Ctx) {
         val out = call("packageBundle", setArgs(64, estimate = true))
-        val error = out.optString("error")
-        check(!out.getBoolean("ok") && Regex("needs about \\d+ MB of memory and \\d+ MB is free").containsMatchIn(error)) { "$out" }
+        val why = out.optString("why")
+        check(!out.getBoolean("ok") && Regex("needs about \\d+ MB of memory and \\d+ MB is free").containsMatchIn(why)) { "$out" }
         info("bundle_set_too_large_refused", "$out")
     }
 
@@ -522,7 +522,7 @@ object SelfTest {
         val app = Process.myPid()
         val runtime = RuntimeEvidence.runtimePids()
         val out = call("packageBundle", setArgs(64, estimate = false))
-        check(!out.getBoolean("ok") && out.getString("error").contains("ran out of memory")) { "$out" }
+        check(!out.getBoolean("ok") && out.getString("why").contains("ran out of memory")) { "$out" }
         val after = RuntimeEvidence.runtimePids()
         check(Process.myPid() == app && after == runtime) { "runtime $runtime to $after" }
         storeTestKey()

@@ -318,13 +318,13 @@ fn a_set_that_cannot_fit_is_refused_at_once_with_both_numbers() {
         started,
     }
     .to_string();
-    assert!(said.contains("21 MB") && said.contains("10 MB"), "{said}");
+    assert!(said.contains("30 MB") && said.contains("10 MB"), "{said}");
 }
 
 #[test]
 fn a_set_of_packages_is_estimated_at_48_bytes_a_byte() {
-    assert_eq!(bundle_memory_need(1000, 0), 20_000);
-    assert_eq!(bundle_memory_need(1000, 600), 400 * 20 + 600 * 48);
+    assert_eq!(bundle_memory_need(1000, 0), 28_000);
+    assert_eq!(bundle_memory_need(1000, 600), 400 * 28 + 600 * 48);
     assert_eq!(bundle_memory_need(u64::MAX, u64::MAX), u64::MAX);
 }
 
