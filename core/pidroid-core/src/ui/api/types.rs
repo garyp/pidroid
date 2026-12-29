@@ -730,7 +730,7 @@ pub struct UiSourceProposal {
     pub files: Vec<UiSourceFile>,
     /// A unified diff of each, against the source in use now, cut by the extension card's rules.
     pub diff: Vec<UiDiffLine>,
-    /// Diff lines the card does not show whole: left out past the caps, or cut at 300 characters.
+    /// Diff lines the card leaves out, past the caps.
     pub truncated: i64,
     /// The candidate built (always true on a card).
     pub build_ok: bool,

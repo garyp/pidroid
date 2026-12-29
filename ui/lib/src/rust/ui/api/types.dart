@@ -3814,7 +3814,7 @@ class UiSourceProposal {
   /// A unified diff of each, against the source in use now, cut by the extension card's rules.
   final List<UiDiffLine> diff;
 
-  /// Diff lines the card does not show whole: left out past the caps, or cut at 300 characters.
+  /// Diff lines the card leaves out, past the caps.
   final PlatformInt64 truncated;
 
   /// The candidate built (always true on a card).

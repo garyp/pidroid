@@ -45,8 +45,6 @@ surprise you.
   install card may not show every line of the code.
 - **An extension can change what another tool returns.** It can run its own code around a tool, and report
   something other than what the tool did. Settings → Extensions names the tools each extension wraps.
-- **Review cards cut long lines.** A change to PiDroid or an extension is shown with each line cut off after 300
-  characters, so you may not see all of a long line before you approve it.
 - **PiDroid has no app lock.** Anyone with your unlocked phone can read your conversations and use PiDroid. Another
   app with permission to draw over apps can cover PiDroid, except while you approve something or grant access.
 - **A provider sign-in is subject to that provider's terms.** A provider that objects to how an app signs in may act

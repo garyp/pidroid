@@ -1,0 +1,18 @@
+---
+id: pid-vzsn
+status: open
+deps: [pid-vx0r]
+links: []
+created: 2026-12-29T13:46:06Z
+type: feature
+priority: 2
+tags: [core, ui, ux, security, owner-observations]
+---
+# Show review diffs of any length, loaded in pieces as you scroll
+
+Owner, 2026-12-29: why do we cut diffs short, is there an inherent limit? Answer: no platform limit. The 3,000-line and 256 KiB caps (core/pidroid-core/src/ext/proposal.rs) are PiDroid's own; the cost they stand in for is that the whole diff is laid out as one Text and waiting cards are resent on every change (not measured). Do: the card fetches the diff in pieces and draws only what is on screen, built on PR 379's shared review card. New UI call, so the whole design goes to the software architect before building. Advice (2026-12-29): do not block approval; once every part can be opened, keep the plain warning and second tap only for anything that truly cannot load (owner decision 36). Another 2.6.0 design (views of own-code commits and diffs in Settings) should reuse the same diff view and fetch. Owner wants it in 2.6.0, after pid-vx0r and pid-3s58.
+
+## Acceptance Criteria
+
+A change of any size the app accepts can be read in full on every review card, in the Inbox and the conversation; scrolling a large diff stays responsive on an emulator.
+

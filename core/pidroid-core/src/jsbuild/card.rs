@@ -105,8 +105,7 @@ pub struct SourceCard {
     pub files: Vec<CardFile>,
     /// A unified diff of each, against the current source (the effective tree), cut by the extension card's rules.
     pub diff: Vec<DiffLine>,
-    /// Diff lines the user does not see whole: left out past the line or byte cap, plus shown lines cut at the
-    /// character cap. Install then needs a second tap.
+    /// Diff lines left out past the line or byte cap. Install then needs a second tap.
     pub truncated: u64,
     /// The candidate built (always true: a card is only built for a passed report).
     pub build_ok: bool,
@@ -277,7 +276,10 @@ pub fn card(
     };
     let shown = diff_detail(&pick(&old), &pick(&new));
     let mut lines: Vec<&str> = shown.text.lines().collect();
-    if shown.more > 0 {
+    if lines
+        .last()
+        .is_some_and(|l| l.starts_with('…') && l.ends_with("more lines"))
+    {
         // diff_detail's own `… N more lines` ends its text; `truncated` says it.
         lines.pop();
     }
@@ -289,7 +291,7 @@ pub fn card(
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
         files,
         diff,
-        truncated: shown.more + shown.cut_lines,
+        truncated: shown.more,
         build_ok: report.build.is_ok(),
         smoke: report
             .smoke
@@ -446,14 +448,15 @@ mod tests {
             .diff
             .iter()
             .all(|l| l.kind != DiffKind::Context || l.text.len() < 400));
-        // A line past the character cap is cut and counted, though no line is left out.
-        let long = format!(
-            "{}\n",
-            "x".repeat(crate::ext::proposal::MAX_DIFF_LINE_CHARS + 50)
+        // A long line is shown whole, so nothing is counted.
+        let long = "x".repeat(1_000);
+        let s = staged(
+            overlay(vec![edited(&b, "src/a.ts", &format!("{long}\n"))]),
+            "long",
         );
-        let s = staged(overlay(vec![edited(&b, "src/a.ts", &long)]), "long");
         let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
-        assert_eq!(c.truncated, 1);
+        assert_eq!(c.truncated, 0);
+        assert!(c.diff.iter().any(|l| l.text == format!("+{long}")));
         // A small change is cut nowhere.
         let s = staged(
             overlay(vec![edited(&b, "src/a.ts", "a1\nchanged\n")]),

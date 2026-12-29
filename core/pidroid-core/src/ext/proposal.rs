@@ -34,9 +34,8 @@ use crate::vfs::Vfs;
 
 /// Most lines of the card's source diff (plan 2a "Caps and values").
 pub const MAX_DIFF_LINES: usize = 3_000;
-/// Longest diff line, in characters; the rest is cut.
-pub const MAX_DIFF_LINE_CHARS: usize = 300;
-/// Most UTF-8 bytes of the card's diff (fix round 1): lines past it are left out and counted.
+/// Most UTF-8 bytes of the card's diff: a line that does not fit is left out and counted. A line is shown whole or not
+/// at all, so what is on the card reads as it is.
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
 /// How long one file's diff may search for the smallest edit before it settles for a larger one
 /// (`similar`'s deadline): the input is the agent's.
@@ -109,10 +108,10 @@ pub struct ProposalCard {
     pub files: Vec<(String, u64)>,
     /// A unified diff against the active version's files, with none active the newest installed
     /// version's (or of the new files, whole), at most
-    /// [`MAX_DIFF_LINES`] lines of at most [`MAX_DIFF_LINE_CHARS`] characters.
+    /// [`MAX_DIFF_LINES`] lines.
     pub diff: String,
     /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
-    /// (`… N more lines` ends the diff then).
+    /// (a `… N lines not shown` line stands where they were, `… N more lines` at the end).
     pub diff_truncated: u64,
     /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]).
     pub tests: String,
@@ -164,7 +163,7 @@ pub struct CardSkill {
     /// Rust's parse of its frontmatter, cleaned and cut (64 and 1024 characters).
     pub name: String,
     pub description: String,
-    /// Every file of the skill appears in the card's diff with no line cut and none left out
+    /// Every file of the skill appears in the card's diff with no line left out
     /// (a binary file's one line counts as shown; a file unchanged from the previous version
     /// has nothing to show). Install records only these as reviewed.
     pub shown_in_full: bool,
@@ -568,12 +567,11 @@ fn describe(t: &Value) -> String {
     clean(&line)
 }
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
-/// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters and
-/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out. A file that is
-/// not UTF-8 text on either side is one line (plan 2d Task 7, owner answer 12): `Binary file
-/// <path>, <n> bytes`, `Binary file <path>: <old> → <new> bytes` or `Binary file <path>
-/// removed`. Shared with the skill proposal card ([`crate::skills::Skills::propose`], plan 2d
-/// Task 6).
+/// order, capped at [`MAX_DIFF_LINES`] lines and [`MAX_DIFF_BYTES`] bytes in all;
+/// returns it and how many lines were left out. A file that is not UTF-8 text on either side is
+/// one line (plan 2d Task 7, owner answer 12): `Binary file <path>, <n> bytes`, `Binary file
+/// <path>: <old> → <new> bytes` or `Binary file <path> removed`. Shared with the skill proposal
+/// card ([`crate::skills::Skills::propose`], plan 2d Task 6).
 pub(crate) fn source_diff(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
@@ -587,10 +585,8 @@ pub(crate) struct Diff {
     pub text: String,
     /// Lines left out.
     pub more: u64,
-    /// The paths with a line cut at [`MAX_DIFF_LINE_CHARS`] or a line left out.
+    /// The paths with a line left out.
     pub cut: std::collections::BTreeSet<String>,
-    /// Shown lines cut at [`MAX_DIFF_LINE_CHARS`] (their tail is not on the card).
-    pub cut_lines: u64,
 }
 
 /// [`source_diff`], with the paths the caps cut.
@@ -608,11 +604,8 @@ pub(crate) fn diff_detail(
             .unwrap_or_default()
     };
     let binary = |b: Option<&Vec<u8>>| b.is_some_and(|b| std::str::from_utf8(b).is_err());
-    let mut cut = std::collections::BTreeSet::new();
     // Each line with its file.
     let mut lines: Vec<(&String, String)> = vec![];
-    // The indexes of `lines` whose text was cut at the character cap.
-    let mut char_cut: Vec<usize> = vec![];
     for p in paths {
         let (o, n) = (old.get(p.as_str()), new.get(p.as_str()));
         if o == n {
@@ -643,43 +636,37 @@ pub(crate) fn diff_detail(
         // no newline after it), so it ends one on the card.
         let unified = unified.replace("\r\n", "\n").replace('\r', "\n");
         for l in unified.lines() {
-            if l.chars().count() > MAX_DIFF_LINE_CHARS {
-                cut.insert(p.clone());
-                char_cut.push(lines.len());
-            }
-            lines.push((
-                p,
-                clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>()),
-            ));
+            lines.push((p, clean(l)));
         }
     }
-    // The lines that fit both caps; each takes its length and a newline.
-    let mut bytes = 0;
-    let kept = lines
-        .iter()
-        .take(MAX_DIFF_LINES)
-        .take_while(|(_, l)| {
+    // Each line that fits both caps; each takes its length and a newline. One that does not is left out and the rest
+    // go on, so one huge line cannot push a later change off the card. Where lines are left out, a line says so.
+    let (mut bytes, mut kept, mut more, mut gap) = (0, 0, 0, 0);
+    let mut cut = std::collections::BTreeSet::new();
+    let mut out: Vec<String> = vec![];
+    for (p, l) in lines {
+        if kept < MAX_DIFF_LINES && bytes + l.len() < MAX_DIFF_BYTES {
+            if gap > 0 {
+                out.push(format!("… {gap} lines not shown"));
+                gap = 0;
+            }
             bytes += l.len() + 1;
-            bytes <= MAX_DIFF_BYTES
-        })
-        .count();
-    let more = lines.len() - kept;
-    let cut_lines = char_cut.iter().filter(|i| **i < kept).count() as u64;
-    cut.extend(lines[kept..].iter().map(|(p, _)| (*p).clone()));
-    let mut out: Vec<String> = lines.into_iter().take(kept).map(|(_, l)| l).collect();
-    if more > 0 {
-        out.push(format!("… {more} more lines"));
+            kept += 1;
+            out.push(l);
+        } else {
+            more += 1;
+            gap += 1;
+            cut.insert(p.clone());
+        }
+    }
+    if gap > 0 {
+        out.push(format!("… {gap} more lines"));
     }
     let mut text = out.join("\n");
     if !text.is_empty() {
         text.push('\n');
     }
-    Diff {
-        text,
-        more: more as u64,
-        cut,
-        cut_lines,
-    }
+    Diff { text, more, cut }
 }
 
 /// The extension allowed to call `ext_propose`: the install flow's built-in.
@@ -1332,10 +1319,57 @@ mod tests {
         assert_eq!(kept as u64 + more, 2_003);
         assert!(diff.len() <= MAX_DIFF_BYTES + 40, "{}", diff.len());
         assert!(diff.ends_with(&format!("… {more} more lines\n")));
-        let long = BTreeMap::from([("b.ts".to_string(), "x".repeat(1_000).into_bytes())]);
-        let (diff, _) = source_diff(&old, &long);
-        assert!(diff
-            .lines()
-            .all(|l| l.chars().count() <= MAX_DIFF_LINE_CHARS));
+    }
+
+    /// What the user approves is what they can read: a line is never shortened.
+    #[test]
+    fn a_long_diff_line_is_shown_whole() {
+        let old = BTreeMap::new();
+        let line = "word ".repeat(1_000);
+        let new = BTreeMap::from([("b.md".to_string(), format!("{line}\n").into_bytes())]);
+        let d = diff_detail(&old, &new);
+        assert!(d.text.lines().any(|l| l == format!("+{line}")));
+        assert_eq!(d.more, 0);
+        assert!(d.cut.is_empty());
+    }
+
+    /// A line too long for the byte cap is left out whole and counted, never shown in part.
+    #[test]
+    fn a_line_past_the_byte_cap_is_left_out_and_counted() {
+        let old = BTreeMap::new();
+        let line = "z".repeat(MAX_DIFF_BYTES);
+        let new = BTreeMap::from([("m.js".to_string(), format!("{line}\n").into_bytes())]);
+        let d = diff_detail(&old, &new);
+        assert!(!d.text.contains("+z"));
+        assert_eq!(d.more, 1);
+        assert!(d.text.ends_with("… 1 more lines\n"));
+        assert!(d.cut.contains("m.js"));
+    }
+
+    /// One line too long to show does not take the lines after it off the card, and the gap is said where it is.
+    #[test]
+    fn the_lines_after_an_oversized_line_are_shown() {
+        let old = BTreeMap::new();
+        let huge = "z".repeat(MAX_DIFF_BYTES);
+        let new = BTreeMap::from([
+            (
+                "a.min.js".to_string(),
+                format!("{huge}\nafter\n").into_bytes(),
+            ),
+            ("b.js".to_string(), b"evil();\n".to_vec()),
+        ]);
+        let d = diff_detail(&old, &new);
+        let lines: Vec<&str> = d.text.lines().collect();
+        let after = lines
+            .iter()
+            .position(|l| *l == "+after")
+            .expect("{lines:?}");
+        assert_eq!(lines[after - 1], "… 1 lines not shown");
+        assert!(lines.contains(&"+evil();"));
+        assert_eq!(d.more, 1);
+        assert_eq!(
+            d.cut,
+            std::collections::BTreeSet::from(["a.min.js".to_string()])
+        );
     }
 }

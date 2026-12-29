@@ -1267,9 +1267,36 @@ impl Skills {
         }))
     }
 
-    /// Keeps proposals in `policy` from now on, and takes back the stored ones. A proposal whose skill is already
-    /// written and approved (the process ended right after Add) is removed; one only written is offered as an update.
-    /// Once.
+    /// A proposal's diff against the skill `name` as it is now (empty when not `replaces`), and the lines it leaves
+    /// out.
+    fn proposal_diff(&self, name: &str, replaces: bool, snapshot: &Snapshot) -> (String, u64) {
+        // One that cannot be read shows as gone.
+        let (current, note) = if replaces {
+            match read_with(&self.user_root().join(name), &SKILL_RULES) {
+                Ok(s) => (s.files, None),
+                Err(e) => {
+                    log::warn!(target: LOG, "proposal of {name}: {}", self.vfs_text(&e.to_string()));
+                    (
+                        BTreeMap::new(),
+                        Some(format!(
+                            "(Your skill {name} could not be read, so every file shows as new.)"
+                        )),
+                    )
+                }
+            }
+        } else {
+            (BTreeMap::new(), None)
+        };
+        let (diff, more) = crate::ext::proposal::source_diff(&current, &snapshot.files);
+        match note {
+            Some(note) => (format!("{note}\n{diff}"), more),
+            None => (diff, more),
+        }
+    }
+
+    /// Keeps proposals in `policy` from now on, and takes back the stored ones, comparing each again. A proposal whose
+    /// skill is already written and approved (the process ended right after Add) is removed; one only written is offered
+    /// as an update. Once.
     pub(crate) fn attach_proposals(&self, policy: Arc<crate::policy::PolicyStore>) {
         let kept = proposal_store::ProposalStore::new(policy);
         let stored = match kept.load() {
@@ -1289,7 +1316,8 @@ impl Skills {
         {
             let key = SkillKey::User(view.name.clone());
             let target = self.user_root().join(&view.name);
-            if read_with(&target, &SKILL_RULES).is_ok_and(|s| s.digest() == hash) {
+            let written = read_with(&target, &SKILL_RULES).is_ok_and(|s| s.digest() == hash);
+            if written {
                 if lock(&self.record).state(&key, USER_VERSION, Some(hash)) == SkillState::On {
                     if let Err(e) = kept.remove(&view.id) {
                         log::error!(target: LOG, "removing an added skill proposal: {e}");
@@ -1299,6 +1327,11 @@ impl Skills {
                 replaces = true;
                 view.replaces = true;
             }
+            // Compared again, so the card shows what this build shows of a diff. A skill already written would compare
+            // equal to itself: its card shows every file.
+            let (diff, more) = self.proposal_diff(&view.name, replaces && !written, &snapshot);
+            view.diff_from_current = diff;
+            view.diff_truncated = more as i64;
             let staged = Staged {
                 key,
                 version: USER_VERSION.into(),
@@ -2129,28 +2162,7 @@ impl Skills {
         let hash = snapshot.digest();
         let target = self.user_root().join(name);
         let replaces = std::fs::symlink_metadata(&target).is_ok();
-        // The skill there now, as the diff's base; one that cannot be read shows as gone.
-        let (current, note) = if replaces {
-            match read_with(&target, &SKILL_RULES) {
-                Ok(s) => (s.files, None),
-                Err(e) => {
-                    log::warn!(target: LOG, "proposal of {name}: {}", self.vfs_text(&e.to_string()));
-                    (
-                        BTreeMap::new(),
-                        Some(format!(
-                            "(Your skill {name} could not be read, so every file shows as new.)"
-                        )),
-                    )
-                }
-            }
-        } else {
-            (BTreeMap::new(), None)
-        };
-        let (mut diff, diff_truncated) =
-            crate::ext::proposal::source_diff(&current, &snapshot.files);
-        if let Some(note) = note {
-            diff = format!("{note}\n{diff}");
-        }
+        let (diff, diff_truncated) = self.proposal_diff(name, replaces, &snapshot);
         let review = review_view(name, &snapshot, hash, replaces);
         let mut id = [0u8; 12];
         getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;

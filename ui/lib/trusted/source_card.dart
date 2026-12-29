@@ -243,7 +243,7 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
                 ),
               ),
             if (truncated > 0)
-              Text('$truncated more lines not shown or cut short', style: body),
+              Text('$truncated more lines not shown', style: body),
             if (p.providers.isNotEmpty)
               SelectionArea(
                 child: Column(
