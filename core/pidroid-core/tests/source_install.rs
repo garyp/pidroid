@@ -493,7 +493,7 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
 }
 
 /// An install records what the user approved: the commit itself for a new change, and for a change the version before
-/// already records, what that record says.
+/// already records, what that record says. The changes an update dropped stay where they were.
 #[tokio::test]
 async fn an_install_records_the_approved_commit_of_each_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -520,6 +520,12 @@ async fn an_install_records_the_approved_commit_of_each_change() {
     let path = dir.path().join("js/overlay/1/meta.json");
     let mut meta = one.clone();
     meta.changes[0].approved = approved.clone();
+    let dropped = |c: &str| Change {
+        commit: None,
+        approved: c.repeat(40),
+    };
+    meta.changes.insert(0, dropped("b"));
+    meta.changes.push(dropped("c"));
     std::fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
 
     commit_append(dir.path(), HOST, "// two\n");
@@ -537,10 +543,12 @@ async fn an_install_records_the_approved_commit_of_each_change() {
     assert_eq!(
         two.changes,
         [
+            dropped("b"),
             Change {
                 commit: Some(one.commit),
                 approved,
             },
+            dropped("c"),
             Change {
                 commit: Some(two.commit.clone()),
                 approved: two.commit,

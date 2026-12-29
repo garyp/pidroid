@@ -44,9 +44,11 @@ struct Change { commit: Option<String>, approved: String }   // commit None: dro
 `approved` is the commit the user last said yes to for this change. `commit` is what the version holds now.
 
 - **Install from a card:** each commit of the chain gets `approved = commit`, unless the previous version already
-  records that commit id, whose `approved` it keeps.
+  records that commit id, whose `approved` it keeps. Dropped entries (`commit: None`) of the previous version are kept in
+  the new record, in their order, so the details screen still lists them.
 - **Carried by an update:** each picked commit keeps the `approved` of the commit it came from (or that commit's id
-  when there is no record). An empty pick is kept as `commit: None`.
+  when there is no record). An empty pick is kept as `commit: None`. If the update creates no new version (nothing is
+  left to run), the record stays only on the set-aside old one.
 
 Both diffs are then recomputed from the store: `approved^..approved` and `commit^..commit`.
 
@@ -87,7 +89,7 @@ comparison), UI API in `ui/api`, one Flutter screen.
 
 **Diff view.** The "Fix cut-off lines" thread owns it. Assumed: the widget takes `List<UiDiffLine>` for one file
 (`DiffText` today, gaining wrapping and word highlighting), and Rust produces the lines with the same function as the
-cards (`ext/proposal.rs` `diff_detail`), called one file at a time, so its caps apply per file and are stated. When
+cards (`ext/proposal.rs` `diff_detail`), called one file at a time, so its caps apply per file and are stated; they go once the diff view can read diffs in pieces. When
 diffs of any length arrive (pieces fetched by id), this screen's per-file call takes the same range argument.
 
 ## 5. Create pull request (pid-ye08)
@@ -126,7 +128,7 @@ agent-writable git config), `target` is the text in the form's destination field
 only the publisher reads it. `plan` returns an error the form shows when the text names nothing it can send to.
 
 **`plan` runs under an empty lease** that Rust makes: no network, files or secret, and a time limit. A plan that
-throws, runs out of time or lists more than 16 requests shows as "cannot be sent", with Retry.
+throws or runs out of time shows as "cannot be sent", with Retry.
 
 The core lists installed publishers from their manifests (offline, no code run). The button is the publisher's
 `label`, cleaned and cut like other extension texts, and always beside it, in the app's voice, the extension's name

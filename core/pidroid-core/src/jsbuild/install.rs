@@ -168,6 +168,7 @@ pub(super) fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree),
 
 /// The record of the changes in the commits `base_commit..commit` of Rust's source store, as the user approved them on
 /// the card: each commit is its own approval, unless `previous`, the version that was active, records an earlier one.
+/// The changes an update dropped, which `previous` records without a commit, keep their place in the list.
 fn installed_changes(
     root: &Path,
     base_commit: &str,
@@ -177,16 +178,27 @@ fn installed_changes(
     let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| GitError::NotFound);
     let store = git::open_isolated(&repo::store_dir(root))?;
     let chain = git::first_parent_chain(&store, id(base_commit)?, id(commit)?, MAX_COMMITS)?;
-    Ok(chain
-        .iter()
-        .map(|c| {
-            let c = c.to_string();
-            Change {
-                approved: previous.map_or_else(|| c.clone(), |p| p.approved_for(&c)),
-                commit: Some(c),
-            }
-        })
-        .collect())
+    let mut changes = Vec::new();
+    let mut recorded = previous.map_or(&[][..], |p| &p.changes).iter();
+    for c in &chain {
+        let c = c.to_string();
+        // The dropped changes recorded before this commit, or all that are left when it is a new one.
+        let is_this = |r: &Change| r.commit.as_deref() == Some(c.as_str());
+        let known = recorded.clone().any(is_this);
+        changes.extend(
+            recorded
+                .by_ref()
+                .take_while(|r| !known || !is_this(r))
+                .filter(|r| r.commit.is_none())
+                .cloned(),
+        );
+        changes.push(Change {
+            approved: previous.map_or_else(|| c.clone(), |p| p.approved_for(&c)),
+            commit: Some(c),
+        });
+    }
+    changes.extend(recorded.filter(|r| r.commit.is_none()).cloned());
+    Ok(changes)
 }
 
 /// Steps 1 to 3, on a blocking thread: checks the approval, caches the candidate's build, writes the generation. Returns
