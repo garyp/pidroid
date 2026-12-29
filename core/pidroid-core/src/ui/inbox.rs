@@ -311,6 +311,11 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     }
 }
 
+/// The title, and the body's first sentence, of an update that carried the user's changes over.
+const CARRIED_TITLE: &str = "Your code changes were carried over";
+const CARRIED_SENTENCE: &str =
+    "PiDroid was updated, and your changes to its own code were carried over to the new version.";
+
 /// A `SourceUpdate` notice's title and body: what became of the user's installed changes after an update
 /// ([`crate::jsbuild::StartReport::notice_detail`]), or why the source folder stayed behind
 /// ([`crate::jsbuild::follow::owed_notice`]).
@@ -363,9 +368,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
             )
         }
         Some("applied") => {
-            let mut body = String::from(
-                "PiDroid was updated, and your changes to its own code were carried over to the new version.",
-            );
+            let mut body = String::from(CARRIED_SENTENCE);
             // `current`: whether the source folder has the carried-over changes (`crate::jsbuild::follow`).
             if detail["current"] != true {
                 body.push_str(
@@ -373,7 +376,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                      assistant to bring it up to date. Your work will be kept.",
                 );
             }
-            ("Your code changes were carried over".into(), body)
+            (CARRIED_TITLE.into(), body)
         }
         Some("unchecked") => (
             "Your code changes were set aside".into(),
@@ -445,20 +448,19 @@ impl ChangedCounts {
     }
 }
 
-/// Says what of the carried-over changes to look at, which `found.version` holds.
+/// Says what of the carried-over changes to look at, which `found.version` holds. A changed one goes in the title and
+/// leads the body, in place of the sentence that says they were carried over.
 pub(crate) fn say_changed(view: &mut UiNotice, found: ToCheck) {
-    let were = |n: u64| if n == 1 { "was" } else { "were" };
     let (changed, unreadable) = (found.changed, found.unreadable);
     if changed > 0 {
-        view.body.push_str(&format!(
-            " {changed} of your changes {} changed in the update. Check that {} what you approved.",
-            were(changed),
-            if changed == 1 {
-                "it still does"
-            } else {
-                "they still do"
-            }
-        ));
+        let (were, still_do) = if changed == 1 {
+            ("was", "it still does")
+        } else {
+            ("were", "they still do")
+        };
+        view.title = format!("{CARRIED_TITLE}. {changed} {were} changed");
+        let rest = view.body.strip_prefix(CARRIED_SENTENCE).unwrap_or_default();
+        view.body = format!("Check that {still_do} what you approved.{rest}");
     }
     if unreadable > 0 {
         view.body.push_str(&format!(
@@ -1223,14 +1225,30 @@ mod tests {
         };
         say_changed(&mut view, found(1, 0));
         assert_eq!(view.js_version, Some(3));
-        assert!(
-            view.body
-                .ends_with("1 of your changes was changed in the update. Check that it still does what you approved."),
-            "{}",
-            view.body
+        assert_eq!(
+            view.title,
+            "Your code changes were carried over. 1 was changed"
         );
+        assert_eq!(view.body, "Check that it still does what you approved.");
+
+        let behind = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "applied", "current": false, "tip": "abc"}),
+        );
+        let mut view = notice_view(&behind, &[]);
+        say_changed(&mut view, found(2, 1));
+        assert_eq!(view.title, "Your code changes were carried over. 2 were changed");
+        assert_eq!(
+            view.body,
+            "Check that they still do what you approved. Your source folder (/files/repos/pidroid) doesn't \
+             have them on the new version yet; ask the assistant to bring it up to date. Your work will be kept. \
+             1 of your changes could not be read. Look at it."
+        );
+
         let mut view = notice_view(&applied, &[]);
         say_changed(&mut view, found(0, 2));
+        assert_eq!(view.title, "Your code changes were carried over");
+        assert!(view.body.starts_with("PiDroid was updated"), "{}", view.body);
         assert!(
             view.body.ends_with("2 of your changes could not be read. Look at them."),
             "{}",

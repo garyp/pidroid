@@ -88,7 +88,7 @@ void main() {
   ) async {
     final gateway = _gateway([_change('Shout', 'same')]);
     await _pump(tester, gateway);
-    expect(find.textContaining(sameLinesLabel), findsOneWidget);
+    expect(find.textContaining('Carried over unchanged'), findsOneWidget);
     await tester.tap(find.text('Shout'));
     await tester.pumpAndSettle();
     expect(find.textContaining('The long story.'), findsOneWidget);
@@ -176,6 +176,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('The long story.'), findsOneWidget);
     expect(find.textContaining('Shout'), findsOneWidget);
+  });
+
+  testWidgets('a_file_diff_leaves_out_the_file_header_lines', (tester) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..nextDiffLines = const [
+        UiDiffLine(kind: 'header', text: '--- a/a.ts'),
+        UiDiffLine(kind: 'header', text: '+++ b/a.ts'),
+        UiDiffLine(kind: 'hunk', text: '@@ -1 +1 @@'),
+        UiDiffLine(kind: 'removed', text: '--- kept'),
+      ];
+    await _pump(tester, gateway);
+    await tester.tap(find.text('Shout'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('runtime-js/src/a.ts'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('a/a.ts'), findsNothing);
+    expect(find.textContaining('b/a.ts'), findsNothing);
+    expect(find.textContaining('--- kept'), findsOneWidget);
+  });
+
+  testWidgets('a_set_aside_version_says_why_and_what_can_be_done', (
+    tester,
+  ) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..nextJsGenerations = const [
+        UiJsGeneration(
+          id: 3,
+          createdMs: 1,
+          description: 'd',
+          active: false,
+          waiting: false,
+          parked: 'its changes clash with changes made in the new PiDroid',
+        ),
+      ];
+    await _pump(tester, gateway);
+    expect(
+      find.textContaining(
+        'Set aside: its changes clash with changes made in the new PiDroid',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining(setAsideLine), findsOneWidget);
   });
 
   testWidgets('a_dropped_change_shows_what_was_approved', (tester) async {

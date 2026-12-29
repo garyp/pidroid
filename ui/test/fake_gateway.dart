@@ -868,6 +868,7 @@ class FakeGateway implements Gateway {
 
   /// The one added line of each commit's diff.
   Map<String?, String> nextDiffs = {};
+  List<UiDiffLine>? nextDiffLines;
 
   @override
   Future<UiJsVersion> jsVersion(int id) =>
@@ -887,7 +888,9 @@ class FakeGateway implements Gateway {
   Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) => _call(
     'jsFileDiff($id, $commit, $path)',
     UiJsFileDiff(
-      lines: [UiDiffLine(kind: 'added', text: nextDiffs[commit] ?? '')],
+      lines:
+          nextDiffLines ??
+          [UiDiffLine(kind: 'added', text: nextDiffs[commit] ?? '')],
       leftOut: 0,
     ),
   );

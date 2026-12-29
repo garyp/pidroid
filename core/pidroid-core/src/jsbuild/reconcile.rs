@@ -128,7 +128,9 @@ fn carried_into(id: u64) -> String {
 /// other outcomes.
 pub(super) fn failure_reason(outcome: &Outcome) -> Option<String> {
     match outcome {
-        Outcome::Conflict { .. } => Some("its commits conflict with the updated PiDroid".into()),
+        Outcome::Conflict { .. } => {
+            Some("its changes clash with changes made in the new PiDroid".into())
+        }
         Outcome::Failed(why) => Some(cut_chars(
             &format!("it did not work with the updated PiDroid: {why}"),
             200,
@@ -1715,7 +1717,7 @@ pub(super) mod tests {
         assert_eq!(detail["files"], serde_json::json!(["runtime-js/src/a.ts"]));
         assert_eq!(detail["count"], 1);
         let parked = env.store.list()[0].parked.clone().unwrap();
-        assert!(parked.contains("conflict"), "{parked}");
+        assert!(parked.contains("clash"), "{parked}");
         // A restart before the item is filed gets the same item.
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(report));
     }
@@ -1882,10 +1884,22 @@ pub(super) mod tests {
             "it did not start: boom",
             "it kept PiDroid from starting (2 starts in a row did not finish)",
             "it did not work with the updated PiDroid: x",
-            "its commits conflict with the updated PiDroid",
+            "its changes clash with changes made in the new PiDroid",
         ] {
             assert_eq!(replaced_by(failed), None, "{failed}");
         }
+    }
+
+    #[test]
+    fn a_conflict_is_said_in_plain_words() {
+        let conflict = Outcome::Conflict {
+            commit: "0".repeat(40),
+            paths: vec!["src/a.ts".into()],
+        };
+        assert_eq!(
+            failure_reason(&conflict).as_deref(),
+            Some("its changes clash with changes made in the new PiDroid")
+        );
     }
 
     #[test]

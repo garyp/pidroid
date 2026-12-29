@@ -27,8 +27,13 @@ const retryNote =
     'PiDroid restarts its own code on this version. If it does not start, '
     'PiDroid sets it aside again and runs code that does.';
 
+/// Under why a version was set aside: nothing in the Inbox reviews it, so this says what to do.
+const setAsideLine =
+    'PiDroid runs without it. If it still does not work, ask the assistant to '
+    'make the change again.';
+
 /// What an update did to a change.
-const sameLinesLabel = 'Same lines added and removed';
+const sameLinesLabel = 'Carried over unchanged';
 const changedLabel = 'Changed in the update';
 const alreadyPartLabel = 'Already part of PiDroid';
 const unreadableLabel = 'Could not be read';
@@ -298,7 +303,7 @@ class _VersionPageState extends State<VersionPage> {
     else if (g.replaced case final line?)
       line
     else if (g.parked case final why?)
-      'Set aside: $why'
+      'Set aside: $why\n$setAsideLine'
     else if (!g.active && !g.waiting)
       'Not running',
   ].join('\n');
@@ -450,6 +455,10 @@ class _FileDiffPageState extends State<FileDiffPage> {
     _read();
   }
 
+  static bool _fileHeader(UiDiffLine l) =>
+      l.kind == 'header' &&
+      (l.text.startsWith('--- ') || l.text.startsWith('+++ '));
+
   void _read() {
     final side = _showApproved ? widget.approved : widget.now;
     _diff = side == null
@@ -508,7 +517,10 @@ class _FileDiffPageState extends State<FileDiffPage> {
                     else
                       SelectionArea(
                         child: DiffText([
-                          for (final l in diff.lines) (l.kind, l.text),
+                          // The page names the file: the header's two file
+                          // lines would say it again.
+                          for (final l in diff.lines)
+                            if (!_fileHeader(l)) (l.kind, l.text),
                         ]),
                       ),
                   ],
