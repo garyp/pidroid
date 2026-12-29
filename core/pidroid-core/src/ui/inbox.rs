@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::jsbuild::history::ToCheck;
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
+use crate::jsbuild::history::ToCheck;
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
     UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
@@ -418,7 +418,9 @@ pub(crate) fn carried_tip(n: &Notice) -> Option<&str> {
 /// What the Inbox says to look at after each update, by the carried-over commit its notice names. A commit and its
 /// version's record do not change, so each is read once, off the async runtime.
 #[derive(Default)]
-pub(crate) struct ChangedCounts(Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<ToCheck>>>>>);
+pub(crate) struct ChangedCounts(
+    Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<ToCheck>>>>>,
+);
 
 impl ChangedCounts {
     pub(crate) async fn get(
@@ -1237,7 +1239,10 @@ mod tests {
         );
         let mut view = notice_view(&behind, &[]);
         say_changed(&mut view, found(2, 1));
-        assert_eq!(view.title, "Your code changes were carried over. 2 were changed");
+        assert_eq!(
+            view.title,
+            "Your code changes were carried over. 2 were changed"
+        );
         assert_eq!(
             view.body,
             "Check that they still do what you approved. Your source folder (/files/repos/pidroid) doesn't \
@@ -1248,9 +1253,14 @@ mod tests {
         let mut view = notice_view(&applied, &[]);
         say_changed(&mut view, found(0, 2));
         assert_eq!(view.title, "Your code changes were carried over");
-        assert!(view.body.starts_with("PiDroid was updated"), "{}", view.body);
         assert!(
-            view.body.ends_with("2 of your changes could not be read. Look at them."),
+            view.body.starts_with("PiDroid was updated"),
+            "{}",
+            view.body
+        );
+        assert!(
+            view.body
+                .ends_with("2 of your changes could not be read. Look at them."),
             "{}",
             view.body
         );

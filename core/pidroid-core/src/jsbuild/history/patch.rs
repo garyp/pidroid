@@ -17,7 +17,8 @@ use super::{id_of, meta_of, read_error, Sides, Source, DIFF_TIMEOUT, MAX_COMMITS
 use crate::ext::proposal::clean;
 
 const NO_ID: &str = "0000000000000000000000000000000000000000";
-const UNREADABLE: &str = "PiDroid could not read every change of this version, so it can't be shared.";
+const UNREADABLE: &str =
+    "PiDroid could not read every change of this version, so it can't be shared.";
 
 /// The commits of version `id` on top of the release's commit, oldest first, as one mbox. A commit that changes no file
 /// is left out, since `git am` stops at it. Refused when a commit changes a binary file (one that is not UTF-8 text) or
@@ -209,7 +210,10 @@ fn same_type(a: EntryKind, b: EntryKind) -> bool {
 
 /// `prefix` and `path` as git writes a path in a diff: in C quotes when it holds a quote, a backslash or a control.
 fn quoted(prefix: &str, path: &str) -> String {
-    if !path.chars().any(|c| c == '"' || c == '\\' || c.is_ascii_control()) {
+    if !path
+        .chars()
+        .any(|c| c == '"' || c == '\\' || c.is_ascii_control())
+    {
         return format!("{prefix}{path}");
     }
     let mut out = format!("\"{prefix}");
@@ -298,8 +302,16 @@ fn section(
         .diff_slices(&before, &after);
     // A name with a space ends at a tab.
     let tab = if path.contains(' ') { "\t" } else { "" };
-    let from = if old.is_some() { a + tab } else { "/dev/null".into() };
-    let to = if new.is_some() { b + tab } else { "/dev/null".into() };
+    let from = if old.is_some() {
+        a + tab
+    } else {
+        "/dev/null".into()
+    };
+    let to = if new.is_some() {
+        b + tab
+    } else {
+        "/dev/null".into()
+    };
     let _ = writeln!(out, "--- {from}\n+++ {to}");
     for hunk in diff.grouped_ops(3) {
         let _ = writeln!(out, "{}", UnifiedHunkHeader::new(&hunk));
@@ -409,7 +421,11 @@ mod tests {
             test_git::init(&clone);
             let from = self.repo();
             self.git(&["update-ref", "refs/heads/base", base], &[]);
-            test_git::run(&clone, &["fetch", "-q", from.to_str().unwrap(), "base"], &[]);
+            test_git::run(
+                &clone,
+                &["fetch", "-q", from.to_str().unwrap(), "base"],
+                &[],
+            );
             test_git::run(&clone, &["reset", "-q", "--hard", "FETCH_HEAD"], &[]);
             let mut args = vec!["am", "-q"];
             args.extend(am);
@@ -521,18 +537,29 @@ mod tests {
         let (clone, applied) = f.apply(id, &base, &[]);
         assert_eq!(applied.len(), 1);
         let log = |format: &str| test_git::run(&clone, &["log", "-1", format, "HEAD"], &[]);
-        assert_eq!(log("--format=%T"), f.git(&["log", "-1", "--format=%T", &one], &[]));
+        assert_eq!(
+            log("--format=%T"),
+            f.git(&["log", "-1", "--format=%T", &one], &[])
+        );
         assert_eq!(log("--format=%an"), "Ann");
         // Every line of the message arrives, some indented by a space.
-        let words = |s: &str| s.lines().map(str::trim_start).collect::<Vec<_>>().join("\n");
+        let words = |s: &str| {
+            s.lines()
+                .map(str::trim_start)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         assert_eq!(words(&log("--format=%B")), words(message));
     }
 
     #[test]
     fn no_message_line_changes_what_git_am_applies() {
-        let eve = "From: Eve <eve@example.com>\nDate: Mon, 1 Jan 2001 00:00:00 +0000\nSubject: evil";
-        let lower = "from: Eve <eve@example.com>\ndate: Mon, 1 Jan 2001 00:00:00 +0000\nsubject: evil";
-        let upper = "FROM: Eve <eve@example.com>\nDATE: Mon, 1 Jan 2001 00:00:00 +0000\nSUBJECT: evil";
+        let eve =
+            "From: Eve <eve@example.com>\nDate: Mon, 1 Jan 2001 00:00:00 +0000\nSubject: evil";
+        let lower =
+            "from: Eve <eve@example.com>\ndate: Mon, 1 Jan 2001 00:00:00 +0000\nsubject: evil";
+        let upper =
+            "FROM: Eve <eve@example.com>\nDATE: Mon, 1 Jan 2001 00:00:00 +0000\nSUBJECT: evil";
         let bodies = [
             eve.to_string(),
             lower.to_string(),
@@ -567,7 +594,15 @@ mod tests {
                 }
                 let kept = test_git::run(&clone, &["log", "-1", "--format=%b", "HEAD"], &[]);
                 assert!(kept.ends_with("last line"), "{body:?} {am:?} {kept:?}");
-                assert!(kept.contains(body.lines().find(|l| l.len() > 1).unwrap().split(['>', '8', '%']).next().unwrap().trim()));
+                assert!(kept.contains(
+                    body.lines()
+                        .find(|l| l.len() > 1)
+                        .unwrap()
+                        .split(['>', '8', '%'])
+                        .next()
+                        .unwrap()
+                        .trim()
+                ));
             }
         }
     }
@@ -599,7 +634,10 @@ mod tests {
             let f = Fixture::new();
             let base = f.commit(
                 None,
-                &[("a.bat", file(b"one\r\ntwo = 2\r\n")), ("end", file(b"x\n"))],
+                &[
+                    ("a.bat", file(b"one\r\ntwo = 2\r\n")),
+                    ("end", file(b"x\n")),
+                ],
                 "PiDroid",
                 &[],
             );
