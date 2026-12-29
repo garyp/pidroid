@@ -1,6 +1,6 @@
 ---
 id: pid-c1au
-status: in_progress
+status: open
 deps: []
 links: [pid-ye08, pid-38ta]
 created: 2026-12-29T17:08:17Z
@@ -27,3 +27,7 @@ Guidance changed: "What a change comes with" in runtime-js/agent-docs/docs/own-c
 **2026-12-29T20:24:10Z**
 
 The repository's AGENTS.md is left unchanged although the description names it: it is not loaded into the assistant's prompt on the phone (no code under runtime-js/src or core/pidroid-core/src reads it into the prompt), so the guidance is in runtime-js/agent-docs/docs/own-code.md.
+
+**2026-12-29T21:02:05Z**
+
+Guidance merged in PR 417; desk trial passed. Acceptance waits for the first on-device pull request from 2.6.0 or later, checked by its reviewer against the acceptance criteria, who closes this or notes what was still missing (product manager, 2026-12-29). A real-model run through the dev variant before then counts too.
