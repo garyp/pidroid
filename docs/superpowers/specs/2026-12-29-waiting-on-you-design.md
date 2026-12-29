@@ -252,7 +252,7 @@ app does not use `freezed` (`ui/pubspec.yaml`). `UiQuestion` goes.
 ### 5.2 One waker call
 
 `Platform::asks(&[Alert])` replaces `approvals` and `questions`, on the same terms (`waker.rs:115-124`): under the
-Inbox lock, only when the tags changed, and empty when the agent leaves `Running`. JNI: `showAsks(json)`.
+Inbox lock, only when the alerts changed, and empty when the agent leaves `Running`. JNI: `showAsks(json)`.
 
 ```rust
 pub struct Alert {
