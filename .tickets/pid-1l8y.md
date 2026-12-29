@@ -17,3 +17,9 @@ Bundle a version that has a lock; keep shared packages out with PiDroid's Rolldo
 
 An extension with a dependency installs from a lock, runs on an emulator, and turns back on and restores offline.
 
+
+## Notes
+
+**2026-12-29T17:06:44Z**
+
+Bundling memory measured on a 2.4 GiB emulator (docs/superpowers/spikes/2026-12-29-bundle-memory.md). Converter: about 48 bytes of RSS per byte of dense generated JS (about 20 for the base tree); 28 MiB of added code bundled, 32 MiB got the converter killed, within the 64 MiB input cap; the 32 MiB output cap is hit first, between 16 and 20 MiB added. Streaming leaves the app process flat. In front and during a turn only converters were killed (after dozens of other apps' cached processes); with no foreground service the runtime process was killed too. RLIMIT_AS and RLIMIT_DATA can be set in the isolated process and fail a too-large set without low-memory kills. A streamed converter on Android gives no reason when it fails: check sizes before calling. MAX_COMPILE_MODULES unaffected (37 outputs at every size). Not measured: a real phone, real package code.

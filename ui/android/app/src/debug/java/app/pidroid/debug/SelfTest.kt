@@ -333,6 +333,7 @@ object SelfTest {
     private const val UPDATE_SEED = "update_seed"
     private const val UPDATE_CHECK = "update_check"
     private const val PACKAGES = "packages"
+    private const val SETTLE_MS = 60_000L
     private const val PACKAGES_PERF = "packagesperf"
     private const val PACKAGES_PERF_BACKGROUND = "packagesperf_bg"
     /** The integrity of the registry's `yaml-2.9.1.tgz`, and the file's length. */
@@ -350,8 +351,24 @@ object SelfTest {
                     it != PACKAGES_PERF && it != PACKAGES_PERF_BACKGROUND
             }.values.flatten()
         } else {
-            suites[suite]
+            suites[suite] ?: singleProbe(suite)
         }
+
+    /**
+     * Suite `probe_<mode>_<megabytes>`: one bundling measurement on its own, for the app's memory
+     * in a process that has made no other.
+     */
+    private fun singleProbe(suite: String): List<Pair<String, (Ctx) -> Unit>>? {
+        val (mode, megabytes) = Regex("probe_(stream|whole)_([0-9]{1,3})").matchEntire(suite)?.destructured ?: return null
+        val p = Probe(megabytes.toInt(), modules(megabytes.toInt()), mode)
+        return listOf(
+            p.name to { _: Ctx ->
+                // What the app's start allocated is given back first.
+                Thread.sleep(SETTLE_MS)
+                bundleProbe(p, turnAfter = true)
+            },
+        )
+    }
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -468,27 +485,33 @@ object SelfTest {
     private fun frontProbes() = listOf(
         // One module far over the 512 KiB the transpiler takes.
         Probe(1, 1, "stream"),
-        // Held whole by the app, as a bundle is today: under the service's 64 MiB input cap.
+        // Held whole by the app, as a bundle is today: under the service's 64 MiB input cap, the
+        // base tree's 16 MiB included.
         Probe(0, 0, "whole"),
+        Probe(8, modules(8), "whole"),
         Probe(16, modules(16), "whole"),
         Probe(32, modules(32), "whole"),
-        Probe(52, modules(52), "whole"),
+        Probe(46, modules(46), "whole"),
         // Streamed: the app holds neither.
         Probe(0, 0, "stream"),
+        Probe(8, modules(8), "stream"),
         Probe(16, modules(16), "stream"),
+        Probe(20, modules(20), "stream"),
+        Probe(24, modules(24), "stream"),
+        Probe(28, modules(28), "stream"),
         Probe(32, modules(32), "stream"),
         Probe(64, modules(64), "stream"),
         Probe(64, 5000, "stream"),
-        // Whether a limit on the converter's own memory stops it: RLIMIT_AS, then RLIMIT_DATA,
-        // each with too little room for the set and then with enough.
-        Probe(64, modules(64), "stream", 0 to 256),
-        Probe(64, modules(64), "stream", 0 to 8192),
-        Probe(64, modules(64), "stream", 1 to 256),
-        Probe(64, modules(64), "stream", 1 to 8192),
+        // Whether a limit on the converter's own memory stops it: RLIMIT_AS (kind 0), then
+        // RLIMIT_DATA (kind 1), each with room for a small set and too little for a larger one.
+        Probe(8, modules(8), "stream", 0 to 3072),
+        Probe(32, modules(32), "stream", 0 to 768),
+        Probe(8, modules(8), "stream", 1 to 3072),
+        Probe(32, modules(32), "stream", 1 to 768),
         Probe(128, modules(128), "stream"),
         Probe(256, modules(256), "stream"),
         // The most under the 512 MiB tree cap, with the base tree.
-        Probe(496, modules(496), "stream"),
+        Probe(494, modules(494), "stream"),
     )
 
     private fun bundleProbes(): List<Pair<String, (Ctx) -> Unit>> =
@@ -507,11 +530,15 @@ object SelfTest {
         val memory = File("/proc/meminfo").readLines()
             .filter { it.substringBefore(':') in setOf("MemTotal", "MemAvailable", "SwapFree") }
             .joinToString(" ") { it.replace(Regex("\\s+"), " ") }
-        info(p.name, "$out; $memory")
-        check(Process.myPid() == app) { "the app process changed" }
         val after = RuntimeEvidence.runtimePids()
-        check(after == runtime) { "the runtime processes changed: $runtime to $after" }
+        val importance = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance
+        info(p.name, "$out; app importance $importance, runtime $runtime to $after; $memory")
+        check(Process.myPid() == app) { "the app process changed" }
+        // In the background the system may take the runtime for its memory, and the core starts
+        // another: that is recorded above, not required.
         if (turnAfter) {
+            check(after == runtime) { "the runtime processes changed: $runtime to $after" }
+            storeTestKey()
             val turn = call("turn", JSONObject().put("text", "hello after ${p.name}"))
             check(turn.getString("outcome") == "answered") { "turn: ${turn.getString("outcome")}" }
         }
@@ -519,11 +546,14 @@ object SelfTest {
 
     private fun bundleProbesInBackground(ctx: Ctx) {
         // A turn held open keeps the foreground service, as when the agent builds during a turn.
-        check(!call("mockArmStall", JSONObject().put("ms", 1_200_000)).has("error"))
+        storeTestKey()
+        call("mockArmStall", JSONObject().put("ms", 1_200_000))
         val turn = thread(name = "selftest-background-turn") {
-            runCatching { call("turn", JSONObject().put("text", "stay busy")) }
-                .onFailure { Log.w(TAG, "background turn: $it") }
+            runCatching { call("turn", JSONObject().put("text", MockProvider.STALL_MARKER)) }
+                .onSuccess { info("bundle_probes_background", "the held turn ended: ${it.getString("outcome")}") }
+                .onFailure { info("bundle_probes_background", "the held turn failed: ${oneLine(it)}") }
         }
+        waitFor(10_000, "AgentService in the foreground during the turn") { AgentService.running }
         info("bundle_probes_background", "waiting for Home")
         val waitUntil = SystemClock.uptimeMillis() + 120_000
         while (ResumedActivity.any()) {
@@ -533,13 +563,15 @@ object SelfTest {
         Thread.sleep(15_000)
         try {
             for (p in listOf(
-                Probe(52, modules(52), "whole"),
+                Probe(16, modules(16), "whole"),
+                Probe(8, modules(8), "stream"),
+                Probe(16, modules(16), "stream"),
                 Probe(64, modules(64), "stream"),
-                Probe(128, modules(128), "stream"),
                 Probe(256, modules(256), "stream"),
-                Probe(496, modules(496), "stream"),
+                Probe(494, modules(494), "stream"),
             )) {
                 check(!ResumedActivity.any()) { "the app came to the front" }
+                check(AgentService.running && turn.isAlive) { "the turn that holds the service ended" }
                 bundleProbe(p, turnAfter = false)
             }
         } finally {

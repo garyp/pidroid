@@ -40,7 +40,7 @@ pub struct ProbeReport {
     /// The files of the build: the entry and its chunks.
     pub outputs: u64,
     /// Why there is no build.
-    pub error: Option<String>,
+    pub failure: Option<String>,
     /// This process's resident set before the converter was called, and the most it reached.
     pub rss_before_kb: u64,
     pub rss_peak_kb: u64,
@@ -120,17 +120,17 @@ pub fn bundle_probe(
         built
     });
     let ms = started.elapsed().as_millis() as u64;
-    let (out_bytes, outputs, error) = match built {
+    let (out_bytes, outputs, failure) = match built {
         Ok((bytes, outputs)) => (bytes, outputs, None),
         Err(e) => (0, 0, Some(e)),
     };
     ProbeReport {
-        ok: error.is_none(),
+        ok: failure.is_none(),
         ms,
         input_bytes: std::fs::metadata(tar).map(|m| m.len()).unwrap_or(0),
         out_bytes,
         outputs,
-        error,
+        failure,
         rss_before_kb,
         rss_peak_kb: peak.load(Ordering::Relaxed),
     }

@@ -60,6 +60,14 @@ fn the_probe_measures_a_whole_bundle_alike() {
     assert!(whole.rss_peak_kb >= whole.rss_before_kb && whole.rss_before_kb > 0);
 }
 
+/// The self-tests take a reply with an `error` key to be a failed op, so a report has none.
+#[test]
+fn a_report_is_not_an_error_reply() {
+    let Some(base) = base_tree() else { return };
+    let report = serde_json::to_value(probe(&base, 0, 0, Mode::Stream)).unwrap();
+    assert!(report.get("error").is_none(), "{report}");
+}
+
 #[test]
 fn a_converter_that_dies_is_reported_as_such() {
     let Some(base) = base_tree() else { return };
@@ -71,7 +79,7 @@ fn a_converter_that_dies_is_reported_as_such() {
         let got = bundle_probe(&runner, &tar, dir.path(), mode);
         assert!(!got.ok, "{got:?}");
         assert!(
-            got.error
+            got.failure
                 .as_deref()
                 .is_some_and(|e| e.starts_with("crashed")),
             "{got:?}"
