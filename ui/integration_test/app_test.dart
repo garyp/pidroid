@@ -786,9 +786,7 @@ void _report(IntegrationTestWidgetsFlutterBinding binding, {bool end = false}) {
 /// `set_key_boots,anytype_fake`). Null, for an empty file: every test.
 final Set<String>? _only = () {
   final names = _goFile.existsSync() ? _goFile.readAsStringSync().trim() : '';
-  return names.isEmpty
-      ? null
-      : {for (final n in names.split(',')) n.trim()};
+  return names.isEmpty ? null : {for (final n in names.split(',')) n.trim()};
 }();
 
 /// [body] as a test that [_report] logs once the framework has judged it. An exception the
