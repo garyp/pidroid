@@ -34,11 +34,11 @@ use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
     UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension,
-    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration,
-    UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
-    UiToolView,
+    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff,
+    UiJsGeneration, UiJsVersion, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
+    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope,
+    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface,
+    UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -1005,6 +1005,30 @@ pub async fn answer_source_proposal(id: String, install: bool) -> Result<(), UiE
 /// `set_js_generation(null)`, and is the active one while no listed generation is.
 pub async fn js_generations() -> Result<Vec<UiJsGeneration>, UiError> {
     run(|app| async move { Ok(app.js_generations()) }).await
+}
+
+/// What version `id` of PiDroid's own code changes: its changes, newest first, and the whole version against the
+/// release it is on. Read from the disk. Throws `invalid` with plain text for a version that is gone or whose source
+/// cannot be read.
+pub async fn js_version(id: i64) -> Result<UiJsVersion, UiError> {
+    run(move |app| async move { app.js_version(id).await }).await
+}
+
+/// Version [id] of PiDroid's own code as a `git format-patch` file, staged like
+/// [`export_markdown`]'s for the host's Share (`shareFile`). Errors: `invalid` (the version is
+/// gone, or cannot be shared this way, such as one with a binary change).
+pub async fn export_js_patch(id: i64) -> Result<UiExportFile, UiError> {
+    run(move |app| async move { app.export_js_patch(id).await }).await
+}
+
+/// The diff of the file `path` in version `id`: of `commit` (a change's `commit` or `approved`), or with `null` of the
+/// whole version. Throws `invalid` with plain text when there is none.
+pub async fn js_file_diff(
+    id: i64,
+    commit: Option<String>,
+    path: String,
+) -> Result<UiJsFileDiff, UiError> {
+    run(move |app| async move { app.js_file_diff(id, commit, path).await }).await
 }
 
 /// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every

@@ -62,8 +62,8 @@ record of.
 
 **"Unchanged in the move"** (9r3c-4): the two commits change the same files with the same kinds of change, and each
 file has the same removed and added lines in the same order (binary files: the same resulting blob). Line numbers
-and surrounding context are ignored, whitespace is not. The row says **"Same lines added and removed"**, because the
-code around them may differ; otherwise **"Changed in the update"**. Computed when the screen is read, not stored.
+and surrounding context are ignored, whitespace is not. The row says **"Carried over unchanged"**: the change itself is
+the same, though the code around it may differ; otherwise **"Changed in the update"**. Computed when the screen is read, not stored.
 `git patch-id` is stricter (it includes context) and would call most moves changed.
 
 ## 4. The details screen (pid-9r3c)
@@ -79,12 +79,13 @@ move onto it.)
 - "All changes compared with (release)": the files of `base_commit..commit`, each opening to its diff.
 - Every file of a commit is listed, not only `runtime-js/src`; others are labelled "Not run by PiDroid". They are
   part of what a pull request would send.
-- A set-aside version shows its reason and its actions ("Try again"). If a waiting review replaces it, a button also
-  opens that review; there is no other review to open.
-- **After an update:** if any carried change reads "Changed in the update", the Inbox notice for the update says how
-  many and opens the carried version's screen at them. Otherwise it says nothing extra. The count is worked out by
-  `history.rs` when the Inbox item is built; the carried version is the one whose tip is the notice's `rebased`
-  commit.
+- A set-aside version shows its reason in plain words, that PiDroid runs without it, and its action ("Try again"). An
+  update that conflicts raises an Inbox notice, not a review, so the screen promises none.
+- **After an update:** if any carried change reads "Changed in the update", the Inbox notice for the update is titled
+  "Your code changes were carried over. 1 was changed", its body starts "Check that it still does what you approved.",
+  and it opens the carried version's screen at them. With none changed it keeps the title "Your code changes were
+  carried over". The count is worked out by `history.rs` when the Inbox item is built; the carried version is the one
+  whose tip is the notice's `rebased` commit.
 
 Everything is read from `<data>/js` only. Code: a new Rust module `jsbuild/history.rs` (list, per-file diff,
 comparison), UI API in `ui/api`, one Flutter screen.

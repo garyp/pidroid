@@ -44,7 +44,9 @@ use crate::ui::conversation::{
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
-use crate::ui::inbox::{alerts, approval_view, grant_view, notice_conversation, notice_view};
+use crate::ui::inbox::{
+    alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view, say_changed,
+};
 use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
 use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
@@ -106,6 +108,73 @@ fn shown_reason(reason: String) -> String {
     match reason.strip_prefix("it did not start: ") {
         Some(cause) if !cause.is_empty() => cause.to_string(),
         _ => reason,
+    }
+}
+
+/// The most characters of a change's message the details screen shows.
+const MAX_MESSAGE_CHARS: usize = 4_000;
+
+fn version_view(v: crate::jsbuild::history::VersionDetail) -> crate::ui::api::types::UiJsVersion {
+    use crate::ext::proposal::clean;
+    use crate::jsbuild::history::{FileChange, FileStat, Moved};
+    use crate::ui::api::types::{UiJsChange, UiJsFile, UiJsVersion};
+    let files = |files: Vec<FileStat>| -> Vec<UiJsFile> {
+        files
+            .into_iter()
+            .map(|f| UiJsFile {
+                shown: clean(&f.path),
+                run: f.path.starts_with("runtime-js/src/"),
+                change: match f.change {
+                    FileChange::Added => "added",
+                    FileChange::Changed => "changed",
+                    FileChange::Deleted => "deleted",
+                    FileChange::Executable => "executable",
+                    FileChange::NotExecutable => "not_executable",
+                    FileChange::Symlink => "symlink",
+                    FileChange::File => "file",
+                    FileChange::Submodule => "submodule",
+                }
+                .into(),
+                added: to_i64(f.added),
+                removed: to_i64(f.removed),
+                binary: f.binary,
+                path: f.path,
+            })
+            .collect()
+    };
+    let text = |s: &str| {
+        let cut: String = s.chars().take(MAX_MESSAGE_CHARS).collect();
+        let mut out = cut.lines().map(clean).collect::<Vec<_>>().join("\n");
+        if cut.len() < s.len() {
+            out.push('…');
+        }
+        out
+    };
+    UiJsVersion {
+        release: clean(&v.release),
+        changes: v
+            .changes
+            .into_iter()
+            .map(|c| UiJsChange {
+                subject: text(&c.subject),
+                message: text(&c.message),
+                time_ms: to_i64(c.time_ms),
+                moved: match c.moved {
+                    Moved::No => "none",
+                    Moved::Same => "same",
+                    Moved::Changed => "changed",
+                    Moved::Dropped => "dropped",
+                    Moved::Unreadable => "unreadable",
+                }
+                .into(),
+                files: files(c.files),
+                approved_files: files(c.approved_files),
+                differing_files: c.differing_files,
+                commit: c.commit,
+                approved: c.approved,
+            })
+            .collect(),
+        files: files(v.files),
     }
 }
 
@@ -2741,6 +2810,71 @@ impl App {
             .collect()
     }
 
+    /// What version `id` changes ([`crate::jsbuild::history::detail`]).
+    pub async fn js_version(
+        &self,
+        id: i64,
+    ) -> Result<crate::ui::api::types::UiJsVersion, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || crate::jsbuild::history::detail(&root, id))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+            .map(version_view)
+            .map_err(AppError::Invalid)
+    }
+
+    /// Version `id`'s commits as a patch file ([`crate::jsbuild::history::patch_file`]), staged like
+    /// [`App::export_markdown`]'s file for Share.
+    pub async fn export_js_patch(&self, id: i64) -> Result<UiExportFile, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let patch =
+                crate::jsbuild::history::patch_file(&root, id).map_err(AppError::Invalid)?;
+            let name = format!("PiDroid version {id}.patch");
+            let path = export_md::stage(&staging, &name, &patch)?;
+            Ok(UiExportFile {
+                path: path.to_string_lossy().into_owned(),
+                name,
+                bytes: patch.len() as i64,
+            })
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))?
+    }
+
+    /// One file's diff in version `id` ([`crate::jsbuild::history::file_diff`]).
+    pub async fn js_file_diff(
+        &self,
+        id: i64,
+        commit: Option<String>,
+        path: String,
+    ) -> Result<crate::ui::api::types::UiJsFileDiff, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let root = self.cfg.agent.data_dir.clone();
+        let diff = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::history::file_diff(&root, id, commit.as_deref(), &path)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))?
+        .map_err(AppError::Invalid)?;
+        Ok(crate::ui::api::types::UiJsFileDiff {
+            lines: diff
+                .lines
+                .iter()
+                .map(|l| UiDiffLine {
+                    kind: l.kind.as_str().into(),
+                    text: l.text.clone(),
+                })
+                .collect(),
+            left_out: to_i64(diff.left_out),
+        })
+    }
+
     /// Makes generation `id` the one that runs (`None`: the original code alone). With the agent running it waits for
     /// idle and restarts the runtime onto it ([`Agent::set_js_generation`]); without one only the disk changes and the
     /// next start boots it. Trusted UI only. A generation that is gone or parked is [`AppError::Invalid`].
@@ -3153,6 +3287,21 @@ impl App {
     async fn refresh_inbox(&self) {
         let slot = self.agent.read().await;
         let Some(agent) = slot.as_ref() else { return };
+        // Before the lock, which no await may cross.
+        match agent.notices() {
+            Ok(notices) => {
+                for tip in notices.iter().filter_map(carried_tip) {
+                    let (root, tip) = (self.cfg.agent.data_dir.clone(), tip.to_string());
+                    let key = tip.clone();
+                    self.changed_counts
+                        .get(&key, move || {
+                            crate::jsbuild::history::changed_in_update(&root, &tip)
+                        })
+                        .await;
+                }
+            }
+            Err(e) => log::error!(target: LOG, "reading the Inbox: {e}"),
+        }
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.status() != AppStatus::Running {
             return;
@@ -3182,7 +3331,17 @@ impl App {
         let waiting = alerts(&pending, &questions);
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
-            notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
+            notices: notices
+                .iter()
+                .map(|n| {
+                    let mut view = notice_view(n, &bindings);
+                    let found = carried_tip(n).and_then(|tip| self.changed_counts.read(tip));
+                    if let Some(found) = found {
+                        say_changed(&mut view, found);
+                    }
+                    view
+                })
+                .collect(),
             questions,
             reviews: proposals,
             skills: agent.skills().proposals(),
@@ -3382,6 +3541,73 @@ mod tests {
         let (_tx, rx) = watch::channel(None);
         feed.forward(rx, feed.next_generation(), Some("3".into()));
         assert_eq!(feed.live.borrow().agent, None);
+    }
+
+    /// Paths and messages are the agent's: cleaned for a card, the message cut, the path a diff is asked with kept.
+    #[test]
+    fn version_view_cleans_paths_and_messages_and_caps_the_message() {
+        use crate::jsbuild::history::{ChangeDetail, FileChange, FileStat, Moved, VersionDetail};
+        let path = "runtime-js/src/a\u{202e}.ts".to_string();
+        let file = FileStat {
+            path: path.clone(),
+            change: FileChange::Executable,
+            added: 0,
+            removed: 0,
+            binary: false,
+        };
+        let view = version_view(VersionDetail {
+            release: "2\u{202e}".into(),
+            changes: vec![ChangeDetail {
+                commit: None,
+                approved: "a".into(),
+                subject: "s\u{202e}".into(),
+                message: format!("m\u{202e}\n{}", "x".repeat(MAX_MESSAGE_CHARS)),
+                time_ms: 1,
+                moved: Moved::Unreadable,
+                files: vec![file.clone()],
+                approved_files: Vec::new(),
+                differing_files: Vec::new(),
+            }],
+            files: vec![file],
+        });
+        let change = &view.changes[0];
+        assert_eq!(view.release, "2\u{fffd}");
+        assert_eq!(change.subject, "s\u{fffd}");
+        assert_eq!(change.moved, "unreadable");
+        assert!(change.message.starts_with("m\u{fffd}\nxx"));
+        assert_eq!(change.message.chars().count(), MAX_MESSAGE_CHARS + 1);
+        assert!(change.message.ends_with('…'));
+        assert_eq!(view.files[0].shown, "runtime-js/src/a\u{fffd}.ts");
+        assert_eq!(view.files[0].path, path);
+        assert_eq!(view.files[0].change, "executable");
+        assert!(view.files[0].run);
+    }
+
+    /// The count of what an update changed is read once per notice, off the runtime's thread.
+    #[tokio::test]
+    async fn changed_counts_are_computed_once_and_off_the_runtime() {
+        use crate::jsbuild::history::ToCheck;
+        use crate::ui::inbox::ChangedCounts;
+        let counts = ChangedCounts::default();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runtime = std::thread::current().id();
+        let to_check = ToCheck {
+            version: 1,
+            changed: 2,
+            unreadable: 0,
+        };
+        for _ in 0..3 {
+            let calls = calls.clone();
+            let got = counts
+                .get("tip", move || {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    assert_ne!(std::thread::current().id(), runtime);
+                    Some(to_check)
+                })
+                .await;
+            assert_eq!(got, Some(to_check));
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     fn live_push(busy: bool) -> Arc<UiPush> {

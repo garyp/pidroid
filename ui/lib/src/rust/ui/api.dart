@@ -535,6 +535,30 @@ Future<void> answerSourceProposal({
 Future<List<UiJsGeneration>> jsGenerations() =>
     RustLib.instance.api.crateUiApiJsGenerations();
 
+/// What version `id` of PiDroid's own code changes: its changes, newest first, and the whole version against the
+/// release it is on. Read from the disk. Throws `invalid` with plain text for a version that is gone or whose source
+/// cannot be read.
+Future<UiJsVersion> jsVersion({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiJsVersion(id: id);
+
+/// Version [id] of PiDroid's own code as a `git format-patch` file, staged like
+/// [`export_markdown`]'s for the host's Share (`shareFile`). Errors: `invalid` (the version is
+/// gone, or cannot be shared this way, such as one with a binary change).
+Future<UiExportFile> exportJsPatch({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiExportJsPatch(id: id);
+
+/// The diff of the file `path` in version `id`: of `commit` (a change's `commit` or `approved`), or with `null` of the
+/// whole version. Throws `invalid` with plain text when there is none.
+Future<UiJsFileDiff> jsFileDiff({
+  required PlatformInt64 id,
+  String? commit,
+  required String path,
+}) => RustLib.instance.api.crateUiApiJsFileDiff(
+  id: id,
+  commit: commit,
+  path: path,
+);
+
 /// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every
 /// edit back), once the agent is idle. Returns after the switch. Works while the agent is not running: the change
 /// applies at the next start. Throws `invalid` for a generation that is gone or was set aside, and `failed` with the

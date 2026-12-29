@@ -5,10 +5,14 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../settings/extensions_page.dart';
 import '../settings/sign_in_sheet.dart';
+import '../settings/version_page.dart';
 import '../src/rust/ui/api.dart' hide startMcpSignIn;
 import '../src/rust/ui/api/types.dart';
 import 'keys_note.dart';
 import 'trusted_frame.dart';
+
+/// The button of an update's notice that opens the version it is about.
+const seeChangesLabel = 'See the changes';
 
 /// What a failed Retry shows, in the Inbox and the conversation: Rust's own refusals (`invalid`,
 /// `not_running`, `model_unavailable`: texts Rust writes) as they are; any other error (which
@@ -29,8 +33,10 @@ String retryFailure(UiError e) => switch (e.code) {
 /// **Open Extensions** (Settings → Extensions). An `McpSignInNeeded` notice has **Sign in**
 /// for the server Rust put in [UiNotice.mcpServer] (P12): it starts the same finding, confirm
 /// and browser steps as Settings ([startMcpSignIn]), and answers nothing by itself (the
-/// confirm sheet arms its own buttons), so it is not armed. One action runs at a time: a
-/// double tap sends one call.
+/// confirm sheet arms its own buttons), so it is not armed. An update that changed some of the
+/// carried-over changes, or could not carry them over, has **See the changes**, which opens
+/// their version ([VersionPage]).
+/// One action runs at a time: a double tap sends one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({
     super.key,
@@ -154,6 +160,20 @@ class _NoticeCardState extends State<NoticeCard> {
                   : () => _run(() => gateway.dismissNotice(id)),
               child: const Text('Dismiss'),
             ),
+            if (_notice.jsVersion case final version?)
+              TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => VersionPage(
+                      gateway: gateway,
+                      host: widget.host,
+                      id: version,
+                      showChanged: true,
+                    ),
+                  ),
+                ),
+                child: const Text(seeChangesLabel),
+              ),
             if (_aboutExtensions)
               TextButton(
                 onPressed: () => Navigator.of(context).push(

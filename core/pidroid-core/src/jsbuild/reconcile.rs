@@ -128,7 +128,9 @@ fn carried_into(id: u64) -> String {
 /// other outcomes.
 pub(super) fn failure_reason(outcome: &Outcome) -> Option<String> {
     match outcome {
-        Outcome::Conflict { .. } => Some("its commits conflict with the updated PiDroid".into()),
+        Outcome::Conflict { .. } => {
+            Some("its changes clash with changes made in the new PiDroid".into())
+        }
         Outcome::Failed(why) => Some(cut_chars(
             &format!("it did not work with the updated PiDroid: {why}"),
             200,
@@ -537,11 +539,17 @@ pub enum UpdateNotice {
         /// The name, under `refs/pidroid/rebased/`, of the ref that holds the carried-over commits
         /// ([`repo::add_rebased`]).
         rebased: String,
+        /// The newest carried-over commit (40 hex digits), which the version that holds the changes is at.
+        #[serde(default)]
+        tip: String,
     },
     /// `commit` conflicts with the new version in `paths`; the base runs alone.
     Conflict {
         base: String,
         commit: String,
+        /// The set-aside version that holds the changes.
+        #[serde(default)]
+        generation: u64,
         /// The first line of `commit`'s message.
         subject: String,
         paths: Vec<String>,
@@ -587,19 +595,22 @@ impl StartReport {
             paths.iter().take(NOTICE_PATHS).cloned().collect()
         };
         Some(match self.notice.as_ref()? {
-            UpdateNotice::Applied { base, rebased } => serde_json::json!({
+            UpdateNotice::Applied { base, rebased, tip } => serde_json::json!({
                 "result": "applied",
                 "base": short(base),
                 "rebased": rebased,
+                "tip": tip,
             }),
             UpdateNotice::Conflict {
                 base,
+                generation,
                 subject,
                 paths,
                 ..
             } => serde_json::json!({
                 "result": "conflict",
                 "base": short(base),
+                "generation": generation,
                 "subject": subject,
                 "files": files(paths),
                 "count": paths.len(),
@@ -847,6 +858,7 @@ pub(super) fn persist(
                 Outcome::Conflict { commit, paths } => UpdateNotice::Conflict {
                     base: repo_commit,
                     commit,
+                    generation: old_id,
                     subject: rec.subject,
                     paths,
                 },
@@ -875,6 +887,7 @@ pub(super) fn persist(
         notice: Some(UpdateNotice::Applied {
             base: repo_commit.clone(),
             rebased,
+            tip: replayed.last().expect("checked above").clone(),
         }),
         generation: None,
     };
@@ -1487,6 +1500,13 @@ pub(super) mod tests {
     }
 
     /// The generation is deactivated only once the record that brings it back is written.
+    #[test]
+    fn a_notice_record_without_a_tip_still_reads() {
+        let read: UpdateNotice =
+            serde_json::from_str(r#"{"result":"applied","base":"b","rebased":"r"}"#).unwrap();
+        assert!(matches!(read, UpdateNotice::Applied { tip, .. } if tip.is_empty()));
+    }
+
     #[tokio::test]
     async fn a_record_that_cannot_be_written_leaves_the_generation_active() {
         let f = fixture(
@@ -1592,6 +1612,7 @@ pub(super) mod tests {
             notice: Some(UpdateNotice::Applied {
                 base: f.new_commit(),
                 rebased: f.new_commit()[..12].to_string(),
+                tip: env.store.read_active().unwrap().unwrap().2.commit,
             }),
             generation: None,
         };
@@ -1602,6 +1623,7 @@ pub(super) mod tests {
                 "result": "applied",
                 "base": &f.new_commit()[..12],
                 "rebased": &f.new_commit()[..12],
+                "tip": env.store.read_active().unwrap().unwrap().2.commit,
             })
         );
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(owed));
@@ -1647,6 +1669,7 @@ pub(super) mod tests {
                 notice: Some(UpdateNotice::Applied {
                     base: "x".into(),
                     rebased: "x".into(),
+                    tip: String::new(),
                 }),
                 generation: None,
             },
@@ -1700,7 +1723,7 @@ pub(super) mod tests {
         assert_eq!(detail["files"], serde_json::json!(["runtime-js/src/a.ts"]));
         assert_eq!(detail["count"], 1);
         let parked = env.store.list()[0].parked.clone().unwrap();
-        assert!(parked.contains("conflict"), "{parked}");
+        assert!(parked.contains("clash"), "{parked}");
         // A restart before the item is filed gets the same item.
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(report));
     }
@@ -1867,10 +1890,22 @@ pub(super) mod tests {
             "it did not start: boom",
             "it kept PiDroid from starting (2 starts in a row did not finish)",
             "it did not work with the updated PiDroid: x",
-            "its commits conflict with the updated PiDroid",
+            "its changes clash with changes made in the new PiDroid",
         ] {
             assert_eq!(replaced_by(failed), None, "{failed}");
         }
+    }
+
+    #[test]
+    fn a_conflict_is_said_in_plain_words() {
+        let conflict = Outcome::Conflict {
+            commit: "0".repeat(40),
+            paths: vec!["src/a.ts".into()],
+        };
+        assert_eq!(
+            failure_reason(&conflict).as_deref(),
+            Some("its changes clash with changes made in the new PiDroid")
+        );
     }
 
     #[test]
@@ -2109,6 +2144,7 @@ pub(super) mod tests {
                 notice: Some(UpdateNotice::Applied {
                     base: "x".into(),
                     rebased: "x".into(),
+                    tip: String::new(),
                 }),
                 generation: None,
             },
@@ -2224,6 +2260,7 @@ pub(super) mod tests {
             Some(UpdateNotice::Applied {
                 base: f.new_commit(),
                 rebased: name.clone(),
+                tip: meta.commit.clone(),
             })
         );
         assert_eq!(report.notice_detail().unwrap()["rebased"], name.as_str());

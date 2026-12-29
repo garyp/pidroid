@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/settings/source_page.dart';
+import 'package:pidroid/settings/version_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
@@ -46,18 +48,14 @@ void main() {
       findsOneWidget,
     );
 
-    // The running version needs no tap.
-    await tester.tap(find.text('Add a search tool'));
-    await tester.pumpAndSettle();
-    expect(
-      gateway.calls.where((c) => c.startsWith('setJsGeneration')),
-      isEmpty,
-    );
-
-    // One tap on an older version turns it on.
+    // A version's tap opens it; its button turns it on.
     await tester.tap(find.text('First change'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text(useVersionLabel));
+    await tester.pumpAndSettle();
     expect(gateway.calls, contains('setJsGeneration(1)'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // One tap on the original code goes back to it.
     await tester.tap(find.text(originalCodeLabel));
@@ -98,6 +96,8 @@ void main() {
     await pumpPage(tester, SourcePage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('First change'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text(useVersionLabel));
+    await tester.pumpAndSettle();
     expect(find.text('That version is gone.'), findsOneWidget);
   });
 
@@ -109,15 +109,17 @@ void main() {
 
     await tester.tap(find.text('Change the greeting'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
     expect(find.text(retryTitle), findsOneWidget);
     expect(find.textContaining('It stopped PiDroid'), findsWidgets);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(gateway.calls.where((c) => c.startsWith('retry')), isEmpty);
 
-    await tester.tap(find.text('Change the greeting'));
+    await tester.tap(find.text(tryAgainLabel));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Try again'));
+    await tester.tap(find.widgetWithText(FilledButton, tryAgainLabel).last);
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('retryJsGeneration(2)'));
   });
@@ -132,7 +134,9 @@ void main() {
     await pumpPage(tester, SourcePage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('Change the greeting'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Try again'));
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, tryAgainLabel).last);
     await tester.pumpAndSettle();
     expect(
       find.text('That version does not work with this PiDroid.'),
@@ -140,21 +144,20 @@ void main() {
     );
   });
 
-  testWidgets('the_row_says_it_is_being_tried_and_ignores_taps', (
-    tester,
-  ) async {
+  testWidgets('a_version_being_tried_says_so_and_ignores_taps', (tester) async {
     final done = Completer<void>();
-    final gateway = FakeGateway()
-      ..nextJsGenerations = const [setAside]
-      ..hold = done;
+    final gateway = FakeGateway()..nextJsGenerations = const [setAside];
     await pumpPage(tester, SourcePage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('Change the greeting'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Try again'));
+    gateway.hold = done;
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, tryAgainLabel).last);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining(tryingLine), findsOneWidget);
-    await tester.tap(find.text('Change the greeting'));
+    await tester.tap(find.text(tryAgainLabel));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text(retryTitle), findsNothing);
     done.complete();
@@ -183,7 +186,8 @@ void main() {
     expect(find.textContaining('Set aside'), findsNothing);
     await tester.tap(find.text('Old greeting'));
     await tester.pumpAndSettle();
-    expect(find.text(retryTitle), findsNothing);
+    expect(find.text(tryAgainLabel), findsNothing);
+    expect(find.text(useVersionLabel), findsNothing);
   });
 }
 

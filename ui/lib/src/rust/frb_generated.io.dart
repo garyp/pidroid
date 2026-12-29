@@ -238,6 +238,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> dco_decode_list_ui_item(dynamic raw);
 
   @protected
+  List<UiJsChange> dco_decode_list_ui_js_change(dynamic raw);
+
+  @protected
+  List<UiJsFile> dco_decode_list_ui_js_file(dynamic raw);
+
+  @protected
   List<UiJsGeneration> dco_decode_list_ui_js_generation(dynamic raw);
 
   @protected
@@ -508,7 +514,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiJsBuildStatus dco_decode_ui_js_build_status(dynamic raw);
 
   @protected
+  UiJsChange dco_decode_ui_js_change(dynamic raw);
+
+  @protected
+  UiJsFile dco_decode_ui_js_file(dynamic raw);
+
+  @protected
+  UiJsFileDiff dco_decode_ui_js_file_diff(dynamic raw);
+
+  @protected
   UiJsGeneration dco_decode_ui_js_generation(dynamic raw);
+
+  @protected
+  UiJsVersion dco_decode_ui_js_version(dynamic raw);
 
   @protected
   UiLive dco_decode_ui_live(dynamic raw);
@@ -945,6 +963,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> sse_decode_list_ui_item(SseDeserializer deserializer);
 
   @protected
+  List<UiJsChange> sse_decode_list_ui_js_change(SseDeserializer deserializer);
+
+  @protected
+  List<UiJsFile> sse_decode_list_ui_js_file(SseDeserializer deserializer);
+
+  @protected
   List<UiJsGeneration> sse_decode_list_ui_js_generation(
     SseDeserializer deserializer,
   );
@@ -1275,7 +1299,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiJsBuildStatus sse_decode_ui_js_build_status(SseDeserializer deserializer);
 
   @protected
+  UiJsChange sse_decode_ui_js_change(SseDeserializer deserializer);
+
+  @protected
+  UiJsFile sse_decode_ui_js_file(SseDeserializer deserializer);
+
+  @protected
+  UiJsFileDiff sse_decode_ui_js_file_diff(SseDeserializer deserializer);
+
+  @protected
   UiJsGeneration sse_decode_ui_js_generation(SseDeserializer deserializer);
+
+  @protected
+  UiJsVersion sse_decode_ui_js_version(SseDeserializer deserializer);
 
   @protected
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
@@ -1784,6 +1820,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_item(List<UiItem> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_js_change(
+    List<UiJsChange> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_js_file(
+    List<UiJsFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_js_generation(
     List<UiJsGeneration> self,
     SseSerializer serializer,
@@ -2210,10 +2258,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_js_change(UiJsChange self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_js_file(UiJsFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_js_file_diff(UiJsFileDiff self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_js_generation(
     UiJsGeneration self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_js_version(UiJsVersion self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_live(UiLive self, SseSerializer serializer);

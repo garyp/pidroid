@@ -687,6 +687,9 @@ pub struct UiNotice {
     /// The MCP server an `McpSignInNeeded` notice signs in to (Phase 5 P12); `None` for every
     /// other notice.
     pub mcp_server: Option<String>,
+    /// For a `SourceUpdate` notice of an update that changed some of the carried-over changes, or could not carry
+    /// them over: the version of PiDroid's own code that holds them.
+    pub js_version: Option<i64>,
 }
 
 /// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
@@ -776,6 +779,64 @@ pub struct UiJsGeneration {
     /// PiDroid was updated and could not check this version against it yet: the original code runs, and the next start
     /// checks again.
     pub waiting: bool,
+}
+
+/// What a kept version of PiDroid's own code changes (`js_version`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsVersion {
+    /// The release the version is on, e.g. `2.5.0`, or a commit's first 12 hex digits.
+    pub release: String,
+    /// Newest first.
+    pub changes: Vec<UiJsChange>,
+    /// The whole version against that release.
+    pub files: Vec<UiJsFile>,
+}
+
+/// One change of a version of PiDroid's own code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsChange {
+    /// The commit the version holds, for `js_file_diff`; `None` for a change the new PiDroid already has.
+    pub commit: Option<String>,
+    /// The commit the user approved, for `js_file_diff`.
+    pub approved: String,
+    /// The first line of the message and the whole of it: the agent's words, card-safe.
+    pub subject: String,
+    pub message: String,
+    pub time_ms: i64,
+    /// What app updates did to it: `none`, `same` (the same lines added and removed), `changed`, `dropped` or `unreadable`.
+    pub moved: String,
+    /// The files of the held commit, or of the approved one when there is no held one.
+    pub files: Vec<UiJsFile>,
+    /// The files of the approved commit, when `moved` is `changed`.
+    pub approved_files: Vec<UiJsFile>,
+    /// When `moved` is `changed`, the paths of the files that differ from what the user approved.
+    pub differing_files: Vec<String>,
+}
+
+/// One file a version of PiDroid's own code changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsFile {
+    /// What `js_file_diff` takes.
+    pub path: String,
+    /// The path, card-safe.
+    pub shown: String,
+    /// `added`, `changed` or `deleted`; or what a change of kind made it: `executable`, `not_executable`, `symlink`,
+    /// `file` or `submodule`.
+    pub change: String,
+    /// Lines added and removed; 0 for a binary file.
+    pub added: i64,
+    pub removed: i64,
+    pub binary: bool,
+    /// The file is part of the code PiDroid runs (`runtime-js/src`).
+    pub run: bool,
+}
+
+/// One file's diff (`js_file_diff`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsFileDiff {
+    pub lines: Vec<UiDiffLine>,
+    /// Lines left out past the card's caps.
+    pub left_out: i64,
 }
 
 /// One file of a proposed source change.

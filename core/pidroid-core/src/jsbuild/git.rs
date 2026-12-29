@@ -346,6 +346,33 @@ pub fn non_tree_on_path(
     Ok(None)
 }
 
+/// The entry at `path` (`/`-separated, from the root) in `commit`'s tree that is not itself a tree: the object and
+/// the kind of entry. `None` when there is none.
+pub fn entry_at(
+    repo: &gix::Repository,
+    commit: ObjectId,
+    path: &str,
+) -> Result<Option<(ObjectId, EntryKind)>, GitError> {
+    let mut tree_id = read_commit(repo, commit)?.tree;
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let tree = read_tree(repo, tree_id)?;
+        let Some(e) = tree
+            .entries
+            .iter()
+            .find(|e| e.filename.as_bstr() == part.as_bytes().as_bstr())
+        else {
+            return Ok(None);
+        };
+        match (parts.peek(), e.mode.is_tree()) {
+            (Some(_), true) => tree_id = e.oid,
+            (None, false) => return Ok(Some((e.oid, e.mode.kind()))),
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 /// Every entry of `commit`'s tree that is not itself a tree, by its path: the object and the kind of entry. No blob is
 /// read. A tree with an unsafe path component or a path that is not UTF-8 is refused, and one over the walk caps is
 /// `TooLarge`.

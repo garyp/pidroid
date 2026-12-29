@@ -19,6 +19,7 @@ use std::time::Duration;
 use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig};
 use pidroid_core::disk_space::DiskSpace;
+use pidroid_core::jsbuild::history::ToCheck;
 use pidroid_core::jsbuild::test_support::BaseConverter;
 use pidroid_core::jsbuild::InstallError;
 use pidroid_core::jsbuild::{
@@ -1134,6 +1135,7 @@ async fn update_with_a_clean_change_carries_it_over() {
             "result": "applied",
             "base": &u.base.repo_commit[..12],
             "rebased": &u.base.repo_commit[..12],
+            "tip": meta.commit,
             "current": false,
         })]
     );
@@ -1152,6 +1154,59 @@ async fn update_with_a_clean_change_carries_it_over() {
     assert_eq!(update_notices(&agent).len(), 1);
     assert_eq!(active_meta(dir.path()), meta);
     within("close", agent.close()).await.unwrap();
+}
+
+/// The update already has part of a commit: the carried one differs from what was approved and is counted, and
+/// `App` serves that version's details. A version that is gone is refused.
+#[tokio::test]
+async fn an_update_that_changes_a_change_counts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let fs = base_text(dir.path(), FS_SEARCH);
+    let host = base_text(dir.path(), HOST);
+    an_update(
+        dir.path(),
+        &[(
+            "Both",
+            &[(HOST, Some(host)), (FS_SEARCH, plus(fs, "\n// mine\n"))],
+        )],
+        0,
+    );
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    let tip = active_meta(dir.path()).commit;
+    let id = active(dir.path()).unwrap();
+    assert_eq!(
+        pidroid_core::jsbuild::history::changed_in_update(dir.path(), &tip),
+        Some(ToCheck {
+            version: id,
+            changed: 1,
+            unreadable: 0,
+        })
+    );
+    within("close", agent.close()).await.unwrap();
+
+    let app = App::new(AppConfig::new(cfg(), RecordingPlatform::new()));
+    let id = i64::try_from(id).unwrap();
+    let version = app.js_version(id).await.unwrap();
+    assert_eq!(version.changes[0].moved, "changed");
+    let commit = version.changes[0].commit.clone();
+    let path = version.changes[0].files[0].path.clone();
+    let diff = app.js_file_diff(id, commit, path.clone()).await.unwrap();
+    assert!(diff.lines.iter().any(|l| l.text == "+// mine"));
+    for gone in [id + 7, -1] {
+        for error in [
+            app.js_version(gone).await.unwrap_err(),
+            app.js_file_diff(gone, None, path.clone())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("no longer on this phone"),
+                "{error}"
+            );
+        }
+    }
 }
 
 /// A commit that edits what the update changed: the base boots alone, the generation is set aside, and one Inbox item

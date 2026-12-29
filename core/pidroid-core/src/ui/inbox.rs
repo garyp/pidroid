@@ -4,11 +4,15 @@
 //! the runtime reports about a parked call (its slot's task id) may position a card in the
 //! UI, never fill it.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
+use crate::jsbuild::history::ToCheck;
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
     UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
@@ -307,6 +311,11 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     }
 }
 
+/// The title, and the body's first sentence, of an update that carried the user's changes over.
+const CARRIED_TITLE: &str = "Your code changes were carried over";
+const CARRIED_SENTENCE: &str =
+    "PiDroid was updated, and your changes to its own code were carried over to the new version.";
+
 /// A `SourceUpdate` notice's title and body: what became of the user's installed changes after an update
 /// ([`crate::jsbuild::StartReport::notice_detail`]), or why the source folder stayed behind
 /// ([`crate::jsbuild::follow::owed_notice`]).
@@ -359,9 +368,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
             )
         }
         Some("applied") => {
-            let mut body = String::from(
-                "PiDroid was updated, and your changes to its own code were carried over to the new version.",
-            );
+            let mut body = String::from(CARRIED_SENTENCE);
             // `current`: whether the source folder has the carried-over changes (`crate::jsbuild::follow`).
             if detail["current"] != true {
                 body.push_str(
@@ -369,7 +376,7 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                      assistant to bring it up to date. Your work will be kept.",
                 );
             }
-            ("Your code changes were carried over".into(), body)
+            (CARRIED_TITLE.into(), body)
         }
         Some("unchecked") => (
             "Your code changes were set aside".into(),
@@ -379,11 +386,12 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                 if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
             ),
         ),
+        // The assistant learns how from the source folder's own note; the user needs no git terms.
         Some("conflict") => (
-            "Your code changes need rebasing".into(),
+            "Your code changes could not be carried over".into(),
             format!(
-                "PiDroid was updated, and your change \"{}\" conflicts with the new version{}. PiDroid is running \
-                 without your changes for now. {rebase}",
+                "PiDroid was updated, and your change \"{}\" clashes with the new version{}. PiDroid is running \
+                 without your changes for now. Ask the assistant to carry them over to the new version.",
                 clean(detail["subject"].as_str().unwrap_or_default()),
                 if list.is_empty() { String::new() } else { format!(" in {list}") }
             ),
@@ -398,6 +406,72 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
             ),
         ),
     }
+}
+
+/// The newest carried-over commit, of the notice of an update that carried the user's changes over.
+pub(crate) fn carried_tip(n: &Notice) -> Option<&str> {
+    match n.kind {
+        NoticeKind::SourceUpdate if n.detail["result"] == "applied" => n.detail["tip"].as_str(),
+        _ => None,
+    }
+}
+
+/// What the Inbox says to look at after each update, by the carried-over commit its notice names. A commit and its
+/// version's record do not change, so each is read once, off the async runtime.
+#[derive(Default)]
+pub(crate) struct ChangedCounts(
+    Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Option<ToCheck>>>>>,
+);
+
+impl ChangedCounts {
+    pub(crate) async fn get(
+        &self,
+        tip: &str,
+        count: impl FnOnce() -> Option<ToCheck> + Send + 'static,
+    ) -> Option<ToCheck> {
+        let cell = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tip.to_string())
+            .or_default()
+            .clone();
+        cell.get_or_try_init(|| tokio::task::spawn_blocking(count))
+            .await
+            .map_err(|e| log::error!(target: "pidroid::ui", "reading what an update changed: {e}"))
+            .ok()
+            .copied()
+            .flatten()
+    }
+
+    /// The count already read for `tip`.
+    pub(crate) fn read(&self, tip: &str) -> Option<ToCheck> {
+        let cells = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        cells.get(tip).and_then(|c| c.get().copied().flatten())
+    }
+}
+
+/// Says what of the carried-over changes to look at, which `found.version` holds. A changed one goes in the title and
+/// leads the body, in place of the sentence that says they were carried over.
+pub(crate) fn say_changed(view: &mut UiNotice, found: ToCheck) {
+    let (changed, unreadable) = (found.changed, found.unreadable);
+    if changed > 0 {
+        let (were, still_do) = if changed == 1 {
+            ("was", "it still does")
+        } else {
+            ("were", "they still do")
+        };
+        view.title = format!("{CARRIED_TITLE}. {changed} {were} changed");
+        let rest = view.body.strip_prefix(CARRIED_SENTENCE).unwrap_or_default();
+        view.body = format!("Check that {still_do} what you approved.{rest}");
+    }
+    if unreadable > 0 {
+        view.body.push_str(&format!(
+            " {unreadable} of your changes could not be read. Look at {}.",
+            if unreadable == 1 { "it" } else { "them" }
+        ));
+    }
+    view.js_version = Some(to_i64(found.version));
 }
 
 /// A `RunFailed` notice's conversation, as `run_failed` stored it (checked there).
@@ -486,6 +560,14 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
         conversation_id: notice_conversation(n)
             .filter(|id| crate::ui::conversation::visible_conversation_id(id))
             .map(str::to_owned),
+        // A change that clashed is shown in the version the update set aside; [`say_changed`] names the one for
+        // carried-over changes.
+        js_version: match n.kind {
+            NoticeKind::SourceUpdate if n.detail["result"] == "conflict" => {
+                n.detail["generation"].as_i64().filter(|g| *g > 0)
+            }
+            _ => None,
+        },
         // The server whose `Sign in` the card starts (P12).
         mcp_server: match n.kind {
             NoticeKind::McpSignInNeeded => n.detail["server"].as_str().map(str::to_owned),
@@ -1132,6 +1214,66 @@ mod tests {
         );
         assert_eq!(surface.keys_note, None);
     }
+    #[test]
+    fn an_update_that_changed_a_carried_change_says_how_many_and_which_version() {
+        let applied = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "applied", "current": true, "tip": "abc"}),
+        );
+        assert_eq!(carried_tip(&applied), Some("abc"));
+        let other = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "failed", "tip": "abc"}),
+        );
+        assert_eq!(carried_tip(&other), None);
+        let mut view = notice_view(&applied, &[]);
+        assert_eq!(view.js_version, None);
+        let found = |changed, unreadable| ToCheck {
+            version: 3,
+            changed,
+            unreadable,
+        };
+        say_changed(&mut view, found(1, 0));
+        assert_eq!(view.js_version, Some(3));
+        assert_eq!(
+            view.title,
+            "Your code changes were carried over. 1 was changed"
+        );
+        assert_eq!(view.body, "Check that it still does what you approved.");
+
+        let behind = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "applied", "current": false, "tip": "abc"}),
+        );
+        let mut view = notice_view(&behind, &[]);
+        say_changed(&mut view, found(2, 1));
+        assert_eq!(
+            view.title,
+            "Your code changes were carried over. 2 were changed"
+        );
+        assert_eq!(
+            view.body,
+            "Check that they still do what you approved. Your source folder (/files/repos/pidroid) doesn't \
+             have them on the new version yet; ask the assistant to bring it up to date. Your work will be kept. \
+             1 of your changes could not be read. Look at it."
+        );
+
+        let mut view = notice_view(&applied, &[]);
+        say_changed(&mut view, found(0, 2));
+        assert_eq!(view.title, "Your code changes were carried over");
+        assert!(
+            view.body.starts_with("PiDroid was updated"),
+            "{}",
+            view.body
+        );
+        assert!(
+            view.body
+                .ends_with("2 of your changes could not be read. Look at them."),
+            "{}",
+            view.body
+        );
+    }
+
     /// C22: a `/net` notice that offers a grant names the non-provider keys on its origin (an
     /// origin stored with its default port still matches); any other notice names none.
     #[test]
@@ -1256,16 +1398,22 @@ mod tests {
             json!({
                 "result": "conflict",
                 "base": "0123456789ab",
+                "generation": 2,
                 "subject": "Make it \u{202e}blue",
                 "files": ["runtime-js/src/a.ts", "runtime-js/src/b.ts"],
                 "count": 3,
             }),
         ));
-        assert_eq!(title, "Your code changes need rebasing");
+        assert_eq!(title, "Your code changes could not be carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" conflicts with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
+            "PiDroid was updated, and your change \"Make it \u{FFFD}blue\" clashes with the new version in runtime-js/src/a.ts, runtime-js/src/b.ts and 1 more. PiDroid is running without your changes for now. Ask the assistant to carry them over to the new version."
         );
+        let conflict = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "conflict", "generation": 2}),
+        );
+        assert_eq!(notice_view(&conflict, &[]).js_version, Some(2));
         let (title, body) = notice_text(&notice(
             NoticeKind::SourceUpdate,
             json!({

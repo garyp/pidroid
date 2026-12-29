@@ -860,6 +860,42 @@ class FakeGateway implements Gateway {
   // Not recorded in [calls]: the shell reads it in the background for the Settings badge.
   Future<List<UiJsGeneration>> jsGenerations() async => nextJsGenerations;
 
+  UiJsVersion nextJsVersion = const UiJsVersion(
+    release: '2.5.0',
+    changes: [],
+    files: [],
+  );
+
+  /// The one added line of each commit's diff.
+  Map<String?, String> nextDiffs = {};
+  List<UiDiffLine>? nextDiffLines;
+  int nextDiffLeftOut = 0;
+
+  @override
+  Future<UiJsVersion> jsVersion(int id) =>
+      _call('jsVersion($id)', nextJsVersion);
+
+  @override
+  Future<UiExportFile> exportJsPatch(int id) => _call(
+    'exportJsPatch($id)',
+    UiExportFile(
+      path: '/data/cache/export/PiDroid version $id.patch',
+      name: 'PiDroid version $id.patch',
+      bytes: 42,
+    ),
+  );
+
+  @override
+  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) => _call(
+    'jsFileDiff($id, $commit, $path)',
+    UiJsFileDiff(
+      lines:
+          nextDiffLines ??
+          [UiDiffLine(kind: 'added', text: nextDiffs[commit] ?? '')],
+      leftOut: nextDiffLeftOut,
+    ),
+  );
+
   @override
   Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);
 

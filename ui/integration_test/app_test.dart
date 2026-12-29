@@ -38,8 +38,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pidroid/settings/source_page.dart'
-    show originalCodeLabel, retryTitle;
+import 'package:pidroid/settings/source_page.dart' show originalCodeLabel;
+import 'package:pidroid/settings/version_page.dart'
+    show retryTitle, tryAgainLabel;
 import 'package:pidroid/main.dart' as app;
 import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
@@ -5611,16 +5612,18 @@ describe("$name", () => {
     await waitFor(tester, find.textContaining('Set aside: $why'));
     await shot('set-aside-row');
     await tap(tester, row(good));
+    await tap(tester, find.widgetWithText(FilledButton, tryAgainLabel));
     await waitFor(tester, find.text(retryTitle));
     await shot('dialog');
-    await tap(tester, find.widgetWithText(FilledButton, 'Try again'));
+    await tap(tester, find.widgetWithText(FilledButton, tryAgainLabel).last);
     await waitGenerations(
       tester,
       (l) => l.any((g) => g.id == good && g.active && g.parked == null),
       'the retried version runs',
     );
-    await waitFor(tester, find.textContaining('running now'));
+    await waitFor(tester, find.textContaining('Running now'));
     await shot('retried-running');
+    await settledBack(tester);
     await tap(tester, find.text(originalCodeLabel));
     await waitGenerations(
       tester,
@@ -5633,7 +5636,8 @@ describe("$name", () => {
     await debugOp('sourceSetAside', {'generation': bad, 'reason': why});
     await openPage();
     await tap(tester, row(bad));
-    await tap(tester, find.widgetWithText(FilledButton, 'Try again'));
+    await tap(tester, find.widgetWithText(FilledButton, tryAgainLabel));
+    await tap(tester, find.widgetWithText(FilledButton, tryAgainLabel).last);
     await withProgress(
       'the retry that fails',
       () => waitFor(
@@ -5648,6 +5652,7 @@ describe("$name", () => {
       throw StateError('after the failed retry: ${_generationsText(after)}');
     }
     await shot('retry-failed');
+    await settledBack(tester);
     await settledBack(tester);
 
     await debugOp('sourceSetAside', {
@@ -5664,7 +5669,7 @@ describe("$name", () => {
     await shot('replaced-row');
     await tap(tester, row(good));
     await tester.pump(const Duration(seconds: 1));
-    if (find.text(retryTitle).evaluate().isNotEmpty) {
+    if (find.text(tryAgainLabel).evaluate().isNotEmpty) {
       throw StateError('a replaced version offers a retry');
     }
   });
