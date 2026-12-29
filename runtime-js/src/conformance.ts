@@ -14,6 +14,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostSqliteDatabase } from "./storage.ts";
 import { hostCall } from "./host.ts";
 import { VfsExecutionEnv } from "./vfs-env.ts";
+import { envFs } from "./iso-fs.ts";
 import { equals, errorMessage, expect, fail, matches, show } from "./expect.ts";
 import {
   RemoteCodemodeSandbox,
@@ -196,6 +197,47 @@ export async function probeReadBinaryFile(path: string): Promise<number | string
   return bytes.ok ? bytes.value.length : bytes.error.code;
 }
 
+/**
+ * What `readFile` of each of `paths` gives when all are read at once, as UTF-8 when `text`: the length, or the error's
+ * message.
+ */
+export async function probeReadFiles(paths: string[], text: boolean): Promise<(number | string)[]> {
+  const { promises } = envFs(new VfsExecutionEnv("/workspace"), BACKGROUND_CONTEXT);
+  const read = await Promise.allSettled(paths.map(p => (text ? promises.readFile(p, "utf8") : promises.readFile(p))));
+  return read.map(r => (r.status === "fulfilled" ? r.value.length : errorMessage(r.reason)));
+}
+
+/** Copies `from` to `to` through two `FileHandle`s, `chunk` bytes at a time, and gives the bytes written. */
+export async function probeCopyByHandle(from: string, to: string, chunk: number): Promise<number> {
+  const { promises } = envFs(new VfsExecutionEnv("/workspace"), BACKGROUND_CONTEXT);
+  const input = await promises.open(from);
+  try {
+    const output = await promises.open(to, "w");
+    let written = 0;
+    try {
+      const buffer = new Uint8Array(chunk);
+      for (;;) {
+        const { bytesRead } = await input.read(buffer);
+        if (bytesRead === 0) break;
+        written += (await output.write(buffer, 0, bytesRead)).bytesWritten;
+      }
+    } finally {
+      await output.close();
+    }
+    return written;
+  } finally {
+    await input.close();
+  }
+}
+
+/** Reads `from` whole and writes it whole to `to`, with `readFile` and `writeFile`. */
+export async function probeCopyWhole(from: string, to: string, text: boolean): Promise<number> {
+  const { promises } = envFs(new VfsExecutionEnv("/workspace"), BACKGROUND_CONTEXT);
+  const content = text ? await promises.readFile(from, "utf8") : await promises.readFile(from);
+  await promises.writeFile(to, content);
+  return content.length;
+}
+
 /** `flushDir(path)` on a `VfsExecutionEnv`: `"ok"` or the error code (`not_directory` for a file). */
 export async function probeFlushDir(path: string): Promise<string> {
   const done = await new VfsExecutionEnv("/workspace").flushDir(path, BACKGROUND_CONTEXT);
@@ -230,12 +272,12 @@ export async function mcpProbe(url: string): Promise<{ tools: string[]; echo: st
 }
 
 /**
- * Writes `size` bytes (`i & 255`) to `path` with one `writeFile`, from an environment serving tool call `call` when
+ * Writes `size` bytes (`i & 255`) to `path` with `writeFile`, from an environment serving tool call `call` when
  * given; `"ok"` or `"<code>: <message>"`.
  */
 export async function probeWriteFile(path: string, size: number, call?: string | null): Promise<string> {
   const bytes = new Uint8Array(size);
-  // One 256-byte period, then doubled in place: a 32 MiB fill stays well inside one CPU slice.
+  // One 256-byte period, then doubled in place: a fill of many MiB stays well inside one CPU slice.
   for (let i = 0; i < Math.min(size, 256); i++) bytes[i] = i;
   for (let filled = 256; filled < size; filled *= 2) bytes.copyWithin(filled, 0, Math.min(filled, size - filled));
   const done = await new VfsExecutionEnv("/workspace", call ?? undefined).writeFile(path, bytes, BACKGROUND_CONTEXT);

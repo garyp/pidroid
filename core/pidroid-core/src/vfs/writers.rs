@@ -94,7 +94,7 @@ struct OpenArgs {
     flag: Flag,
 }
 
-/// `vfs_open_writer {path, flag, call?}` → `{id}`.
+/// `vfs_open_writer {path, flag, call?}` → `{id, staged}`. `staged`: the file at the path changes at the commit.
 pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let OpenArgs { at, flag } = parse_args(args)?;
     let call = at.call.as_deref();
@@ -120,6 +120,7 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     } else {
         (Arc::new(open_in_place(vfs, &r, flag, call)?), None, false)
     };
+    let is_staged = staged.is_some();
     let id = vfs.handles().insert(Handle::Writer(Arc::new(Writer {
         file,
         vfs: r.vfs,
@@ -128,7 +129,7 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         staged,
         changed: AtomicBool::new(changed),
     })))?;
-    Ok(json!({ "id": id }))
+    Ok(json!({ "id": id, "staged": is_staged }))
 }
 
 fn open_in_place(

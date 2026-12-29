@@ -35,6 +35,16 @@ unsafe impl<'js> JsLifetime<'js> for ResumeHook {
     type Changed<'to> = ResumeHook;
 }
 
+/// How much of the runtime's heap is free and how large it is, in bytes. The runtime stores one in the
+/// context's userdata for `heapHasRoom`; without one there is always room.
+#[derive(Clone)]
+pub(crate) struct HeapRoom(pub(crate) Arc<dyn Fn() -> (usize, usize) + Send + Sync>);
+
+// SAFETY: `HeapRoom` holds no `'js` data, so changing its lifetime changes nothing.
+unsafe impl<'js> JsLifetime<'js> for HeapRoom {
+    type Changed<'to> = HeapRoom;
+}
+
 /// Installs the Web API globals into `ctx`. Call it once per context, before any module loads.
 pub async fn install_shims<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     natives::install(ctx)?;

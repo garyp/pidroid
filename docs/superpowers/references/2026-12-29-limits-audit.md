@@ -52,6 +52,19 @@ These override the verdict in the area rows below. Do not design them again.
 |---|---|---|---|---|---|---|---|---|
 | Storage charged for each file or folder written to the package store, beyond its bytes | 4,096 bytes | `core/pidroid-core/src/staged.rs` (`ENTRY_BYTES`) | Counts against free storage less the reserve; a package of many small files can be refused as storage full | estimate of one file system block per entry; unmeasured | free storage | MEASURE | Measure on a phone's file system | - |
 
+## Limits after the audit
+
+What stands where a limit below was removed or changed, copied here from section 4 of
+`docs/superpowers/plans/2026-12-29-files-and-git-scale-with-storage.md` by the change that did it. Each is PiDroid's own.
+
+| Limit | Resource | Measurement or reason | Ticket | Stands for |
+|---|---|---|---|---|
+| 128 MiB of storage left free by every write of files (`RESERVE_BYTES`) | the storage PiDroid's own databases and next start need | Measured on 2026-12-29 (desktop, tmpfs): a first start, which an update repeats, writes 48 MiB; one commit of the largest message (32 MiB) takes 64 MiB, in the log and then in the database; the logs of the four other databases may each reach 4 MiB. 48 + 64 + 16 = 128 | pid-1vqn | new |
+| 32 MiB for one host call's message | memory of one call | A piece size: reads and writes of files go in 4 MiB pieces, and no total is limited | pid-7ej0 | code execution row 22 |
+| `readFile` of a whole file | the 256 MiB heap | Asked of the engine at the time. In the desktop tests about 60 MiB is in use at rest, so about 165 MiB of bytes or 55 MiB of text fits. A handle has no limit | pid-7ej0, pid-tvw6 | files rows 3 and 4, app row 22 |
+| `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole | pid-7ej0 | files row 3, app row 22 |
+| 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 | pid-7ej0 | files row 37 |
+
 ## Area details
 
 ---

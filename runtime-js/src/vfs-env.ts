@@ -33,12 +33,25 @@ import { hostCall, hostCallUntil } from "./host.ts";
 /** Bytes per `vfs_reader_read` of the text, line and scan readers. */
 const CHUNK = 64 * 1024;
 /**
- * Most bytes one host call carries in its buffers (Rust's `MAX_CALL_BYTES`): the most one `writeFile`/`appendFile`
- * writes, and the most one `vfs_reader_read` returns.
+ * Most bytes one host call carries in its buffers (Rust's `MAX_CALL_BYTES`): the size of a piece, not of a file. A
+ * `writeFile` of no more than this is one `vfs_write`.
  */
 const MAX_CALL_BYTES = 32 << 20;
-/** Largest file `readBinaryFile` and `readTextFile` return whole; larger ones need a binary reader. */
-const MAX_WHOLE_READ = MAX_CALL_BYTES;
+/** Bytes per host call of a file read or written in pieces: each is held twice for a moment, here and in Rust. */
+const PIECE = 4 << 20;
+
+/** Bytes that running `readTextFile` calls will still take for their text, so that they do not count on the same room. */
+let promisedText = 0;
+
+/**
+ * Whether the runtime's heap has room for `bytes` more and some to go on with (`heapHasRoom` in
+ * core/runtime/src/shims/natives.rs). Outside PiDroid's runtime there is nothing to ask. Allocate at once after asking:
+ * nothing else runs in between.
+ */
+function heapHasRoom(bytes: number): boolean {
+  const native = (globalThis as { __native?: { heapHasRoom?(bytes: number): boolean } }).__native;
+  return native?.heapHasRoom?.(bytes + promisedText) ?? true;
+}
 
 type HostResult<T> = { ok: true; value: T } | { ok: false; error: { code: FileErrorCode; message: string } };
 
@@ -84,8 +97,27 @@ export function resolveVfsPath(path: string, cwd: string): string {
 
 const encoder = new TextEncoder();
 
-function bytesOf(content: string | Uint8Array): Uint8Array {
-  return typeof content === "string" ? encoder.encode(content) : content;
+/** `content` as UTF-8 bytes in pieces of about `PIECE`. A string is encoded a piece at a time. */
+function* piecesOf(content: string | Uint8Array): Generator<Uint8Array> {
+  for (let at = 0; at < content.length; ) {
+    let end = Math.min(at + PIECE, content.length);
+    if (typeof content === "string") {
+      // The two halves of a surrogate pair are encoded together.
+      const last = content.charCodeAt(end - 1);
+      if (last >= 0xd800 && last < 0xdc00 && end < content.length) end++;
+      yield encoder.encode(content.slice(at, end));
+    } else yield content.subarray(at, end);
+    at = end;
+  }
+}
+
+/** `content` as bytes if one host call carries it. A string has at most three bytes for each of its units. */
+function whole(content: string | Uint8Array): Uint8Array | undefined {
+  if (typeof content !== "string") return content.length <= MAX_CALL_BYTES ? content : undefined;
+  if (content.length > MAX_CALL_BYTES) return undefined;
+  if (content.length <= MAX_CALL_BYTES / 3) return encoder.encode(content);
+  const bytes = encoder.encode(content);
+  return bytes.length <= MAX_CALL_BYTES ? bytes : undefined;
 }
 
 function closedError(what: string, path: string): Result<never, FileError> {
@@ -140,6 +172,63 @@ class Handle {
     this.closed = true;
     leakedHandles.unregister(this);
     await hostCall("vfs_reader_close", { id: this.id }).catch(() => {});
+  }
+}
+
+/** The ways `openFile` opens a file: Node's flags, and `replace`, which leaves the file as it was until the commit. */
+export type OpenFlag = "r" | "r+" | "w" | "wx" | "a";
+
+/** Closes a writer whose `VfsFile` was collected without `close`; what it staged is discarded. */
+const leakedWriters = new FinalizationRegistry<number>(id => {
+  hostCall("vfs_writer_close", { id, commit: false }).catch(() => {});
+});
+
+/** A file open for reading or writing at any offset (`openFile`). Its calls never ask for permission. */
+export class VfsFile {
+  private closed = false;
+
+  constructor(
+    private readonly id: number,
+    readonly path: string,
+    private readonly writes: boolean,
+    /** Whether the file at `path` changes only when this is closed with `commit`, as in `/shared`. */
+    readonly staged: boolean,
+  ) {
+    (writes ? leakedWriters : leakedHandles).register(this, id, this);
+  }
+
+  info(context: Context): Promise<Result<FileInfo, FileError>> {
+    return vfs<FileInfo>("vfs_reader_info", { id: this.id }, context, this.path);
+  }
+
+  /** Up to `length` bytes at `offset`, at most `PIECE`; none at the end of the file. */
+  read(offset: number, length: number, context: Context): Promise<Result<Uint8Array, FileError>> {
+    return vfs<Uint8Array>("vfs_reader_read", { id: this.id, offset, length: Math.min(length, PIECE) }, context, this.path);
+  }
+
+  /** Writes all of `data` at `offset`, or at the end when the file was opened with `a`. */
+  async write(offset: number, data: Uint8Array, context: Context): Promise<Result<void, FileError>> {
+    for (let at = 0; at < data.length; at += PIECE) {
+      const done = await vfs<object>("vfs_writer_write", { id: this.id, offset: offset + at, data: data.subarray(at, at + PIECE) }, context, this.path);
+      if (!done.ok) return done;
+    }
+    return ok(undefined);
+  }
+
+  /** Closes the file once. `commit` puts what is staged in place; it does nothing when nothing is staged. */
+  async close(commit: boolean, context: Context): Promise<Result<void, FileError>> {
+    if (this.closed) return ok(undefined);
+    this.closed = true;
+    (this.writes ? leakedWriters : leakedHandles).unregister(this);
+    if (this.writes && commit && this.staged) {
+      const done = await vfs<object>("vfs_writer_close", { id: this.id, commit }, context, this.path);
+      if (done.ok) return ok(undefined);
+      // A call that did not reach Rust left it open.
+      await hostCall("vfs_writer_close", { id: this.id, commit: false }).catch(() => {});
+      return done;
+    }
+    await hostCall(this.writes ? "vfs_writer_close" : "vfs_reader_close", { id: this.id }).catch(() => {});
+    return ok(undefined);
   }
 }
 
@@ -426,10 +515,8 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return ok(normalize(parts.filter(p => p !== "").join("/") || "."));
   }
 
-  async readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
-    const bytes = await this.readBinaryFile(path, context);
-    // As Node's `readFile(…, "utf8")`: a byte-order mark is kept.
-    return bytes.ok ? ok(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.value)) : bytes;
+  readTextFile(path: string, context: Context): Promise<Result<string, FileError>> {
+    return this.readWhole(path, true, context);
   }
 
   async openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
@@ -455,11 +542,18 @@ export class VfsExecutionEnv implements ExecutionEnv {
     }
   }
 
+  readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
+    return this.readWhole(path, false, context);
+  }
+
   /**
-   * Through a binary reader: normally one `vfs_reader_read`, read on after a short read. The size of the opened
-   * file is checked before any byte is read; a file that grows meanwhile is read up to that size.
+   * The whole file, through a binary reader, in pieces past `PIECE`. The heap is asked for room before any byte is
+   * read, for the text too when `text` is set, so a file too large for memory is an error and not a runtime that ends. A
+   * file that grows meanwhile is read up to the size it had.
    */
-  async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
+  private readWhole(path: string, text: false, context: Context): Promise<Result<Uint8Array, FileError>>;
+  private readWhole(path: string, text: true, context: Context): Promise<Result<string, FileError>>;
+  private async readWhole(path: string, text: boolean, context: Context): Promise<Result<Uint8Array | string, FileError>> {
     const opened = await openHandle(this.resolve(path), false, this.call, context);
     if (!opened.ok) return opened;
     const handle = opened.value;
@@ -467,13 +561,59 @@ export class VfsExecutionEnv implements ExecutionEnv {
       const info = await this.host<FileInfo>("vfs_reader_info", { id: handle.id }, context, handle.path);
       if (!info.ok) return info;
       const size = info.value.size;
-      if (size > MAX_WHOLE_READ) {
-        return err(new FileError("invalid", `${handle.path}: file is ${size} bytes; whole-file reads are limited to ${MAX_WHOLE_READ} (use a binary reader)`, handle.path));
+      // Text that is not Latin-1 takes two bytes a character.
+      const forText = text ? 2 * size : 0;
+      if (size > PIECE && !heapHasRoom(size + forText)) {
+        return err(new FileError("invalid", `${handle.path} is ${Math.ceil(size / 1e6)} MB, more than fits in memory. Read it in parts.`, handle.path));
       }
-      return await handle.read(0, size, context);
+      promisedText += forText;
+      try {
+        let bytes: Uint8Array;
+        if (size <= PIECE) {
+          const got = await handle.read(0, size, context);
+          if (!got.ok) return got;
+          bytes = got.value;
+        } else {
+          bytes = new Uint8Array(size);
+          let at = 0;
+          while (at < size) {
+            const got = await handle.read(at, Math.min(PIECE, size - at), context);
+            if (!got.ok) return got;
+            if (got.value.length === 0) break;
+            bytes.set(got.value, at);
+            at += got.value.length;
+          }
+          if (at < size) bytes = bytes.slice(0, at);
+        }
+        // As Node's `readFile(…, "utf8")`: a byte-order mark is kept.
+        return ok(text ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes) : bytes);
+      } finally {
+        promisedText -= forText;
+      }
     } finally {
       await handle.close();
     }
+  }
+
+  /**
+   * Opens a file with one of Node's flags, for reading or writing at any offset. This is the one place that asks for
+   * permission: `write`, with `read` for `r+` (Rust `vfs_open_writer`), or `read` for `r`.
+   */
+  openFile(path: string, flag: OpenFlag, context: Context): Promise<Result<VfsFile, FileError>> {
+    return this.openAs(this.resolve(path), flag, context);
+  }
+
+  private async openAs(path: string, flag: OpenFlag | "replace", context: Context): Promise<Result<VfsFile, FileError>> {
+    const reads = flag === "r";
+    const opened = await this.host<{ id: number; staged?: boolean }>(reads ? "vfs_open_reader" : "vfs_open_writer", reads ? { path } : { path, flag }, context, path);
+    if (!opened.ok) return opened;
+    const file = new VfsFile(opened.value.id, path, !reads, opened.value.staged === true);
+    const stop = aborted(context, path);
+    if (stop) {
+      await file.close(false, context);
+      return stop;
+    }
+    return ok(file);
   }
 
   async openBinaryReader(path: string, options: { noFollow?: boolean } | undefined, context: Context): Promise<Result<BinaryReader, FileError>> {
@@ -481,23 +621,40 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return handle.ok ? ok(new VfsBinaryReader(handle.value)) : handle;
   }
 
-  /** Writes `content` with one `vfs_write` (one authorization); over `MAX_CALL_BYTES` is refused before any call. */
-  private async write(path: string, content: string | Uint8Array, append: boolean, context: Context): Promise<Result<void, FileError>> {
+  private async writeOnce(path: string, data: Uint8Array, append: boolean, context: Context): Promise<Result<void, FileError>> {
+    return this.run("vfs_write", { path, data, append }, context, path);
+  }
+
+  /** With one `vfs_write`, or past `MAX_CALL_BYTES` in pieces: the file at `path` is then the old one until the end. */
+  async writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
     const p = this.resolve(path);
-    const data = bytesOf(content);
-    if (data.length > MAX_CALL_BYTES) {
-      return err(new FileError("invalid", `LimitExceeded: ${p}: ${data.length} bytes; one write carries at most ${MAX_CALL_BYTES}`, p));
+    const data = whole(content);
+    if (data) return this.writeOnce(p, data, false, context);
+    const opened = await this.openAs(p, "replace", context);
+    if (!opened.ok) return opened;
+    const file = opened.value;
+    let at = 0;
+    for (const piece of piecesOf(content)) {
+      const done = await file.write(at, piece, context);
+      if (!done.ok) {
+        await file.close(false, context);
+        return done;
+      }
+      at += piece.length;
     }
-    const done = await this.host<object>("vfs_write", { path: p, data, append }, context, p);
-    return done.ok ? ok(undefined) : done;
+    return file.close(true, context);
   }
 
-  writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
-    return this.write(path, content, false, context);
-  }
-
-  appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
-    return this.write(path, content, true, context);
+  /** Each piece is written at once, so a failure leaves those before it, as Node's `appendFile` does. */
+  async appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    const data = whole(content);
+    if (data) return this.writeOnce(p, data, true, context);
+    for (const piece of piecesOf(content)) {
+      const done = await this.writeOnce(p, piece, true, context);
+      if (!done.ok) return done;
+    }
+    return ok(undefined);
   }
 
   /** A host call whose value is `{}`, as `void`. */

@@ -27,7 +27,7 @@ use super::{
     MAX_CALL_BUFS, MAX_CALL_BYTES, MIN_BYTECODE_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
-use crate::shims::{install_shims, ResumeHook};
+use crate::shims::{install_shims, HeapRoom, ResumeHook};
 
 /// The actor's poisoned state, shared by the engine and the actor.
 #[derive(Default)]
@@ -503,9 +503,15 @@ impl Engine {
         modules: Arc<dyn ModuleSource>,
         trip: Arc<Tripwire>,
     ) -> Result<Self, RuntimeError> {
+        let cap = limits.heap_bytes;
+        let used = Arc::new(AtomicUsize::new(0));
+        let in_use = used.clone();
+        let room = HeapRoom(Arc::new(move || {
+            (cap.saturating_sub(in_use.load(Ordering::Relaxed)), cap)
+        }));
         let rt = AsyncRuntime::new_with_alloc(CappedAllocator {
-            cap: limits.heap_bytes,
-            used: Arc::new(AtomicUsize::new(0)),
+            cap,
+            used,
             trip: trip.clone(),
             next_collection: limits.heap_bytes / 4 * 3,
         })
@@ -539,10 +545,10 @@ impl Engine {
         let init_trip = trip.clone();
         ctx.async_with(async move |ctx| -> Result<(), RuntimeError> {
             let res: rquickjs::Result<()> = async {
-                if ctx.store_userdata(resume).is_err() {
+                if ctx.store_userdata(resume).is_err() || ctx.store_userdata(room).is_err() {
                     return Err(Exception::throw_internal(
                         &ctx,
-                        "resume hook already in use",
+                        "runtime hooks already in use",
                     ));
                 }
                 install_host(&ctx, host, host_slice)?;

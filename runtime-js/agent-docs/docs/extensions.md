@@ -216,16 +216,40 @@ try {
 
 `resolvePath(path, cwd)` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which `resolvePath` does not. It reads nothing, so computed `permissions` can use it.
 
-`envFs(env, context)` returns `{ promises }` with `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
+`envFs(env, context)` returns `{ promises }` with `open`, `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
 
 - `writeFile` and `symlink` create missing parent folders.
+- `open(path, flags)` takes `"r"` (the default), `"r+"`, `"w"`, `"wx"` or `"a"`, and gives a `FileHandle` with `read(buffer, offset, length, position)`, `write(buffer, offset, length, position)`, `stat()` and `close()`. The rest of Node's `FileHandle` is not there. `"r+"` needs both the read and the write permission.
+- An extension has at most 16 handles open; one more rejects with `EMFILE`. Close each in a `finally`.
+- In `/shared` what a handle writes is saved when it closes, so a full disk may show only then: await `close()`, and count the file as written when it resolves. If saving is cut off halfway, the new content is kept in `/workspace/recovered`.
 - The one option read is `readFile`'s encoding, `"utf8"` or `"utf-8"` (anything else gives bytes). All others are ignored: `writeFile` replaces the file whatever its `flag` (`"a"` does not append, `"wx"` overwrites) or `encoding` (a string is written as UTF-8), `mkdir` with `recursive` still makes one directory and rejects an existing one, `rmdir` removes only an empty one, and `readdir` with `withFileTypes` returns names.
 - There are no callback or synchronous forms and no symbolic links (`symlink` writes a file holding the target, `readlink` rejects with `ENOTSUP`) or file modes (`chmod` does nothing, a file reports mode 0).
-- A file is read and written whole, at most 32 MiB. An extension reads at most 16 files at once; further reads wait, and a cancelled call's waiting reads reject with `ABORT_ERR`.
+- `readFile` rejects a file that does not fit in memory; read that one through a handle. `writeFile` of more than 32 MiB needs storage for the old and the new file until it is done. An extension reads at most 16 files at once; further reads wait, and a cancelled call's waiting reads reject with `ABORT_ERR`.
+
+A file of any size, in pieces:
+
+```typescript
+const from = await promises.open(source);
+try {
+  const to = await promises.open(target, "w");
+  try {
+    const buffer = new Uint8Array(1 << 20);
+    for (;;) {
+      const { bytesRead } = await from.read(buffer);
+      if (bytesRead === 0) break;
+      await to.write(buffer, 0, bytesRead);
+    }
+  } finally {
+    await to.close();
+  }
+} finally {
+  await from.close();
+}
+```
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
-A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. Match that ending to tell a full disk from other failures.
+A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. Match that ending to tell a full disk from other failures.
 
 Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
 
