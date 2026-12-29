@@ -1,6 +1,6 @@
 ---
 id: pid-f47l
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-29T17:08:44Z
@@ -16,3 +16,9 @@ tags: [owner, tooling]
 
 The owner has answered, and a yes is recorded in AGENTS.md.
 
+
+## Notes
+
+**2026-12-29T18:21:27Z**
+
+Owner, 2026-12-29: "Yes, it's fine to split one piece of work into multiple pull requests. You don't need to ask me every time." (answering whether each may have its own branch). Recorded in AGENTS.md, Git.

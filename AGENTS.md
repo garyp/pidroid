@@ -207,6 +207,8 @@
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.
 - Open a PR when its work is ready for review, not as a draft while it is in progress (owner, 2026-12-14).
+- One piece of work may be split into several pull requests, each on its own `claude/` branch, without asking each time
+  (owner, 2026-12-29).
 
 ## Models and environment (owner, recorded 2026-12-14)
 
