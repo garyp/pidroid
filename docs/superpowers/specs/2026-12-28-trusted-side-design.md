@@ -45,14 +45,17 @@ and the trusted side is drawn by what must be Rust, not by distrust.
 ## 3. What each part holds
 
 **Kernel: what has to be Rust.**
-- Secrets: storing them, the screen where one is entered, and putting one into a request for the addresses it is
-  bound to. No JavaScript holds a secret's value. The same for sign-in: the exchange of codes for tokens and their
+- Secrets: storing them, the screen where one is entered, making the binding that says where one may go, and putting
+  one into a request under egress's placeholder rules. No JavaScript holds a secret's value. The same for sign-in: the exchange of codes for tokens and their
   refresh are built in Rust and never reach JavaScript (`egress/auth_http.rs`).
 - Carrying network requests (the egress proxy and TLS), for both JavaScript processes, with the filter for private
   and local addresses that every request passes today, and counting model traffic where the bytes pass.
 - The file system, the stores, backup files, building (converter, bundler, package store).
 - Starting and confining every JavaScript process; reading every frame from the untrusted side as hostile.
 - Delivering the user's taps as real input: the untrusted side cannot make one.
+- Parsing: every address, path and argument text is parsed and normalized once, here (section 4).
+- The record of each live call, ending a call, the audit log and notices as operations, comparing spending with its
+  limit, and reading MCP servers' answers as they stream (section 4).
 - Checking that the trusted JavaScript is the shipped one or one the owner approved, and falling back.
 - Android access, local models, media.
 
@@ -67,35 +70,124 @@ Later, anything else in the Rust core that decides and is not on the kernel list
 "move more of the code into JavaScript". The built-ins survey's Rust table is the list to go through.
 
 **It has, through kernel services:** its tables in the store, files, the clock, and the network, allowed everywhere
-by default. "Everywhere" means every address the kernel's ordinary rules allow, with the local-network exceptions
+by default. It keeps nothing between events that it could not lose (section 4). "Everywhere" means every address the kernel's ordinary rules allow, with the local-network exceptions
 the app has today. Requests go through the kernel, which attaches a secret by name where one is bound to the address.
 
 ## 4. The interface
 
 The two parts are separate programs at the end, so the interface is messages. That is the one fact the Rust
-milestone must respect.
+milestone must respect. Sections 4.1 to 4.8 were settled by the paper review of 2026-12-29
+(`docs/superpowers/references/2026-12-29-trusted-side-paper-review.md`), which gives the code behind each.
 
 - **Events in:** the kernel passes the trusted side what happens: a request from the untrusted side (one or several
   of one call, or "would this be allowed?"), a tap, a call or extension that ended, a review that is ready, a
-  schedule or MCP server being created, a restore, a start after an update.
-- **Service calls out:** while handling an event the trusted side calls kernel services: read its tables, read a
-  file, fetch from the network, show a card, apply a review, start a build.
-- **Replies carry the writes:** a verdict comes with its row changes and the store revision it was based on. The
-  kernel commits both in one transaction, or asks again if the revision moved. This keeps an answer and its grant
-  atomic, and stops a grant revoked a moment ago from being used.
-- **One `policy.db`**, with each table given an owner in step 1's plan.
+  schedule or MCP server being created, a restore, a start after an update. Appendix B lists them.
+- **Service calls out, which only read** (4.1).
+- **Replies carry the writes and the effects** (4.1), checked against a revision (4.2).
+- **One `policy.db`**, with an owner for each table, and for some tables each column or key (4.7).
 - **Versioned messages**, so a kernel and a trusted bundle from different releases refuse each other clearly.
-- **No answer is a refusal.** For an ended call the kernel ends its leases and waiting calls itself.
+- **No answer has a stated meaning for each kind of event** (4.5). For a request it is a refusal.
 
 The event list is today's code paths given names. It is not closed by principle: a new event or service is added
 when a feature needs it, as a function is added in Rust today.
 
+### 4.1 Reads during an event, writes and effects with the reply
+
+- While handling an event the trusted side calls kernel services that read: its tables, a file, the clock, the facts
+  the kernel holds, and a fetch from the network for its own purposes that is safe to repeat.
+- The reply carries the verdict, the row changes, and a list of **effects**: apply a review, start a build, change a
+  file the kernel owns (4.7), set a field of the live call's record (4.3).
+- The kernel commits the row changes in one transaction, and only then starts the effects. The outcome of a long
+  effect comes back as a new event ("review N was installed", "failed because ...").
+- Showing a card is not a service. The screen follows the rows, so a card cannot be tapped before its row exists.
+- Why: applying a review commits `applying` before it installs, which makes a second tap lose and lets the next start
+  undo a half-done install. An event that is asked again (4.2) must not repeat an install, a build or a write.
+
+### 4.2 The revision
+
+- The revision counts changes to the trusted side's own rows only. Audit rows and the spending count do not move it,
+  or nothing would settle while a model streams.
+- Beside it the kernel keeps a **facts counter**, raised when any fact it sends with events changes: an extension
+  being removed, an MCP server's read-only tools, the usable model providers, a file the kernel owns.
+- The kernel checks both for every reply, a plain "allow" with no writes included. If either moved it asks again.
+- A reply whose call has ended, or whose event was cancelled, is dropped.
+- The kernel asks again a small number of times (set in step 1's plan), then refuses as "not available".
+
+### 4.3 The record of a live call
+
+- The kernel holds one record for each live call: its lease tokens with the tool, conversation and user-job scope;
+  the input the call is bound to and whether it was let run; the requests that stand for a plain one; what the call
+  created; its waiting host calls and aborts; the routes of extension runs not yet bound.
+- It sends the parts that matter with each event. A reply may set fields in it (let run, stand-ins, a job's scope).
+- The trusted side keeps nothing between events that it could not lose. A cache is fine.
+- Why: the trusted process can die while the untrusted runtime lives on. Losing the input binding would fail open,
+  since a call bound to nothing takes any input.
+
+### 4.4 Ending a call
+
+- The kernel ends a call in one transaction, always, whether the trusted process is up or not: it uses up the call's
+  unused "Once" answers, cancels its waiting cards, clears the stored input and removes its extension run. Then it
+  tells the trusted side.
+- The columns this writes in `grants` and `approvals` are the kernel's (4.7). The write moves the revision, so a
+  reply still on its way cannot file a card for the ended call.
+- Why: otherwise an unused "Once" answer outlives its call when the trusted process is down, and runtime code that
+  reuses the task id could use it.
+
+### 4.5 Events overlap, wait and are cancelled
+
+- Every event has an id. Events may overlap: a slow list of calendars does not hold other approvals, and the kernel
+  can ask for a decision while the trusted side is still handling another event.
+- Each event has a time limit, which does not run during a kernel service. The kernel can cancel an event.
+- The kernel keeps the waiting and the order of aborts: an abort that arrives before its request, an abort that wins
+  over an answer at the same moment, a wait abandoned while another host call still waits on the card, and the second
+  pass after a wait, which may not file another card.
+
+What no answer means:
+
+| Event | No reply in time, or the process died |
+|---|---|
+| A request | The kernel starts the process again and asks once more within the time limit, which is safe because writes come only with the reply. Then it refuses as "not available", never in the words of a user's denial |
+| A tap on a card | Not a Deny. The card stays and the screen says it did not work |
+| A revoke, or a change in Settings | Not done. The screen is told it failed |
+| Removing an extension | The removal stops if its permissions could not be removed |
+| A call that ended | Nothing is lost: the kernel has already done it (4.4) |
+| Reading the spending limits | The defaults are used, as today |
+
+### 4.6 One parser
+
+- The kernel parses and normalizes. A request arrives with its permission path, the host to show, its registrable
+  domain, its address if it is local, and the exact text of its arguments.
+- The trusted side never parses an address to decide. It treats the argument text and stored request text as opaque
+  strings, and compares them as text. It may parse a copy to show it.
+- The same holds for time zones if the engine has no zone data.
+- Why: two parsers that disagree let a card name one site, or one value, while another is used.
+
+### 4.7 Who owns what is stored
+
+- Step 1's plan names an owner for each table, and by column for `grants` and `approvals` (4.4) and by key for
+  `settings`, which holds the spending limits beside other settings.
+- Both sides add audit rows and notices through one kernel operation, which keeps the once-a-day rule for notices.
+  The audit log is append-only.
+- State kept in files (MCP servers with their read-only choice and its pins, reviewed skills, custom providers) is
+  the kernel's. A reply asks for a change as an effect, and the change raises the facts counter.
+- Reading MCP servers' answers stays in the kernel, which follows open streams and blocks a server at once. Only the
+  facts that result go across.
+
+### 4.8 Spending
+
+- The trusted side sets the limit. The kernel compares the count with it and counts in one transaction before each
+  request, refuses at the limit, and sends an event at 80% and at the limit for the notice.
+- Why: the comparison in the trusted side would cost a message for each request, or let parallel requests pass a limit
+  already reached. The number stays the trusted side's to change, so this restores no defence against it.
+
 **How the milestone keeps the interface honest:**
-- **Separate crates.** The trusted-side crate depends only on a small interface crate (plain data types and the path
-  grammar), never on the kernel.
+- **Separate crates.** The trusted-side crate depends only on a small interface crate (plain data types and the
+  matching of normalized paths), never on the kernel.
 - **Every message is encoded and decoded at the seam in all test builds.**
-- **Recorded exchanges** (the event, the service calls and their results, the reply), hostile requests included.
-  The JavaScript must give the same replies. This is the acceptance test of each slice that moves.
+- **Recorded exchanges** (the event, the revision, the facts, the clock and any random ids it was given, the service
+  calls and their results, the reply with its effects), hostile requests included: hostile addresses, large numbers
+  in arguments, overlapping events, an abort against an answer, a call that ends before the reply, and a reply that is
+  asked again. The JavaScript must give the same replies. This is the acceptance test of each slice that moves.
 
 ## 5. Restrictions: kept and dropped
 
@@ -107,22 +199,25 @@ the untrusted side, or (c) it makes the code simpler or more reliable.
 | Restriction | Reason |
 |---|---|
 | A secret's value never enters JavaScript; the kernel attaches it | Owner's words. (a): today "JS only ever sees `pidroid-secret:<name>`" (`secrets/mod.rs`) |
-| A secret goes only to the addresses it is bound to, and the binding is set where the secret is entered, in the kernel | (a): today the binding is sealed with the credential and egress substitutes only "for the bound origins". Without it "secrets stay out of JavaScript" would mean little, since the trusted side could ask for any secret to be sent anywhere. See section 10 |
+| A secret goes out only under all of egress's placeholder rules, on every hop. The kernel makes the binding when the user enters a secret, signs in, links or restores; the trusted side can neither supply nor change it. An MCP server's address is read by the kernel, not sent by the trusted side | (a): today egress substitutes only "for the bound origins", only in the secret's own header, once, never in the address or body; a provider's key goes only on that provider's routes; an MCP token goes only to the exact endpoint while the server is on, and is dropped on a redirect elsewhere. The fetch service uses that same code. Without it "secrets stay out of JavaScript" would mean little, since the trusted side could ask for any secret to be sent anywhere. See section 10 |
 | A process of its own, confined like the others | (b): untrusted JavaScript in the same process could change it. The engine is C |
 | The untrusted side reaches it only through the kernel | (a) and (c): that is how requests arrive today, and Pi Durable's seams stay as they are |
 | Only shipped or owner-approved code runs as trusted; the kernel checks at every load | Owner's words: "they can't be made automatically by the agent" |
 | An address supplied by the untrusted side is fetched only with the permission the untrusted side would need | (b): otherwise an extension or the model gets a request out with no card by having trusted code fetch it. This limits the untrusted side, not the trusted one, which may fetch anywhere for its own purposes |
 | The filter for private and local addresses applies to the trusted side's requests | (a): every connect address goes through it today, Rust's own requests included |
 | Sign-in codes, tokens and refresh stay in the kernel | (a): `egress/auth_http.rs` |
-| Model traffic is counted in the kernel's egress; the limit and its notice belong to the trusted side | (c): counting covers every redirect and chunk without a message for each |
+| Model traffic is counted in the kernel's egress, which also compares the count with the limit; the number and the notice belong to the trusted side (4.8) | (c): counting covers every redirect and chunk without a message for each, and one transaction stops parallel requests passing the limit |
 | A change made on the phone may not touch packages or the build setup | The approval screen cannot show what they bring in |
 | A change made on the phone may not alter the row format | (c): the shipped version can always take over |
 | A changed trusted side is built in a converter process that has handled nothing else, and its bundle and bytecode are checked at each load | (b): the usual converter handles untrusted pages |
 | The screen that approves a change to the trusted side is the kernel's | The same reason: the code being replaced should not draw the approval of its replacement |
 | Taps come from the kernel | (b) |
-| Durable state lives in the store, not in the process's memory | (c): Android may kill the process at any time, and it must restart cleanly |
-| Replies carry the writes, with a revision | (c): atomic, no race with a revoke |
-| No answer is a refusal | (a): an error refuses today |
+| State lives in the store or in the kernel's record of a live call, not in the process's memory (4.3) | (c): Android may kill the process at any time, and it must restart cleanly |
+| Services read; replies carry the writes and the effects, with a revision (4.1, 4.2) | (c): atomic, no race with a revoke, nothing done twice |
+| The kernel ends a call (4.4) | (a) and (b): one transaction today; an unused answer must not outlive its call |
+| The kernel parses addresses and arguments once (4.6) | (a) and (b): one Rust value is parsed, checked, shown and used today |
+| The audit log is append-only | (a): two triggers in `policy/schema.rs` |
+| No answer to a request is a refusal; other events as in 4.5 | (a): a permission error refuses today |
 
 **Dropped from version 2**
 
@@ -132,8 +227,8 @@ the untrusted side, or (c) it makes the code simpler or more reliable.
 | The kernel's own record of allowed addresses, its one-time fill at update and restore, and removing an address on the tap | The same. The trusted side owns approvals fully |
 | Address lines and buttons on cards drawn by the kernel | The same. The trusted side draws the whole card |
 | "The floor" as five promises, and the test that installs a hostile trusted bundle | The same. What remains is the secrets rows above, tested as ordinary kernel tests |
-| Spending limits and "apply a review only after the user's answer" enforced in the kernel | The same. Both are decisions and move; only the counting stays (kept list) |
-| No file access; every fact passed in the request; the trusted side remembers nothing | Partly replay, partly distrust. Services cover it, and recorded exchanges record the service calls |
+| Spending limits and "apply a review only after the user's answer" enforced in the kernel | The same. Both are decisions and move; only the counting and the comparison with the trusted side's number stay (kept list, 4.8) |
+| No file access; every fact passed in the request | Partly replay, partly distrust. Read services cover it, and recorded exchanges record the service calls |
 | A closed list of questions | Distrust. It grows as Rust code moves |
 | The kernel checks every answer against the floor | Distrust. It checks that a message fits its schema, as a type does in Rust |
 | Moving text first because it is "safer" | Distrust. Slices move in the order that is easiest |
@@ -246,7 +341,8 @@ addition: the fingerprint.
 
 ## 10. For the owner: nothing to decide, two things to know
 
-- Which addresses a secret may be sent to stays bound in the kernel, set where the secret is entered. This is
+- Which addresses a secret may be sent to stays bound in the kernel, made when the secret is entered, signed in,
+  linked or restored. This is
   today's rule (`egress/secrets.rs` substitutes only when "the request origin is one of the binding's origins"), so
   it follows from "secrets should still stay out of the JavaScript".
 - The one real difference from Rust is the engine, which is written in C: a flaw in it, reached through a hostile
@@ -258,6 +354,14 @@ addition: the fingerprint.
 - Nothing was run. Hop cost, process start and memory wait for step 0b; background kills for pid-alfp.
 - How much of `ui/`, `mcp/`, `skills.rs` and `jsbuild/` separates cleanly was judged from names and call sites.
 - Step 5's list has not been drawn up.
+- The paper review read the code and ran nothing. Its findings 10, 12 and 13 are not yet in this text, and each is
+  settled in the design of the slice it names: the private-address row is wrong for addresses written as numbers,
+  and the sockets PiDroid reserves need a row (before the trusted side gets a fetch service); an address or a file
+  path named by the untrusted side is fetched or read "for this call" under the ordinary permission check (before
+  the fetch or file service); restore runs in a process where the core never starts (before the grants-in-words
+  slice).
+- Appendix B was drawn from main at 8c03936b. The shared review card (pid-fixt) and packages change that code before
+  the split; step 1's plan draws the list again.
 
 ## 12. History of this file
 
@@ -271,6 +375,10 @@ addition: the fingerprint.
 - 2026-12-29, later: with the owner's release plan (packages in 2.6.0; skills and built-ins as extensions, settings
   pages and the pull request button in 2.7.0), the split stays first in 2.7.0 and the move is complete by 2.8.0 at
   the latest; changes from the phone follow in the next release (section 6).
+- 2026-12-29, the paper review of section 8 (pass with changes): findings 1 to 9 and 11 taken in full, as sections
+  4.1 to 4.8, appendix B and the rows of section 5. None restores a defence against the trusted side: each is
+  today's behaviour (a), a guard against the untrusted side (b), or ordering that keeps the store right when a
+  process dies (c).
 - Version 3: the floor and the other defences against the trusted side removed on the owner's word (section 5).
   Not taken from the third look, because the owner asked for today's process unchanged: signing a list of changed
   answers and allowing only those after an update, and asking for the fingerprint again when an update changed a
@@ -305,3 +413,22 @@ rebase process.
 > of permissions and review in trusted JavaScript from 2.7.0 and complete by 2.8.0, on-phone changes in the release
 > after that.
 > Nothing is open for the owner. The independent reviewer passed version 3 against his words (fourth look).
+
+
+## Appendix B: events and fields the split has to encode
+
+From the Rust on main at 8c03936b (paths under `core/pidroid-core/src/`). Step 1's plan draws it again.
+
+| Event or field | Today |
+|---|---|
+| Request, with its kind: gate, ask, after an answer, check only, silent check. Several requests of one call are filed all or none | `gate_with`, `ask_pass(may_file)`, `check`, `allows`; `broker/approvals.rs` |
+| Redirect hop: the grants this fetch already used (even if expired since) and its fixed address | `covered_by`, `stored_hop_pin` in `broker/mod.rs` |
+| Wait abandoned, with "others wait" and "closing" | `abandon` in `broker/mod.rs` |
+| Items covered now, after a pick | `covered_items` in `broker/mod.rs` |
+| Answers not yet delivered, and mark delivered | `broker/approvals.rs` |
+| Draw the waiting cards; list, set and revoke grants; revoke a conversation's; grant from a notice | `broker/approvals.rs`, `broker/grants.rs`, `broker/mod.rs` |
+| User job starts and ends | `broker/job.rs` |
+| Reviews left half way, at start | `review/mod.rs` |
+| A call ended (after the kernel's transaction, 4.4) | `cancel_task` in `broker/approvals.rs` |
+| The outcome of an effect | new |
+| Spending reached 80%, or the limit | `gateway.rs` |
