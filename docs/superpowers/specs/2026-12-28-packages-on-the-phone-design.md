@@ -517,6 +517,23 @@ the first version of this section; what changed is listed at the end.
    input). It must not apply to a package's JavaScript files, many of which are larger. The plan says which path a
    package file takes.
 
+### Which builds the memory limit guards (architect, 2026-12-29)
+
+The converter's memory limit, and the refusal before a start, guard only a build whose input size is not bounded. A
+build whose whole input is under a size cap, which is PiDroid's own source without packages, runs without the limit
+and without the refusal, as in 2.5.0. The rule is keyed on the input (its size, and whether any of it is a set of
+packages), not on whose code it is: own code with packages is limited like any other build. The exemption goes when
+own code's size caps are removed (pid-8jj4).
+
+### Converter memory: what else is bounded
+
+| What | Bound | Resource | Reason |
+|---|---|---|---|
+| Header data before an archive entry (pax records, GNU long name and long link); never file contents | 1 MiB | converter memory | each is held whole, and a path and a link target are at most 4096 bytes |
+| The whole unpack process | 256 MiB over what it holds at its start | converter memory | `package.json` is held whole |
+
+An archive over the header bound is refused, naming the package: "its archive has an oversized header".
+
 ### Not converter limits (corrections)
 
 - **256 modules (`MAX_COMPILE_MODULES`)** counts the entry and the output chunks sent to the runtime to compile, not

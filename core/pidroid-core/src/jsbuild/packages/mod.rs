@@ -16,7 +16,7 @@ use pidroid_convert_wire::{read_record, UnpackRecord, COMPLETE};
 use self::fetch::write_failed;
 use self::store::{Meta, Staging};
 use crate::broker::{Broker, JobScope, UserJob};
-use crate::convert::{Converter, Op};
+use crate::convert::{Converter, Op, Watched};
 use crate::egress::PrivateFetch;
 use crate::staged::{TreeWriter, WriteError};
 
@@ -140,21 +140,6 @@ async fn add_one(
         .map_err(|e| Reason::Io(e.to_string()))?
 }
 
-/// The converter's output, ending in an error once `stop` is set.
-struct Stoppable<'a> {
-    inner: Box<dyn Read + Send>,
-    stop: &'a AtomicBool,
-}
-
-impl Read for Stoppable<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.stop.load(Ordering::SeqCst) {
-            return Err(io::Error::other("stopped"));
-        }
-        self.inner.read(buf)
-    }
-}
-
 fn not_unpacked() -> Reason {
     Reason::Refused("it could not be unpacked".into())
 }
@@ -180,13 +165,19 @@ fn unpack(
     stop: &AtomicBool,
 ) -> Result<(), Reason> {
     let tgz = File::open(staging.tarball()).map_err(write_failed)?;
-    let inner = converter
-        .open(Op::Unpack, Box::new(tgz), STALL)
-        .map_err(|e| {
-            log::warn!(target: "pidroid::packages", "unpacking: {e}");
-            not_unpacked()
-        })?;
-    let mut out = Stoppable { inner, stop };
+    // Ends at `stop` even while the converter says nothing.
+    let mut out = Watched::open(
+        converter,
+        Op::Unpack,
+        Box::new(tgz),
+        STALL,
+        None,
+        Some(stop),
+    )
+    .map_err(|e| {
+        log::warn!(target: "pidroid::packages", "unpacking: {e}");
+        not_unpacked()
+    })?;
     let mut writer = TreeWriter::new(staging.files(), store.disk().clone());
     std::fs::create_dir(staging.files()).map_err(write_failed)?;
     let mut bytes = 0;

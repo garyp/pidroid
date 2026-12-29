@@ -11,8 +11,10 @@ use pidroid_convert_wire::{
     write_record, UnpackRecord, COMPLETE, MAX_RECORD_NAME, MAX_RECORD_PATH,
 };
 
-/// The most of the archive that may be read on the way to the next entry. Its extension headers
-/// (long names, pax records) are held in memory whole, and a real one is a few kilobytes.
+/// The most header data that may be read on the way to the next entry: its headers and their
+/// extensions (pax records, GNU long names and links), which are held in memory whole. A path and
+/// a link target are at most 4096 bytes, so a real one is a few kilobytes. What an entry holds is
+/// not counted.
 const HEADER_ROOM: u64 = 1 << 20;
 /// How much of a file is held at once.
 const PIECE: usize = 64 * 1024;
@@ -35,10 +37,7 @@ pub fn unpack(tgz: impl Read, out: &mut impl Write) -> io::Result<()> {
         }
         Err(Stop::Refused(why)) => UnpackRecord::Refused(why),
         Err(Stop::Io(_)) if left.get() == 0 => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the archive has an oversized header",
-            ))
+            UnpackRecord::Refused("its archive has an oversized header".into())
         }
         Err(Stop::Io(e)) => return Err(e),
     };
@@ -133,6 +132,8 @@ fn walk<R: Read>(
             return Err(refused("it carries its own node_modules", &path));
         }
         if folder {
+            // Else the next header's room would be spent reading past it.
+            io::copy(&mut entry, &mut io::sink())?;
             continue;
         }
         if rel.ends_with(".node") || rel == "binding.gyp" {
@@ -431,18 +432,33 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_header_is_an_error_not_an_allocation() {
-        // A long-name entry is read whole before the entry it names is seen.
-        let mut tar = tar::Builder::new(Vec::new());
-        raw(
-            &mut tar,
+    fn an_oversized_header_is_refused_and_says_so() {
+        // A long name, a long link and pax records are each read whole before the entry they
+        // describe is seen.
+        for kind in [
             EntryType::GNULongName,
-            b"././@LongLink",
-            &vec![b'a'; 4 << 20],
-        );
-        raw(&mut tar, EntryType::Regular, b"package/x", b"");
-        let e = read_error(&gz(&tar.into_inner().unwrap()));
-        assert!(e.to_string().contains("header"), "{e}");
+            EntryType::GNULongLink,
+            EntryType::XHeader,
+            EntryType::XGlobalHeader,
+        ] {
+            let mut tar = tar::Builder::new(Vec::new());
+            raw(&mut tar, kind, b"././@LongLink", &vec![b'a'; 4 << 20]);
+            raw(&mut tar, EntryType::Regular, b"package/x", b"");
+            let why = refusal(&gz(&tar.into_inner().unwrap()));
+            assert_eq!(why, "its archive has an oversized header", "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn what_an_entry_holds_is_not_header_data() {
+        // A folder has no use for content, but it is not a header.
+        let big = vec![0; 4 << 20];
+        let tgz = with_manifest(&[
+            (EntryType::Directory, b"package/lib/", &big),
+            (EntryType::Regular, b"package/lib/x", b"x"),
+        ]);
+        let (files, last) = unpacked(&tgz);
+        assert_eq!((files.len(), last), (2, done()));
     }
 
     #[test]

@@ -27,6 +27,9 @@ has merged.
   are hostile.
 - No cap on the size or number of entries of a download or unpack (owner decision 40). The limits are free storage
   keeping `RESERVE_BYTES`, time without progress (60 s), and the converter process's memory.
+- The converter's memory limit guards only builds whose input size is not bounded: a build whose whole input is
+  under a size cap (PiDroid's own source without packages) is neither limited nor refused. The unpacker's process has
+  a fixed limit, and the header data before an entry is at most 1 MiB (spec, amendment).
 - Nothing is half stored: the store only gains whole, checked packages.
 - A package is stored only under the sha512 of its compressed file, from `https://registry.npmjs.org`, at the
   canonical address. No install scripts run. Nothing here parses JSON from a tarball in the core.
@@ -311,7 +314,7 @@ create `docs/superpowers/spikes/2026-12-29-bundle-memory.md`.
 `core/convert/Cargo.toml` (`tar`, `flate2`, `serde_json` as dependencies), `core/pidroid-core/src/convert.rs`
 (`Op::Unpack` gets `CHILD_MEMORY_BYTES`), `ConvertNative.kt` (op 5).
 
-**Produces:** `Op::Unpack` (code 5, no params, stream only) and
+**Produces:** `Op::Unpack` (code 5, no params, stream only; its process limits its memory) and
 
 ```rust
 // convert-wire: tag u8, strings as u32 length + bytes, then COMPLETE after Done or Refused.

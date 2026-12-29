@@ -132,7 +132,8 @@ pub fn prepare_within(
         .and_then(|out| {
             decode_image(out, limits.max_bytes / 4 * 3 + 3).map_err(|e| match e {
                 pidroid_convert_wire::WireError::Incomplete => ConvertError::Crashed(e.to_string()),
-                pidroid_convert_wire::WireError::Invalid(_) => ConvertError::Failed(e.to_string()),
+                pidroid_convert_wire::WireError::Invalid(_)
+                | pidroid_convert_wire::WireError::NotRun(_) => ConvertError::Failed(e.to_string()),
             })
         });
     let outcome = match res {

@@ -425,7 +425,7 @@ impl SharedFs for AndroidBridge {
 impl Converter for AndroidBridge {
     /// `HostBridge.freeMemory()`: what Android has free before it starts killing. A phone that
     /// does not answer counts as one with none, so no build runs unlimited.
-    fn free_memory(&self) -> Option<u64> {
+    fn free_memory(&self) -> Result<Option<u64>, String> {
         let free = upcall(&self.vm, |env| {
             env.call_method(
                 self.bridge.as_ref(),
@@ -436,13 +436,11 @@ impl Converter for AndroidBridge {
             .and_then(|v| v.j())
             .map_err(|e| caught(env, e))
         });
-        Some(match free {
-            Ok(bytes) => u64::try_from(bytes).unwrap_or(0),
-            Err(e) => {
+        free.map(|bytes| Some(u64::try_from(bytes).unwrap_or(0)))
+            .map_err(|e| {
                 log::warn!("freeMemory: {e}");
-                0
-            }
-        })
+                e
+            })
     }
 
     fn run(
@@ -565,7 +563,8 @@ impl Converter for AndroidBridge {
             bridge: self.bridge.clone(),
             handle,
         };
-        // A dead service closes its end: the copy fails and the thread ends.
+        // A dead service closes its end: the copy fails and the thread ends. What cannot be
+        // read is for the reader given to note.
         std::thread::Builder::new()
             .name("convert-write".into())
             .spawn(move || {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use ::jni::objects::{JObject, JString};
 use ::jni::EnvUnowned;
-use pidroid_convert_wire::{BUNDLE_DEADLINE, UNCAPPED};
+use pidroid_convert_wire::{BUNDLE_DEADLINE, COMPLETE, UNCAPPED};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use test_support::mock_provider::{McpOAuthArm, MockProvider, OAuthArm, MOCK_PORT};
@@ -23,7 +23,8 @@ use crate::broker::path::{self, Match, Verb};
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, JobScope, SystemClock};
 use crate::conformance;
 use crate::convert::{
-    BundleInput, ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES,
+    bundle_memory_need, BundleError, BundleInput, ConvertError, Converter, ImageLimits, Op,
+    BUNDLE_MAX_OUTPUT_BYTES,
 };
 use crate::convert_probe::{self, write_probe_tar};
 use crate::disk_space::DiskSpace;
@@ -533,10 +534,10 @@ fn package_add(core: &Core, a: PackageAddArgs) -> Result<Value, String> {
 }
 
 /// `packageBundleBase {}`: the base tree bundled as PiDroid's own code is
-/// ([`Converter::bundle`]), under the converter's memory limit: `{ok, free, ms, why?}`.
+/// ([`Converter::bundle`], its input bounded, so not limited): `{ok, free, ms, why?}`.
 fn package_bundle_base(core: &Core) -> Result<Value, String> {
     let tar = base_tree(core)?.to_tar();
-    let free = core.bridge.free_memory();
+    let free = core.bridge.free_memory().ok().flatten();
     let started = std::time::Instant::now();
     let built = core.bridge.bundle(&tar, BUNDLE_DEADLINE);
     // `why`, not `error`: a build that fails is this op's answer.
@@ -576,28 +577,25 @@ fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
         write_probe_tar(&base, a.megabytes, a.files, &tar).map_err(|e| e.to_string())?;
     drop(base);
     let set_bytes = input_bytes.saturating_sub(base_bytes);
-    let size = if a.estimate {
-        BundleInput {
-            bytes: input_bytes,
-            set_bytes,
-        }
-    } else {
-        BundleInput {
-            bytes: 0,
-            set_bytes: 0,
-        }
-    };
     let out = dir.join("set.out");
     let input = std::fs::File::open(&tar).map_err(|e| e.to_string())?;
-    let free = core.bridge.free_memory();
+    let free = core.bridge.free_memory().ok().flatten();
     let started = std::time::Instant::now();
-    let built = core.bridge.bundle_to_file(
-        Box::new(input),
-        size,
-        &out,
-        &DiskSpace::default(),
-        BUNDLE_DEADLINE,
-    );
+    let built = if a.estimate {
+        let size = BundleInput {
+            bytes: input_bytes,
+            set_bytes,
+        };
+        core.bridge.bundle_to_file(
+            Box::new(input),
+            size,
+            &out,
+            &DiskSpace::default(),
+            BUNDLE_DEADLINE,
+        )
+    } else {
+        over_limit(core, input, input_bytes, set_bytes, free.unwrap_or(0))
+    };
     let ms = started.elapsed().as_millis() as u64;
     let _ = std::fs::remove_dir_all(&dir);
     Ok(json!({
@@ -609,6 +607,46 @@ fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
         "ms": ms,
         "why": built.as_ref().err().map(ToString::to_string),
     }))
+}
+
+/// A build under the limit of `free` bytes, started whatever it is expected to need: the
+/// converter's limit is what stops it. Gives the output's length.
+fn over_limit(
+    core: &Core,
+    input: std::fs::File,
+    input_bytes: u64,
+    set_bytes: u64,
+    free: u64,
+) -> Result<u64, BundleError> {
+    let op = Op::Bundle {
+        max_out: UNCAPPED,
+        memory: free,
+    };
+    let mut out = core
+        .bridge
+        .open(op, Box::new(input), BUNDLE_DEADLINE)
+        .map_err(|e| BundleError::Unavailable(e.to_string()))?;
+    let (mut length, mut last) = (0, None);
+    let mut piece = vec![0; 64 << 10];
+    loop {
+        match out.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => {
+                length += n as u64;
+                last = Some(piece[n - 1]);
+            }
+            Err(e) => return Err(BundleError::Unavailable(e.to_string())),
+        }
+    }
+    if last == Some(COMPLETE) {
+        Ok(length)
+    } else {
+        Err(BundleError::Memory {
+            needed: bundle_memory_need(input_bytes, set_bytes),
+            free,
+            started: true,
+        })
+    }
 }
 
 /// Adds the stored package `p` to `tree` under `node_modules/stored-<name>/`, and a use of it

@@ -84,6 +84,30 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Sets the process up for `op` with `limit` ([`memory::limit_op`]). A failure is no fault of
+/// the input and no lack of memory for it, so `out` is told what it was, in the form the op's
+/// reader takes; the op is not to be run.
+pub fn set_up(
+    op: Op,
+    limit: impl FnOnce(Op) -> Result<(), String>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Err(e) = limit(op) else { return Ok(()) };
+    let why = format!("the converter could not set itself up: {e}");
+    let told = match op {
+        Op::Bundle { .. } => out.write_all(&pidroid_convert_wire::encode_not_run(&why)),
+        Op::Unpack => pidroid_convert_wire::write_record(
+            out,
+            &pidroid_convert_wire::UnpackRecord::Refused(why.clone()),
+        )
+        .and_then(|_| out.write_all(&[COMPLETE])),
+        _ => Ok(()),
+    };
+    // The reader may be gone; the message is returned all the same.
+    let _ = told.and_then(|_| out.flush());
+    Err(why)
+}
+
 /// Why [`run_stream`] wrote no output.
 #[derive(Debug)]
 pub enum StreamError {
@@ -157,9 +181,10 @@ pub fn child_main() -> ExitCode {
         return ExitCode::from(2);
     };
     #[cfg(unix)]
-    if let Err(e) = memory::limit_op(op) {
+    if let Err(e) = set_up(op, memory::limit_op, &mut std::io::stdout().lock()) {
+        // Its output says so, which a failed exit would hide.
         eprintln!("{e}");
-        return ExitCode::from(3);
+        return ExitCode::SUCCESS;
     }
     match run_stream(op, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -167,5 +192,34 @@ pub fn child_main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(3)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pidroid_convert_wire::{decode_bundle, read_record, UnpackRecord};
+
+    #[test]
+    fn a_setup_failure_is_reported_as_what_it_is() {
+        let fails = |_| Err("cannot limit VmData".to_string());
+        let op = Op::Bundle {
+            max_out: UNCAPPED,
+            memory: 1,
+        };
+        let mut out = Vec::new();
+        assert!(set_up(op, fails, &mut out).is_err());
+        let why = "the converter could not set itself up: cannot limit VmData";
+        assert_eq!(decode_bundle(out, 1000), Err(WireError::NotRun(why.into())));
+        let mut out = Vec::new();
+        assert!(set_up(Op::Unpack, fails, &mut out).is_err());
+        assert_eq!(out.pop(), Some(COMPLETE));
+        assert_eq!(
+            read_record(&mut out.as_slice()).unwrap(),
+            UnpackRecord::Refused(why.into())
+        );
+        let mut out = Vec::new();
+        assert_eq!(set_up(op, |_| Ok(()), &mut out), Ok(()));
+        assert!(out.is_empty());
     }
 }

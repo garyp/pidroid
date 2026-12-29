@@ -17,3 +17,12 @@ Owner decision 40. The reviewed-change design's limits amendment (docs/superpowe
 
 An own-code change larger than today's caps can be proposed, reviewed and installed on an emulator with memory flat; the audit row is updated.
 
+
+## Notes
+
+**2026-12-29**
+
+When own code's caps go, so does the converter's exemption for builds with a bounded input (`BundleInput::bounded`
+in core convert.rs; packages design, limits amendment): own code of any size is then limited to the free memory like
+any other build, so its estimate and floor (the base tree needs 384 to 448 MiB of the limit) have to hold on an
+ordinary phone.

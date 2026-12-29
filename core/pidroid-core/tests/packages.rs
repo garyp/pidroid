@@ -435,3 +435,85 @@ async fn stop_while_unpacking_ends_the_converter_and_leaves_nothing() {
     assert!(until(|| fixture.under("staging").is_empty()).await);
     fixture.holds_only(0);
 }
+
+/// Stop does not wait for a converter that says nothing: it is closed at once.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stop_while_a_silent_converter_unpacks_ends_it_promptly() {
+    use std::os::unix::fs::PermissionsExt;
+    let tgz = Tgz::of("yaml").build();
+    let mock = registry(&[("yaml", &tgz)]).await;
+    let scripts = tempfile::tempdir().unwrap();
+    let (exe, pid) = (
+        scripts.path().join("converter.sh"),
+        scripts.path().join("pid"),
+    );
+    let script = format!(
+        "#!/bin/sh\necho $$ > {}\nexec /bin/sleep 600\n",
+        pid.display()
+    );
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let converter = Arc::new(ChildRunner::new(exe));
+    let fixture = Fixture::with(&mock, DiskSpace::new(|_| Ok(u64::MAX)), converter);
+    let started = || std::fs::read_to_string(&pid).is_ok_and(|t| t.ends_with('\n'));
+    stop_when(&fixture, &[entry("yaml", &tgz)], started).await;
+    let proc = PathBuf::from("/proc").join(std::fs::read_to_string(&pid).unwrap().trim());
+    assert!(until(|| !proc.exists()).await, "the converter still runs");
+    assert!(until(|| fixture.under("staging").is_empty()).await);
+    fixture.holds_only(0);
+}
+
+#[tokio::test]
+async fn an_archive_with_an_oversized_header_is_refused_by_name() {
+    let tgz = Tgz::of("yaml")
+        .entry(
+            EntryType::GNULongName,
+            "././@LongLink",
+            4 << 20,
+            io::repeat(b'a').take(4 << 20),
+        )
+        .file("package/x", b"")
+        .build();
+    let mock = registry(&[("yaml", &tgz)]).await;
+    let fixture = Fixture::new(&mock);
+    let e = fixture.add(&[entry("yaml", &tgz)]).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Could not add yaml@1.0.0: its archive has an oversized header."
+    );
+    fixture.holds_only(0);
+}
+
+/// `package.json` is the one file the converter holds whole, so its process has a memory limit
+/// of its own where nothing else puts one on it, as on a phone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unpack_that_would_hold_too_much_ends_its_converter() {
+    use std::process::{Command, Stdio};
+    const TEXT: &[u8] = br#"{"name":"yaml","version":"1.0.0"}"#;
+    let unpacks = |padding: u64| {
+        let size = padding + TEXT.len() as u64;
+        let data = io::repeat(b' ').take(padding).chain(TEXT);
+        let gz = GzEncoder::new(Vec::new(), Compression::fast());
+        let tgz = Tgz(tar::Builder::new(gz))
+            .entry(EntryType::Regular, "package/package.json", size, data)
+            .build();
+        let mut child = Command::new(CHILD)
+            .arg("unpack")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(&tgz);
+        });
+        let status = child.wait().unwrap();
+        writer.join().unwrap();
+        status.success()
+    };
+    assert!(unpacks(8 << 20));
+    assert!(!unpacks(384 << 20));
+}

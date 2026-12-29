@@ -7,6 +7,10 @@ use rustix::process::{setrlimit, Resource, Rlimit};
 
 use crate::Op;
 
+/// What an unpack may take beyond what its process holds at the start. It streams, but keeps the
+/// archive's extension headers and `package.json` whole; this is far more than a real one needs.
+const UNPACK_HEADROOM_BYTES: u64 = 256 << 20;
+
 /// What a limit counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Counted {
@@ -44,13 +48,16 @@ pub fn limit(counted: Counted, headroom: u64) -> Result<u64, String> {
         .map_err(|e| format!("cannot limit {field} to {cap}: {e}"))
 }
 
-/// Applies the memory limit `op` states, if it states one: on data, or where that cannot be
-/// set, on address space. This process then does this op and no other.
+/// Applies `op`'s memory limit, if it has one: a bundle's is what it states, an unpack's is
+/// fixed. It is on data, or where that cannot be set, on address space. This process then does
+/// this op and no other.
 pub fn limit_op(op: Op) -> Result<(), String> {
-    match op {
-        Op::Bundle { memory, .. } if memory > 0 => limit(Counted::Data, memory)
-            .or_else(|_| limit(Counted::AddressSpace, memory))
-            .map(drop),
-        _ => Ok(()),
-    }
+    let headroom = match op {
+        Op::Bundle { memory, .. } if memory > 0 => memory,
+        Op::Unpack => UNPACK_HEADROOM_BYTES,
+        _ => return Ok(()),
+    };
+    limit(Counted::Data, headroom)
+        .or_else(|_| limit(Counted::AddressSpace, headroom))
+        .map(drop)
 }

@@ -15,7 +15,8 @@
 //!   [`TRANSPILED`] and the JavaScript, or [`REFUSED`] and the error, then [`COMPLETE`].
 //! - **The JS build** ([`encode_bundle`], [`decode_bundle`]): the input is a tree's tar
 //!   (`pidroid_bundle::Tree::to_tar`); the output is [`BUNDLED`] and the build's files and report
-//!   (length-prefixed), or [`REFUSED`] and the error, then [`COMPLETE`].
+//!   (length-prefixed), or [`REFUSED`] and the error, or [`NOT_RUN`] and why the converter could
+//!   not start on it ([`encode_not_run`]), then [`COMPLETE`].
 //! - **Unpacking a package** ([`write_record`], [`read_record`]): the input is an npm tarball
 //!   (gzip tar); the output is one [`UnpackRecord::File`] per file, each followed by its bytes,
 //!   then [`UnpackRecord::Done`] or [`UnpackRecord::Refused`], then [`COMPLETE`]. It is read
@@ -46,6 +47,8 @@ pub enum WireError {
     Incomplete,
     /// A finished stream that breaks the format (too long, or not UTF-8).
     Invalid(String),
+    /// The converter did not run the op, for this reason: it could not set itself up.
+    NotRun(String),
 }
 
 impl std::fmt::Display for WireError {
@@ -53,6 +56,7 @@ impl std::fmt::Display for WireError {
         match self {
             Self::Incomplete => write!(f, "the converter's output ended without a status byte"),
             Self::Invalid(e) => write!(f, "bad converter output: {e}"),
+            Self::NotRun(e) => f.write_str(e),
         }
     }
 }
@@ -584,6 +588,17 @@ pub const BUNDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 
 /// The first byte of a bundle's output that holds the build ([`REFUSED`] holds the error).
 pub const BUNDLED: u8 = 2;
+/// The first byte of a bundle's output that says why it was not run.
+pub const NOT_RUN: u8 = 3;
+
+/// The output of a build the converter could not start on: nothing was built, and nothing is
+/// known about the tree.
+pub fn encode_not_run(why: &str) -> Vec<u8> {
+    let mut out = vec![NOT_RUN];
+    out.extend_from_slice(why.as_bytes());
+    out.push(COMPLETE);
+    out
+}
 
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -806,6 +821,7 @@ pub fn decode_bundle(
         REFUSED => String::from_utf8(r.0.to_vec())
             .map(Err)
             .map_err(|e| WireError::Invalid(e.to_string())),
+        NOT_RUN => Err(WireError::NotRun(String::from_utf8_lossy(r.0).into_owned())),
         BUNDLED => {
             let entry = r.string()?;
             let entry_source = r.bytes()?;

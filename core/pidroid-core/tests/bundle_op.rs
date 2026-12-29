@@ -307,10 +307,10 @@ fn a_set_that_cannot_fit_is_refused_at_once_with_both_numbers() {
     // No converter is there to start: the refusal comes first.
     let runner = ChildRunner::new("/nonexistent/pidroid-convert").with_free_memory(10 << 20);
     let tar = vec![0u8; 1 << 20];
-    let (needed, free, started) = memory_of(runner.bundle(&tar, PATIENT).map(drop));
+    let (needed, free, started) = memory_of(runner.bundle_of(&tar, 1, PATIENT).map(drop));
     assert_eq!(
         (needed, free, started),
-        (bundle_memory_need(tar.len() as u64, 0), 10 << 20, false)
+        (bundle_memory_need(tar.len() as u64, 1), 10 << 20, false)
     );
     let said = BundleError::Memory {
         needed,
@@ -333,8 +333,8 @@ fn a_set_of_packages_is_estimated_at_48_bytes_a_byte() {
 fn a_build_over_its_memory_limit_is_stopped_and_says_how_much() {
     let tar = tiny_tree("export const x = 1;\n").to_tar();
     // Enough by the estimate, far too little for the converter and its threads.
-    let free = bundle_memory_need(tar.len() as u64, 0) + 1;
-    let got = runner().with_free_memory(free).bundle(&tar, PATIENT);
+    let free = bundle_memory_need(tar.len() as u64, 1) + 1;
+    let got = runner().with_free_memory(free).bundle_of(&tar, 1, PATIENT);
     let (needed, said_free, started) = memory_of(got.map(drop));
     assert_eq!((said_free, started), (free, true));
     assert!(needed < free);
@@ -345,7 +345,7 @@ fn a_build_with_room_is_the_build_without_a_limit() {
     let tar = tiny_tree("export const x: number = 1;\n").to_tar();
     let limited = runner()
         .with_free_memory(4 << 30)
-        .bundle(&tar, PATIENT)
+        .bundle_of(&tar, 1, PATIENT)
         .expect("builds");
     assert_eq!(limited, runner().bundle(&tar, PATIENT).expect("builds"));
 }
@@ -356,12 +356,22 @@ fn to_file(
     disk: &DiskSpace,
     dir: &std::path::Path,
 ) -> Result<Vec<u8>, BundleError> {
-    let to = dir.join("bundle.out");
     let size = BundleInput {
         bytes: tar.len() as u64,
         set_bytes: 0,
     };
-    let got = runner.bundle_to_file(Box::new(Cursor::new(tar)), size, &to, disk, PATIENT);
+    to_file_from(runner, Box::new(Cursor::new(tar)), size, disk, dir)
+}
+
+fn to_file_from(
+    runner: &ChildRunner,
+    input: Box<dyn Read + Send>,
+    size: BundleInput,
+    disk: &DiskSpace,
+    dir: &std::path::Path,
+) -> Result<Vec<u8>, BundleError> {
+    let to = dir.join("bundle.out");
+    let got = runner.bundle_to_file(input, size, &to, disk, PATIENT);
     match got {
         Ok(n) => {
             let out = std::fs::read(&to).expect("the file");
@@ -411,7 +421,12 @@ fn a_bundle_to_a_file_that_fails_leaves_no_file() {
     );
     assert_eq!(got.map(drop), Err(BundleError::Killed));
     let small = runner().with_free_memory(1);
-    memory_of(to_file(&small, tar, &disk, dir.path()).map(drop));
+    let size = BundleInput {
+        bytes: tar.len() as u64,
+        set_bytes: 1,
+    };
+    let got = to_file_from(&small, Box::new(Cursor::new(tar)), size, &disk, dir.path());
+    memory_of(got.map(drop));
 }
 
 /// A converter that exits as a Rust panic does.
@@ -425,7 +440,7 @@ fn a_panic_under_a_memory_limit_is_still_a_refusal() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let got = ChildRunner::new(exe)
         .with_free_memory(1 << 30)
-        .bundle(b"tar", PATIENT);
+        .bundle_of(b"tar", 1, PATIENT);
     assert!(matches!(got, Err(BundleError::Refused(_))), "{got:?}");
 }
 
@@ -436,15 +451,208 @@ fn a_panic_under_a_memory_limit_is_still_a_refusal() {
 fn a_real_build_that_runs_out_under_its_limit_is_never_a_refusal() {
     let Some(tree) = real_tree() else { return };
     let tar = tree.to_tar();
-    let need = bundle_memory_need(tar.len() as u64, 0);
+    let need = bundle_memory_need(tar.len() as u64, 1);
     for step in 0..12u64 {
         let free = need + 1 + step * (24 << 20);
         match runner()
             .with_free_memory(free)
-            .bundle(&tar, BUNDLE_DEADLINE)
+            .bundle_of(&tar, 1, BUNDLE_DEADLINE)
         {
             Ok(_) | Err(BundleError::Memory { started: true, .. }) => {}
             other => panic!("with {free} free: {:?}", other.map(drop)),
         }
     }
+}
+
+/// A build whose whole input is bounded is not limited: PiDroid's own code builds whatever is
+/// free.
+#[test]
+fn a_bounded_build_is_neither_limited_nor_refused() {
+    let tar = tiny_tree("export const x = 1;\n").to_tar();
+    let none_free = runner().with_free_memory(1);
+    none_free.bundle(&tar, PATIENT).expect("built");
+    let dir = tempfile::tempdir().unwrap();
+    to_file(&none_free, tar, &DiskSpace::default(), dir.path()).expect("built");
+}
+
+#[test]
+fn an_input_over_the_cap_is_limited_without_packages_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let tar = vec![0; BUNDLE_MAX_INPUT + 1];
+    let small = runner().with_free_memory(1);
+    let got = to_file(&small, tar, &DiskSpace::default(), dir.path());
+    memory_of(got.map(drop));
+}
+
+/// A stand-in converter that runs `body`.
+#[cfg(unix)]
+fn scripted(dir: &std::path::Path, body: &str) -> ChildRunner {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join("converter.sh");
+    std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ChildRunner::new(exe).with_free_memory(1 << 30)
+}
+
+/// A byte now and then, for a few seconds: never silent for long, never done.
+#[cfg(unix)]
+const DRIP: &str = "i=0; while [ $i -lt 80 ]; do printf x; /bin/sleep 0.1; i=$((i+1)); done";
+
+#[cfg(unix)]
+#[test]
+fn a_limited_bundle_ends_at_its_deadline_though_the_converter_drips() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let got = scripted(dir.path(), DRIP).bundle_of(b"tar", 1, Duration::from_secs(1));
+    assert_eq!(
+        got.map(drop),
+        Err(BundleError::Unavailable("timed out".into()))
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// A build waits for the one before it no longer than its own time.
+#[cfg(unix)]
+#[test]
+fn a_build_that_cannot_take_its_turn_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = scripted(dir.path(), "printf . > \"$0.started\"; exec /bin/sleep 6");
+    let holder = runner.clone();
+    let held = std::thread::spawn(move || holder.bundle_of(b"tar", 1, PATIENT).map(drop));
+    while !dir.path().join("converter.sh.started").exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let busy = Err(BundleError::Unavailable(pidroid_core::convert::BUSY.into()));
+    let started = std::time::Instant::now();
+    let got = runner.bundle_of(b"tar", 1, Duration::from_millis(300));
+    assert_eq!(got.map(drop), busy);
+    let size = BundleInput {
+        bytes: 3,
+        set_bytes: 1,
+    };
+    let got = runner.bundle_to_file(
+        Box::new(Cursor::new(b"tar".to_vec())),
+        size,
+        &dir.path().join("out"),
+        &DiskSpace::default(),
+        Duration::from_millis(300),
+    );
+    assert_eq!(got.map(drop), busy);
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let _ = held.join();
+}
+
+/// A converter that cannot be asked what is free has not said that nothing is.
+struct Unreadable;
+
+impl Converter for Unreadable {
+    fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+        unreachable!("nothing is started")
+    }
+
+    fn free_memory(&self) -> Result<Option<u64>, String> {
+        Err("no answer".into())
+    }
+}
+
+#[test]
+fn free_memory_that_cannot_be_read_is_not_none_free() {
+    let got = Unreadable.bundle_of(b"tar", 1, PATIENT).map(drop);
+    assert!(
+        matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("no answer")),
+        "{got:?}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let size = BundleInput {
+        bytes: 3,
+        set_bytes: 1,
+    };
+    let got = Unreadable.bundle_to_file(
+        Box::new(Cursor::new(b"tar".to_vec())),
+        size,
+        &dir.path().join("out"),
+        &DiskSpace::default(),
+        PATIENT,
+    );
+    assert!(
+        matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("no answer")),
+        "{got:?}"
+    );
+}
+
+/// Gives nothing but an error.
+struct Broken;
+
+impl Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("the disk went away"))
+    }
+}
+
+#[test]
+fn a_build_of_input_not_read_whole_is_no_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = DiskSpace::default();
+    let tar = tiny_tree("export const x = 1;\n").to_tar();
+    // Everything arrives, and then reading fails: what was built may be of a cut input.
+    let failing = Box::new(Cursor::new(tar.clone()).chain(Broken));
+    let size = BundleInput {
+        bytes: tar.len() as u64,
+        set_bytes: 0,
+    };
+    let got = to_file_from(&runner(), failing, size, &disk, dir.path()).map(drop);
+    assert!(
+        matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("the disk went away")),
+        "{got:?}"
+    );
+    // Fewer bytes than the tar has.
+    let size = BundleInput {
+        bytes: tar.len() as u64 + 512,
+        set_bytes: 0,
+    };
+    let got = to_file_from(
+        &runner(),
+        Box::new(Cursor::new(tar)),
+        size,
+        &disk,
+        dir.path(),
+    )
+    .map(drop);
+    assert!(
+        matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("whole")),
+        "{got:?}"
+    );
+}
+
+/// A converter that could not set itself up ran nothing: not the tree's fault, and not a lack
+/// of memory.
+#[cfg(unix)]
+#[test]
+fn a_converter_that_did_not_run_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = dir.path().join("said");
+    let wire = pidroid_convert_wire::encode_not_run("cannot limit VmData");
+    std::fs::write(&said, wire).unwrap();
+    let runner = scripted(
+        dir.path(),
+        &format!("cat >/dev/null; cat {}", said.display()),
+    );
+    let why = |got: Result<(), BundleError>| match got {
+        Err(BundleError::Unavailable(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let held = why(runner.bundle_of(b"tar", 1, PATIENT).map(drop));
+    assert_eq!(held, "cannot limit VmData");
+    let size = BundleInput {
+        bytes: 3,
+        set_bytes: 1,
+    };
+    let got = runner.bundle_to_file(
+        Box::new(Cursor::new(b"tar".to_vec())),
+        size,
+        &dir.path().join("out"),
+        &DiskSpace::default(),
+        PATIENT,
+    );
+    assert_eq!(why(got.map(drop)), "cannot limit VmData");
 }

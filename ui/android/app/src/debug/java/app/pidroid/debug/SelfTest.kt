@@ -201,7 +201,7 @@ object SelfTest {
             "packages_real_wrong_hash" to ::packagesRealWrongHash,
             "packages_real_set" to ::packagesRealSet,
             "packages_real_bundle" to ::packagesRealBundle,
-            "bundle_base_limited" to ::bundleBaseLimited,
+            "bundle_base_unlimited" to ::bundleBaseUnlimited,
             "bundle_set_too_large_refused" to ::bundleSetRefused,
             "bundle_set_over_limit_fails_alone" to ::bundleSetOverLimit,
             "convert_stream_bundle" to ::convertStreamBundle,
@@ -503,11 +503,11 @@ object SelfTest {
         info("packages_real_bundle", "$out")
     }
 
-    /** PiDroid's own code still builds with its converter limited to what is free. */
-    private fun bundleBaseLimited(ctx: Ctx) {
+    /** PiDroid's own code builds with no memory limit on its converter. */
+    private fun bundleBaseUnlimited(ctx: Ctx) {
         val out = call("packageBundleBase")
-        check(out.getBoolean("ok") && out.getLong("free") > 0) { "$out" }
-        info("bundle_base_limited", "$out")
+        check(out.getBoolean("ok")) { "$out" }
+        info("bundle_base_unlimited", "$out")
     }
 
     private fun bundleSetRefused(ctx: Ctx) {
@@ -517,7 +517,7 @@ object SelfTest {
         info("bundle_set_too_large_refused", "$out")
     }
 
-    /** A set whose size is not stated: the converter's limit stops it, and nothing else is hurt. */
+    /** A set the estimate does not stop: the converter's limit stops it, and nothing else is hurt. */
     private fun bundleSetOverLimit(ctx: Ctx) {
         val app = Process.myPid()
         val runtime = RuntimeEvidence.runtimePids()

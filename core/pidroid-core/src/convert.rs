@@ -10,8 +10,9 @@
 //!   capped (`RLIMIT_AS`, per op) and its CPU time at the deadline plus a margin (`RLIMIT_CPU`);
 //! - Android: Kotlin's isolated `ConvertService` (`android:isolatedProcess`), reached through
 //!   `HostBridge.convert` (`jni/bridge.rs`); its process is killed at the deadline, and the
-//!   system's low-memory killer bounds its memory (owner decision 2026-11-27). A bundle's
-//!   process instead limits itself to the memory the phone has free.
+//!   system's low-memory killer bounds its memory (owner decision 2026-11-27). The process of a
+//!   bundle whose input is not bounded ([`BundleInput::bounded`]) instead limits itself to the
+//!   memory the phone has free.
 //!
 //! Every output ends in a status byte (`pidroid-convert-wire`): one without it is a crash.
 //!
@@ -23,13 +24,14 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use pidroid_bundle::BuildOutput;
 pub use pidroid_convert_wire::{ImageLimits, Op};
 
-use pidroid_convert_wire::{BUNDLED, COMPLETE, REFUSED, UNCAPPED};
+use pidroid_convert_wire::{BUNDLED, COMPLETE, NOT_RUN, REFUSED, UNCAPPED};
 
 use crate::disk_space::DiskSpace;
 
@@ -81,9 +83,132 @@ pub struct BundleInput {
     pub set_bytes: u64,
 }
 
+impl BundleInput {
+    /// Whether the whole input is under a size cap. Such a build is neither limited to the free
+    /// memory nor refused for it: the memory limit guards only builds whose input may be of any
+    /// size. A set of packages has no cap, so a build with one is limited, whoever's code is
+    /// beside it.
+    pub fn bounded(&self) -> bool {
+        self.set_bytes == 0 && self.bytes <= pidroid_convert_wire::BUNDLE_MAX_INPUT as u64
+    }
+}
+
 /// One build at a time where memory is limited: each takes what is free as its limit, which two
 /// would count twice.
-static BUILDING: Mutex<()> = Mutex::new(());
+static BUILDING: Turn = Turn {
+    taken: Mutex::new(false),
+    given: Condvar::new(),
+};
+
+/// A lock that is waited for no longer than a stated time.
+struct Turn {
+    taken: Mutex<bool>,
+    given: Condvar,
+}
+
+/// The turn, until dropped.
+struct Taken<'a>(&'a Turn);
+
+impl Turn {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.taken.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, wait: Duration) -> Option<Taken<'_>> {
+        let (mut taken, _) = self
+            .given
+            .wait_timeout_while(self.lock(), wait, |taken| *taken)
+            .unwrap_or_else(|e| e.into_inner());
+        if *taken {
+            return None;
+        }
+        *taken = true;
+        Some(Taken(self))
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *self.0.lock() = false;
+        self.0.given.notify_one();
+    }
+}
+
+/// How often a [`Watched`] read looks at its deadline and its stop flag.
+const WATCH_STEP: Duration = Duration::from_millis(200);
+
+/// A converter's streamed output that also ends at a deadline or when told to stop, however
+/// silent or however slow the converter is.
+pub(crate) struct Watched<'a> {
+    inner: Box<dyn Read + Send>,
+    stall: Duration,
+    deadline: Option<Instant>,
+    stop: Option<&'a AtomicBool>,
+}
+
+impl<'a> Watched<'a> {
+    /// [`Converter::open`] with its stall time, deadline and stop flag.
+    pub(crate) fn open(
+        converter: &(impl Converter + ?Sized),
+        op: Op,
+        input: Box<dyn Read + Send>,
+        stall: Duration,
+        deadline: Option<Instant>,
+        stop: Option<&'a AtomicBool>,
+    ) -> Result<Self, ConvertError> {
+        Ok(Self {
+            inner: converter.open(op, input, stall.min(WATCH_STEP))?,
+            stall,
+            deadline,
+            stop,
+        })
+    }
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let quiet = Instant::now();
+        loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+                return Err(io::Error::other("stopped"));
+            }
+            if self.deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.inner.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && quiet.elapsed() < self.stall => {}
+                read => return read,
+            }
+        }
+    }
+}
+
+/// What has been read of a build's input, and how that failed.
+#[derive(Default)]
+struct Seen {
+    bytes: u64,
+    failed: Option<String>,
+}
+
+/// A build's input, noting what is read of it: the thread that copies it to the converter has no
+/// one to tell.
+struct Tally {
+    inner: Box<dyn Read + Send>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Read for Tally {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buf);
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        match &read {
+            Ok(n) => seen.bytes += *n as u64,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => seen.failed = Some(e.to_string()),
+        }
+        read
+    }
+}
 
 /// Why a conversion gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,18 +320,31 @@ pub trait Converter: Send + Sync {
         Err(ConvertError::Failed("no converter".into()))
     }
 
-    /// The bytes of memory a build may take now; None where nothing limits it (desktop).
-    fn free_memory(&self) -> Option<u64> {
-        None
+    /// The bytes of memory a build may take now; None where nothing limits it (desktop). An
+    /// error is that it could not be asked.
+    fn free_memory(&self) -> Result<Option<u64>, String> {
+        Ok(None)
     }
 
     /// PiDroid's JS build of the tree in `tree_tar` (`pidroid_bundle::Tree::to_tar`), Rolldown
     /// run in the converter, within about `timeout` ([`BUNDLE_DEADLINE`](pidroid_convert_wire::BUNDLE_DEADLINE)
     /// is the usual). Blocking. The tree's own failure is [`BundleError::Refused`].
     ///
-    /// This process holds the input and the build whole, so both are capped. Where memory is
-    /// limited ([`Converter::free_memory`]), the converter limits itself to what is free.
+    /// This process holds the input and the build whole, so both are capped.
     fn bundle(&self, tree_tar: &[u8], timeout: Duration) -> Result<BuildOutput, BundleError> {
+        self.bundle_of(tree_tar, 0, timeout)
+    }
+
+    /// [`Converter::bundle`] of a tar of which `set_bytes` are packages. Where the input is not
+    /// bounded ([`BundleInput::bounded`]) and memory is limited ([`Converter::free_memory`]),
+    /// the converter limits itself to what is free, and `timeout` includes the wait for the
+    /// build before this one.
+    fn bundle_of(
+        &self,
+        tree_tar: &[u8],
+        set_bytes: u64,
+        timeout: Duration,
+    ) -> Result<BuildOutput, BundleError> {
         use pidroid_convert_wire::{bundle_read_limit, decode_bundle, WireError, BUNDLE_MAX_INPUT};
         if tree_tar.len() > BUNDLE_MAX_INPUT {
             return Err(BundleError::Refused(format!(
@@ -218,11 +356,11 @@ pub trait Converter: Send + Sync {
         let read_limit = bundle_read_limit(max_out);
         let size = BundleInput {
             bytes: tree_tar.len() as u64,
-            set_bytes: 0,
+            set_bytes,
         };
-        let limited = self.free_memory().is_some();
-        let _one = limited.then(|| BUILDING.lock().unwrap_or_else(|e| e.into_inner()));
-        let limit = MemoryLimit::of(self.free_memory(), size)?;
+        let deadline = Instant::now() + timeout;
+        let taken = limited(self, size, timeout)?;
+        let limit = taken.as_ref().map(|(_, limit)| *limit);
         let out = match &limit {
             None => self
                 .run(
@@ -233,29 +371,33 @@ pub trait Converter: Send + Sync {
                 )
                 .map_err(bundle_error),
             // A converter of its own, which the limit can be put on.
-            Some(limit) => self
-                .open(
-                    Op::Bundle {
-                        max_out,
-                        memory: limit.free,
-                    },
-                    Box::new(io::Cursor::new(tree_tar.to_vec())),
-                    timeout,
-                )
-                .map_err(bundle_error)
-                .and_then(|out| {
-                    let mut all = Vec::new();
-                    out.take(read_limit as u64)
-                        .read_to_end(&mut all)
-                        .map_err(read_error)?;
-                    Ok(all)
-                }),
+            Some(limit) => Watched::open(
+                self,
+                Op::Bundle {
+                    max_out,
+                    memory: limit.free,
+                },
+                Box::new(io::Cursor::new(tree_tar.to_vec())),
+                deadline.saturating_duration_since(Instant::now()),
+                Some(deadline),
+                None,
+            )
+            .map_err(bundle_error)
+            .and_then(|out| {
+                let mut all = Vec::new();
+                out.take(read_limit as u64)
+                    .read_to_end(&mut all)
+                    .map_err(read_error)?;
+                Ok(all)
+            }),
         };
         let built = out.and_then(|out| match decode_bundle(out, max_out) {
             Ok(Ok(build)) => Ok(build),
             Ok(Err(text)) => Err(BundleError::Refused(text)),
             Err(WireError::Incomplete) => Err(BundleError::Killed),
-            Err(e @ WireError::Invalid(_)) => Err(BundleError::Unavailable(e.to_string())),
+            Err(e @ (WireError::Invalid(_) | WireError::NotRun(_))) => {
+                Err(BundleError::Unavailable(e.to_string()))
+            }
         });
         built.map_err(|e| {
             log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
@@ -267,7 +409,9 @@ pub trait Converter: Send + Sync {
     /// the `size` stated, written to `to` as the converter's wire format
     /// ([`pidroid_convert_wire::encode_bundle`]); returns its length. This process holds
     /// neither, so neither is capped: the converter's memory and `disk` are the limits. It ends
-    /// when no output comes for `stall`. Blocking. On a failure there is no file.
+    /// when no output comes for `stall`, which is also the longest it waits for a build before
+    /// it. A build of input that was not read whole is no build. Blocking. On a failure there is
+    /// no file.
     fn bundle_to_file(
         &self,
         input: Box<dyn Read + Send>,
@@ -276,17 +420,22 @@ pub trait Converter: Send + Sync {
         disk: &DiskSpace,
         stall: Duration,
     ) -> Result<u64, BundleError> {
-        let limited = self.free_memory().is_some();
-        let _one = limited.then(|| BUILDING.lock().unwrap_or_else(|e| e.into_inner()));
-        let limit = MemoryLimit::of(self.free_memory(), size)?;
+        let taken = limited(self, size, stall)?;
+        let limit = taken.as_ref().map(|(_, limit)| *limit);
         let op = Op::Bundle {
             max_out: UNCAPPED,
             memory: limit.map_or(0, |l| l.free),
         };
+        let seen = Arc::default();
+        let input = Box::new(Tally {
+            inner: input,
+            seen: Arc::clone(&seen),
+        });
         let built = self
             .open(op, input, stall)
             .map_err(bundle_error)
             .and_then(|out| write_build(out, to, disk));
+        let built = whole(built, &seen, size.bytes);
         built.map_err(|e| {
             // Not there when the converter did not start.
             let _ = std::fs::remove_file(to);
@@ -294,6 +443,49 @@ pub trait Converter: Send + Sync {
             stopped_for(e, limit)
         })
     }
+}
+
+/// `built`, unless its input of `bytes` was not read whole: the converter then had a cut tar,
+/// and neither what it built of it nor why it refused it says anything about the tree.
+fn whole(
+    built: Result<u64, BundleError>,
+    seen: &Mutex<Seen>,
+    bytes: u64,
+) -> Result<u64, BundleError> {
+    let seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    let cut = |why: &str| {
+        Err(BundleError::Unavailable(format!(
+            "its input was not read whole, {} of {bytes} bytes{why}",
+            seen.bytes
+        )))
+    };
+    match (&seen.failed, built) {
+        (Some(e), _) => cut(&format!(": {e}")),
+        (None, Ok(_) | Err(BundleError::Refused(_))) if seen.bytes != bytes => cut(""),
+        (None, built) => built,
+    }
+}
+
+/// The turn and the memory limit of a build of `size`, waiting at most `wait` for the build
+/// before it; None where the build is not limited.
+fn limited(
+    converter: &(impl Converter + ?Sized),
+    size: BundleInput,
+    wait: Duration,
+) -> Result<Option<(Taken<'static>, MemoryLimit)>, BundleError> {
+    let free = || {
+        converter.free_memory().map_err(|e| {
+            BundleError::Unavailable(format!("the free memory could not be read ({e})"))
+        })
+    };
+    if size.bounded() || free()?.is_none() {
+        return Ok(None);
+    }
+    let taken = BUILDING
+        .take(wait)
+        .ok_or_else(|| BundleError::Unavailable(BUSY.into()))?;
+    // Read again: the build before this one has given its memory back.
+    Ok(MemoryLimit::of(free()?, size)?.map(|limit| (taken, limit)))
 }
 
 /// The memory limit of one build.
@@ -397,7 +589,7 @@ fn write_build(mut from: impl Read, to: &Path, disk: &DiskSpace) -> Result<u64, 
         };
         first.get_or_insert(piece[0]);
         last = piece[n - 1];
-        if first == Some(REFUSED) {
+        if matches!(first, Some(REFUSED | NOT_RUN)) {
             text.extend_from_slice(&piece[..n.min(TEXT - text.len())]);
         }
         let room = disk.claim(to, n as u64).map_err(failed)?;
@@ -410,14 +602,17 @@ fn write_build(mut from: impl Read, to: &Path, disk: &DiskSpace) -> Result<u64, 
     }
     match first {
         Some(BUNDLED) => Ok(length),
-        Some(REFUSED) => {
+        Some(status @ (REFUSED | NOT_RUN)) => {
             // The status byte, if all of the text was kept.
             if text.len() as u64 == length {
                 text.pop();
             }
-            Err(BundleError::Refused(
-                String::from_utf8_lossy(&text[1..]).into_owned(),
-            ))
+            let why = String::from_utf8_lossy(&text[1..]).into_owned();
+            Err(if status == REFUSED {
+                BundleError::Refused(why)
+            } else {
+                BundleError::Unavailable(why)
+            })
         }
         _ => Err(BundleError::Unavailable(
             "the converter's output is not a build".into(),
@@ -661,8 +856,8 @@ impl Drop for ChildStream {
 }
 
 impl Converter for ChildRunner {
-    fn free_memory(&self) -> Option<u64> {
-        self.free
+    fn free_memory(&self) -> Result<Option<u64>, String> {
+        Ok(self.free)
     }
 
     #[cfg(unix)]
@@ -739,7 +934,8 @@ impl Converter for ChildRunner {
             said: None,
         };
         let failed = |e: io::Error| ConvertError::Failed(format!("{CANNOT_START}a thread: {e}"));
-        // A crashed or killed child closes its end: the copy fails and the thread ends.
+        // A crashed or killed child closes its end: the copy fails and the thread ends. What
+        // cannot be read is for the reader given to note.
         std::thread::Builder::new()
             .name("convert-write".into())
             .spawn(move || {

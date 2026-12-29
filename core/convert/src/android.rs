@@ -73,7 +73,8 @@ pub extern "system" fn Java_app_pidroid_convert_ConvertNative_stream<'caller>(
             let p = params(env, &params_array)?;
             let op = Op::decode(op, &p)
                 .ok_or_else(|| jni::errors::Error::ParseFailed(format!("bad op {op} {p:?}")))?;
-            crate::memory::limit_op(op).map_err(jni::errors::Error::ParseFailed)?;
+            crate::set_up(op, crate::memory::limit_op, &mut &output)
+                .map_err(jni::errors::Error::ParseFailed)?;
             stream(op, input, output).map_err(jni::errors::Error::ParseFailed)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
