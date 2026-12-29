@@ -148,29 +148,36 @@ which needs the kernel's screen.
 
 ## 6. The steps
 
-Two releases, on the owner's word of 2026-12-29 ("I don't think we need to spread it over so many releases ... I
-would suggest that we compress that project into fewer releases"): preparation during 2.6.0, the split and the whole
-move in 2.7.0, changes from the phone in 2.8.0. The steps keep their order and merge one after another on main.
+Compressed on the owner's word of 2026-12-29 ("I don't think we need to spread it over so many releases ... I
+would suggest that we compress that project into fewer releases"): preparation during 2.6.0, the split first in
+2.7.0, the move in slices from 2.7.0 and complete by 2.8.0 at the latest, changes from the phone in the release after
+the move is complete. The steps keep their order and merge one after another on main.
 `docs/superpowers/specs/2026-12-29-trusted-side-fewer-releases.md` gives the reasons.
+
+The move is not promised whole for 2.7.0 because of the other work planned there (owner's release plan of
+2026-12-29): skills and built-ins as extensions change the review code, and settings pages and the pull request
+button change user jobs and the checks behind a form tap. Those are parts that move, and a slice is not translated
+while a feature is being built in it.
 
 | Step | What | Release |
 |---|---|---|
 | 0 | Less to move: one "waiting on you" mechanism (pid-fixt), one review (pid-qabj), named permissions replaced by paths | 2.5.0, 2.6.0 |
 | 0b | Measure the code mode script process on an emulator (pid-kmjn): start time, one event and reply across the process boundary, memory beside the runtime, with a bundle of realistic size. The interface written down; 2.6.0's new core code placed on the side it will live on. **Preparation, in new files:** the kernel starts a confined, signed JavaScript process that does nothing yet; the release workflow signs the trusted bundle; the harness that records exchanges; the paper review of section 8. **The phone check (pid-alfp):** the owner runs a development build with the idle process for a day or two, and it counts how often Android stopped the process and its memory. If the check fails, the plan changes before any policy has moved | 2.6.0 |
 | 1 | **The split in Rust:** two crates, the interface of section 4, an owner for every table, the recorded exchanges . The first change after 2.6.0 is cut, since it moves the files that pid-qabj and pid-fixt change | 2.7.0 |
-| 2 | **The trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key. First slices move. Checked on a phone: whether Android kills the process in the background (pid-alfp). From here the architecture page's rule changes (appendix A) | 2.7.0 |
-| 3 | **The rest of policy moves.** Events that read each other's rows move together (a request, its answer, its end). A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change | 2.7.0 |
-| 4 | **Change the trusted side from the phone** (section 7). Its design and build can run during 2.7.0; the merge waits for 2.7.0 to be out | 2.8.0 |
+| 2 | **The trusted process:** the kernel starts a confined JavaScript process from a bundle shipped in the APK and signed with the release key. First slices move. Checked on a phone: whether Android kills the process in the background (pid-alfp). From here the architecture page's rule changes (appendix A) . In 2.7.0 the slices that no other 2.7.0 work touches move: permission decisions and their cards | 2.7.0 |
+| 3 | **The rest of policy moves.** Events that read each other's rows move together (a request, its answer, its end). A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change . Review and user jobs move after the features that change them have landed | 2.7.0 if there is time, otherwise 2.8.0 |
+| 4 | **Change the trusted side from the phone** (section 7). Its design and build can run during 2.7.0; the merge waits for the release that completes the move to be out | The release after the move is complete: 2.8.0, or 2.9.0 |
 | 5 | **More of the core follows,** piece by piece from the survey's Rust table, as ordinary work | After |
 
-- **Why 2.8.0 is separate.** Once every approval is decided in a separate process, a stopped process means requests
+- **Why changes from the phone are a release of their own.** Once every approval is decided in a separate process, a stopped process means requests
   are refused. That should settle in real use before the same code becomes replaceable on the phone, so a fault has
   one possible cause. Step 4 also has its own security review.
 - **Main stays shippable.** Policy moves in slices behind one interface, and each slice deletes its Rust when the
-  JavaScript passes the recorded exchanges. If 2.7.0 must be cut before the last slice, it ships with some policy in
-  Rust and some in JavaScript, and the rest follows.
-- **Other 2.7.0 work** that touches permissions, approval cards or review is scheduled after the slice it touches,
-  or kept out of 2.7.0.
+  JavaScript passes the recorded exchanges. So 2.7.0 ships with whatever has moved, some policy in Rust and some in
+  JavaScript, and needs no decision in advance about where the line falls.
+- **The split goes first in 2.7.0,** as the first change after 2.6.0 is cut. The features of 2.7.0 are then written
+  on the side they will live on. A feature and the slice it changes are never worked on at the same time: the
+  feature lands in Rust, then its slice moves.
 
 ## 7. Step 4: changes made on the phone
 
@@ -214,7 +221,8 @@ addition: the fingerprint.
 
 - **During 2.6.0, before any slice moves:** the interface and the kept restrictions of section 5, on paper, by a
   reviewer who did not write them; and the phone check of step 0b.
-- **Adversarial, once, before 2.7.0 is cut,** covering both the split and the move (product manager's condition),
+- **Adversarial, before each release that moves policy** (2.7.0, and 2.8.0 if the move finishes there), covering the
+  split and every slice moved so far (product manager's condition),
   aimed at the untrusted side, which is still the adversary. It starts when the last slice is in review, not at the
   cut:
   - hostile request fields aimed at the trusted side's parsing and at what cards say;
@@ -222,11 +230,10 @@ addition: the fingerprint.
   - no path from either JavaScript process to a secret's value, and no secret sent to an address it is not bound to;
   - the trusted process killed or hung: requests are refused and the app recovers;
   - the old Phase 4 classes.
-- **The update check for 2.7.0** also covers both the split and the move (product manager's condition): data written
-  by the last release (2.6.0), with waiting cards, lasting answers and reviews in it, is updated to 2.7.0 in one
-  migration and behaves the same. If 2.7.0 is cut with some policy still in Rust, the check runs on that mix, and
-  again for the release that finishes the move.
-- **Before 2.8.0 is cut:** forged, replayed, reordered or downgraded changes; the build and load checks of section 7.
+- **The update check** covers the split and the move (product manager's condition): data written by the last
+  release, with waiting cards, lasting answers and reviews in it, is updated in one migration and behaves the same.
+  It runs for 2.7.0 on the mix that ships, and again for the release that finishes the move.
+- **Before the release with changes from the phone is cut:** forged, replayed, reordered or downgraded changes; the build and load checks of section 7.
 
 ## 9. Checked against the commitments
 
@@ -261,6 +268,9 @@ addition: the fingerprint.
   the third look's points on signing, building, notices and migration order are in section 7.
 - 2026-12-29: the releases compressed from four to two on the owner's word (section 6); reviews and the update check
   regrouped to match (section 8). No change to what is built.
+- 2026-12-29, later: with the owner's release plan (packages in 2.6.0; skills and built-ins as extensions, settings
+  pages and the pull request button in 2.7.0), the split stays first in 2.7.0 and the move is complete by 2.8.0 at
+  the latest; changes from the phone follow in the next release (section 6).
 - Version 3: the floor and the other defences against the trusted side removed on the owner's word (section 5).
   Not taken from the third look, because the owner asked for today's process unchanged: signing a list of changed
   answers and allowing only those after an update, and asking for the fingerprint again when an update changed a
@@ -292,5 +302,6 @@ rebase process.
 > design (docs/superpowers/specs/2026-12-28-trusted-side-design.md, version 3) drops the kernel's address record,
 > kernel-drawn address lines and the hostile-bundle test, and lists what is kept and why in its section 5. Releases
 > (as of 2026-12-29, compressed on the owner's word): preparation and the phone check in 2.6.0, the split and all
-> of permissions and review in trusted JavaScript in 2.7.0, on-phone changes in 2.8.0.
+> of permissions and review in trusted JavaScript from 2.7.0 and complete by 2.8.0, on-phone changes in the release
+> after that.
 > Nothing is open for the owner. The independent reviewer passed version 3 against his words (fourth look).
