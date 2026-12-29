@@ -596,3 +596,41 @@ async fn restart_keeps_proposals_and_ends_propose_interrupted() {
     assert!(!skill(dir.path(), "trip").exists());
     within("close", agent.close()).await.unwrap();
 }
+
+/// The card of a waiting proposal is compared again at each start, so one stored with shortened lines shows them
+/// whole, against the skill as it is now.
+#[tokio::test]
+async fn restart_compares_a_stored_proposal_again() {
+    let dir = tempfile::tempdir().unwrap();
+    trip_draft(dir.path());
+    let long = "word ".repeat(100);
+    let md = format!("{TRIP_MD}\n{long}\n");
+    write_files(&draft(dir.path(), "trip"), &[("SKILL.md", md.as_bytes())]);
+    write_files(
+        &skill(dir.path(), "trip"),
+        &[("SKILL.md", TRIP_MD.as_bytes())],
+    );
+    let server = model(&[propose("trip")]).await;
+    let agent = restart(dir.path(), &server).await;
+    within("submit", agent.submit("propose it", "r1", None))
+        .await
+        .unwrap();
+    let staged = agent.skills().proposals();
+    assert_eq!(staged.len(), 1);
+    within("close", agent.close()).await.unwrap();
+
+    let db = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE skill_proposals SET view_json = json_set(view_json, '$.diff_from_current', '+word wo')",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+
+    let agent = restart(dir.path(), &server).await;
+    assert_eq!(agent.skills().proposals(), staged);
+    within("close", agent.close()).await.unwrap();
+}
