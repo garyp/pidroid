@@ -42,6 +42,8 @@ parts_for() {
     mise.toml | mise.lock) echo "$PARTS"; return ;;
     # Test code that nothing else is built from. Fixtures are not: the debug APK's mock holds some.
     ui/test/*) echo ui; return ;;
+    # The emulator's mock GitHub imports these.
+    runtime-js/test/fixtures/*) ;;
     runtime-js/test/*) echo core; return ;;
   esac
   if [[ "$f" =~ ^core/[^/]+/tests/.*\.rs$ ]]; then

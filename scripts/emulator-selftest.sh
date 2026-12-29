@@ -26,8 +26,8 @@
 #
 # A run of `ui` keeps the test APK it built (`app-ui.apk` in $UI_LOG_DIR, default a new temporary
 # directory), and `UI_APK=<apk>` runs that APK without building. A failed run ends by printing the
-# command that reruns, with the same APK, the journeys that did not pass (each with its chain). Run
-# it from the same checkout: it takes the mock GitHub and the drives' files from there.
+# command that reruns, with the same APK, the journeys that did not pass or whose drive failed (each
+# with its chain), one command per failed shard. Run it from the same checkout: it takes the mock GitHub and the drives' files from there.
 # `--rerun-list <log> <test>,<test>...` prints that list from a saved log.
 #
 # J67 (`share_own_change`) needs a mock GitHub on the emulator: a run with it (the full `ui` run's shard, or `UI_ONLY`
@@ -66,7 +66,8 @@
 # crash of the app, or QUIET_S seconds (default 60; 100 for lifecycle and all; 300 for perf, htmlperf, mmrprobe and splitprobe) with no
 # new test line. KEEP_GOING=1, the default for `ui`, carries on past a `FAIL` line or a DRIVE-FAIL
 # to DONE, to find every failed journey in one run (a crash, PiDroid's own error dialog or the
-# silence still stop it); the run fails all the same. KEEP_GOING=0 stops at the first.
+# silence still stop it); the run fails all the same. After a failed drive it presses Back and
+# launches the app again first. KEEP_GOING=0 stops at the first.
 #
 # Drives (the user journeys, docs/testing/user-journeys.md): a test that needs what only the
 # device's own UI can do (the system pickers, the notification shade, Home, Back) logs
@@ -146,15 +147,31 @@ ui_test_names() {
   grep -o "^  pidroidTest('[A-Za-z0-9_]*'" "$ROOT/ui/integration_test/app_test.dart" | sed "s/.*('//; s/'//"
 }
 
-# The tests of $2 (comma separated) to run again after a run with log $1: those without a PASS line, each with
-# its whole chain of ui/integration_test/shards.txt, in source order. All of $2 when each has passed.
+# The tests of $2 (comma separated) to run again after a run with log $1: those without a PASS line and those
+# whose drive failed, each with its whole chain of ui/integration_test/shards.txt, in source order. All of $2 when
+# that leaves none. A drive's journey is the one of the first result after its `DRIVE <n>` line; `DRIVE-FAIL <n>:`
+# lines name the last such line before them.
 ui_rerun_list() {
   node -e '
     const fs = require("fs");
     const [log, asked, shardsFile, names] = process.argv.slice(1);
     const requested = asked.split(",");
     const passed = new Set([...fs.readFileSync(log, "utf8").matchAll(/^PASS ([A-Za-z0-9_]+)\b/gm)].map((m) => m[1]));
-    let again = requested.filter((t) => !passed.has(t));
+    const results = [];
+    const asked_at = new Map();
+    const driven = new Set();
+    const failedAt = [];
+    fs.readFileSync(log, "utf8").split("\n").forEach((line, i) => {
+      let m;
+      if ((m = /^(?:PASS|FAIL) ([A-Za-z0-9_]+)\b/.exec(line))) results.push([i, m[1]]);
+      else if ((m = /^DRIVE (\d+) /.exec(line))) asked_at.set(m[1], i);
+      else if ((m = /^DRIVE-FAIL (\d+):/.exec(line)) && asked_at.has(m[1])) failedAt.push(asked_at.get(m[1]));
+    });
+    for (const at of failedAt) {
+      const owner = results.find(([i]) => i > at);
+      if (owner) driven.add(owner[1]);
+    }
+    let again = requested.filter((t) => !passed.has(t) || driven.has(t));
     if (!again.length) again = requested;
     const chains = fs.readFileSync(shardsFile, "utf8").split("\n")
       .map((l) => /^\d+\s+(\S+)$/.exec(l.replace(/#.*/, "").trim())?.[1].split(","))
@@ -168,7 +185,7 @@ ui_rerun_list() {
 ui_rerun_hint() {
   local apk=""
   if [ -s "$1" ]; then apk="UI_APK=$1 "; fi
-  echo "rerun: ${apk}UI_ONLY=$(ui_rerun_list "$2" "$3") scripts/emulator-selftest.sh ui" >&2
+  echo "rerun: ${apk}UI_ONLY=$(ui_rerun_list "$2" "$3") mise exec -- scripts/emulator-selftest.sh ui" >&2
 }
 
 # Packs the chains of ui/integration_test/shards.txt into $1 shards: prints `<k> <test>,<test>,...`
@@ -266,13 +283,10 @@ run_ui_shards() {
   echo "== ui shards done in $((SECONDS - started)) s (logs in $dir) ==" >&2
   if [ "${#failed[@]}" -gt 0 ] || [ "$bad" -ne 0 ] || [ "$passed" -ne "$total" ] || [ "$expected" -ne "$total" ]; then
     echo "FAILED: shards failed: ${failed[*]:-none}; SELFTEST DONE passed=$passed failed=$bad expected=$expected of $total tests" >&2
-    local again=""
+    # One command per failed shard, so that each rerun fits one emulator's time limit.
     for k in "${failed[@]}"; do
-      again+="$(awk -v k="$k" '$1 == k { print $2 }' <<<"$plan"),"
+      ui_rerun_hint "$apk" "$dir/shard-$k.out" "$(awk -v k="$k" '$1 == k { print $2 }' <<<"$plan")"
     done
-    again="${again%,}"
-    [ -n "$again" ] || again="$(ui_test_names | paste -sd,)"
-    ui_rerun_hint "$apk" "$dir/ui.log" "$again"
     exit 1
   fi
   echo "SELFTEST DONE passed=$passed failed=$bad expected=$expected ($n shards, $((SECONDS - started)) s)" >&2
@@ -394,8 +408,12 @@ echo "emulator $EMU" >&2
 LOG="$(mktemp)"
 cleanup() {
   local status=$?
-  if [ "$status" -ne 0 ] && [ "$SUITE" = ui ] && [ -z "${UI_SHARD_CHILD:-}" ]; then
-    ui_rerun_hint "$APK_KEPT" "$LOG" "${UI_ONLY:-$(ui_test_names | paste -sd,)}" || true
+  if [ "$SUITE" = ui ]; then
+    # The failed drives join the run's lines, which the rerun list reads (a shard's: its .out).
+    grep '^DRIVE-FAIL' "${DRIVE_LOG:-/dev/null}" | tee -a "$LOG" || true
+    if [ "$status" -ne 0 ] && [ -z "${UI_SHARD_CHILD:-}" ]; then
+      ui_rerun_hint "$APK_KEPT" "$LOG" "${UI_ONLY:-$(ui_test_names | paste -sd,)}" || true
+    fi
   fi
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
   if [ -n "${GITHUB_PIDS:-}" ]; then
@@ -929,6 +947,17 @@ FILTER='
     else if (/app\.pidroid\.debug:convert/.test(text) || /isolated_app/.test(text) ||
              ["AndroidRuntime", "HeifDecoderImpl", "ImageDecoder", "AvifDecoder", "CrabbyAvif"].includes(tag)) console.log("CONVERT-PROC " + (tag ? tag + ": " : "") + text.trim());
   }'
+# Brings the app back to the front after a failed drive left its later commands unrun: Back closes the
+# notification shade, a picker or another app's screen, and the launch returns to PiDroid.
+recover_app() {
+  local i
+  for i in 1 2 3; do
+    "$RC" android press-button "$EMU" back >/dev/null || true
+    sleep 1
+  done
+  launch
+}
+
 # Whether a failed journey or drive leaves the run going (see the header).
 if [ "$SUITE" = ui ]; then KEEP_GOING="${KEEP_GOING:-1}"; else KEEP_GOING="${KEEP_GOING:-0}"; fi
 PRINTED=0
@@ -1012,6 +1041,7 @@ while :; do
         fail_fast "drive $n failed: $(grep "^DRIVE-FAIL $n:" "$DRIVE_LOG" | tail -1)"
       fi
       echo "drive $n failed; its journey fails, and the run carries on" >&2
+      recover_app
     fi
     # A drive can take minutes: it is not the app being quiet.
     LAST_LINE=$SECONDS

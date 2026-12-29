@@ -36,9 +36,9 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   cold build. The suite's session adds `--partition 1/2`, and the third runs
   `mise exec -- scripts/test.sh --only runtime-js,workspace,remote --partition 2/2`.
 
-  A failed journey does not stop the others. The `ui` run ends by printing a `rerun:` command, which runs the journeys
-  that did not pass with the same APK: run it from the same checkout. A failure that passes on a rerun is still
-  reported and ticketed (search first).
+  A failed journey does not stop the others. The `ui` run ends by printing a `rerun:` command for each shard that
+  failed, which runs its failed journeys with the same APK: run it from the same checkout. A failure that passes on a
+  rerun is still reported and ticketed (search first).
 - [ ] **A later commit (a fix, a late merge, the version PR).** For each SHA that a part of the round passed on, run
   `scripts/release-retest.sh <that SHA> <the new commit>` and run only what it prints. Record the new SHA.
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:

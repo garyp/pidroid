@@ -41,6 +41,8 @@ check nothing .tickets/pid-1.md docs/design.md .agents/skills/x/SKILL.md CLAUDE.
 check documents docs/CHANGELOG.md docs/release/known-limits.md
 check core core/pidroid-core/tests/git_tool.rs core/pidroid-core/tests/common/mod.rs
 check core runtime-js/test/git.test.mjs
+# The emulator's mock GitHub imports these.
+check "$all" runtime-js/test/fixtures/git-server.mjs
 check ui ui/test/about_page_test.dart
 check "ui android emulator" ui/lib/main.dart
 check "ui android emulator" ui/android/app/src/main/A.kt
@@ -92,5 +94,9 @@ rerun four one,two,three,four 'PASS one (1 ms)' 'PASS two (1 ms)' 'PASS three (1
 rerun one,two,five one,two,three,five 'PASS one (1 ms)' 'FAIL two: boom' 'PASS three (1 ms)'
 # Every journey passed but the run failed (a drive, say): all of them.
 rerun three,four three,four 'PASS three (1 ms)' 'PASS four (1 ms)'
+# A journey whose drive failed runs again though it passed: its result is the first after the DRIVE line. Drive
+# numbers start over in each shard's log.
+rerun four,five three,four,five 'DRIVE 1 back' 'PASS three (1 ms)' 'DRIVE 1 back' 'PASS four (1 ms)' \
+  'DRIVE-FAIL 1: no node' 'FAIL five: boom'
 
 echo "release-retest: all checks passed"
