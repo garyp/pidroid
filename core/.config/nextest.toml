@@ -89,11 +89,15 @@ threads-required = "num-cpus"
 # pidroid-cli's integration tests start agents and take about 70 min in all on a 2-vCPU runner, so they
 # run only in the full suite. The default profile's settings and overrides still apply.
 #
-# A guard test checks the source tree, the dependency graph or shared vectors: it starts no agent, needs
-# nothing built beyond the test binary and takes seconds. Add each new one to this list.
+# A guard test checks a pinned list or a rule over the source tree, the dependency graph or shared
+# vectors, and takes seconds: the host functions (their names, and that each refuses hostile input), the
+# reserved extension names, and the source scanners. Add each new one to this list.
 [profile.quick]
 default-filter = '''
   not ((package(pidroid-core) | package(pidroid-cli)) & kind(test))
     | (package(pidroid-core) & kind(test)
-      & test(/^(crate_rules|device_decl|mcp_oauth_rules|no_rolldown_in_core|paths|provider_neutral)::/))
+      & (test(/^(crate_rules|device_decl|interface_pin|mcp_oauth_rules|no_rolldown_in_core|paths|provider_neutral)::/)
+        | test(=adversarial_boundary::decoders_never_panic) | test(=approvals::no_host_fn_answers_approvals)
+        | test(=ext_propose::no_runtime_path_installs)
+        | test(=tool_views::registry_names_are_reserved_against_the_booted_registry)))
 '''

@@ -1,6 +1,6 @@
 ---
 id: pid-w425
-status: in_progress
+status: closed
 deps: []
 links: [pid-ht9l, pid-hyyl]
 created: 2026-12-29T17:08:44Z
@@ -18,3 +18,9 @@ Lightest option first (docs/agent-memory/lightest-design.md): add the cheap test
 
 A new host function that accepts junk, a new reserved extension name and a changed built-in tool result each fail a check that runs before the merge; the added PR check time is recorded.
 
+
+## Notes
+
+**2026-12-29T18:21:27Z**
+
+Done: the quick tier runs the pinned-list tests (about 22 test-seconds, 9 s on 4 cores); scripts/pr-checks.sh has a local rust-affected job for changed built-ins and core extensions (not run by CI). The job leaves out the large-repository git tests (pid-pvfa); the release suite runs them. Not covered: a test that reaches a tool another way, and built-ins that no Rust test calls.
