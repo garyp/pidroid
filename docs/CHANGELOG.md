@@ -1,3 +1,101 @@
+## 2.5.0
+
+### For you
+
+**Before you update**
+
+- Extensions written for an older PiDroid are turned off, and you are told. Ask the assistant to update them; their
+  files are kept. This affects extensions with their own commands, taps, always-shown status items, model providers or
+  permissions. An extension that only adds tools usually keeps working. A script or extension that reads another tool's
+  result as text may need updating too (see "For the agent"). (pid-w3eh, pid-50fs, pid-hep8, #330, #355, #357)
+- Much of PiDroid's own code moved in this release. If you approved a change to it that added files or built on code
+  that moved, the change may not carry over. PiDroid then starts without your code changes and the Inbox names the one
+  that did not fit. Nothing is lost; ask the assistant to redo it. (pid-10x0, pid-s3qe, #332)
+
+**New**
+
+- The steps between two replies fold into one line, which opens to the calls and their details. Approvals, questions
+  and failures stay in view. (pid-wqqs, #324)
+- You can send messages while a reply runs. Each shows as Waiting, with Take back, and is delivered in order. Stop puts
+  waiting messages back in the composer. (pid-97de, #328)
+- Search in Chats also finds what was said in a conversation, and opens it at that message. (pid-xc34, pid-jly5, #326,
+  #337)
+- The git tool can clone repositories far larger than before, shows progress, and can commit and push a few changed
+  files in them. With more than 10,000 files, or 3,000 in one folder, it cannot check what changed, switch branches,
+  pull or merge. It also cannot check out or merge a file over 32 MB, or push more than 32 MB at once. A full phone or
+  a server that stops sending ends with a plain message. (pid-5sk5, pid-tuoh, #366)
+- A scheduled AI task that is due while the phone is offline waits up to 24 hours for a connection, instead of failing.
+  It can start up to 30 minutes after the connection returns, or later if Android or PiDroid has paused background work.
+  After 24 hours it is skipped, with a notification and Retry. (pid-i1eq, #371, #377)
+- PiDroid starts without a model provider and offers to add one. Skills can be added from git without one.
+  (pid-82bs, #321)
+- Settings → PiDroid's own code can try a set-aside version again. (pid-prjd, #322)
+- A message an extension sent is labelled with its name, and the cards for installing extensions, adding skills and
+  changing PiDroid's code colour added and removed lines. (pid-h08p, pid-hhpk, #329)
+
+**Permissions that changed**
+
+- A card for reading past conversations or for a force push offers "Allow this one" or "Allow all …" for a lasting
+  answer. "This conversation" reads "In this chat" on an extension's own cards. Your lasting choices carry over. A card
+  still waiting at the update, or an Allow once not yet used, is asked again. (pid-50fs, #355, #370)
+- Restoring only one of Conversations and Permissions from a backup removes some extension permissions, so you are
+  asked again. (pid-50fs, #355, #370)
+- Extensions can read your phone's time zone without asking. An installed extension can now work out at each call what
+  to ask for on your calendar and other phone features; its install card says so. (pid-fics, #336, #373)
+- A question's heading says who asks: the assistant, the assistant using a named extension, or the extension itself.
+  It also names an installed extension that had the assistant's question tool run, or that changed the question before
+  you saw it. One that only prompts the assistant to ask, or that changes the model's reply before PiDroid acts on it,
+  is not named. (pid-oto7, pid-xa82, #353, #380)
+
+**Fixed**
+
+- Scheduled and resumed runs no longer fail saying the model is not available, and the model picker is no longer
+  sometimes empty, when a provider's model list had not arrived yet. (pid-dkf3, #351)
+- A scheduled run with no model provider set up now sends a notification and an Inbox card. (pid-5ehv, #337)
+- The composer no longer keeps a sent message while its reply hangs, and an interrupted send no longer says the turn
+  failed. (pid-jfkc, #328, #337)
+- An answer given to an extension's question right after an update, before the extension had loaded, is no longer
+  lost as a failed call. (pid-lnpt, #329)
+- Anytype no longer stays disconnected after a reconnect that happened at the wrong moment. (pid-bj3d, #323)
+- A long script that discards a lot of memory no longer ends with "out of memory". (pid-h213, #319)
+- A crafted git download could restart PiDroid. It is now handled in pieces or refused; see the known limits for large
+  repositories. (pid-6w2b, pid-5sk5, #319, #366)
+- Script rows are easier to read, long scripts say how many calls are not listed, command labels stay current, and an
+  opened tool call shows its result first. (pid-k9ex, pid-ymrd, pid-pw8o, pid-gmjl, #327, #337)
+
+### For the agent
+
+- Extensions are now objects: `definePiDroidExtension` from `pidroid:extension` holds commands, taps, slots, providers
+  and permissions. `registerCommand`, `onAction`, a top-level `setSlot` and exporting a `Provider` or `permissions` by
+  name are gone. The extension guide says how to update an old one, offline. (pid-w3eh, #330)
+- An extension's own permissions are paths under `/ext/<extension>/`, asked with `extRequest`, which replaces
+  `namedRequest`. `redactSecrets(text, { cut: true })` replaces `redactTitle`. (pid-50fs, #355, #370)
+- New extension APIs: `pidroid:files`, `pidroid:bytes`, `pidroid:time`, `pidroid:images`; `toolResult`, `errorResult`
+  and `DeviceError` in `pidroid:device`; `said` and `search` in `pidroid:conversations`. Installed extensions can
+  declare `read /device/…` permissions, and a tool that marks its results as external content can now use a phone
+  feature. (pid-fics, pid-xc34, pid-wqqs, pid-5sk5, #324, #326, #335, #336, #366, #373)
+- `pidroid:time`, `resolvePath` in `pidroid:files` and the `DeviceError` export may be replaced or removed in a later
+  release (test `e.name` and `e.code` instead of `DeviceError`), and `pidroid:bytes` will only gain additions.
+  Extensions that use the first three may need updating then.
+- Scripts get objects, not text, from `search_conversations`, `read_conversation`, `grep`, `find`, `ls`,
+  `schedule_list`, `web_search`, `tinfoil_web_fetch`, `web_fetch`, `git`, `github`, `ticket_list` and `ticket_show`.
+  Direct calls read text as before, apart from cut output. (pid-hep8, #357, #363, #367, #376)
+- The git `log` command returns the newest 1,000 commits unless `depth` asks for more, up to 10,000. (pid-5sk5, #366)
+- `CompressionStream` has no total output limit, and a write that finds storage full says so in its error.
+  (pid-5sk5, #366)
+- Past-conversation search and reading show a skill by its name and what was typed, and leave out messages extensions
+  sent. (pid-xjep, #317)
+- The agent is told to fetch the remote's head before a first push from PiDroid's source folder. (pid-koxy, #317)
+
+### Internal
+
+- Bundled versions changed since 2.4.0: isomorphic-git 1.46.0. (pid-7n1o, #354)
+- Core modules moved to `runtime-js/src/core`; built-in extensions use only their own folder and public `pidroid:*`
+  modules, except `tickets`' YAML package. (pid-10x0, pid-i732, pid-omnu, #332, #372, #374)
+- Buffers cross into the core as bytes and event listeners take constant time. (pid-6o70, #354)
+- The architecture commitments are on one page, CI runs on pushes to `main`, a release is published by a workflow, and
+  flaky tests are fixed. (pid-tavn, pid-5omj, pid-hsia, #323, #340, #341, #343)
+
 ## 2.4.0
 
 ### For you

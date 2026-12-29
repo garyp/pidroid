@@ -5,6 +5,13 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
 
+/// Whether `text`, a tool result, holds the line a script printed for a `git` call that returned `{ok: true}`.
+pub fn script_git_ok(text: &str) -> bool {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|out| out["result"]["ok"] == true)
+}
+
 /// The Node fixture server, ended when dropped.
 pub struct GitServer {
     child: Child,

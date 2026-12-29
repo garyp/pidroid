@@ -7,7 +7,7 @@
 
 use crate::common;
 
-use common::git_server::GitServer;
+use common::git_server::{script_git_ok, GitServer};
 use common::{script, test_config, tool_calls_sse, tool_results, within};
 
 use std::process::Command;
@@ -147,7 +147,7 @@ text(JSON.stringify(out));
         assert!(!r.contains("rror"), "step {n}: {r}");
     }
     let pushed = step(&agent, 4).await;
-    assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
+    assert!(script_git_ok(&pushed), "push: {pushed}");
 
     // The tickets section shows once the conversation's folder is the clone, which has `.tickets/`: the clone's two
     // requests (in the conversation's own folder) do not have it, the next one does, with the working folder's line.

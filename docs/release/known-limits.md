@@ -45,13 +45,14 @@ surprise you.
   install card may not show every line of the code.
 - **An extension can change what another tool returns.** It can run its own code around a tool, and report
   something other than what the tool did. Settings → Extensions names the tools each extension wraps.
+- **Review cards cut long lines.** A change to PiDroid or an extension is shown with each line cut off after 300
+  characters, so you may not see all of a long line before you approve it.
 - **PiDroid has no app lock.** Anyone with your unlocked phone can read your conversations and use PiDroid. Another
   app with permission to draw over apps can cover PiDroid, except while you approve something or grant access.
 - **A provider sign-in is subject to that provider's terms.** A provider that objects to how an app signs in may act
   on your account. An OpenRouter key stays on your OpenRouter account after you sign out, so delete it there.
 - **Only one Anytype build works, and PiDroid cannot see what you allowed in it.** An official Anytype app shows as
   not trusted. PiDroid treats every approval as able to read and change.
-- **Adding or updating a skill from git needs a model provider set up,** although no model is involved in fetching it.
 
 ## Your data
 
@@ -70,6 +71,8 @@ surprise you.
   approval card warns you), and an approved change is dropped if it cannot be saved.
 - **Very large git repositories work only in part.** In a repository with more than 10,000 files, or more than 3,000 in
   one folder, the AI can clone, commit and push, but not check what changed, switch branches or pull. A
-  history of more than 1.5 million objects cannot be cloned whole, only its newest part.
+  history of more than 1.5 million objects cannot be cloned whole, only its newest part. In some repositories near
+  these limits, such as several folders of thousands of files, or thousands of new files staged in one folder, those
+  commands can still make PiDroid restart and stop what it was doing.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

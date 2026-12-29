@@ -130,6 +130,8 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 | `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `extRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Your own permissions](#your-own-permissions)) |
 
+`pidroid:time`, `resolvePath` (from `pidroid:files`) and the `DeviceError` export (from `pidroid:device`) may be replaced or removed in a later release; test a device error's `e.name` and `e.code` instead of using the export. Extensions that use these three may need updating then. `pidroid:bytes` stays and will only gain additions.
+
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
 These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work; `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in or an unlisted package (`dependencies` are ignored, never installed).
@@ -672,7 +674,7 @@ defineTool({
 });
 ```
 
-- **Results** have three channels: `output` for the model, `details` for the app (persisted, never sent to the model), and `structuredOutput` for tools that call this one. `details._keepVisible: true` keeps the call's row from folding away in the chat (see [Keeping a call in view](extension-ui.md#keeping-a-call-in-view)). `isError: true` marks a failure the model should see; a throw does the same with the error's message.
+- **Results** have three channels: `output` for the model, `details` for the app (persisted, never sent to the model), and `structuredOutput` for tools that call this one. `isError: true` marks a failure the model should see; a throw does the same with the error's message.
 - **Running output:** `api.output()` streams text, which becomes the result when `execute()` returns no `output`. `api.details()` updates the app's row while the call runs.
 - **Replay:** each call is a durable task whose intent is committed before `execute()` runs. If the app is stopped mid-call, a `replay: "safe"` tool runs again; any other gets an `interrupted` error result. A tool with effects outside the conversation (sharing, sending) stays `"unsafe"`, or memoizes an idempotency key with `api.memo()` first.
 - **Same names:** a later extension's tool with the same name replaces an earlier one; `wrapTool()` decorates whichever won.

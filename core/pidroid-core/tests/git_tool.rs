@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::git_server::GitServer;
+use common::git_server::{script_git_ok, GitServer};
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
 use std::path::{Path, PathBuf};
@@ -122,13 +122,12 @@ async fn git_clone_commit_push_in_the_runtime() {
     let started = Instant::now();
     let pushed = step(&agent, 5).await;
     let push_ms = started.elapsed().as_millis();
-    // The script prints the tool's result text (JSON) as a JSON string.
-    assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
+    assert!(script_git_ok(&pushed), "push: {pushed}");
     println!("git timing: clone {clone_ms} ms, push {push_ms} ms");
 
     // `main` moves onto a commit the remote already has: a fast-forward, so nothing asks.
     let merged = step(&agent, 6).await;
-    assert!(merged.contains(r#"\"ok\":true"#), "fast-forward: {merged}");
+    assert!(script_git_ok(&merged), "fast-forward: {merged}");
 
     // A force push asks although the standing grant covers the whole origin.
     let before = tool_results(&agent).await.len();
@@ -172,7 +171,7 @@ async fn git_clone_commit_push_in_the_runtime() {
         }
     })
     .await;
-    assert!(forced.contains(r#"\"ok\":true"#), "force push: {forced}");
+    assert!(script_git_ok(&forced), "force push: {forced}");
 
     // A real git client sees the branch on the server with the pushed commit.
     let check = tempfile::tempdir().unwrap();

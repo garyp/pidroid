@@ -26,3 +26,7 @@ Seen again on 2026-12-28 (pid-omnu PR checks): jsbuild::candidate::pipeline_test
 **2026-12-29T04:50:05Z**
 
 Also reproduces on origin/main (917d543e's runtime-js) with ext_propose::shipped_example_installs_and_shares: 2 of 6 single-test runs failed with 'The tests could not run right now (the sandbox could not start: the sandbox stopped unexpectedly)' (2026-12-29, run without the prefilled base cache). ext_tests::reference_suite_passes_within_ten_seconds failed the same way once.
+
+**2026-12-29T08:24:23Z**
+
+Cause found by strace: rquickjs-core 0.15.0 src/value/promise.rs:74 println!s 'promise handle function returned error' to stdout. In the desktop 'pidroid-runtime sandbox' child stdout is the frame pipe, so the parent reads it as a bad frame and kills the child ('the sandbox stopped unexpectedly'). Why the promise handle raises is unknown. The phone is believed unaffected; not tested.
