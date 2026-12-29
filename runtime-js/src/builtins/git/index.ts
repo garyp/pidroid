@@ -486,7 +486,7 @@ const tool = defineTool({
     "push, log, listBranches, resolveRef, readBlob, init, tag. `args` are that command's options as JSON, for example " +
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
-    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `log` gives the newest 1,000 " +
+    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
     "refuses a folder that already has files, and defaults to one branch and depth 1. In a repository of more than 10,000 " +
     "files, or more than 3,000 in one folder, only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +

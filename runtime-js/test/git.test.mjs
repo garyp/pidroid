@@ -682,6 +682,7 @@ test("a_result_over_the_cap_is_left_out_and_says_how_to_ask_for_less", async () 
   await run("commit", dir, { message: "big" });
   const oid = (await run("resolveRef", dir, { ref: "HEAD" })).value;
   const blob = await run("readBlob", dir, { oid, filepath: "big.txt" });
+  assert.ok(tool.description.includes("In code mode, no `result` with `truncated: true` means it was too big: ask for less."));
   assert.deepEqual(blob.structured, { truncated: true });
   assert.match(blob.text, /\[truncated: the file is 307200 bytes; only the first 262144 are shown\. .*`grep`/);
   await run("commit", dir, { message: "m".repeat(200 * 1024) });
