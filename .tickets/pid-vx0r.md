@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T13:18:09Z
 type: bug
 priority: 0
-tags: [core, ui, security, owner-observations]
+tags: [core, ui, security, owner-observations, release-2-6]
 ---
 # Show every character of each diff line on review cards
 
@@ -16,3 +16,9 @@ Owner report 2026-12-29 (screenshot of an Inbox review card): diff lines end mid
 
 A long changed line is fully readable on extension, skill and own-code review cards, in the Inbox and the conversation; lines left out by the size caps are counted on the card.
 
+
+## Notes
+
+**2026-12-29T13:46:06Z**
+
+Owner, 2026-12-29: "It's fine to fold this into 2.6.0 instead of a separate 2.5.1 release." So this ships in 2.6.0, ranked first there; there is no 2.5.1.
