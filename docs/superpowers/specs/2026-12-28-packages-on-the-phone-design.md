@@ -430,3 +430,33 @@ Also taken: old versions that list unused `dependencies` keep loading (5.6); a c
 the lock as the interface (3).
 
 Also taken from the review's answers to the open questions: backups carry the downloaded packages (5.6).
+
+## Amendment, 2026-12-29: limits follow owner decision 40
+
+Owner decision 40: limits come from the environment, and features scale to it. This section replaces the limits in
+5.2 and wins where the two differ. Today's numbers are from the limits audit (pid-933s), read from main 1cc7c18.
+
+1. **Download.** No size cap. The core streams each package file to the store's staging folder and hashes it as it
+   arrives. The limits are free storage, keeping a reserve, and time without progress. The size the registry states
+   is used to tell the user on the card and to refuse at once when storage is short. The lock's sha512 is what stops
+   a file that is not the expected one.
+2. **Unpack.** No fixed cap on entries or bytes (today's nearest code, for skill packages, has 16 MiB compressed,
+   4,096 entries, 64 MiB content, and stages in memory: `pi_package.rs`, `skills.rs`). Unpacked files go to storage
+   as they are produced; the limit is free storage with the reserve. The path checks stay (relative paths only, no
+   duplicates, no links): they are about what the data is, not how big.
+3. **The converter's input (64 MiB, `BUNDLE_MAX_INPUT`).** The resource is the converter process's memory. The
+   measurement in the code says so: a 10.9 MB input peaks at about 228 MB resident, and the process fails under a
+   768 MiB address limit and just passes at 1 GiB (`core/convert/src/bundle.rs`). So:
+   - Where the platform can limit the child's memory, the limit is that memory, sized from the phone, and the input
+     cap goes. A failure reads "these packages need more memory than this phone has free".
+   - Where it cannot (the audit notes the child memory limit is desktop-only today; to be verified for Android),
+     an input size stays as the stand-in, but derived from the measured memory per input byte and the phone's
+     memory, not a fixed 64 MiB. The design step measures this first.
+   - Input and output cross in several frames, so the 24 MiB frame is a piece size, not a ceiling on the bundle.
+4. **256 modules on the output side.** Remove. A count protects nothing that memory does not, and an extension with
+   packages will pass it (the 36 packages behind git, tinfoil and yaml are well over 256 modules). This one would
+   break the feature, so it is checked in step 1.
+5. **The 30 second deadline.** Measure first. Bundling gives no progress to watch, so a time limit is reasonable, but
+   its number should come from the slowest supported phone on the largest set we expect, and the message should say
+   it ran out of time, with Try again.
+6. "The one limit the user cannot lift" now reads: the phone's memory.
