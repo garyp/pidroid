@@ -17,3 +17,9 @@ Snapshot, skill, package import and own-code caps (2 to 64 MiB, file and entry c
 
 Sizes are bounded by free storage and reviews are paged.
 
+
+## Notes
+
+**2026-12-29T23:17:56Z**
+
+2026-12-29, software architect: the snapshot-storage part of pid-7zx0 is done with the skills move (pid-1m5w and pid-a55s), not pid-c5au, so skills are migrated once. Extension and skill snapshot size caps stay until those paths stop reading snapshots whole; own code needs no new storage.
