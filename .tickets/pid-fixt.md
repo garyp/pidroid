@@ -19,6 +19,10 @@ One mechanism carries both kinds; the approval and question journeys pass unchan
 
 ## Notes
 
+**2026-12-29T00:17:05Z**
+
+Reviews (pid-qabj) post no notification yet. Phone notification for a waiting review is a 2.6.0 requirement (product manager), through the shared waiting item.
+
 **2026-12-29T13:12:05Z**
 
 2026-12-29: pid-jrvy (a question and its answer in the chat, replacing details._keepVisible; owner's feedback) builds on this mechanism's end: an answered or dismissed question leaves a transcript entry. Design: docs/superpowers/specs/2026-12-29-question-and-answer-in-the-chat.md.

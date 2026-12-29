@@ -1380,10 +1380,11 @@ impl App {
                     log::error!(target: LOG, "reading the reviews: {e}");
                     Vec::new()
                 });
-                if let Some(app) = self.arc() {
-                    app.resume_reviews(&agent, left);
-                }
                 *self.agent.write().await = Some(agent);
+                // Once the agent is in the slot: the resume task looks for it there.
+                if let (Some(app), Some(agent)) = (self.arc(), self.agent.read().await.as_ref()) {
+                    app.resume_reviews(agent, left);
+                }
                 // The started agent may have created the store, or a restore replaced it.
                 self.reload_home();
                 AppStatus::Running

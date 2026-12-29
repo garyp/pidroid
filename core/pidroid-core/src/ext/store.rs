@@ -365,11 +365,13 @@ impl ExtensionStore {
         let note = note_for(&review, blocked.map(|(_, note)| (note, "")))?;
         let replaced = self.policy.with_tx(|tx| {
             let replaced = review::ready(tx, id, card_json, &base, tests_stamp)?;
-            if let Some((reason, _)) = blocked {
+            // Only while it still waits: one answered during the check is told how that went.
+            let waiting = in_state(tx, id, State::Waiting)?;
+            if let Some((reason, _)) = blocked.filter(|_| waiting) {
                 review::block(tx, id, reason)?;
-            }
-            if let Some(note) = &note {
-                review::add_note(tx, note)?;
+                if let Some(note) = &note {
+                    review::add_note(tx, note)?;
+                }
             }
             Ok(replaced)
         })?;
