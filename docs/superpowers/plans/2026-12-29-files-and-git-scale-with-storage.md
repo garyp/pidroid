@@ -18,6 +18,9 @@ pid-ruzu (A), pid-neg4 (B), pid-pqqz and pid-nz33 (C), pid-859d (D).
 
 **Not here:** new surface for `pidroid:bytes` (2.7.0).
 
+**Approved with changes, 2026-12-29,** by a fresh reviewer, the software architect and the product manager. Their
+changes are in the text below; section 8 lists them.
+
 ## 1. What was found
 
 ### Upstream (2026-12-29)
@@ -59,19 +62,38 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
 - **A write handle in Rust, for disk mounts and `/shared` alike.** The spec asked for a new operation only for
   `/shared`. A disk mount needs it too: `writeFile` in pieces to a temporary name would ask the user again whenever the
   permission is for exactly one path. A handle is opened under one authorization for the path the user sees.
-- **Each write checks the permission again, without asking.** So a handle does not outlive a "Once" approval.
+- **Permissions follow the flag, and no verb implies another.** `r+` needs `read` and `write`; `w`, `wx` and `a` need
+  only `write`, and a read of them is `EBADF`, as in Node. A handle's reads and writes check the verb they use again,
+  without asking, so a handle does not outlive a "Once" approval. The commit of a staged file resolves the path,
+  refuses symbolic links and checks `write` once more, since minutes can have passed.
+- **One free-storage reserve, in the core's file layer.** `DiskSpace::claim(path, bytes)` in `disk_space.rs` refuses, as
+  a full disk does, a write that would leave less than `RESERVE_BYTES`. Bytes that others are writing at that moment
+  count as gone. `vfs_write`, `vfs_writer_write`, the growing side of `vfs_truncate`, staging, and the copy of a stream
+  that cannot seek all pass it. git's packs, indexes and temporary files are written with these calls, so they need
+  nothing of their own, and no feature has a number of its own. The package store (pid-u2z3) takes the same call in
+  place of its 128 MiB. Section 4 has the number and what it is made of. Removing, renaming and shrinking never need it.
 - **Two ways to write.** `replace` (used by `writeFile` over one piece) stages the content and puts it in place on
   commit, so a failure leaves the old file. The others (`r+`, `w`, `wx`, `a`) write in place on a disk mount, as Node
-  does. Staging is a folder beside the mounts, on the same file system and in no listing; it is emptied at start.
+  does. Staging is a folder beside the mounts, on the same file system and in no listing; it is emptied at start. A
+  staged file is synced before it is renamed into place: without that a power cut can leave an empty file.
 - **`/shared`** always stages, then copies to the document on close.
   - Reading takes a file descriptor from the provider. One that cannot seek is copied to the staging folder first. The
     64 MiB budget for `/shared` readers goes, since they hold no bytes.
-  - Before replacing a document, free space is checked on the opened descriptor. A new document that fails is removed.
-    A provider that fails for another reason in the middle of a replacement can still leave a damaged file, as today:
-    SAF cannot replace atomically. The message says so.
+  - Before replacing a document, free space is checked on a descriptor opened without truncating; opening with `"wt"`
+    truncates at once. A cloud provider's descriptor can be a pipe, and then free space is unknown: the copy goes on. A
+    new document that fails is removed.
+  - SAF cannot replace atomically, so once a document is being overwritten the staged file is the only whole copy. If
+    the copy fails or the app is killed then, the staged file is moved to `/workspace/recovered/`, and the message
+    names it. A kill is found at the next start by a mark beside the staged file, made just before the overwriting
+    begins.
+- **What a failure leaves.** `writeFile` over one piece, a clone and a receive leave nothing half-written. A `writeFile`
+  of one piece writes in place as today, once its room is claimed. A `w`, `r+` or `a` handle on a disk mount leaves
+  what was written up to then, as in Node. A `/shared` replacement leaves the kept copy above.
 - **`readFile`** allocates once and fills in 4 MiB pieces. First it asks the engine whether the heap has room (the probe
   `heap_at_cap` already uses), so a file that is too large is an error and not a restart: "`<path>` is 900 MB, more
-  than fits in memory. Read it in parts."
+  than fits in memory. Read it in parts." The probe asks for all the call needs, for `"utf8"` the string as well (up to
+  twice the bytes), and leaves an eighth of the heap for the rest of the runtime. It allocates in the same step, so two
+  reads cannot both pass it.
 - **Open handles** have their own count: 16 for each extension, 64 in all, past that `EMFILE`. They do not wait for a
   turn as reads do: an extension that holds 16 and opens another would wait for itself.
 
@@ -81,34 +103,61 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
   checks out a file over 32 MB" is C's, whose own checkout writes from a stream.
 - **`fetch` with a `ReadableStream` body and `duplex: "half"`** sends it as it is read. One chunk of at most 1 MiB waits
   at a time, so the reader follows the network. Without `duplex` a stream is still read whole first, as today: the
-  standard throws there, which would break installed extensions.
+  standard throws there, which would break installed extensions. The guide teaches the standard form with
+  `duplex: "half"`, and says that a stream without it is accepted, that this is a deviation, and that it is held in
+  memory. The error for one that does not fit in memory names `duplex: "half"`.
 - **Checks in Rust stay the same:**
   - Nothing is read from the stream until the hop is authorized.
   - The body is searched for secret placeholders as it passes, with an overlap between chunks. One that is found ends
-    the request. What was sent by then holds no secret, since values are only put in headers.
+    the request. What was sent by then holds no secret, since values are only put in headers. The message says that the
+    server may have acted on what it got.
   - A hop whose body must be read before it goes (an MCP server's address, Anytype) refuses a streamed body.
   - The model budget and the audit count the bytes as they go.
 - **The timeout is for silence.** The 60 s restart whenever the connection takes another piece of the body, and run from
   the last one until the headers. Whole bodies are handed over in 64 KiB pieces, so they gain the same.
 - **git** makes the pack as it is sent. `_push` spreads the pack into an array, so the hook returns one item that
-  `http.ts` opens. It can be opened again for the second try without a token. The pack no longer waits for the large job.
+  `http.ts` opens. It can be opened again for the second try without a token. A small push no longer waits for the large
+  job. One over a number of objects still does, since its ids are in the heap beside a clone's tables; B3 measures the
+  number. The job is not held while an approval waits (pid-y3kq).
 
 ### C. Whole-tree commands at any size (pid-pqqz, pid-nz33)
 
 - **`walk.ts`** goes through up to three commits' trees, the index and the work tree together, in the order of the
   index. It holds one path, and the folders it is in.
-- **`statusMatrix`**, `listFiles`, `resetIndex` and `abortMerge` are written on it. When the whole matrix is over the
-  256 KiB a result can have, it lists only files that changed, with a note of how many did not.
-- **`checkout`** goes through the walk three times. The first pass finds conflicts and counts, and changes nothing. The second
-  removes, and the third writes files from `ObjectStore.stream` and the new index as a stream. isomorphic-git then moves
-  `HEAD` (`noCheckout: true`). Stopping between leaves the old index and `HEAD`, as with git.
-- **`pull` and `fastForward`** become fetch, first pass, move the branch, checkout. Today a conflict is found after the
+- **The walk takes over the checks that the refusals gave,** on every tree and before anything changes: `checkName`
+  (`..`, `.git`, slashes), names storage cannot have, paths of at most 4,096 bytes, and `ordered`, because a walk side
+  by side misses a conflict when one tree is out of order or has a name twice. A tree that repeats a small folder can
+  stand for a billion files: the first pass ends once the files it counted could not fit in free storage at one block
+  each. Stop works in it. Lists of conflicts and of merge conflicts keep a count and the first 100.
+- **`statusMatrix`**, `listFiles`, `resetIndex` and `abortMerge` are written on it. **Status lists only the files that
+  changed, always,** and says how many were checked. A list too long for one result comes in pages: the result says how
+  many there are in all and how to ask for the next. It is never cut without saying so.
+- **`checkout`** goes through the walk three times. The first pass finds conflicts and counts, and changes nothing.
+  The second removes, and the third writes files from `ObjectStore.stream` and the new index as a stream.
+  isomorphic-git then moves `HEAD` (`noCheckout: true`). Just before a file is removed or overwritten, its size and
+  time are compared with what the first pass saw, and the command stops if they differ: that pass can take minutes,
+  and the user may have edited it.
+- **A checkout that stops half way can be run again.** `HEAD` and the index are the old ones and some files are new. The
+  same command accepts files that already equal the target, and finishes. A large file is written with `replace`, so a
+  kill never leaves half of one that then counts as the user's change.
+- **`pull` and `fastForward`** become fetch, first pass, checkout, and **move the branch last**. Moved first, a stop
+  would leave the pulled work looking undone, and the next commit would undo it. Today a conflict is found after the
   branch has moved.
-- **`merge` and `cherryPick`** keep isomorphic-git's refs, bases and commit. Its `mergeTree`, and the loading of the
-  index around it, go to our hook, which skips a folder when two of its three sides are equal. Text is merged by
-  isomorphic-git's `mergeBlobs`.
-- **What stays isomorphic-git's, with today's refusals:** `stash`, the plumbing command `updateIndex`, and every
-  whole-tree command in a repository with `core.autocrlf` set.
+- **`merge` and `cherryPick`** follow the same order: files, then the index, then the commit and the branch. A stop
+  before the commit leaves a merge to finish or abort, as git does. They keep isomorphic-git's refs, bases and commit.
+  Its `mergeTree`, and the loading of the index around it, go to our hook, which skips a folder when two of its three
+  sides are equal. Text is merged by isomorphic-git's `mergeBlobs`, up to a limit on lines and on lines that match in
+  many places. Memory follows those and not bytes: three versions of 4,000 shuffled lines, 31 KB each, ran a 256 MiB
+  heap out of memory in Node. C3 measures the limit in QuickJS. A file past it is a conflict, as a binary one is: the
+  merge goes on and the user picks a side.
+- **What stays isomorphic-git's, with today's refusals.** Each refuses a repository with more than 10,000 files, 3,000
+  entries in one folder or 2.5 MB of index, before anything changes:
+  - `stash`, whenever the agent calls it (saving work aside, or bringing it back). 2.7.0, own ticket.
+  - `updateIndex`, git's low-level way to put one path in the index. An agent meets it only by calling it by name; `add`
+    and `remove` do the ordinary work and have no such limit.
+  - every whole-tree command in a repository whose git settings have `core.autocrlf`, which makes git rewrite line
+    endings. A clone made by PiDroid does not set it. A user meets it with a repository copied from a Windows computer
+    with its `.git` folder, or by setting it.
 
 ### D. Any length of history (pid-859d)
 
@@ -119,6 +168,11 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
 - **The index is sorted in 256 parts** by the first byte of the id, each in memory. Deltas that name their base by id
   are sorted the same way.
 - **The pack is read in 16 KiB pages** while deltas are resolved.
+- **The whole history of a large repository is allowed,** however long it takes. Every phase (receiving, unpacking,
+  sorting, checking out) shows a count that moves, and Stop works in every one and leaves nothing behind. Other
+  conversations stay usable. The tool description tells the assistant that a clone with `depth: 1` is much faster and is
+  enough unless the history is needed. A clone cannot resume: if Android ends the app after an hour, it starts again
+  from nothing.
 - The columns need writes at an offset, so D needs A's `FileHandle`.
 
 ## 3. New surface
@@ -132,29 +186,34 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
 
 `INTERFACE_VERSION` goes up by one in A and in B. C and D add none. No permission, grant kind, manifest key or stored
 format changes: packs and indexes stay git's. Inside the core only: a heap probe for `readFile`, and two calls to
-Android (open a document's descriptor, copy a staged file into a document).
+Android (open a document's descriptor; prepare a document and copy a staged file into it).
 
 **Removed:** 32 MiB for `readFile`, `writeFile` and `/shared` reads; 64 MiB for all `/shared` readers; 32 MiB for a
 request body; the 60 s for a whole upload.
 
 ## 4. Limits that remain
 
-| Limit | Resource | Measurement or reason |
-|---|---|---|
-| 32 MiB for one message, 1 MiB for one chunk of a body | memory of one call | A piece size. No total is limited |
-| `readFile` of a whole file | the 256 MiB heap | Asked of the engine at the time. A handle has no limit |
-| `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole |
-| 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 |
-| 60 s of silence from a server | time without progress | A guard. git servers send a keepalive every 5 s |
-| 500,000 objects in one push | heap | About 100 MiB of ids (section 1). The message names objects, not "32 MB". Next step: D's columns |
-| About 250,000 files directly in one folder | one message | 128 bytes a file in a listing. Next step: `vfs_list` in pages, as upstream's `openDirReader` allows |
-| `stash`, `updateIndex`, `core.autocrlf`: 10,000 files, 3,000 in a folder, 2.5 MB of index | heap, CPU slice | 2.5.0's measurements. The message names the command |
-| Merging a text file both sides changed: 32 MiB | heap | Three versions and their diff at once |
-| Clone's checkout: 1,000,000 files, 32 MiB of names | heap | About 80 bytes a file. Next step: C's walk in place of its tables |
-| Temporary files of deltas: 4 GiB. One object from a delta: 2 GiB | storage, against a hostile pack | 1 KB can ask for any size. Better a reserve of free storage, shared with the package store (pid-u2z3) |
-| GitHub: 100 MB for a file, 2 GB for a push | GitHub's | Not ours |
+Each of these is PiDroid's own unless the row says otherwise, and its message says so. Each names its resource and its
+measurement, and has a ticket under the epic pid-4lgq. **A PR that adds, changes or removes a row copies it into
+`docs/superpowers/references/2026-12-29-limits-audit.md`** in the same PR.
 
-Each "next step" gets a ticket in the PR that leaves it.
+| Limit | Resource | Measurement or reason | Ticket |
+|---|---|---|---|
+| 128 MiB of storage left free by every write of files (`RESERVE_BYTES`) | the storage PiDroid's own databases and next start need | Measured on 2026-12-29 (desktop, tmpfs): a first start, which an update repeats, writes 48 MiB; one commit of the largest message (32 MiB) takes 64 MiB, in the log and then in the database; the logs of the four other databases may each reach 4 MiB. 48 + 64 + 16 = 128 | pid-1vqn |
+| 32 MiB for one message, 1 MiB for one chunk of a body | memory of one call | A piece size. No total is limited | pid-7ej0 |
+| `readFile` of a whole file | the 256 MiB heap | Asked of the engine at the time. A handle has no limit | pid-7ej0, pid-tvw6 |
+| `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole | pid-7ej0 |
+| 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 | pid-7ej0 |
+| 60 s of silence from a server | time without progress | A guard. git servers send a keepalive every 5 s | pid-7ej0 |
+| 500,000 objects in one push | heap | About 100 MiB of ids (section 1). The message names objects, not "32 MB". Next step: D's columns | pid-chcu |
+| About 250,000 files directly in one folder | one message | 128 bytes a file in a listing (section 1). Next step: `vfs_list` in pages, as upstream's `openDirReader` allows | pid-qaov |
+| `stash`: 10,000 files, 3,000 in a folder, 2.5 MB of index | heap, CPU slice | 2.5.0's measurements. The message names the command | pid-ncm5 |
+| `updateIndex`, and `core.autocrlf` repositories: the same | heap, CPU slice | The same | pid-9szg |
+| Merging a text file both sides changed: lines, and lines that match in many places | heap | C3 measures it in QuickJS (section 2, C). Past it the file is a conflict, not a refusal | pid-w1qd |
+| Clone's checkout: 1,000,000 files, 32 MiB of names | heap | About 80 bytes a file. Next step: C's walk in place of its tables | pid-zpas |
+| One object from a delta: 2 GiB | storage and CPU, against a hostile pack | 1 KB can ask for any size. git makes no deltas for files over 512 MB. The 4 GiB for all temporary files goes in D: the storage reserve takes its place | pid-7ej0 |
+| GitHub: 100 MB for a file, 2 GB for a push | GitHub's, and the message says so | Not ours | none |
+
 
 ## 5. Other 2.6.0 work on the same files
 
@@ -201,35 +260,55 @@ A 2.5 h, B 2.5 h, C 4.8 h, D 3 to 5 h: about 13 to 15 hours. B and C1 can run be
 - Every loop checks `Pace` at least every 4,096 items or 256 KiB.
 - No size or count that a server or file states is trusted for an allocation.
 - A refusal comes before any change to the repository.
-- Full storage: the message ends with `your phone's storage is full`, and nothing half-written stays.
+- Every write passes the core's one storage reserve. No feature keeps a number of its own for free space.
+- Full storage: the message ends with `your phone's storage is full`. What stays then is what section 2 says for each.
+- git removes its own old temporary files at the next receive, also those a repository in `/shared` left in
+  `/workspace/.tmp`.
 - C and D tests end with real git: `fsck --strict` and `status --porcelain`. Rust tests of them use the 500 ms slice.
 - After `npm run build`, run `pidroid-prefill` before Rust tests that count base builds.
-- Each PR runs `scripts/pr-checks.sh`, lists section 3 under "New surface", and updates `known-limits.md`.
+- Each PR runs `scripts/pr-checks.sh`, lists section 3 under "New surface", updates `known-limits.md`, and copies the
+  rows of section 4 it changes into the limits audit.
+- After C and again after D, the hostile packs of `git-attacks.mjs` run, with a repeated folder, an unordered tree and a
+  folder swapped for a file added.
 
 ## Review Focus
 
 1. **A "Once" permission for one file, and a 100 MB `writeFile` to it:** one card, and the file is complete (A1).
 2. **Stop, or the app killed, in the middle of a large write or a checkout:** the old file, index and branch are whole,
-   and staging is empty after a start (A1, C2).
+   staging is empty after a start, and the same command run again finishes (A1, C2).
 3. **A checkout over a file the user changed, among 100,000:** refused with its name, and nothing moved (C2).
 4. **A slow upload that never pauses for 60 s but takes 10 minutes:** it finishes (B1).
-5. **A folder replaced by a file of the same name between branches, and the reverse:** both switches work (C2).
+5. **A `/shared` file whose replacement fails half way:** its whole content is in `/workspace/recovered/`, and the
+   message says so (A1).
+6. **A folder replaced by a file of the same name between branches, and the reverse:** both switches work (C2).
 
 ---
 
 ### Task A1: Write handles, and `/shared` by descriptor
 
-**Files:** Create `core/pidroid-core/src/vfs/writers.rs`. Modify `vfs/{mod,readers,shared,ops,grep}.rs`,
-`jni/bridge.rs`, `ui/android/app/src/main/java/app/pidroid/shared/SafFs.kt` and the host bridge beside it. Test
-`core/pidroid-core/tests/vfs.rs`.
+**Files:** Create `core/pidroid-core/src/vfs/writers.rs`. Modify `disk_space.rs`,
+`vfs/{mod,readers,shared,ops,grep}.rs`, `jni/bridge.rs`, `ui/android/app/src/main/java/app/pidroid/shared/SafFs.kt`
+and the host bridge beside it. Test `core/pidroid-core/tests/vfs.rs`.
 
 **Interfaces:** Produces the three host functions of section 3; `flag` is `r+|w|wx|a|replace`. In Rust, `SharedFs`:
 
 ```rust
-/// A file that can seek. A provider's stream that cannot is copied to `staging` first.
-fn open(&self, tree: &str, rel: &[&str], staging: &Path) -> Result<File, FsError>;
-/// Creates or replaces the document with all of `from`.
-fn publish(&self, tree: &str, rel: &[&str], from: &File) -> Result<(), FsError>;
+/// The document, open for reading. It may be a pipe; the VFS copies one that cannot seek to its staging folder.
+fn open(&self, tree: &str, rel: &[&str]) -> Result<File, FsError>;
+/// Finds the document that `fill` will overwrite, or creates it empty. Loses nothing of one that exists.
+fn prepare(&self, tree: &str, rel: &[&str]) -> Result<Prepared, FsError>;
+/// Replaces the content of the prepared document with all of `from`.
+fn fill(&self, tree: &str, rel: &[&str], from: &File) -> Result<(), FsError>;
+/// `space`: free and total bytes where the document is, unless the provider's descriptor does not tell.
+pub struct Prepared { pub created: bool, pub size: u64, pub space: Option<Space> }
+```
+
+and in `disk_space.rs`:
+
+```rust
+/// Room for `bytes` more on the file system of `path`, counted as used until the claim is dropped. `StorageFull` when
+/// that would leave less than `RESERVE_BYTES`. Free space that cannot be read is not full.
+pub fn claim(&self, path: &Path, bytes: u64) -> io::Result<Claim>;
 ```
 
 `SharedFs::read` and `write` go; `vfs_write` on `/shared` stages and publishes.
@@ -242,7 +321,11 @@ a_replace_closed_without_commit_changes_nothing              // staging is empty
 staging_is_emptied_at_start
 a_writer_ends_with_its_permission                            // Once lease over: write is permission_denied, no card
 flags_follow_node                                            // wx on a file: EEXIST; r+ on none: not_found; a appends
-writes_at_an_offset_are_read_back_through_the_same_handle
+writes_at_an_offset_are_read_back_through_the_same_handle    // r+, which needs read and write
+a_write_only_handle_does_not_read                            // and r+ without permission to read is refused
+a_commit_checks_the_path_again                               // a link put there meanwhile; a permission that ended
+writes_keep_the_storage_reserve                              // vfs_write, a handle, staging; two at once count together
+a_failed_shared_replacement_keeps_the_new_content            // and one that was cut off by a kill, at the next start
 shared_reads_a_40_mib_file_by_offset                         // and one from a provider that cannot seek
 shared_write_is_published_on_close
 shared_full_storage_keeps_the_old_document                   // and removes a new one
@@ -276,17 +359,20 @@ Over an environment that is not PiDroid's (a test's), a handle writes only at it
 - [ ] Failing tests: `a_40_mib_file_is_read_written_and_copied` (disk mount and `/shared`), `a_handle_matches_node`
   (the same calls on Node's `fs.promises.open` give the same results and codes),
   `the_seventeenth_open_handle_is_EMFILE`, `a_collected_handle_is_closed`,
-  `readFile_of_a_file_larger_than_the_heap_rejects_and_the_runtime_goes_on` (300 MiB, bytes and `"utf8"`; then a handle
-  reads it).
+  `readFile_of_a_file_larger_than_the_heap_rejects_and_the_runtime_goes_on` (300 MiB, bytes and `"utf8"`; 100 MiB as
+  `"utf8"`; two reads at once that do not fit together; then a handle reads it).
 - [ ] Run `npm test` and `cargo nextest run -p pidroid-core --test env_conformance`. FAIL, implement, PASS.
-- [ ] Document `open` in `extensions.md` and drop "at most 32 MiB". Commit `Add Node's FileHandle to envFs (pid-ruzu)`.
+- [ ] Document `open` in `extensions.md` and drop "at most 32 MiB". Copy A's rows of section 4 into the audit. Commit
+  `Add Node's FileHandle to envFs (pid-ruzu)`.
 
 ### Task A3: git in `/shared`, docs, emulator
 
-**Files:** Modify `runtime-js/src/builtins/git/{files,git-index,objects,receive,add}.ts`, `docs/release/known-limits.md`.
+**Files:** Modify `runtime-js/src/builtins/git/{files,git-index,objects,receive,add}.ts`,
+`docs/release/known-limits.md`.
 
 `Output` writes through a handle everywhere. In `/shared` a pack, whose name is known only at its end, is made in a
-temporary file on disk (`env.createTempFile`) and copied. A changed file over 32 MiB makes `status` answer "modified".
+temporary file on disk (`env.createTempFile`) and copied. The next receive removes those a kill left. A changed file
+over 32 MiB makes `status` answer "modified".
 
 - [ ] Failing tests: `a_repository_with_a_60_mb_pack_in_shared` (clone, add, commit, fetch),
   `status_of_a_changed_40_mb_file`. FAIL, implement, PASS.
@@ -325,7 +411,8 @@ an_answer_before_the_body_ends_stops_the_upload   // 401: fetch_write gives open
 `core/pidroid-core/tests/shims.rs`.
 
 - [ ] Failing tests: `a_stream_is_read_only_as_fast_as_it_is_sent` (at most two chunks ahead), `duplex_full_throws`
-  (TypeError), `a_stream_without_duplex_is_sent_whole`, `an_error_in_the_stream_aborts_the_request`,
+  (TypeError), `a_stream_without_duplex_is_sent_whole`, `one_that_does_not_fit_in_memory_names_duplex_half`,
+  `an_error_in_the_stream_aborts_the_request`,
   `abort_cancels_the_stream`, `a_4_mib_chunk_is_split`. FAIL, implement, PASS. Commit.
 
 ### Task B3: Push
@@ -339,7 +426,7 @@ writes the same stream to its file.
 
 - [ ] Failing tests: `a_100_mb_file_is_pushed` (random bytes; Rust, 500 ms slice; runtime's peak under 128 MiB),
   `a_push_without_a_token_opens_the_pack_again`, `stop_ends_a_push`, `over_500_000_objects_names_objects`,
-  `packObjects_over_32_mb`. FAIL, implement, PASS.
+  `packObjects_over_32_mb`, `a_clone_and_a_large_push_at_once`. FAIL, implement, PASS.
 - [ ] Real check: push a 90 MB file to a scratch GitHub repository, and one at 2 Mbit/s. Emulator: the same through the
   mock GitHub tunnel. If no token that can push is at hand, use the mock and say so. PR, architect's yes.
 
@@ -363,9 +450,10 @@ function walk(repo: Repo, sources: { roots: (string | undefined)[]; index: boole
 ```
 
 - [ ] Failing tests: `the_matrix_is_isomorphic_gits` (every one of its rows, on the repository of `add_matches_git`,
-  with `ref`, `filepaths` and `ignored`), `a_large_matrix_lists_only_changes`, `an_unchanged_file_is_not_read`,
-  `a_touched_file_is_read_once` (the index gets its new time), `listFiles_and_resetIndex_match`. In Rust,
-  `status_of_100_000_files`, 20 to a folder and all in one, 500 ms slice.
+  with `ref`, `filepaths` and `ignored`; compared before the unchanged rows are left out), `hostile_trees_are_refused`,
+  `a_repeated_folder_ends_the_walk`, `status_lists_only_changes_and_the_count`, `a_long_status_has_pages`,
+  `an_unchanged_file_is_not_read`, `a_touched_file_is_read_once` (the index gets its new time),
+  `listFiles_and_resetIndex_match`. In Rust, `status_of_100_000_files`, 20 to a folder and all in one, 500 ms slice.
 - [ ] FAIL, implement, PASS. Commit `Check the status of a repository of any size (pid-pqqz)`.
 
 ### Task C2: `checkout`, `pull`, `fastForward`
@@ -373,13 +461,15 @@ function walk(repo: Repo, sources: { roots: (string | undefined)[]; index: boole
 **Files:** Create `runtime-js/src/builtins/git/switch.ts`, `test/git-switch.test.mjs`. Modify `index.ts`, `checkout.ts`.
 
 **Interfaces:** Produces `plan(repo, to, options): Promise<{ conflicts: string[]; entries: number; changes: number }>`
-and `apply(repo, to, planned, options, report): Promise<void>`, with `options: { force?: boolean; filepaths?: string[] }`.
-The cases are those of isomorphic-git's `analyze`. A folder that is not empty stays. With no index and an empty work
-tree, `checkoutNew` runs.
+and `apply(repo, to, planned, options, report): Promise<void>`, with `options: { force?: boolean; filepaths?: string[]
+}`. The cases are those of isomorphic-git's `analyze`. A folder that is not empty stays. With no index and an empty
+work tree, `checkoutNew` runs.
 
 - [ ] Failing tests: `every_case_of_analyze_matches`, `a_folder_becomes_a_file_and_back`,
   `a_changed_file_is_named_and_nothing_moves` (also for `pull`: the branch stays), `force_replaces_it`,
   `an_untracked_file_in_the_way`, `a_40_mb_file_is_checked_out`, `stop_leaves_index_and_head`,
+  `stopped_or_full_then_run_again_finishes` (in the second and the third pass, for `checkout`, `pull` and
+  `fastForward`), `a_file_edited_during_the_first_pass_stops_it`,
   `a_new_branch_from_a_remote_one`. In Rust, `switch_and_pull_100_000_files`, both shapes, 500 ms slice.
 - [ ] FAIL, implement, PASS. Commit `Switch branches and pull in a repository of any size (pid-pqqz)`.
 
@@ -393,8 +483,9 @@ tree, `checkoutNew` runs.
 `mergeTree(args, mergeBlobs): Promise<string | MergeConflictError>`; `args` are those isomorphic-git's takes.
 
 - [ ] Failing tests: `merges_match_isomorphic_gits` (each case of its `mergeTree`; the same tree id, conflict lists and
-  index stages), `an_unchanged_folder_is_not_read`, `abort_after_a_conflict`, `cherry_pick_a_change`. In Rust,
-  `merge_and_abort_100_000_files`: `abortMerge` within 30 s (113 s at 9,900 files today).
+  index stages), `an_unchanged_folder_is_not_read`, `a_text_past_the_limit_is_a_conflict`, `abort_after_a_conflict`,
+  `cherry_pick_a_change`. In Rust, `merge_and_abort_100_000_files`: `abortMerge` within 30 s (113 s at 9,900 files
+  today).
 - [ ] FAIL, implement, PASS. Commit `Merge in a repository of any size (pid-pqqz)`.
 
 ### Task C4: Refusals out, limits measured, docs, emulator
@@ -416,7 +507,7 @@ tree, `checkoutNew` runs.
 class Column {
   /** `width` bytes a row, `cache` bytes in memory. The file is made when a page first leaves the cache. */
   constructor(files: { open(): Promise<FileHandle> }, width: number, cache: number);
-  /** Bytes of row `i` in its page, valid until the next call; a promise only when the page has to be read. */
+  /** Bytes of row `i` in its page, valid until the next call on this column; a promise only when the page has to be read. */
   row(i: number, write: boolean): { b: Uint8Array; at: number } | Promise<{ b: Uint8Array; at: number }>;
   close(): Promise<void>;
 }
@@ -424,10 +515,13 @@ class Column {
 function sortedById(ids: Column, n: number, pace: Pace, each: (rows: Uint32Array, ids: Uint8Array) => Promise<void>): Promise<void>;
 ```
 
-The part is chosen by the id's first byte. A part over 1,000,000 rows, which only made-up ids give, is split by the next.
+The part is chosen by the id's first byte. A part over 1,000,000 rows, which only made-up ids give, is split by the
+next. Rows whose ids are equal need no sorting, so splitting ends at the last byte: a sender can name one base in
+every delta.
 
 - [ ] Failing tests: `a_column_reads_back_what_was_written` (random rows, cache of 2 pages),
-  `a_small_column_makes_no_file`, `ids_come_in_order`, `ids_that_are_all_alike`. FAIL, implement, PASS. Commit.
+  `a_small_column_makes_no_file`, `two_columns_used_together`, `ids_come_in_order`, `ids_that_are_all_alike` (more than
+  1,000,000 of them). FAIL, implement, PASS. Commit.
 
 ### Task D2: Receive on columns
 
@@ -454,16 +548,31 @@ repository in `/shared` they are temporary files on disk. `MAX_PACK_OBJECTS` and
 
 ## 7. Decisions
 
-Taken here, for the architect to confirm:
+Confirmed by the architect and the reviewer:
 
 1. One write handle for disk and `/shared`, where the spec had an operation for `/shared` only (section 2, A).
 2. A stream body without `duplex` is still sent whole, where the standard throws.
 3. Open handles past 16 fail with `EMFILE`; the spec had them wait with the reads.
 4. `stash`, `updateIndex` and `core.autocrlf` keep their refusals in 2.6.0.
 
-For the product manager:
+By the product manager:
 
-1. A status too large to show lists only the changed files, with a count of the rest. Recommended: today it is cut at
-   256 KiB and may show none of them.
-2. Linux's full history may take an hour or more on a phone, with progress and Stop. Recommended: allow it and say how
-   long it takes, rather than refuse (OD-36).
+1. Status lists only changed files as the general rule, says how many were checked, and pages when it is long.
+2. The whole history of any repository is allowed, with a count that moves, Stop in every phase leaving nothing behind,
+   and other conversations usable. The tool description tells the assistant that a shallow clone is much faster.
+3. Every remaining limit names its resource and measurement, says it is PiDroid's own, and has a ticket under pid-4lgq.
+   `stash` is for 2.7.0.
+
+## 8. What the review changed
+
+| From | Change | Where |
+|---|---|---|
+| Reviewer 1 | The branch moves last in `pull` and `fastForward`; a stopped run can be repeated | 2.C, C2 |
+| Reviewer 2 | A failed `/shared` replacement keeps the staged copy; free space before truncating; sync before rename | 2.A, A1 |
+| Reviewer 3, architect A | One storage reserve in the core's file layer. The 4 GiB for delta files goes with it, in D | 2.A, 4, A1 |
+| Reviewer 4 | The walk keeps the checks of the refusals, and looks at a file again before it overwrites it | 2.C, C1, C2 |
+| Reviewer 5 | The text merge limit is on lines and matches, measured in QuickJS | 2.C, C3 |
+| Reviewer 6 | A large push keeps the large job; `readFile` asks for all it needs, in one step | 2.A, 2.B |
+| Reviewer 7 to 13 | `r+` needs both permissions; commit checks again; what stays half-written; equal ids; old temporary files; `Column.row`; a clone cannot resume | in place |
+| Architect B | Changed rows of section 4 are copied into the limits audit | 4 |
+| Architect | The guide teaches `duplex: "half"` and calls its absence a deviation; the memory error names it | 2.B, B2 |
