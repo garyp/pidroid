@@ -16,6 +16,9 @@ use super::reconcile::MAX_COMMITS;
 use super::{list_generations, repo, InstallError};
 use crate::ext::proposal::diff_detail;
 
+mod patch;
+pub use patch::patch_file;
+
 /// Where [`release_of`] reads the release's name from.
 const VERSION_FILE: &str = "ui/android/app/build.gradle.kts";
 

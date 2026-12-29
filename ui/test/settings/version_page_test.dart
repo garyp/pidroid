@@ -331,4 +331,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('now executable'), findsOneWidget);
   });
+
+  testWidgets('the_versions_commits_are_shared_as_a_patch_file', (
+    tester,
+  ) async {
+    final gateway = _gateway([_change('Shout', 'none')]);
+    final host = FakeHost();
+    await pumpPage(tester, VersionPage(gateway: gateway, host: host, id: 3));
+    await tester.tap(find.text(sharePatchLabel));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('exportJsPatch(3)'));
+    expect(
+      host.calls,
+      contains(
+        'shareFile(/data/cache/export/PiDroid version 3.patch, text/plain)',
+      ),
+    );
+  });
+
+  testWidgets('a_version_that_cannot_be_shared_says_why', (tester) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..failOn['exportJsPatch'] = const UiError(
+        code: 'invalid',
+        message: 'This version changes a binary file (icon).',
+      );
+    final host = FakeHost();
+    await pumpPage(tester, VersionPage(gateway: gateway, host: host, id: 3));
+    await tester.tap(find.text(sharePatchLabel));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('binary file (icon)'), findsOneWidget);
+    expect(host.calls.where((c) => c.startsWith('shareFile')), isEmpty);
+  });
+
+  testWidgets('a_version_with_no_commit_of_its_own_offers_no_patch', (
+    tester,
+  ) async {
+    await _pump(tester, _gateway([_change('Shout', 'dropped', commit: null)]));
+    expect(find.text(sharePatchLabel), findsNothing);
+  });
 }

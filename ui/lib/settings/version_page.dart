@@ -16,6 +16,9 @@ const useVersionLabel = 'Use this version';
 /// The button that tries a set-aside version again, and the dialog's.
 const tryAgainLabel = 'Try again';
 
+/// Shares the version's commits as a patch file: no account or network.
+const sharePatchLabel = 'Share as a patch file';
+
 /// The dialog's title when a set-aside version is tried again.
 const retryTitle = 'Try this version again?';
 
@@ -84,6 +87,8 @@ class _VersionPageState extends State<VersionPage> {
   UiJsVersion? _version;
   String? _error;
   String? _detailError;
+  String? _shareError;
+  bool _sharing = false;
   bool _busy = false;
   bool _trying = false;
   final _firstChanged = GlobalKey();
@@ -154,6 +159,30 @@ class _VersionPageState extends State<VersionPage> {
     }
   }
 
+  Future<void> _sharePatch() async {
+    if (_sharing) return;
+    setState(() {
+      _sharing = true;
+      _shareError = null;
+    });
+    String? failure;
+    try {
+      final file = await widget.gateway.exportJsPatch(widget.id);
+      // Plain text, so that any app that takes text is offered.
+      await widget.host.shareFile(file.path, 'text/plain');
+    } on UiError catch (e) {
+      failure = e.message;
+    } on HostError catch (e) {
+      if (!e.cancelled) failure = e.message;
+    }
+    if (mounted) {
+      setState(() {
+        _sharing = false;
+        _shareError = failure;
+      });
+    }
+  }
+
   Future<void> _offerRetry(String why) async {
     if (_busy) return;
     final ok = await showDialog<bool>(
@@ -214,6 +243,18 @@ class _VersionPageState extends State<VersionPage> {
               const SizedBox(height: 8),
               Align(alignment: Alignment.centerLeft, child: _action(g)),
             ],
+            if (version != null &&
+                version.changes.any((c) => c.commit != null)) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: _sharing ? null : _sharePatch,
+                  child: const Text(sharePatchLabel),
+                ),
+              ),
+            ],
+            if (_shareError case final error?) ErrorLine(error),
             if (_error case final error?) ErrorLine(error),
             if (_detailError case final error?) ErrorLine(error),
             if (version == null && _detailError == null)

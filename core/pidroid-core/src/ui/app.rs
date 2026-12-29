@@ -2824,6 +2824,29 @@ impl App {
             .map_err(AppError::Invalid)
     }
 
+    /// Version `id`'s commits as a patch file ([`crate::jsbuild::history::patch_file`]), staged like
+    /// [`App::export_markdown`]'s file for Share.
+    pub async fn export_js_patch(&self, id: i64) -> Result<UiExportFile, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let patch =
+                crate::jsbuild::history::patch_file(&root, id).map_err(AppError::Invalid)?;
+            let name = format!("PiDroid version {id}.patch");
+            let path = export_md::stage(&staging, &name, &patch)?;
+            Ok(UiExportFile {
+                path: path.to_string_lossy().into_owned(),
+                name,
+                bytes: patch.len() as i64,
+            })
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))?
+    }
+
     /// One file's diff in version `id` ([`crate::jsbuild::history::file_diff`]).
     pub async fn js_file_diff(
         &self,

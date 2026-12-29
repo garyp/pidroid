@@ -874,6 +874,16 @@ class FakeGateway implements Gateway {
       _call('jsVersion($id)', nextJsVersion);
 
   @override
+  Future<UiExportFile> exportJsPatch(int id) => _call(
+    'exportJsPatch($id)',
+    UiExportFile(
+      path: '/data/cache/export/PiDroid version $id.patch',
+      name: 'PiDroid version $id.patch',
+      bytes: 42,
+    ),
+  );
+
+  @override
   Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) => _call(
     'jsFileDiff($id, $commit, $path)',
     UiJsFileDiff(

@@ -541,6 +541,12 @@ Future<List<UiJsGeneration>> jsGenerations() =>
 Future<UiJsVersion> jsVersion({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiJsVersion(id: id);
 
+/// Version [id] of PiDroid's own code as a `git format-patch` file, staged like
+/// [`export_markdown`]'s for the host's Share (`shareFile`). Errors: `invalid` (the version is
+/// gone, or cannot be shared this way, such as one with a binary change).
+Future<UiExportFile> exportJsPatch({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiExportJsPatch(id: id);
+
 /// The diff of the file `path` in version `id`: of `commit` (a change's `commit` or `approved`), or with `null` of the
 /// whole version. Throws `invalid` with plain text when there is none.
 Future<UiJsFileDiff> jsFileDiff({

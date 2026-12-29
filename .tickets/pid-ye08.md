@@ -31,3 +31,7 @@ On an emulator against the mock GitHub server: the form shows what will be sent 
 **2026-12-29T13:30:07Z**
 
 Design: docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md. No pull request state on the screen in 2.6.0 (the link opens it in the browser). Step 4 depends on pid-h045 step 1 and on isomorphic-git being an official dependency for extensions; it shares one job runner with pid-oe8z.
+
+**2026-12-29T17:35:09Z**
+
+Step 3 (patch file) built: Share as a patch file on the version screen. No maintained crate writes format-patch mboxes (gix and diffy do not; sley-mail is little known), so jsbuild/history/patch.rs does, with similar's hunks. Files with CRLF endings need git am --keep-cr, as with git's own patches. Not tried on a device.

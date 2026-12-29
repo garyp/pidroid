@@ -448,6 +448,10 @@ abstract interface class Gateway {
   /// version. Throws [UiError] (`invalid`).
   Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path);
 
+  /// Version [id]'s commits as a `git format-patch` file, staged like [exportMarkdown]'s for
+  /// `Host.shareFile`. Throws [UiError] (`invalid`: it cannot be shared this way).
+  Future<UiExportFile> exportJsPatch(int id);
+
   /// Runs version [id] of PiDroid's own code, or, with `null`, the original code only. Waits for
   /// PiDroid to be idle, then restarts it on that code. Throws [UiError] (`invalid`, with the
   /// text to show: the version is gone or was set aside).
