@@ -41,8 +41,8 @@ and the UI code in `ui/lib/`.
   `resumed`) and then the tests after it.
   **Shards** (`UI_SHARDS=<n>`, default 3): the run without `UI_ONLY` packs the chains and the other
   tests into n shards by the seconds recorded in `shards.txt` (longest first onto the least loaded
-  shard), builds one APK per shard (one at a time behind the flock: the APK path and Gradle project
-  are shared) and runs each shard on its own emulator at once. It fails if any shard fails or the
+  shard), builds the APK for each shard (one at a time behind the flock: the APK path and Gradle
+  project are shared) and runs each shard on its own emulator at once. It fails if any shard fails or the
   passed counts do not add up to every test of `app_test.dart`; the card table (W16) is written
   from the shards' lines together; each shard's lines are in `$UI_LOG_DIR/shard-<k>.out` (the test
   lines) and `.err` (the run's notes), and on the terminal prefixed `[s<k>]`; `durations.txt` there
@@ -1154,10 +1154,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-A failed run now stops at its first failure (`scripts/emulator-selftest.sh` fail-fast, journey audit Part 2): the first
-`DRIVE-FAIL`, `FAIL` line or crash, or 60 s (`QUIET_S`; about twice the longest gap measured in passing runs, 28 s
-in `ui`) with no test line, ends it within seconds and deletes the emulator, so the tests after the first failure have
-no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
+A `ui` run carries on past a failed journey or drive (`KEEP_GOING=0` stops at the first) and ends by printing the
+command that reruns the journeys that did not pass, with the same APK. A crash, PiDroid's own error dialog, or 60 s
+(`QUIET_S`; about twice the longest gap measured in passing runs, 28 s in `ui`) with no test line ends it within
+seconds and deletes the emulator. The self-test suites stop at their first failure (`KEEP_GOING=1` runs on).
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 

@@ -477,6 +477,8 @@ elif section android; then
     "$ROOT/scripts/release-decide-test.sh"
     # What the "Publish release" workflow publishes.
     "$ROOT/scripts/release-publish-test.sh"
+    # What a later commit makes a release run again, and the journeys a failed run reruns.
+    "$ROOT/scripts/release-retest-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

@@ -1,6 +1,6 @@
 ---
 id: pid-hyyl
-status: in_progress
+status: closed
 deps: []
 links: [pid-xx73, pid-018t, pid-w425, pid-3zgj]
 created: 2026-12-29T16:43:16Z
@@ -54,3 +54,7 @@ source_install::a_failed_start_on_low_storage_is_not_counted 173 (4.9%), provide
 3. Then split the core suite over two sessions with scripts/test.sh --partition K/N: its 83 min becomes roughly 45 to 50 (each part pays the 13 min of builds again), so with three sessions the longest leg is the journeys and upgrade leg, about 1h10. It costs one more cold build and its credits.
 Speeding single tests saves less: see pid-3zgj for per-test start-up.
 Also: between the tested commit 8aef375e and the released 33b7328b two agent-docs files under runtime-js/ changed, which ship in the app, besides docs, tickets, two test files and versionName. A rule that skips reruns must count them.
+
+**2026-12-29T17:51:59Z**
+
+Done: scripts/release-retest.sh (a later commit reruns only what it can affect), the ui journeys carry on past a failure and print a rerun of the unpassed ones with the same APK, and the checklist: a second thread from the coordinator, a split core suite as an option, check times recorded. scripts/test.sh needed no change for this: its --only and --partition already cover it. The 2.6.0 release records its times.

@@ -18,10 +18,17 @@
 # `pidroid-debug://ui-go`, which this script opens before its launch, so the journeys always
 # start on unused data (open that link yourself when driving the test APK by hand).
 # `KEEP_LOGCAT=<file>` copies the whole raw logcat (JSON lines) there before the run ends.
-# `UI_ONLY=<test>,<test>` (suite `ui`) builds the test with only those tests, in their usual
-# order (say `UI_ONLY=anytype_fake` for J47); the DONE line then expects that many. Every journey
+# `UI_ONLY=<test>,<test>` (suite `ui`) runs only those tests, in their usual order (say
+# `UI_ONLY=anytype_fake` for J47); the DONE line then expects that many. The list goes to the app
+# in the `ui-go` link, so one test APK runs any of them. Every journey
 # sets up what it needs itself (`ensureKey`, seeded conversations, ...), so any subset runs, except
 # the chains in ui/integration_test/shards.txt, whose tests build on each other: a chain runs whole.
+#
+# A run of `ui` keeps the test APK it built (`app-ui.apk` in $UI_LOG_DIR, default a new temporary
+# directory), and `UI_APK=<apk>` runs that APK without building. A failed run ends by printing the
+# command that reruns, with the same APK, the journeys that did not pass (each with its chain). Run
+# it from the same checkout: it takes the mock GitHub and the drives' files from there.
+# `--rerun-list <log> <test>,<test>...` prints that list from a saved log.
 #
 # J67 (`share_own_change`) needs a mock GitHub on the emulator: a run with it (the full `ui` run's shard, or `UI_ONLY`
 # naming it) starts scripts/emulator/mock-github.mjs and tunnel.mjs, downloading `@run-cloud/sdk` and chisel into
@@ -34,9 +41,9 @@
 # `sourceRestartAgent` ops, which scripts/release-check.sh proves are not in the release core.
 #
 # Sharding (suite `ui`, no `UI_ONLY`): `UI_SHARDS=<n>` (default 3) splits the journeys into n shards,
-# each built into its own APK (its own `UI_ONLY`) and run on its own emulator, in parallel. The APK
-# builds still go one at a time behind the flock below (one Gradle project, one APK path), so the
-# first shard starts first and the others a build later. The shards are the whole chains of
+# each run on its own emulator (its own `UI_ONLY`), in parallel. Each shard builds the same APK, one
+# at a time behind the flock below (one Gradle project, one APK path), so the first shard starts
+# first and the others shortly after. The shards are the whole chains of
 # ui/integration_test/shards.txt packed by their recorded seconds (longest first, each onto the
 # least loaded shard, later shards lightly loaded for starting later). Each shard is this script run
 # on its own with `UI_SHARD_CHILD=<k>`; its output goes to $UI_LOG_DIR/shard-<k>.out (stdout: the
@@ -57,8 +64,9 @@
 # Fail-fast (journey audit Part 2): the run stops at once, prints the rest of the log and the app's
 # last lines, deletes the emulator and exits 1 on the first DRIVE-FAIL, the first `FAIL` line, a
 # crash of the app, or QUIET_S seconds (default 60; 100 for lifecycle and all; 300 for perf, htmlperf, mmrprobe and splitprobe) with no
-# new test line. KEEP_GOING=1 skips the stop on a `FAIL` line, running to DONE to count every
-# failure (a DRIVE-FAIL, a crash or the silence still stop the run).
+# new test line. KEEP_GOING=1, the default for `ui`, carries on past a `FAIL` line or a DRIVE-FAIL
+# to DONE, to find every failed journey in one run (a crash, PiDroid's own error dialog or the
+# silence still stop it); the run fails all the same. KEEP_GOING=0 stops at the first.
 #
 # Drives (the user journeys, docs/testing/user-journeys.md): a test that needs what only the
 # device's own UI can do (the system pickers, the notification shade, Home, Back) logs
@@ -138,12 +146,37 @@ ui_test_names() {
   grep -o "^  pidroidTest('[A-Za-z0-9_]*'" "$ROOT/ui/integration_test/app_test.dart" | sed "s/.*('//; s/'//"
 }
 
+# The tests of $2 (comma separated) to run again after a run with log $1: those without a PASS line, each with
+# its whole chain of ui/integration_test/shards.txt, in source order. All of $2 when each has passed.
+ui_rerun_list() {
+  node -e '
+    const fs = require("fs");
+    const [log, asked, shardsFile, names] = process.argv.slice(1);
+    const requested = asked.split(",");
+    const passed = new Set([...fs.readFileSync(log, "utf8").matchAll(/^PASS ([A-Za-z0-9_]+)\b/gm)].map((m) => m[1]));
+    let again = requested.filter((t) => !passed.has(t));
+    if (!again.length) again = requested;
+    const chains = fs.readFileSync(shardsFile, "utf8").split("\n")
+      .map((l) => /^\d+\s+(\S+)$/.exec(l.replace(/#.*/, "").trim())?.[1].split(","))
+      .filter(Boolean);
+    const whole = new Set(again.flatMap((t) => chains.find((c) => c.includes(t)) ?? [t]));
+    console.log(names.split("\n").filter((t) => whole.has(t)).join(","));
+  ' "$1" "$2" "$ROOT/ui/integration_test/shards.txt" "$(ui_test_names)"
+}
+
+# Prints the command that reruns the unpassed journeys of $3 (log $2) with the test APK $1.
+ui_rerun_hint() {
+  local apk=""
+  if [ -s "$1" ]; then apk="UI_APK=$1 "; fi
+  echo "rerun: ${apk}UI_ONLY=$(ui_rerun_list "$2" "$3") scripts/emulator-selftest.sh ui" >&2
+}
+
 # Packs the chains of ui/integration_test/shards.txt into $1 shards: prints `<k> <test>,<test>,...`
 # per non-empty shard (tests in source order). Fails when a test is missing from the file, listed
 # twice or unknown (`ui_test_names` is the truth), when a chain's tests are not in source order,
 # or when `export_restore` (which ends the process, the last test to run) is not the last test.
 # Longest chain first onto the least loaded shard; shard k starts $UI_SHARD_STAGGER_S seconds
-# (default 120: about one APK build) later than shard k-1, which counts as load.
+# (default 30: an up-to-date APK build) later than shard k-1, which counts as load.
 ui_pack_shards() {
   node -e '
     const fs = require("fs");
@@ -181,7 +214,7 @@ ui_pack_shards() {
     shards.forEach((s, k) => {
       if (s.tests.length) console.log(`${k + 1} ${s.tests.sort((a, b) => order.get(a) - order.get(b)).join(",")} ${s.load}`);
     });
-  ' "$1" "$ROOT/ui/integration_test/shards.txt" "$(ui_test_names)" "${UI_SHARD_STAGGER_S:-120}"
+  ' "$1" "$ROOT/ui/integration_test/shards.txt" "$(ui_test_names)" "${UI_SHARD_STAGGER_S:-30}"
 }
 
 # `ui` split over $UI_SHARDS emulators (see the header). Never returns.
@@ -192,13 +225,15 @@ run_ui_shards() {
   started=$SECONDS
   plan="$(ui_pack_shards "$n")" || exit 1
   echo "== ui in $(wc -l <<<"$plan") shards; logs in $dir ==" >&2
+  local apk="${UI_APK:-$dir/app-ui.apk}"
+  [ -n "${UI_APK:-}" ] || rm -f "$apk"
   trap 'kill "${pids[@]}" 2>/dev/null || true' INT TERM
   while read -r k tests load; do
     echo "shard $k (planned load $load s): $tests" >&2
     : >"$dir/shard-$k.out"
     : >"$dir/shard-$k.err"
     (
-      UI_SHARD_CHILD="$k" UI_ONLY="$tests" "${BASH_SOURCE[0]}" ui </dev/null \
+      UI_SHARD_CHILD="$k" UI_ONLY="$tests" UI_APK_OUT="$apk" "${BASH_SOURCE[0]}" ui </dev/null \
         > >(tee "$dir/shard-$k.out" | sed -u "s/^/[s$k] /") \
         2> >(tee "$dir/shard-$k.err" | sed -u "s/^/[s$k] /" >&2)
     ) &
@@ -231,6 +266,13 @@ run_ui_shards() {
   echo "== ui shards done in $((SECONDS - started)) s (logs in $dir) ==" >&2
   if [ "${#failed[@]}" -gt 0 ] || [ "$bad" -ne 0 ] || [ "$passed" -ne "$total" ] || [ "$expected" -ne "$total" ]; then
     echo "FAILED: shards failed: ${failed[*]:-none}; SELFTEST DONE passed=$passed failed=$bad expected=$expected of $total tests" >&2
+    local again=""
+    for k in "${failed[@]}"; do
+      again+="$(awk -v k="$k" '$1 == k { print $2 }' <<<"$plan"),"
+    done
+    again="${again%,}"
+    [ -n "$again" ] || again="$(ui_test_names | paste -sd,)"
+    ui_rerun_hint "$apk" "$dir/ui.log" "$again"
     exit 1
   fi
   echo "SELFTEST DONE passed=$passed failed=$bad expected=$expected ($n shards, $((SECONDS - started)) s)" >&2
@@ -248,6 +290,13 @@ if [ "${1:-}" = "--cards" ]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   table="$(card_table "$2" "$(git -C "$ROOT" rev-parse --short HEAD)")"
   if [ $# -eq 3 ]; then echo "$table" >"$3"; else echo "$table"; fi
+  exit 0
+fi
+
+if [ "${1:-}" = "--rerun-list" ]; then
+  [ $# -eq 3 ] || { echo "usage: $0 --rerun-list <log> <test>,<test>..." >&2; exit 2; }
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  ui_rerun_list "$2" "$3"
   exit 0
 fi
 
@@ -283,31 +332,39 @@ if [ ! -x "$RC" ]; then
   npm i --prefix "$RUNCLOUD_DIR" "runcloud@$RUNCLOUD_VERSION" >&2
 fi
 
-if ! command -v flutter >/dev/null; then
-  echo "FAIL: flutter is not on PATH: run `mise install`, then this script through `mise exec --`" >&2
-  exit 1
-fi
-# Two suites may run at once, each on its own emulator (e.g. `ui` and `all` at phase end). They
-# share one APK path and one Gradle project, so building and pushing the APK is serialized: a
-# second run waits here until the first has pushed its APK, then builds its own. Every command
-# run under the lock closes fd 9, so a Gradle or Flutter daemon it starts cannot keep the lock.
-mkdir -p "$ROOT/ui/android/app/build"
-exec 9>"$ROOT/ui/android/app/build/emulator-selftest.lock"
-echo "== wait for the APK build lock ==" >&2
-flock 9
-echo "== build the debug APK (x86_64) ==" >&2
-# The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
-(cd "$ROOT/ui" && flutter pub get >&2) 9>&-
-GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
-if [ "$SUITE" = ui ]; then
-  GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
-  if [ -n "${UI_ONLY:-}" ]; then
-    # Flutter's Gradle plugin takes each dart-define base64-encoded (a comma separates them).
-    GRADLE_ARGS+=("-Pdart-defines=$(printf 'PIDROID_ONLY=%s' "$UI_ONLY" | base64 -w0)")
+if [ "$SUITE" = ui ] && [ -n "${UI_APK:-}" ]; then
+  [ -s "$UI_APK" ] || { echo "FAIL: no APK $UI_APK" >&2; exit 1; }
+  APK="$(realpath "$UI_APK")"
+  APK_KEPT="$APK"
+else
+  if ! command -v flutter >/dev/null; then
+    echo "FAIL: flutter is not on PATH: run `mise install`, then this script through `mise exec --`" >&2
+    exit 1
+  fi
+  # Two suites may run at once, each on its own emulator (e.g. `ui` and `all` at phase end). They
+  # share one APK path and one Gradle project, so building and pushing the APK is serialized: a
+  # second run waits here until the first has pushed its APK, then builds its own. Every command
+  # run under the lock closes fd 9, so a Gradle or Flutter daemon it starts cannot keep the lock.
+  mkdir -p "$ROOT/ui/android/app/build"
+  exec 9>"$ROOT/ui/android/app/build/emulator-selftest.lock"
+  echo "== wait for the APK build lock ==" >&2
+  flock 9
+  echo "== build the debug APK (x86_64) ==" >&2
+  # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
+  (cd "$ROOT/ui" && flutter pub get >&2) 9>&-
+  GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
+  if [ "$SUITE" = ui ]; then
+    GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
+  fi
+  (cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug) 9>&-
+  APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
+  if [ "$SUITE" = ui ]; then
+    # Kept for a rerun: another suite's build replaces the one at Gradle's path.
+    APK_KEPT="${UI_APK_OUT:-${UI_LOG_DIR:-$(mktemp -d)}/app-ui.apk}"
+    mkdir -p "$(dirname "$APK_KEPT")"
+    cp "$APK" "$APK_KEPT"
   fi
 fi
-(cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug) 9>&-
-APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 
 echo "== push $APK ==" >&2
 ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" 9>&- | node -e '
@@ -316,8 +373,10 @@ ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" 9>&- | node -e '
   if (!id) { console.error("no asset id in " + JSON.stringify(j)); process.exit(1); }
   console.log(id);')"
 echo "asset $ASSET" >&2
-flock -u 9
-exec 9>&-
+if [ "$SUITE" != ui ] || [ -z "${UI_APK:-}" ]; then
+  flock -u 9
+  exec 9>&-
+fi
 
 echo "== create the emulator ==" >&2
 # The default inactivity timeout (60 s) is too short: no input reaches the device while the
@@ -334,6 +393,10 @@ EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inacti
 echo "emulator $EMU" >&2
 LOG="$(mktemp)"
 cleanup() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ "$SUITE" = ui ] && [ -z "${UI_SHARD_CHILD:-}" ]; then
+    ui_rerun_hint "$APK_KEPT" "$LOG" "${UI_ONLY:-$(ui_test_names | paste -sd,)}" || true
+  fi
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
   if [ -n "${GITHUB_PIDS:-}" ]; then
     kill $GITHUB_PIDS 2>/dev/null || true
@@ -789,7 +852,8 @@ drive() {
 # next one: open the link, wait for its screen (it says the flag is written), then stop the app so `launch` starts
 # the Dart entry point afresh.
 if [ "$SUITE" = ui ]; then
-  "$RC" android open-url --id "$EMU" "pidroid-debug://ui-go" >&2
+  # `only` names the journeys to run (none: all of them).
+  "$RC" android open-url --id "$EMU" "pidroid-debug://ui-go${UI_ONLY:+?only=$UI_ONLY}" >&2
   wait_node "UI journeys may start" 60 >/dev/null || { echo "FAIL: pidroid-debug://ui-go did not open" >&2; exit 1; }
   "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
 fi
@@ -865,6 +929,8 @@ FILTER='
     else if (/app\.pidroid\.debug:convert/.test(text) || /isolated_app/.test(text) ||
              ["AndroidRuntime", "HeifDecoderImpl", "ImageDecoder", "AvifDecoder", "CrabbyAvif"].includes(tag)) console.log("CONVERT-PROC " + (tag ? tag + ": " : "") + text.trim());
   }'
+# Whether a failed journey or drive leaves the run going (see the header).
+if [ "$SUITE" = ui ]; then KEEP_GOING="${KEEP_GOING:-1}"; else KEEP_GOING="${KEEP_GOING:-0}"; fi
 PRINTED=0
 FOLLOWS=0
 STREAM_ENDED=
@@ -930,7 +996,7 @@ while :; do
   # A crash or a FAIL stops the run before any new drive: a DRIVE line logged after it is the
   # next test's (seen 2026-12-07: user_stop_pauses' terminate ran after kill_resume's FAIL).
   if grep -q '^CRASH ' "$LOG"; then fail_fast "$PACKAGE crashed"; fi
-  if [ "${KEEP_GOING:-}" != 1 ] && grep -q '^FAIL ' "$LOG"; then
+  if [ "$KEEP_GOING" != 1 ] && grep -q '^FAIL ' "$LOG"; then
     fail_fast "$(grep -m1 '^FAIL ' "$LOG")"
   fi
   # Each new DRIVE line, once, in order. The loop runs in this shell (input from a process
@@ -940,7 +1006,13 @@ while :; do
     n="${n%% *}"
     case "$DRIVES_DONE" in *" $n "*) continue ;; esac
     DRIVES_DONE="$DRIVES_DONE$n "
-    drive "${line#DRIVE }" || fail_fast "drive $n failed: $(grep "^DRIVE-FAIL $n:" "$DRIVE_LOG" | tail -1)"
+    if ! drive "${line#DRIVE }"; then
+      # PiDroid's own error dialog is a crash or an ANR: every journey after it would meet it.
+      if [ "$KEEP_GOING" != 1 ] || grep -q "PiDroid's own error dialog" "$DRIVE_LOG"; then
+        fail_fast "drive $n failed: $(grep "^DRIVE-FAIL $n:" "$DRIVE_LOG" | tail -1)"
+      fi
+      echo "drive $n failed; its journey fails, and the run carries on" >&2
+    fi
     # A drive can take minutes: it is not the app being quiet.
     LAST_LINE=$SECONDS
   done < <(grep '^DRIVE [0-9]' "$LOG" || true)
