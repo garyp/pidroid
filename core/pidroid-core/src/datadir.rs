@@ -255,6 +255,11 @@ impl DataDir {
         self.root.join("cache/ext-js")
     }
 
+    /// The diffs a review's screen pages ([`crate::review::diff`]); not created by [`DataDir::open`].
+    pub(crate) fn diff_cache_dir(&self) -> PathBuf {
+        self.root.join("cache/diffs")
+    }
+
     /// The copies made before a Pi Durable upgrade ([`crate::backup`]); not created by
     /// [`DataDir::open`].
     pub fn backups_dir(&self) -> PathBuf {

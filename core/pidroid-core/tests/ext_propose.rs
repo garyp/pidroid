@@ -20,11 +20,11 @@ use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
-use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
+use pidroid_core::ext::proposal::PREVIOUS_CHANGED;
 use pidroid_core::ext::{api_stamp, read_draft};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
+use pidroid_core::ui::api::types::{UiDiffLine, UiDiffOf, UiInbox, UiItemKind};
 use pidroid_core::ui::Answer;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -405,7 +405,7 @@ async fn proposal_card_shows_the_snapshot() {
         changed_lines(index).iter().all(|l| l.starts_with('+')),
         "{index}"
     );
-    assert_eq!(card.diff_truncated, 0);
+    assert_eq!(card.diff_unreadable, 0);
     assert_passed(&card.tests, 1);
     assert_eq!(card.digest12, digest12(&draft_dir(dir.path())));
     // Nothing is installed by a proposal.
@@ -840,36 +840,85 @@ async fn rollback_and_disable() {
     assert_eq!(removed, vec!["greet"], "{body}");
 }
 
-/// Fix round 1: a diff past 256 KiB is cut (the rest counted), so the card fits its cap and
-/// stages; and the Inbox reuses the cards when only an approval or notice changed.
-#[tokio::test]
-async fn large_diff_is_cut_and_cards_are_cached() {
-    let dir = tempfile::tempdir().unwrap();
-    // 1,200 lines of 299 characters (~360 KiB): within the 512 KiB file cap.
-    let wide: String = (0..1_200)
-        .map(|i| format!("// {i:04} {}\n", "z".repeat(291)))
-        .collect();
-    write_draft(dir.path(), "1.0.0", "Hello", &wide, &[]);
-    let server = model(&[Turn::Propose]).await;
-    let app = running(dir.path(), &server).await;
-    let card = propose(&app).await;
-    assert!(card.diff_truncated > 0, "{}", card.diff_truncated);
-    // The cap is on the lines of the diff; the marks standing where lines are left out come on top, and between them
-    // count every line left out.
-    let (mut shown, mut marked) = (0, 0);
-    for line in card.diff.lines() {
-        let mark = line.strip_prefix("… ").and_then(|l| {
-            l.strip_suffix(" lines not shown")
-                .or_else(|| l.strip_suffix(" more lines"))
-        });
-        match mark {
-            Some(n) => marked += n.parse::<u64>().unwrap(),
-            None => shown += line.len() + 1,
-        }
+fn diff_of_review(id: &str) -> UiDiffOf {
+    UiDiffOf {
+        kind: "review".into(),
+        id: id.into(),
+        commit: None,
     }
-    assert!(shown <= MAX_DIFF_BYTES, "{shown}");
-    assert_eq!(marked, card.diff_truncated as u64);
-    assert!(card.diff.ends_with(" more lines\n"));
+}
+
+/// The names of the spools in the data directory `dir`.
+fn spools(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir.join("cache/diffs")).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    )
+}
+
+/// Every row of the diff of review `id`, chunk by chunk.
+async fn all_rows(app: &App, id: &str) -> Vec<UiDiffLine> {
+    let of = diff_of_review(id);
+    let summary = app.diff_summary(of.clone()).await.unwrap();
+    let mut rows = Vec::new();
+    for n in 0..summary.chunks {
+        rows.extend(
+            app.diff_chunk(of.clone(), summary.digest.clone(), n)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(rows.len() as i64, summary.rows);
+    rows
+}
+
+/// A draft of 5,000 added lines, on a card.
+async fn long_proposal(dir: &Path, server: &ScriptedServer) -> (Arc<App>, Proposal) {
+    let long: String = (0..5_000).map(|i| format!("// line {i}\n")).collect();
+    write_draft(dir, "1.0.0", "Hello", &long, &[]);
+    let app = running(dir, server).await;
+    let card = propose(&app).await;
+    (app, card)
+}
+
+#[tokio::test]
+async fn a_long_diff_is_previewed_on_the_card_and_read_whole_in_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let (app, card) = long_proposal(dir.path(), &server).await;
+    assert_eq!(card.ui.preview.len(), 40);
+    assert!(card.ui.diff_rows >= 5_000, "{}", card.ui.diff_rows);
+    assert_eq!(card.ui.diff_unreadable, 0);
+    assert!(card.skills.is_empty());
+
+    let rows = all_rows(&app, &card.id).await;
+    assert_eq!(rows[..40], card.ui.preview[..]);
+    assert!(rows
+        .iter()
+        .any(|r| r.kind == "added" && r.text == "+// line 4999"));
+    let of = diff_of_review(&card.id);
+    let digest = card.ui.diff_digest.clone();
+    let files = app.diff_files(of.clone(), digest.clone(), 0).await.unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f.shown.as_str()).collect();
+    assert_eq!(names, ["index.ts", "package.json", "test.ts"]);
+    assert_eq!(files[0].change, "added");
+    assert!(files[0].added > 5_000 && files[0].removed == 0 && !files[0].binary);
+    for f in &files {
+        let chunk = app
+            .diff_chunk(of.clone(), digest.clone(), f.first_chunk)
+            .await
+            .unwrap();
+        let header = format!("+++ b/{}", f.shown);
+        assert!(chunk.iter().any(|r| r.text == header), "{header}");
+    }
+
+    // A spool that is gone is made again.
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    assert_eq!(all_rows(&app, &card.id).await, rows);
 
     let reads = app
         .with_agent(async |a| a.extensions().debug_proposal_reads())
@@ -889,6 +938,97 @@ async fn large_diff_is_cut_and_cards_are_cached() {
         .await
         .unwrap();
     assert_eq!(after, reads, "proposals read again on an approval change");
+}
+
+#[tokio::test]
+async fn a_diff_that_is_not_the_cards_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let (app, card) = long_proposal(dir.path(), &server).await;
+    let replaced = "This change was replaced. Go back to the card.";
+    let of = diff_of_review(&card.id);
+    let stale = "0".repeat(64);
+    let e = app
+        .diff_files(of.clone(), stale.clone(), 0)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains(replaced), "{e}");
+    let e = app.diff_chunk(of.clone(), stale, 0).await.unwrap_err();
+    assert!(e.to_string().contains(replaced), "{e}");
+    let e = app.diff_summary(diff_of_review("gone")).await.unwrap_err();
+    assert!(e.to_string().contains(replaced), "{e}");
+    let other = UiDiffOf {
+        kind: "skill_proposal".into(),
+        ..of.clone()
+    };
+    assert!(app.diff_summary(other).await.is_err());
+    assert!(app
+        .diff_chunk(of, card.ui.diff_digest.clone(), -1)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn an_ended_review_leaves_no_spool() {
+    for accept in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = model(&[Turn::Propose]).await;
+        let (app, card) = long_proposal(dir.path(), &server).await;
+        assert_eq!(
+            spools(dir.path()),
+            std::slice::from_ref(&card.ui.diff_digest)
+        );
+        answer(&app, &card.id, accept).await.unwrap();
+        assert_eq!(spools(dir.path()), Vec::<String>::new(), "{accept}");
+    }
+}
+
+#[tokio::test]
+async fn a_start_removes_spools_and_rebuilds_a_card_without_a_diff_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let (app, card) = long_proposal(dir.path(), &server).await;
+    within("close", app.shutdown()).await.unwrap();
+    drop(app);
+    std::fs::write(dir.path().join("cache/diffs/left-over"), "x").unwrap();
+    // A card as a release without paged diffs stored it.
+    policy_sql(
+        dir.path(),
+        "UPDATE reviews SET card_json = json_set(json_remove(card_json, '$.preview', '$.diff_rows', \
+         '$.diff_digest', '$.diff_unreadable'), '$.diff', '+old', '$.diff_truncated', 0);",
+    );
+    let app = running(dir.path(), &server).await;
+    let inbox = inbox_until(&app, "the rebuilt card", |i| i.reviews.len() == 1).await;
+    let ui = &inbox.reviews[0];
+    assert_eq!(ui.diff_digest, card.ui.diff_digest);
+    assert_eq!(ui.preview, card.ui.preview);
+    assert_eq!(
+        spools(dir.path()),
+        std::slice::from_ref(&card.ui.diff_digest)
+    );
+}
+
+#[tokio::test]
+async fn a_diff_that_cannot_be_stored_leaves_a_card_that_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let app = running(dir.path(), &server).await;
+    // Where the spools go, there is a file.
+    std::fs::create_dir_all(dir.path().join("cache")).unwrap();
+    std::fs::write(dir.path().join("cache/diffs"), "").unwrap();
+    let card = propose(&app).await;
+    let message = "Not enough storage to show this diff.";
+    assert_eq!(card.ui.preview.len(), 1);
+    assert_eq!(card.ui.preview[0].text, message);
+    assert_eq!(card.ui.diff_unreadable, 3);
+    let e = app
+        .diff_summary(diff_of_review(&card.id))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains(message), "{e}");
+    answer(&app, &card.id, true).await.unwrap();
 }
 
 #[tokio::test]

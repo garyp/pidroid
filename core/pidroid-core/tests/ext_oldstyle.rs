@@ -254,7 +254,11 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
         .unwrap();
     let inbox = inbox_until(&app, |i| i.reviews.len() == 1).await;
     // The card shows what changes from the version that is off.
-    let diff = &inbox.reviews[0].diff;
+    let digest = inbox.reviews[0].diff_digest.clone();
+    let diff = &app
+        .with_agent(async |a| a.extensions().debug_card_diff(&digest))
+        .await
+        .unwrap();
     assert!(
         diff.starts_with("(Compared with 1.0.0, which is installed but off.)\n"),
         "{diff}"

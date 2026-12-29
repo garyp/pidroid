@@ -40,7 +40,7 @@ pub(crate) fn anchor(review: &Review) -> Option<ProposalAnchor> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
     Current,
-    /// The card compares with the same version, turned on or off since: build it again.
+    /// The card compares with the same version, turned on or off since, or names no diff: build it again.
     Rebuild,
     /// What it compares with is gone or another version runs: its diff would be stale.
     Withdraw(String),
@@ -50,7 +50,15 @@ pub(crate) enum Standing {
 pub(crate) fn check(store: &ExtensionStore, review: &Review) -> Result<Standing, ExtError> {
     let now = store.base_of(&review.item)?;
     if now == review.base {
-        return Ok(Standing::Current);
+        // A stored card without a diff digest names no diff to page.
+        let paged = review.card_json.as_deref().is_none_or(|json| {
+            serde_json::from_str::<ProposalCard>(json).is_ok_and(|c| !c.diff_digest.is_empty())
+        });
+        return Ok(if paged {
+            Standing::Current
+        } else {
+            Standing::Rebuild
+        });
     }
     let name = &review.item;
     // `<version>:<digest>|on` or `|off`, empty with none installed.
@@ -83,7 +91,7 @@ impl Extensions<'_> {
     }
 
     /// Builds the card of `review`'s staged files again, keeping the test line `tests`.
-    fn card(&self, review: &Review, tests: String) -> Result<String, String> {
+    pub(crate) fn card(&self, review: &Review, tests: String) -> Result<String, String> {
         let store = self.store();
         let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
         let mut card: ProposalCard = proposal::card(store, &snap)?;

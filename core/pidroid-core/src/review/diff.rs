@@ -2,11 +2,9 @@
 //! a chunk at a time (`docs/superpowers/specs/2026-12-29-diffs-of-any-length.md` 4.1). It reads files and decides
 //! nothing. Every row's text is untrusted and cleaned with [`clean`].
 //!
-//! A spool is a cache, named by the digest of its two sides. It holds the rows (a kind byte, the text and a newline
-//! each), then the index as JSON, then the index's offset and [`MAGIC`]: a file that was not written whole does not end
+//! A spool is a cache, named by the digest of what it was made from. It holds the rows (a kind byte, a byte that is `>`
+//! for a row continuing a line, the text and a newline each), then the index as JSON, then the index's offset and [`MAGIC`]: a file that was not written whole does not end
 //! in them.
-
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -43,13 +41,47 @@ pub(crate) const CHUNK_BYTES: usize = 64 << 10;
 /// numbers. A starting value, not measured.
 pub(crate) const FILE_PAGE: usize = 200;
 
-/// The memory that comparing a pair of files takes beyond the files themselves, as a multiple of their two sizes
-/// together. It protects the app's memory. The worst measured, rounded up: 24.01, for 1 MiB of empty lines added (the
-/// comparison keeps an entry for each line, so short lines cost most). Peak resident memory over that before
-/// [`Spool::open`], release build on x86-64 Linux (glibc), generated files of 1, 4 and 16 MiB a side: empty lines added
-/// 24, one in the middle of empty lines changed 20, short distinct lines 14 to 16, short repeating lines 10 to 11, lines
-/// of code about 2, one line 0.2 or less. Not measured on a phone.
-const MEMORY_FACTOR: u64 = 25;
+/// What comparing a pair of files is taken to need beyond the files themselves: [`MEMORY_PER_LINE`] for each line of
+/// both sides and [`MEMORY_PER_BYTE`] for each byte. It protects the app's memory (the comparison keeps entries for each
+/// line). Peak resident memory over that before [`Spool::open`], on x86-64 Linux (glibc, similar optimised), generated
+/// files of 1, 4 and 16 MiB a side, in bytes per line with the line's length: empty lines added 24 to 25 (1 byte), one
+/// changed among empty lines 20 to 21 (1), numbered lines added 24 to 29 (7), numbered lines replaced or edited 98 to
+/// 124 (8), short repeating lines 20 to 24 (2), code added 27 to 106 (54), code replaced or edited 113 to 132 (54), 200
+/// byte lines replaced 112 to 334 (200); one line of 16 MiB, under 3 MiB in all. The two constants together are above
+/// every case but for a fixed 2.5 MiB or so, which shows only in files of few lines. Not measured on a phone.
+const MEMORY_PER_LINE: u64 = 120;
+/// See [`MEMORY_PER_LINE`].
+const MEMORY_PER_BYTE: u64 = 1;
+
+/// The memory a comparison may need: a quarter of the device's memory. A fixed share of the total, not what is free at
+/// the moment, so that a spool made again has the rows it had. Without a total to read there is no bound.
+pub(crate) fn memory_budget() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|info| budget_of(&info))
+        .unwrap_or(u64::MAX)
+}
+
+/// [`memory_budget`] from the text of `/proc/meminfo`.
+fn budget_of(meminfo: &str) -> Option<u64> {
+    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kib: u64 = total.split_whitespace().next()?.parse().ok()?;
+    Some(kib.saturating_mul(1024) / 4)
+}
+
+/// What comparing `side` is taken to need (see [`MEMORY_PER_LINE`]). A lone carriage return ends a line too.
+fn need(side: &str) -> u64 {
+    let bytes = side.as_bytes();
+    let ends = bytes
+        .iter()
+        .enumerate()
+        .filter(|&(i, &b)| b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+        .count();
+    let unended = usize::from(bytes.last().is_some_and(|&b| b != b'\n' && b != b'\r'));
+    ((ends + unended) as u64)
+        .saturating_mul(MEMORY_PER_LINE)
+        .saturating_add((bytes.len() as u64).saturating_mul(MEMORY_PER_BYTE))
+}
 
 /// One line of the diff, or a part of a long one. Its kind is `header`, `hunk`, `added`, `removed` or `context`. The
 /// first row of an added or removed line starts with `+` or `-`; the rows that continue it have no mark.
@@ -57,6 +89,8 @@ const MEMORY_FACTOR: u64 = 25;
 pub(crate) struct Row {
     pub kind: &'static str,
     pub text: String,
+    /// The second or a later row of a long line.
+    pub continued: bool,
 }
 
 /// The kinds of [`Row`], each with its byte in the spool.
@@ -114,6 +148,7 @@ struct IndexFile {
     removed: u64,
     binary: bool,
     first_chunk: u64,
+    unreadable: bool,
 }
 
 pub(crate) struct Spool {
@@ -123,33 +158,55 @@ pub(crate) struct Spool {
 }
 
 impl Spool {
-    /// Opens the spool of these two sides under `dir`, making it first when it is missing or not whole. `memory` is the
-    /// bytes available: a pair of files that does not fit them when compared is not compared, and a row says so.
-    pub fn open(dir: &Path, old: &Files, new: &Files, memory: u64) -> io::Result<Spool> {
-        let digest = digest(FORMAT, old, new);
+    /// Opens the spool of these two sides under `dir`, making it first when it is missing or not whole. `note`, if any,
+    /// is the first row. A pair of files whose comparison would need more than `memory` bytes is not compared, and a
+    /// row says so.
+    pub fn open(
+        dir: &Path,
+        note: Option<&str>,
+        old: &Files,
+        new: &Files,
+        memory: u64,
+    ) -> io::Result<Spool> {
+        let digest = digest(FORMAT, note, old, new);
+        if let Ok(spool) = Spool::at(dir, &digest) {
+            return Ok(spool);
+        }
+        std::fs::create_dir_all(dir)?;
+        // Renamed into place when whole; dropped, and so removed, on a failure.
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        let index = write_spool(temp.as_file_mut(), note, old, new, memory)?;
         let path = dir.join(&digest);
-        let index = match read_index(&path) {
-            Ok(index) => index,
-            Err(_) => {
-                std::fs::create_dir_all(dir)?;
-                // Renamed into place when whole; dropped, and so removed, on a failure.
-                let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-                let index = write_spool(temp.as_file_mut(), old, new, memory)?;
-                temp.persist(&path).map_err(|e| e.error)?;
-                index
-            }
-        };
+        temp.persist(&path).map_err(|e| e.error)?;
+        Ok(Spool::of(path, digest, index))
+    }
+
+    /// The whole spool named `digest` under `dir`; an error when there is none.
+    pub fn at(dir: &Path, digest: &str) -> io::Result<Spool> {
+        let path = spool_path(dir, digest)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such diff spool"))?;
+        let index = read_index(&path)?;
+        Ok(Spool::of(path, digest.to_owned(), index))
+    }
+
+    fn of(path: PathBuf, digest: String, index: Index) -> Spool {
         let summary = Summary {
             digest,
             chunks: index.chunks.len() as u64,
             rows: index.rows,
             unreadable: index.unreadable,
         };
-        Ok(Spool {
+        Spool {
             path,
             summary,
             index,
-        })
+        }
+    }
+
+    /// The shown paths of the files too large to compare.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> {
+        let files = self.index.files.iter();
+        files.filter(|f| f.unreadable).map(|f| f.shown.as_str())
     }
 
     pub fn summary(&self) -> &Summary {
@@ -198,25 +255,53 @@ impl Spool {
                     .iter()
                     .find(|(byte, _)| line.as_bytes().first() == Some(byte))
                     .ok_or_else(damaged)?;
+                let continued = match line.as_bytes().get(1) {
+                    Some(b' ') => false,
+                    Some(b'>') => true,
+                    _ => return Err(damaged()),
+                };
                 Ok(Row {
                     kind,
-                    text: line[1..].to_owned(),
+                    text: line[2..].to_owned(),
+                    continued,
                 })
             })
             .collect()
     }
 
-    /// The first `rows` rows.
+    /// The first `rows` rows, or as many of them as fit [`CHUNK_BYTES`].
     pub fn preview(&self, rows: usize) -> io::Result<Vec<Row>> {
         let mut out = Vec::new();
+        let mut bytes = 0;
         for n in 0..self.summary.chunks {
-            if out.len() >= rows {
-                break;
+            for row in self.chunk(n)? {
+                bytes += row.text.len();
+                if out.len() == rows || bytes > CHUNK_BYTES {
+                    return Ok(out);
+                }
+                out.push(row);
             }
-            out.extend(self.chunk(n)?);
         }
-        out.truncate(rows);
         Ok(out)
+    }
+}
+
+/// Where the spool named `digest` is; `None` for what is not a digest.
+fn spool_path(dir: &Path, digest: &str) -> Option<PathBuf> {
+    let is_digest = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+    is_digest.then(|| dir.join(digest))
+}
+
+/// Removes the spool named `digest`, if it is there. Equal sides have one spool between them.
+pub(crate) fn remove(dir: &Path, digest: &str) {
+    let Some(path) = spool_path(dir, digest) else {
+        return;
+    };
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            log::warn!(target: "pidroid::review", "removing a diff spool: {e}");
+        }
+        _ => {}
     }
 }
 
@@ -230,15 +315,21 @@ pub(crate) fn clear(dir: &Path) {
     }
 }
 
-/// SHA-256, in hex, over `format`, then each path with its old and new side, each length-prefixed. A side that has no
-/// such file has a length no file has.
-fn digest(format: u32, old: &Files, new: &Files) -> String {
+/// The name [`Spool::open`] gives the spool of these.
+pub(crate) fn digest_of(note: Option<&str>, old: &Files, new: &Files) -> String {
+    digest(FORMAT, note, old, new)
+}
+
+/// SHA-256, in hex, over `format`, the note, then each path with its old and new side, each length-prefixed. A missing
+/// note, or a side that has no such file, has a length nothing has.
+fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
     let mut sha = Sha256::new();
     sha.update(format.to_le_bytes());
     let mut field = |bytes: Option<&[u8]>| {
         sha.update(bytes.map_or(u64::MAX, |b| b.len() as u64).to_le_bytes());
         sha.update(bytes.unwrap_or_default());
     };
+    field(note.map(str::as_bytes));
     for path in paths(old, new) {
         field(Some(path.as_bytes()));
         field(old.get(path).map(Vec::as_slice));
@@ -270,7 +361,13 @@ fn read_index(path: &Path) -> io::Result<Index> {
     ))?)
 }
 
-fn write_spool(file: &mut File, old: &Files, new: &Files, memory: u64) -> io::Result<Index> {
+fn write_spool(
+    file: &mut File,
+    note: Option<&str>,
+    old: &Files,
+    new: &Files,
+    memory: u64,
+) -> io::Result<Index> {
     let mut w = Writer {
         out: BufWriter::new(file),
         offset: 0,
@@ -282,6 +379,9 @@ fn write_spool(file: &mut File, old: &Files, new: &Files, memory: u64) -> io::Re
         run_bytes: 0,
         long_run: false,
     };
+    if let Some(note) = note {
+        w.line("context", "", note)?;
+    }
     for path in paths(old, new) {
         let (o, n) = (old.get(path), new.get(path));
         if o != n {
@@ -320,6 +420,7 @@ fn write_file<W: Write>(
         removed: 0,
         binary: a.is_err() || b.is_err(),
         first_chunk: 0,
+        unreadable: false,
     };
     let (Ok(a), Ok(b)) = (a, b) else {
         let row = match (old, new) {
@@ -333,13 +434,14 @@ fn write_file<W: Write>(
         w.index.files.push(entry);
         return Ok(());
     };
-    if (size(old) + size(new)).saturating_mul(MEMORY_FACTOR) > memory {
+    if need(a).saturating_add(need(b)) > memory {
         let row = format!(
             "Too large to compare on this phone: {path}, {} → {} bytes",
             size(old),
             size(new)
         );
         entry.first_chunk = w.line("context", "", &row)?;
+        entry.unreadable = true;
         w.index.unreadable += 1;
         w.index.files.push(entry);
         return Ok(());
@@ -407,6 +509,7 @@ impl<W: Write> Writer<W> {
             let row = Row {
                 kind,
                 text: format!("{mark}{}", clean(part)),
+                continued: first.is_some(),
             };
             if matches!(kind, "added" | "removed") {
                 self.change(row)?;
@@ -428,6 +531,7 @@ impl<W: Write> Writer<W> {
         let row = Row {
             kind: "context",
             text: text.into(),
+            continued: false,
         };
         if self.long_run || !self.run.is_empty() {
             self.change(row)
@@ -476,10 +580,11 @@ impl<W: Write> Writer<W> {
             .iter()
             .find(|(_, kind)| *kind == row.kind)
             .expect("a row kind");
-        self.out.write_all(&[*byte])?;
+        let continued = if row.continued { b'>' } else { b' ' };
+        self.out.write_all(&[*byte, continued])?;
         self.out.write_all(row.text.as_bytes())?;
         self.out.write_all(b"\n")?;
-        self.offset += row.text.len() as u64 + 2;
+        self.offset += row.text.len() as u64 + 3;
         self.chunk_rows += 1;
         self.chunk_bytes += row.text.len();
         self.index.rows += 1;
@@ -508,7 +613,7 @@ mod tests {
     }
 
     fn open(dir: &Path, old: &Files, new: &Files) -> Spool {
-        Spool::open(dir, old, new, PLENTY).unwrap()
+        Spool::open(dir, None, old, new, PLENTY).unwrap()
     }
 
     fn chunks(spool: &Spool) -> Vec<Vec<Row>> {
@@ -533,6 +638,7 @@ mod tests {
         Row {
             kind,
             text: text.into(),
+            continued: false,
         }
     }
 
@@ -592,6 +698,8 @@ mod tests {
             .collect();
         assert!(added.len() > CHUNK_ROWS);
         assert!(added[0].text.starts_with("+ab"));
+        assert!(!added[0].continued);
+        assert!(added[1..].iter().all(|r| r.continued));
         assert!(!added[1].text.starts_with('+'));
         let whole: String = added.into_iter().map(|r| r.text).collect();
         assert_eq!(whole, format!("+{line}"));
@@ -721,10 +829,22 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_of_long_rows_is_no_more_than_a_chunk_of_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = ("x".repeat(1_999) + "\n").repeat(100);
+        let spool = open(dir.path(), &Files::new(), &files(&[("a", &text)]));
+        let got = spool.preview(100).unwrap();
+        assert!(got.iter().map(|r| r.text.len()).sum::<usize>() <= CHUNK_BYTES);
+        assert!(got.len() > 20);
+        assert_eq!(got, rows(&spool)[..got.len()]);
+    }
+
+    #[test]
     fn a_pair_over_memory_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let spool = Spool::open(
             dir.path(),
+            None,
             &files(&[("a", "one\ntwo\n")]),
             &files(&[("a", "one\n")]),
             10,
@@ -741,20 +861,92 @@ mod tests {
     }
 
     #[test]
-    fn another_format_or_side_gives_another_digest() {
+    fn another_format_note_or_side_gives_another_digest() {
         let one = files(&[("a", "x")]);
-        let base = digest(FORMAT, &one, &one);
-        assert_eq!(base, digest(FORMAT, &one, &one));
+        let base = digest(FORMAT, None, &one, &one);
+        assert_eq!(base, digest(FORMAT, None, &one, &one));
         assert_eq!(base.len(), 64);
-        assert_ne!(base, digest(FORMAT + 1, &one, &one));
-        assert_ne!(base, digest(FORMAT, &one, &files(&[("a", "y")])));
-        assert_ne!(base, digest(FORMAT, &files(&[("a", "y")]), &one));
-        assert_ne!(base, digest(FORMAT, &one, &files(&[("b", "x")])));
+        assert_ne!(base, digest(FORMAT + 1, None, &one, &one));
+        assert_ne!(base, digest(FORMAT, Some(""), &one, &one));
+        assert_ne!(base, digest(FORMAT, None, &one, &files(&[("a", "y")])));
+        assert_ne!(base, digest(FORMAT, None, &files(&[("a", "y")]), &one));
+        assert_ne!(base, digest(FORMAT, None, &one, &files(&[("b", "x")])));
         // An empty file is not a missing one.
         assert_ne!(
-            digest(FORMAT, &Files::new(), &files(&[("a", "")])),
-            digest(FORMAT, &files(&[("a", "")]), &files(&[("a", "")]))
+            digest(FORMAT, None, &Files::new(), &files(&[("a", "")])),
+            digest(FORMAT, None, &files(&[("a", "")]), &files(&[("a", "")]))
         );
+    }
+
+    #[test]
+    fn a_note_is_the_first_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = files(&[("a", "x\n")]);
+        let note = Some("Compared with\u{202E} 1.0.0.");
+        let spool = Spool::open(dir.path(), note, &Files::new(), &new, PLENTY).unwrap();
+        let got = rows(&spool);
+        assert_eq!(got[0], row("context", "Compared with\u{FFFD} 1.0.0."));
+        assert_eq!(got[1], row("header", "--- a/a"));
+    }
+
+    fn unreadable(old: &str, new: &str, memory: u64) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (files(&[("a", old)]), files(&[("a", new)]));
+        let spool = Spool::open(dir.path(), None, &old, &new, memory).unwrap();
+        assert_eq!(
+            spool.summary().unreadable,
+            spool.unreadable().count() as u64
+        );
+        spool.unreadable().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn what_a_pair_needs_grows_with_its_lines_and_its_bytes() {
+        let code = "x".repeat(49) + "\n";
+        // 1,000 lines in 50 KB.
+        assert!(unreadable("", &code.repeat(1_000), 200_000).is_empty());
+        // As many lines as bytes.
+        assert_eq!(unreadable("", &"\n".repeat(10_000), 200_000), ["a"]);
+        assert_eq!(unreadable("", &"\r".repeat(10_000), 200_000), ["a"]);
+        // One line: its bytes alone.
+        assert!(unreadable("", &"x".repeat(100_000), 200_000).is_empty());
+        assert_eq!(unreadable("", &"x".repeat(300_000), 200_000), ["a"]);
+    }
+
+    #[test]
+    fn the_memory_budget_is_a_quarter_of_the_total() {
+        let info = "MemTotal:        4000 kB\nMemFree: 9 kB\nMemAvailable:    1 kB\n";
+        assert_eq!(budget_of(info), Some(1_024_000));
+        assert_eq!(budget_of("MemFree: 9 kB\n"), None);
+        assert!(memory_budget() > 0);
+    }
+
+    #[test]
+    fn a_whole_spool_opens_by_its_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(dir.path(), &Files::new(), &files(&[("a", "x\n")]));
+        let digest = spool.summary().digest.clone();
+        let again = Spool::at(dir.path(), &digest).unwrap();
+        assert_eq!(again.summary(), spool.summary());
+        assert_eq!(rows(&again), rows(&spool));
+        std::fs::write(dir.path().join(&digest), "half").unwrap();
+        assert!(Spool::at(dir.path(), &digest).is_err());
+        assert!(Spool::at(dir.path(), &"0".repeat(64)).is_err());
+        assert!(Spool::at(dir.path(), "../x").is_err());
+    }
+
+    #[test]
+    fn one_spool_is_removed_by_its_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = open(dir.path(), &Files::new(), &files(&[("a", "x\n")]));
+        let two = open(dir.path(), &Files::new(), &files(&[("a", "y\n")]));
+        remove(dir.path(), &one.summary().digest);
+        assert!(one.chunk(0).is_err());
+        assert!(!two.chunk(0).unwrap().is_empty());
+        // Nothing there is fine.
+        remove(dir.path(), &one.summary().digest);
+        remove(dir.path(), "");
+        assert!(dir.path().exists());
     }
 
     #[test]

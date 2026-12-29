@@ -257,20 +257,20 @@ async fn edit_then_propose_shows_version_diff() {
     assert_eq!(v["version"], "1.0.1", "{v}");
     let proposals = agent.extensions().proposals().unwrap();
     let card: ProposalCard = serde_json::from_str(&proposals[0].1).unwrap();
+    let diff = agent.extensions().debug_card_diff(&card.diff_digest);
     assert_eq!(card.previous.as_deref(), Some("1.0.0"));
     // Against the installed version: only the version line changed, the PNG not at all.
     assert_eq!(
-        card.diff
-            .lines()
+        diff.lines()
             .filter(|l| (l.starts_with('+') || l.starts_with('-'))
                 && !l.starts_with("+++")
                 && !l.starts_with("---"))
             .collect::<Vec<_>>(),
         vec!["-  \"version\": \"1.0.0\",", "+  \"version\": \"1.0.1\","],
         "{}",
-        card.diff
+        diff
     );
-    assert!(!card.diff.contains("Binary file"), "{}", card.diff);
+    assert!(!diff.contains("Binary file"), "{}", diff);
     assert_eq!(card.skills.len(), 1);
     assert!(card.skills[0].shown_in_full && !card.skills[0].new);
     within("close", agent.close()).await.unwrap();

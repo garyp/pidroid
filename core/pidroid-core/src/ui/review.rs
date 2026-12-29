@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
-use crate::ext::proposal::ProposalCard;
+use crate::ext::proposal::{sides, ProposalCard, NOT_STORED};
 use crate::ext::review::Extensions;
+use crate::review::diff::Spool;
 use crate::review::{self, Kind, Review, Start, State};
-use crate::ui::api::types::{UiReview, UiReviewLine, UiReviewSection};
+use crate::ui::api::types::{
+    UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
+};
 
 /// The warning of an extension's card.
 const TRUST_WARNING: &str =
@@ -163,8 +166,18 @@ pub(crate) fn extension_card(
         says_label: "The extension says".into(),
         says: card.description,
         sections,
-        diff: card.diff,
-        diff_truncated: i64::try_from(card.diff_truncated).unwrap_or(i64::MAX),
+        preview: card
+            .preview
+            .into_iter()
+            .map(|r| UiDiffLine {
+                kind: r.kind,
+                text: r.text,
+                continued: r.continued,
+            })
+            .collect(),
+        diff_rows: to_i64(card.diff_rows),
+        diff_digest: card.diff_digest,
+        diff_unreadable: to_i64(card.diff_unreadable),
         notes,
         warning: Some(TRUST_WARNING.into()),
         accept_label: "Install".into(),
@@ -178,7 +191,143 @@ pub(crate) fn extension_card(
     }
 }
 
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// The answer for a diff that is not the one the card names.
+const REPLACED: &str = "This change was replaced. Go back to the card.";
+
+/// The card of `review`, whose diff can be paged.
+fn paged_card(review: &Review) -> Option<ProposalCard> {
+    let card: ProposalCard = serde_json::from_str(review.card_json.as_deref()?).ok()?;
+    (!card.diff_digest.is_empty()).then_some(card)
+}
+
+fn storage_error(e: std::io::Error) -> AppError {
+    log::warn!(target: "pidroid::review", "reading a diff: {e}");
+    AppError::Failed(NOT_STORED.into())
+}
+
 impl App {
+    /// What there is to page of the diff `of` (trusted UI only, as the two calls below).
+    pub async fn diff_summary(&self, of: UiDiffOf) -> Result<UiDiffSummary, AppError> {
+        let spool = self.diff_spool(&of, None).await?;
+        let summary = spool.summary();
+        Ok(UiDiffSummary {
+            digest: summary.digest.clone(),
+            chunks: to_i64(summary.chunks),
+            rows: to_i64(summary.rows),
+            unreadable: to_i64(summary.unreadable),
+        })
+    }
+
+    /// A page of the files of diff `digest`, from number `from`; none past the end.
+    pub async fn diff_files(
+        &self,
+        of: UiDiffOf,
+        digest: String,
+        from: i64,
+    ) -> Result<Vec<UiDiffFile>, AppError> {
+        let spool = self.diff_spool(&of, Some(&digest)).await?;
+        let from = u64::try_from(from).unwrap_or(0);
+        Ok(spool
+            .files(from)
+            .into_iter()
+            .map(|f| UiDiffFile {
+                shown: f.shown,
+                change: f.change.into(),
+                added: to_i64(f.added),
+                removed: to_i64(f.removed),
+                binary: f.binary,
+                first_chunk: to_i64(f.first_chunk),
+            })
+            .collect())
+    }
+
+    /// The rows of chunk `chunk` of diff `digest`; none past the end.
+    pub async fn diff_chunk(
+        &self,
+        of: UiDiffOf,
+        digest: String,
+        chunk: i64,
+    ) -> Result<Vec<UiDiffLine>, AppError> {
+        let spool = self.diff_spool(&of, Some(&digest)).await?;
+        let Ok(chunk) = u64::try_from(chunk) else {
+            return Ok(Vec::new());
+        };
+        Ok(spool
+            .chunk(chunk)
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|r| UiDiffLine {
+                kind: r.kind.into(),
+                text: r.text,
+                continued: r.continued,
+            })
+            .collect())
+    }
+
+    /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A
+    /// card that no longer matches what is installed is built again, and the call refused.
+    async fn diff_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
+        if of.kind != "review" {
+            return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
+        }
+        let replaced = || AppError::Invalid(REPLACED.into());
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let kind = Extensions { agent };
+        let review = kind
+            .reviews()
+            .map_err(AppError::Failed)?
+            .into_iter()
+            .find(|r| r.id == of.id && r.state != State::Preparing)
+            .ok_or_else(replaced)?;
+        let card = paged_card(&review).ok_or_else(replaced)?;
+        if digest.is_some_and(|d| d != card.diff_digest) {
+            return Err(replaced());
+        }
+        let store = agent.extensions().clone();
+        let (id, name, wanted) = (review.id.clone(), review.item.clone(), card.diff_digest);
+        let spool = tokio::task::spawn_blocking(move || {
+            let dir = store.diff_dir();
+            if let Ok(spool) = Spool::at(&dir, &wanted) {
+                return Ok(Some(spool));
+            }
+            let snap = store
+                .staged(&id)
+                .map_err(|e| AppError::Failed(e.to_string()))?;
+            let sides = sides(&store, &name).map_err(AppError::Failed)?;
+            let spool = Spool::open(
+                &dir,
+                sides.note.as_deref(),
+                &sides.old,
+                &snap.files,
+                store.diff_memory(),
+            )
+            .map_err(storage_error)?;
+            if spool.summary().digest == wanted {
+                return Ok(Some(spool));
+            }
+            crate::review::diff::remove(&dir, &spool.summary().digest);
+            Ok::<_, AppError>(None)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))??;
+        if let Some(spool) = spool {
+            return Ok(spool);
+        }
+        if review.state == State::Waiting {
+            let card = kind.card(&review, card.tests).map_err(AppError::Failed)?;
+            agent
+                .extensions()
+                .recard(&review.id, &card, &review.base)
+                .map_err(|e| AppError::Failed(e.to_string()))?;
+        }
+        Err(replaced())
+    }
+
     /// Answers review `id`, whose card had `card_digest` when the user saw it. `accept` moves it to applying and
     /// applies exactly its snapshot in the background: the outcome shows on the card, which leaves when it is in place
     /// and returns to waiting with the reason when it is not. Otherwise it ends and the proposing conversation is told.

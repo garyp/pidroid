@@ -51,8 +51,10 @@ The module is part of the kernel: it reads files and decides nothing. Its interf
 summary, file pages and chunks out. The `card_unsafe` cleaning happens inside it. A write that fails for lack of storage
 shows "Not enough storage to show this diff" and loses nothing.
 
-Files are compared one at a time. Comparing holds both sides in memory, so a pair is compared only if it fits the
-memory the system reports as available, with a factor measured in step 1. One that does not fit gets a row saying so
+Files are compared one at a time. Comparing holds both sides in memory, so a pair is compared only if what it is
+estimated to need, a figure per line and per byte measured in step 1, fits a quarter of the device's total memory. A
+share of the total, not of what is free, so that a spool made again has the same rows. One that does not fit gets a row
+saying so
 with both sizes, and counts as **unreadable**. The 500 ms `DIFF_TIMEOUT` stays: on it the diff is coarser, not
 shorter.
 
@@ -107,7 +109,7 @@ selection across two chunks.
 |---|---|---|
 | `MAX_ROW_CHARS` | frame time | layout time of one row on the x86 emulator |
 | `CHUNK_ROWS`, `CHUNK_BYTES` | frame time, size of one bridge message | time to build one chunk, highlighting included |
-| memory factor | the app's memory | peak memory of comparing files of 1, 4 and 16 MiB |
+| memory per line and per byte | the app's memory | peak memory of comparing files of 1, 4 and 16 MiB |
 
 `MAX_DIFF_LINES`, `MAX_DIFF_BYTES` and `maxDiffEmphasisTokens` (per chunk, the latter has nothing left to guard)
 are removed. `maxEmphasisTokens` stays.

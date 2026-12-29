@@ -857,6 +857,44 @@ pub struct UiDiffLine {
     /// `header`, `hunk`, `context`, `added` or `removed`.
     pub kind: String,
     pub text: String,
+    /// The second or a later row of a long line.
+    pub continued: bool,
+}
+
+/// Which diff to page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDiffOf {
+    /// `review`.
+    pub kind: String,
+    /// The review's id.
+    pub id: String,
+    /// One change of a version of PiDroid's own code; `None` for a review.
+    pub commit: Option<String>,
+}
+
+/// What there is to page of a diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDiffSummary {
+    /// What `diff_files` and `diff_chunk` take.
+    pub digest: String,
+    pub chunks: i64,
+    pub rows: i64,
+    /// Files too large to compare on this phone.
+    pub unreadable: i64,
+}
+
+/// One file of a paged diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDiffFile {
+    /// The path, cleaned: untrusted plain text.
+    pub shown: String,
+    /// `added`, `changed` or `deleted`.
+    pub change: String,
+    pub added: i64,
+    pub removed: i64,
+    pub binary: bool,
+    /// The chunk that holds the file's first row.
+    pub first_chunk: i64,
 }
 
 /// One smoke test of a proposed source change.
@@ -925,10 +963,14 @@ pub struct UiReview {
     pub says: Option<String>,
     /// What it will be able to do, above the content.
     pub sections: Vec<UiReviewSection>,
-    /// A unified diff against what is installed (or of the new files, whole), capped.
-    pub diff: String,
-    /// How many diff lines were left out.
-    pub diff_truncated: i64,
+    /// The first rows of the diff against what is installed (or of the new files, whole).
+    pub preview: Vec<UiDiffLine>,
+    /// The rows of the whole diff; more than `preview` holds when there is more to page.
+    pub diff_rows: i64,
+    /// Names the whole diff (`diff_summary`).
+    pub diff_digest: String,
+    /// Files whose change cannot be shown.
+    pub diff_unreadable: i64,
     /// What follows the content: what it brings along, the checks' result.
     pub notes: Vec<UiReviewSection>,
     /// The warning above the answers.

@@ -2148,6 +2148,10 @@ fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
             return None;
         }
     };
+    // It is built again after the start.
+    if card.diff_digest.is_empty() {
+        return None;
+    }
     let secret_lines = secrets
         .cards(&card.secrets)
         .into_iter()
@@ -2209,6 +2213,7 @@ fn source_view(c: &crate::jsbuild::SourceCard, secrets: &SavedSecrets) -> UiSour
             .map(|l| UiDiffLine {
                 kind: l.kind.as_str().into(),
                 text: l.text.clone(),
+                continued: false,
             })
             .collect(),
         truncated: to_i64(c.truncated),
