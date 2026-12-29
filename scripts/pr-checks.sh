@@ -81,10 +81,10 @@ SCALE_TESTS="clones_100_000_files a_few_files_in_a_huge_repository stop_ends_a_c
 # runs few of them, so a changed built-in or core extension (runtime-js/src/{builtins,core}/<dir>)
 # picks its own: those named after <dir>, and those that call one of its tools, from a script
 # (`tools.<name>`) or as the model (`tool_call_sse("<name>"` or `("<name>", json!`). A test that
-# reaches a tool any other way is not found. A changed pidroid-core source file picks the modules named
-# after it (card.rs picks source_card), so a test named for something else is not found. A new source file, a build-config.json change or an added
-# `defineExtension` can register an extension, so each picks the reserved-name test. The job leaves
-# out SCALE_TESTS.
+# reaches a tool any other way is not found. A new runtime-js source file, a build-config.json change or
+# an added `defineExtension` can register an extension, so each picks the reserved-name test. A changed
+# pidroid-core source file picks the modules named after it (card.rs picks source_card), so a test
+# named for something else is not found. The job leaves out SCALE_TESTS.
 affected_tests() {
   local f dir src stem names tests="$ROOT/core/pidroid-core/tests" registry="" out=()
   if git -C "$ROOT" diff -U0 "$(git -C "$ROOT" merge-base origin/main HEAD)" -- 'runtime-js/src/*.ts' ':!*.test.ts' |
