@@ -2,11 +2,11 @@
 id: pid-018t
 status: open
 deps: []
-links: []
+links: [pid-hyyl]
 created: 2026-12-27T03:43:35Z
 type: bug
-priority: 3
-tags: [tests]
+priority: 2
+tags: [tests, flaky, release-2-6]
 ---
 # Flaky: candidate pipeline test fails when the smoke sandbox cannot start under load
 
@@ -30,3 +30,7 @@ Also reproduces on origin/main (917d543e's runtime-js) with ext_propose::shipped
 **2026-12-29T08:24:23Z**
 
 Cause found by strace: rquickjs-core 0.15.0 src/value/promise.rs:74 println!s 'promise handle function returned error' to stdout. In the desktop 'pidroid-runtime sandbox' child stdout is the frame pipe, so the parent reads it as a bad frame and kills the child ('the sandbox stopped unexpectedly'). Why the promise handle raises is unknown. The phone is believed unaffected; not tested.
+
+**2026-12-29T16:43:16Z**
+
+2026-12-29: ext_propose::shipped_example_installs_and_shares failed in the 2.5.0 release's full suite and in 2 of 5 reruns alone, and cost release time. Raised to P2 and tagged for 2.6.0.
