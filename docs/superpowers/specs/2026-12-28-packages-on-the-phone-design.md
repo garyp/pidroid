@@ -483,6 +483,31 @@ the first version of this section; what changed is listed at the end.
    Until (c), a set over the caps is refused with the number named, as section 5.2 first said, and the audit
    records these as "measure first", not as removed. They are no longer described as a limit that can never be
    lifted.
+   **Measured, 2026-12-29** (x86_64 emulator with 2.4 GiB of memory, not a phone;
+   `docs/superpowers/spikes/2026-12-29-bundle-memory.md`): Android can limit the converter's memory (`RLIMIT_AS` or
+   `RLIMIT_DATA`), and a set too large then aborts only the converter. The converter uses about 48 bytes for each
+   input byte. About 28 MiB of added code bundled and 32 MiB was killed. The 32 MiB output limit is met first, at
+   16 to 20 MiB of added code. Left to the low-memory killer, a large run killed other apps' cached processes, and
+   in one run with the app in the background and no foreground service, PiDroid's own runtime process too.
+
+   **Decision from that: the converter's memory is limited by a number, not left to the low-memory killer.**
+   - The limit is set for each bundle from the memory the phone has free at that moment (Android's available
+     memory, less the level at which it starts killing), so a set that does not fit fails in the converter alone
+     and takes nothing else with it. It is a limit on the resource itself, sized from the environment (owner
+     decision 40); the input size cap can then go, as (c) says.
+   - Prefer `RLIMIT_DATA` where the phone's kernel has it: it counts memory in use, where an address-space limit
+     also counts what threads and allocators only reserve (`docs/agent-memory/rlimit-as-threads.md`). Say which
+     Android versions get which.
+   - Before starting, estimate the need from the set's size (about 48 bytes for each input byte, to be confirmed on
+     a phone) and compare it with the limit. If it cannot fit, say so at once with both numbers, which is the
+     product manager's condition, and do not start.
+   - A bundle that starts from a user's Install runs under the foreground service, so that leaving the app does not
+     expose the runtime to being killed with it.
+   - The output limit is the one met first, so writing the output to a file (b) is what raises the size of set a
+     phone can take. Do it before the input side.
+   - These numbers are from an emulator. The phone check for this goes with pid-alfp's visit to the owner's phone,
+     not a separate request.
+
 4. **The 32 MiB limit on a finished bundle** is named here because it is the one a large set of packages is most
    likely to meet first. It goes with step (b), when output is written to a file.
 5. **The 30 second deadline.** Measure first. Bundling gives no progress to watch, so a time limit is reasonable; its
