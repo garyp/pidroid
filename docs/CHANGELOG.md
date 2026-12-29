@@ -72,7 +72,8 @@
   `namedRequest`. `redactSecrets(text, { cut: true })` replaces `redactTitle`. (pid-50fs, #355, #370)
 - New extension APIs: `pidroid:files`, `pidroid:bytes`, `pidroid:time`, `pidroid:images`; `toolResult`, `errorResult`
   and `DeviceError` in `pidroid:device`; `said` and `search` in `pidroid:conversations`. Installed extensions can
-  declare `read /device/…` permissions and mark results as external content. `details._keepVisible` keeps a call out of
+  declare `read /device/…` permissions, and a tool that marks its results as external content can now use a phone
+  feature. `details._keepVisible` keeps a call out of
   the fold. (pid-fics, pid-xc34, pid-wqqs, pid-5sk5, #324, #326, #335, #336, #366, #373)
 - Scripts get objects, not text, from `search_conversations`, `read_conversation`, `grep`, `find`, `ls`,
   `schedule_list`, `web_search`, `tinfoil_web_fetch`, `web_fetch`, `git`, `github`, `ticket_list` and `ticket_show`.
