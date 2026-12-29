@@ -18,3 +18,7 @@ Left out of the 2026-12-22 upgrade. Ready to try: Kotlin 2.5.0 (check Flutter an
 **2026-12-27T02:27:56Z**
 
 2026-12-27 (pid-3l7q): oxc 0.164 is unblocked: rolldown 1.6.0 (2026-12-23) requires oxc ^0.164.0. It has a breaking change for export * from an external in CJS/IIFE/UMD output; check it against PiDroid's bundling. schemars 1.x is still blocked (typify-impl 0.11.0 is the latest).
+
+**2026-12-29T05:40:21Z**
+
+isomorphic-git 1.47.0 is out (2.5.0 ships 1.46.0). Check its release notes and PiDroid's patches and pako alias (runtime-js/build-config.json, docs/agent-memory/dependency-patches.md) before updating.

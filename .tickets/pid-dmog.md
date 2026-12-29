@@ -1,6 +1,6 @@
 ---
 id: pid-dmog
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-28T01:33:48Z
@@ -39,3 +39,7 @@ pid-fics: name in the notes the new extension APIs (pidroid:files, the pidroid:d
 **2026-12-29T01:45:09Z**
 
 pid-hep8: git is one of them too: scripts get {result, truncated} instead of the JSON text.
+
+**2026-12-29T05:40:21Z**
+
+The 2.5.0 changelog entry names the break, under For you, "Before you update".

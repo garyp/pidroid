@@ -51,7 +51,6 @@ surprise you.
   on your account. An OpenRouter key stays on your OpenRouter account after you sign out, so delete it there.
 - **Only one Anytype build works, and PiDroid cannot see what you allowed in it.** An official Anytype app shows as
   not trusted. PiDroid treats every approval as able to read and change.
-- **Adding or updating a skill from git needs a model provider set up,** although no model is involved in fetching it.
 
 ## Your data
 
@@ -70,6 +69,8 @@ surprise you.
   approval card warns you), and an approved change is dropped if it cannot be saved.
 - **Very large git repositories work only in part.** In a repository with more than 10,000 files, or more than 3,000 in
   one folder, the AI can clone, commit and push, but not check what changed, switch branches or pull. A
-  history of more than 1.5 million objects cannot be cloned whole, only its newest part.
+  history of more than 1.5 million objects cannot be cloned whole, only its newest part. In some repositories near
+  these limits, such as several folders of thousands of files, or thousands of new files staged in one folder, those
+  commands can still make PiDroid restart and stop what it was doing.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

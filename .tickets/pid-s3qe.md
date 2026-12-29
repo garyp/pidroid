@@ -1,6 +1,6 @@
 ---
 id: pid-s3qe
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-28T08:39:41Z
@@ -23,3 +23,9 @@ Decide at release time whether the release notes need a line covering these case
 
 The 2.5.0 release notes say it, or it is decided they need not.
 
+
+## Notes
+
+**2026-12-29T05:40:21Z**
+
+Decided: the 2.5.0 notes say that an approved change that added files or built on moved code may not carry over (under For you, "Before you update").
