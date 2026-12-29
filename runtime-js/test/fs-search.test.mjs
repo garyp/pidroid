@@ -318,7 +318,7 @@ test("what_grep_did_not_search_is_named", async () => {
   const notes = [
     "[not searched, binary: /files/b.bin]",
     "[not searched, over 32MB in a shared folder: /files/big]",
-    "[not searched, lines over 32MB: /files/long:3]",
+    "[not searched, lines over 32MB (the first in each file): /files/long:3]",
   ];
   const r = await run("grep", { pattern: "needle" }, env);
   assert.equal(r.text, ["/files/a:1: needle", ...notes].join("\n"));
@@ -339,6 +339,24 @@ test("what_grep_did_not_search_is_named", async () => {
   // Binary files alone leave nothing out of the matches.
   const binary = await run("grep", { pattern: "needle" }, fakeEnv({ "/files/a": "needle", "/files/b.bin": "\0" }));
   assert.equal(binary.value.truncated, false);
+});
+
+test("grep_past_its_limit_only_asks_whether_a_file_matches", async () => {
+  const env = fakeEnv({ "/files/a": "needle", "/files/b": "hay", "/files/c": "needle" });
+  const asked = [];
+  const grepFile = env.grepFile;
+  env.grepFile = async (p, o) => (asked.push(o.maxMatches), grepFile(p, o));
+  const r = await run("grep", { pattern: "needle", limit: 1 }, env);
+  assert.deepEqual(asked, [1, 0, 0]);
+  assert.equal(r.details.truncated, true);
+});
+
+test("a_file_with_no_room_to_read_it_is_named", async () => {
+  const env = envFinding({ "/files/a": "needle", "/files/s": "" }, { "/files/s": { skipped: "busy" } });
+  const r = await run("grep", { pattern: "needle" }, env);
+  assert.equal(r.text, "/files/a:1: needle\n[not searched, no room beside other shared-folder reads (grep again): /files/s]");
+  assert.deepEqual(r.value.notSearched.files, [{ path: "/files/s", reason: "busy" }]);
+  assert.equal(r.value.truncated, true);
 });
 
 test("names_past_their_budget_are_counted", async () => {

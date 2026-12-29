@@ -75,6 +75,14 @@ pub(crate) struct Handles {
 /// The most bytes all `/shared` readers together may hold.
 pub const MAX_SHARED_READER_BYTES: u64 = 64 << 20;
 
+/// How a refusal of the `/shared` reader budget starts.
+const NO_ROOM: &str = "LimitExceeded: open /shared readers may hold at most";
+
+/// Whether `e` is [`Handles::reserve_memory`]'s refusal.
+pub(super) fn is_no_room(e: &FsError) -> bool {
+    e.message.starts_with(NO_ROOM)
+}
+
 impl Handles {
     /// Adds `h` and returns its id; at the cap, `invalid` with `LimitExceeded`.
     pub(crate) fn insert(&mut self, h: Handle) -> Result<u64, FsError> {
@@ -109,8 +117,7 @@ impl Handles {
         let held = self.shared_bytes.load(Ordering::SeqCst);
         if held.saturating_add(bytes) > MAX_SHARED_READER_BYTES {
             return Err(FsError::invalid(format!(
-                "LimitExceeded: open /shared readers may hold at most \
-                 {MAX_SHARED_READER_BYTES} bytes together"
+                "{NO_ROOM} {MAX_SHARED_READER_BYTES} bytes together"
             )));
         }
         self.shared_bytes.fetch_add(bytes, Ordering::SeqCst);

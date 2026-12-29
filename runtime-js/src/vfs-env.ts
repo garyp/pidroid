@@ -350,7 +350,7 @@ class VfsWatcher implements FileWatcher {
   }
 }
 
-/** `vfs_grep_file` options: at most `maxMatches` (1–1,000) matches, `context` lines (≤ 100) around each. */
+/** `vfs_grep_file` options: at most `maxMatches` (0–1,000; 0 asks only whether one exists) matches, `context` lines (≤ 100) around each. */
 export type GrepFileOptions = {
   pattern: string;
   ignoreCase?: boolean;
@@ -368,12 +368,13 @@ export type GrepFileOptions = {
 export type GrepFileLine = { line: number; text: string; match: boolean; cut: boolean; cutStart?: boolean };
 
 /**
- * What `vfs_grep_file` found: the file skipped (`binary`, or `large`: a `/shared` file over 32 MiB), or the lines, the
+ * What `vfs_grep_file` found: the file skipped (`binary`; `large`, a `/shared` file over 32 MiB; or `busy`, a `/shared`
+ * file there was no room to read beside other reads), or the lines, the
  * match count, whether more matches follow, whether lines past `maxBytes` were left out, and `longLine`, the first
  * line over 32 MiB, which was not searched (the rest of the file was).
  */
 export type GrepFileResult =
-  | { skipped: "large" | "binary" }
+  | { skipped: "large" | "binary" | "busy" }
   | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean; longLine?: number };
 
 /**

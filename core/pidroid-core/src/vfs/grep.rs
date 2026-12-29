@@ -15,7 +15,8 @@
 //! A file is read line by line, so it may be of any size: the memory held is one line (up to
 //! [`MAX_GREP_LINE_BYTES`]; a longer one is not searched and is reported) and the lines of
 //! context. `/shared` files are the exception: the provider returns the whole file, so one over
-//! [`shared::MAX_SHARED_READ`] is skipped. Binary files (a NUL in the first 8 KiB) are skipped.
+//! [`shared::MAX_SHARED_READ`] is skipped, and so is one the `/shared` reader budget has no room
+//! for beside the other reads. Binary files (a NUL in the first 8 KiB) are skipped.
 //! An aborted call stops reading. The call reads the file through the same authorization as
 //! `vfs_open_reader` (`fs:<mount>:read`).
 
@@ -27,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
-use super::{parse_args, shared, FsError, Vfs};
+use super::{parse_args, readers, shared, FsError, Resolved, Vfs};
 use crate::broker::capability::FsOp;
 use crate::host_args::{lenient, safe_uint};
 
@@ -36,6 +37,9 @@ use crate::host_args::{lenient, safe_uint};
 /// 32-36 MiB, or by 128 MiB when none of it is valid UTF-8 and it is searched as a copy with
 /// replacement characters (measured on x86_64 Linux).
 pub const MAX_GREP_LINE_BYTES: usize = 32 << 20;
+/// Bytes first reserved and asked for when a `/shared` provider states size 0 (empty, or not
+/// known), so such a file costs the reader budget little unless it turns out larger.
+const UNSIZED_SHARED_READ: u64 = 64 << 10;
 /// Bytes read between two looks at whether the call was aborted.
 const ABORT_CHECK_BYTES: usize = 1 << 20;
 /// Units a window of a line shows before its match.
@@ -165,12 +169,13 @@ struct Search<'a> {
 
 /// The part of `line` shown for a match at `at` (byte offsets): the head when the match ends
 /// within it, else a window starting up to [`WINDOW_LEAD_UNITS`] before the match. Without a
-/// match, the head.
-fn shown(line: &str, at: Option<(usize, usize)>) -> GrepLine {
+/// match, the head. Its text is written into `buf`, replacing what it holds.
+fn shown(line: &str, at: Option<(usize, usize)>, mut buf: String) -> GrepLine {
+    buf.clear();
     let (head, cut) = cut_line(line, GREP_MAX_LINE_LENGTH);
     let mut out = GrepLine {
         line: 0,
-        text: String::new(),
+        text: buf,
         is_match: at.is_some(),
         cut,
         cut_start: false,
@@ -187,11 +192,11 @@ fn shown(line: &str, at: Option<(usize, usize)>) -> GrepLine {
                 from = i;
             }
             let (window, cut) = cut_line(&line[from..], GREP_MAX_LINE_LENGTH);
-            out.text = window.to_owned();
+            out.text.push_str(window);
             out.cut = cut;
             out.cut_start = from > 0;
         }
-        _ => out.text = head.to_owned(),
+        _ => out.text.push_str(head),
     }
     out
 }
@@ -225,7 +230,8 @@ fn drain_line(reader: &mut impl BufRead, aborted: &dyn Fn() -> bool) -> io::Resu
 }
 
 /// The lines of `reader` that the pattern matches, with `context` lines around each, stopping
-/// after `max_matches` matches (and that match's trailing context). `None` once `aborted`, which
+/// after `max_matches` matches (and that match's trailing context) once another match shows
+/// there are more; with `max_matches` 0, at the first match. `None` once `aborted`, which
 /// is looked at before the first line and then every [`ABORT_CHECK_BYTES`].
 fn search(
     mut reader: impl BufRead,
@@ -249,9 +255,10 @@ fn search(
             unchecked = 0;
         }
         line.clear();
-        // One byte past the bound tells a line that is too long from one that just fits.
+        // Two bytes past the bound, for a CRLF terminator: a line that fills them without
+        // ending is too long.
         let read = (&mut reader)
-            .take(s.max_line as u64 + 1)
+            .take(s.max_line as u64 + 2)
             .read_until(b'\n', &mut line)?;
         if read == 0 {
             break;
@@ -262,14 +269,14 @@ fn search(
         if terminated {
             line.pop();
         }
-        if !terminated && line.len() > s.max_line {
+        let text = line.strip_suffix(b"\r").unwrap_or(&line);
+        if text.len() > s.max_line {
             res.long_line.get_or_insert(n);
             after = after.saturating_sub(1);
-            if !drain_line(&mut reader, aborted)? {
+            if !terminated && !drain_line(&mut reader, aborted)? {
                 return Ok(None);
             }
         } else {
-            let text = line.strip_suffix(b"\r").unwrap_or(&line);
             let text = String::from_utf8_lossy(text);
             let at = s.re.find(&text).map(|m| (m.start(), m.end()));
             if at.is_some() && res.matches < s.max_matches {
@@ -279,24 +286,27 @@ fn search(
                 }
                 let l = GrepLine {
                     line: n,
-                    ..shown(&text, at)
+                    ..shown(&text, at, String::new())
                 };
                 emit(&mut res, &mut bytes, s.max_bytes, l);
                 after = s.context;
             } else {
                 res.more |= at.is_some();
-                let l = || GrepLine {
+                let l = |buf| GrepLine {
                     line: n,
-                    ..shown(&text, None)
+                    ..shown(&text, None, buf)
                 };
                 if after > 0 {
                     after -= 1;
-                    emit(&mut res, &mut bytes, s.max_bytes, l());
+                    emit(&mut res, &mut bytes, s.max_bytes, l(String::new()));
                 } else if s.context > 0 && res.matches < s.max_matches {
-                    if before.len() == s.context {
-                        before.pop_front();
-                    }
-                    before.push_back(l());
+                    // The line that leaves the window gives its buffer to the one that enters.
+                    let buf = if before.len() == s.context {
+                        before.pop_front().map(|l| l.text)
+                    } else {
+                        None
+                    };
+                    before.push_back(l(buf.unwrap_or_default()));
                 }
             }
         }
@@ -327,6 +337,8 @@ fn search_bytes(
 /// What became of one file.
 enum Searched {
     Large,
+    /// The `/shared` reader budget has no room to read it.
+    Busy,
     Binary,
     Aborted,
     Found(GrepResult),
@@ -342,6 +354,28 @@ impl From<Option<Option<GrepResult>>> for Searched {
     }
 }
 
+/// The whole `/shared` file at `r`, with its bytes reserved from the reader budget.
+fn read_shared(
+    vfs: &Vfs,
+    r: &Resolved,
+) -> Result<(Vec<u8>, Option<readers::MemoryReservation>), FsError> {
+    // A file of stated size is read at that size. One stated as 0 is asked for a little at
+    // first, and for the whole cap only when it is larger.
+    let size = shared::file_stamp(vfs, r)?.1;
+    let first = if size == 0 {
+        UNSIZED_SHARED_READ
+    } else {
+        shared::MAX_SHARED_READ
+    };
+    let read = match shared::read(vfs, r, first, true) {
+        Err(e) if size == 0 && shared::is_too_large(&e) => {
+            shared::read(vfs, r, shared::MAX_SHARED_READ, true)
+        }
+        read => read,
+    };
+    read.map(|(bytes, _, reserved)| (bytes, reserved))
+}
+
 /// Searches the file `a` names.
 fn search_file(vfs: &Vfs, a: &GrepArgs, s: &Search) -> Result<Searched, FsError> {
     let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
@@ -352,9 +386,10 @@ fn search_file(vfs: &Vfs, a: &GrepArgs, s: &Search) -> Result<Searched, FsError>
     };
     let found = if r.shared().is_some() {
         // Its bytes stay reserved from the reader budget while they are read and searched.
-        match shared::read(vfs, &r, shared::MAX_SHARED_READ, true) {
-            Ok((bytes, _, _reserved)) => search_bytes(bytes.as_slice(), s, &aborted),
+        match read_shared(vfs, &r) {
+            Ok((bytes, _reserved)) => search_bytes(bytes.as_slice(), s, &aborted),
             Err(e) if shared::is_too_large(&e) => return Ok(Searched::Large),
+            Err(e) if readers::is_no_room(&e) => return Ok(Searched::Busy),
             Err(e) => return Err(e),
         }
     } else {
@@ -378,14 +413,14 @@ fn search_file(vfs: &Vfs, a: &GrepArgs, s: &Search) -> Result<Searched, FsError>
 }
 
 /// `vfs_grep_file {path, pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes?, call?,
-/// abortId?}` → `{skipped: "large" | "binary"}` or `{lines: [{line, text, match, cut,
-/// cutStart?}], matches, more, bytesCut, longLine?}`. An abort of `abortId` ends the search with
-/// the error `aborted`.
+/// abortId?}` → `{skipped: "large" | "binary" | "busy"}` or `{lines: [{line, text, match, cut,
+/// cutStart?}], matches, more, bytesCut, longLine?}`. `maxMatches` 0 asks only whether the file
+/// matches (`more`). An abort of `abortId` ends the search with the error `aborted`.
 pub(super) fn grep_file(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let a: GrepArgs = parse_args(args)?;
-    if a.max_matches == 0 || a.max_matches > MAX_GREP_MATCHES {
+    if a.max_matches > MAX_GREP_MATCHES {
         return Err(FsError::invalid(format!(
-            "maxMatches must be 1 to {MAX_GREP_MATCHES}"
+            "maxMatches must be 0 to {MAX_GREP_MATCHES}"
         )));
     }
     // Compiled before the file is read: a bad pattern fails the same everywhere.
@@ -403,6 +438,7 @@ pub(super) fn grep_file(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let res = match search_file(vfs, &a, &s)? {
         Searched::Large => return Ok(json!({ "skipped": "large" })),
         Searched::Binary => return Ok(json!({ "skipped": "binary" })),
+        Searched::Busy => return Ok(json!({ "skipped": "busy" })),
         Searched::Aborted => {
             return Err(FsError::new(
                 "aborted",
@@ -579,6 +615,33 @@ mod tests {
         assert_eq!(lines(&r), vec![(1, true), (3, false)]);
         let r = bounded("y\nxxxxxxxxxx\nz\nm\n", &re, 2, 9, u64::MAX, 8);
         assert_eq!(lines(&r), vec![(3, false), (4, true)]);
+    }
+
+    #[test]
+    fn a_crlf_terminator_is_not_counted_in_a_lines_length() {
+        let re = compile("m", false, false).unwrap();
+        let text = "mmmmmmmm\r\nmmmmmmmmm\r\nm\r\nmmmmmmmm\r";
+        let r = bounded(text, &re, 0, 9, u64::MAX, 8);
+        assert_eq!(lines(&r), vec![(1, true), (3, true), (4, true)]);
+        assert_eq!(r.long_line, Some(2));
+        // A carriage return inside a line counts.
+        let r = bounded("mmmmmmmm\rm\nm\n", &re, 0, 9, u64::MAX, 8);
+        assert_eq!((lines(&r), r.long_line), (vec![(2, true)], Some(1)));
+    }
+
+    #[test]
+    fn no_matches_wanted_stops_at_the_first_match() {
+        let re = compile("needle", false, false).unwrap();
+        let s = Search {
+            re: &re,
+            context: 0,
+            max_matches: 0,
+            max_bytes: 0,
+            max_line: 64,
+        };
+        let endless = BufReader::new(Cycle(b"needle\n", 0));
+        let r = search(endless, &s, &|| false).unwrap().unwrap();
+        assert!(r.more && r.matches == 0 && r.lines.is_empty());
     }
 
     #[test]

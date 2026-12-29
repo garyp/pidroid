@@ -11,8 +11,8 @@
 // search]`; grep prints absolute VFS paths. Each file is searched in Rust (`vfs_grep_file`,
 // `VfsExecutionEnv.grepFile`) with the `regex` crate, linear in its input, line by line, so a file may be of any size
 // (F15). The pattern runs on the whole line and the line shown is cut to 500 characters, around the match when the
-// head does not reach it. What is not searched (binary files, a `/shared` file or a line over 32 MiB, files past the
-// listing's bounds) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
+// head does not reach it. What is not searched (binary files, a `/shared` file or a line over 32 MiB, a `/shared` file
+// there is no room to read beside other reads, files past the listing's bounds) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
 // (`OutputBuffer`), so the closing notes survive Durable's `outputLimits` truncation (README "Tools").
 //
 // Where `listFiles` is `not_supported` (`/shared`, which the provider serves without git), the tools walk with
@@ -147,7 +147,7 @@ const grepOutput = obj({
       },
       {
         description:
-          "What was not searched: binary files, `large` files (over 32MB in a shared folder) and files with a `longLine` (over 32MB).",
+          "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads) and files with a `longLine` (over 32MB).",
       },
     ),
   ),
@@ -236,9 +236,10 @@ const grep = defineTool({
     }
     // At the limit, only another match proves that results were cut off (upstream `grep.js`).
     for (; !truncated && matches >= limit && i < files.length; i++) {
-      const found = value(await env.grepFile(files[i], { ...search, maxMatches: 1, maxBytes: 0 }, context));
+      // No match is wanted, only whether one exists, so the search of a file stops at its first.
+      const found = value(await env.grepFile(files[i], { ...search, maxMatches: 0, maxBytes: 0 }, context));
       note(files[i], found);
-      if (!("skipped" in found) && found.matches > 0) truncated = true;
+      if (!("skipped" in found) && found.more) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
     const report = left.report();

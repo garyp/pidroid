@@ -2146,9 +2146,9 @@ async fn shared_grep_reserves_while_reading() {
         (a["ok"].clone(), b["ok"].clone()),
         (json!(true), json!(true))
     );
-    // The budget is full: the grep is refused before the provider reads.
+    // The budget is full: the grep leaves the file out, before the provider reads.
     let reads = gated.reads.load(Ordering::SeqCst);
-    assert_err(grep().await, "invalid", "LimitExceeded");
+    assert_eq!(grep().await.unwrap(), json!({"skipped": "busy"}));
     assert_eq!(gated.reads.load(Ordering::SeqCst), reads);
     f.call("vfs_reader_close", json!({ "id": a["value"]["id"] }))
         .await
@@ -2179,6 +2179,58 @@ async fn shared_grep_searches_up_to_the_read_cap() {
     let found = grep("big.txt").await.unwrap();
     assert_eq!(found["lines"][0]["line"], 600_001, "{found}");
     assert_eq!(grep("huge").await.unwrap(), json!({"skipped": "large"}));
+}
+
+/// A provider that states size 0 (empty, or unknown) costs a grep a small reservation, and only
+/// a file that turns out larger asks for the whole read; with no room for that, the file is left
+/// out rather than failing the search.
+#[tokio::test]
+async fn shared_grep_of_an_unsized_file_fits_beside_readers() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    for (name, size) in [("a", MAX_SHARED_READER_BYTES / 2), ("b", 1 << 20)] {
+        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    std::fs::write(tree_dir.path().join("empty"), b"").unwrap();
+    std::fs::write(tree_dir.path().join("small"), b"needle\n").unwrap();
+    let text = format!("{}needle\n", "hay\n".repeat(100_000));
+    std::fs::write(tree_dir.path().join("larger"), text).unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), Some(0), true);
+    let f = gated_fixture(&gated).await;
+    let grep = |name: &str| {
+        let args =
+            json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 5});
+        f.call("vfs_grep_file", args)
+    };
+    let found = grep("larger").await.unwrap();
+    assert_eq!(found["lines"][0]["line"], 100_001, "{found}");
+    // 33 MiB held: less than a whole read is left.
+    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
+    for name in ["a", "b"] {
+        let v = spawn_open(&open_fn, name).await.unwrap();
+        assert_eq!(v["ok"], json!(true), "{v}");
+    }
+    assert_eq!(grep("empty").await.unwrap()["matches"], 0);
+    assert_eq!(grep("small").await.unwrap()["matches"], 1);
+    assert_eq!(grep("larger").await.unwrap(), json!({"skipped": "busy"}));
+}
+
+/// `maxMatches: 0` asks only whether the file matches: `more`, with no lines.
+#[tokio::test]
+async fn grep_for_no_matches_says_whether_one_exists() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    std::fs::write(tree_dir.path().join("a"), "hay\nneedle\n").unwrap();
+    std::fs::write(tree_dir.path().join("b"), "hay\n").unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), None, true);
+    let f = gated_fixture(&gated).await;
+    for (name, more) in [("a", true), ("b", false)] {
+        let args =
+            json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 0});
+        let found = f.call("vfs_grep_file", args).await.unwrap();
+        assert_eq!(found["more"], more, "{found}");
+        assert_eq!(found["matches"], 0, "{found}");
+        assert_eq!(found["lines"], json!([]), "{found}");
+    }
 }
 
 /// Stop reaches a search of one file: a grep whose call is aborted while it works ends without
