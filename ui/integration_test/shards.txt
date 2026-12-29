@@ -40,6 +40,7 @@
 4 failed_run_retry
 56 approval_from_notification
 26 question_from_notification
+26 review_from_notification
 26 notify_opens_conversation
 95 schedule_reminder_fires
 100 schedule_on_open_tap_delivers

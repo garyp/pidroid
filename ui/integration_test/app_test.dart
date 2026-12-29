@@ -3716,6 +3716,56 @@ describe("$name", () => {
     );
   });
 
+  pidroidTest('review_from_notification', (tester) async {
+    // J70: an extension the assistant proposes is a notification in the background, which names
+    // the extension and leads to its card in the Inbox. Dismiss, so nothing waits for the
+    // journeys after it: installing from the card is `extension_skill_install`'s.
+    await startApp(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'codemode', {
+      'code':
+          'const from = "/resources/examples/extensions/plan-notes/"; '
+          'const to = "/workspace/ext-drafts/plan-notes/"; '
+          'for (const f of ["package.json", "index.ts", "test.ts"]) '
+          'await tools.write({ path: to + f, content: await tools.read({ path: from + f }) }); '
+          'return "copied";',
+    });
+    await answerWithoutCard(tester, before, 'copied');
+    before = await callTool(tester, 'propose_extension', {
+      'name': 'plan-notes',
+    });
+    await answerWithoutCard(tester, before, 'Proposed plan-notes 1.0.0');
+    await waitUntil(
+      tester,
+      () => (_inbox?.reviews ?? const []).length == 1,
+      'the review waiting',
+      timeout: const Duration(seconds: 30),
+    );
+    final away = _lifecycle.away;
+    drive(
+      'home ; sleep 1 ; shade ; expect Extension plan-notes ; '
+      'tap PiDroid asks for your review',
+    );
+    await awayAndBack(tester, away);
+    await waitFor(tester, appBarTitle('Inbox'));
+    final review = find.descendant(
+      of: find.byType(InboxPage),
+      matching: find.ancestor(
+        of: find.text('Install plan-notes 1.0.0?'),
+        matching: find.byType(ReviewCard),
+      ),
+    );
+    await waitFor(tester, review);
+    await waitArmed(tester, review);
+    cardAnswered(tester, review);
+    await tap(
+      tester,
+      find.descendant(of: review, matching: find.text('Dismiss')),
+    );
+    await waitFor(tester, find.text('Nothing needs you.'));
+    await goTo(tester, 'Chat');
+  });
+
   pidroidTest('notify_opens_conversation', (tester) async {
     // A turn posts an agent notification; tapping it in the shade opens its conversation,
     // also while another one is shown.

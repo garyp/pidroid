@@ -1153,6 +1153,20 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 - **Crosses:** JS (`ask_user`, `pidroid:ui` `ask`) → core (the waiting dialog, `HostBridge.showAsks`) → Android
   `AskNotifier` → UI (the route, `UiCustomInputView`) → core (the answer) → JS resume.
 
+### J70. A proposed extension from the notification
+
+- **Preconditions:** key set; notifications allowed; nothing waits in the Inbox.
+- **Steps:** in a new conversation the assistant copies the shipped `plan-notes` example and proposes it
+  (`propose_extension`); Home; the notification shade; tap the notification `PiDroid asks for your review`; **Dismiss**
+  on the card.
+- **Expected:** the notification reads `Extension plan-notes`, with no version, description or Install action; the app
+  opens on the Inbox with the card `Install plan-notes 1.0.0?`; after **Dismiss** the Inbox reads `Nothing needs you.`
+- **Not on the device:** a failed install alerts again and nothing alerts while installing (`ext_propose.rs`,
+  `ui/inbox.rs`, Robolectric `notify/AskNotifierTest`); the sound without a pop-up is the channel's importance, which
+  the last checks.
+- **Crosses:** JS (`propose_extension`) → core (the review, `HostBridge.showAsks`) → Android `AskNotifier` → UI (the
+  route, `ReviewCard`) → core (the answer).
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1373,6 +1387,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J57 A change that loops at load falls back to the original code | not (new in Phase 7; desktop `source_install.rs` `looping_module_overlay_ends_on_the_base_with_an_inbox_item`) | `ui:looping_edit_watchdog` (hook: debug ops `sourceLoopInstall`, `sourceRestartAgent`); timing: `ui:cold_start_timing` |
 | J68 A set-aside version is tried again | not (new with the retry; desktop `jsbuild/retry.rs` tests) | `ui:set_aside_retry` (hook: debug op `sourceSetAside`) |
 | J69 A question from the notification | not (desktop `ui_runs.rs` answers a question; Robolectric `notify/AskNotifierTest`) | `ui:question_from_notification` |
+| J70 A proposed extension from the notification | not (desktop `ext_propose.rs` follows what the platform is told; Robolectric `notify/AskNotifierTest`) | `ui:review_from_notification` |
 | J58 A reminder fires in the background | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`, widget test `actions_test.dart`) | `ui:schedule_reminder_fires` |
 | J59 A remind-then-act schedule delivers its prompt on the tap | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_on_open_tap_delivers` |
 | J60 A reminder survives the app being killed before it is due | not (new with the `schedule` built-in) | `all/lifecycle` `schedule_survives_kill` |
