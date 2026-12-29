@@ -1,6 +1,6 @@
 ---
 id: pid-9r3c
-status: open
+status: in_progress
 deps: []
 links: [pid-ye08, pid-c5au]
 created: 2026-12-29T13:23:05Z

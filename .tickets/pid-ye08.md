@@ -1,6 +1,6 @@
 ---
 id: pid-ye08
-status: open
+status: in_progress
 deps: [pid-9r3c]
 links: [pid-9r3c]
 created: 2026-12-29T13:23:05Z
