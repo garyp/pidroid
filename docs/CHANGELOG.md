@@ -75,8 +75,9 @@
   declare `read /device/…` permissions, and a tool that marks its results as external content can now use a phone
   feature. `details._keepVisible` keeps a call out of
   the fold. (pid-fics, pid-xc34, pid-wqqs, pid-5sk5, #324, #326, #335, #336, #366, #373)
-- `pidroid:time`, `pidroid:files` and `DeviceError` may be replaced or removed in a later release, and
-  `pidroid:bytes` will grow. Extensions that use the first three may need updating then.
+- `pidroid:time`, `resolvePath` in `pidroid:files` and the `DeviceError` export may be replaced or removed in a later
+  release (test `e.name` and `e.code` instead of `DeviceError`), and `pidroid:bytes` will only gain additions.
+  Extensions that use the first three may need updating then.
 - Scripts get objects, not text, from `search_conversations`, `read_conversation`, `grep`, `find`, `ls`,
   `schedule_list`, `web_search`, `tinfoil_web_fetch`, `web_fetch`, `git`, `github`, `ticket_list` and `ticket_show`.
   Direct calls read text as before, apart from cut output. (pid-hep8, #357, #363, #367, #376)

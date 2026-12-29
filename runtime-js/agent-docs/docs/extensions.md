@@ -130,7 +130,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 | `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `extRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Your own permissions](#your-own-permissions)) |
 
-`pidroid:time`, `pidroid:files` and `DeviceError` (from `pidroid:device`) may be replaced or removed in a later release, and `pidroid:bytes` will grow. Extensions that use the three marked for replacement or removal may need updating then.
+`pidroid:time`, `resolvePath` (from `pidroid:files`) and the `DeviceError` export (from `pidroid:device`) may be replaced or removed in a later release; test a device error's `e.name` and `e.code` instead of using the export. Extensions that use these three may need updating then. `pidroid:bytes` stays and will only gain additions.
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
