@@ -74,11 +74,14 @@ apply_filters() {
 
 # The pidroid-core integration test modules for the changed files $1, one per line. The quick tier
 # runs few of them, so a changed built-in or core extension (runtime-js/src/{builtins,core}/<dir>)
-# picks its own: those named after <dir>, and those whose scripts call one of its tools
-# (`tools.<name>`). A test that reaches a tool any other way is not found. A new source file or a
-# build-config.json change can register an extension, so either picks the reserved-name test.
+# picks its own: those named after <dir>, and those that call one of its tools, from a script
+# (`tools.<name>`) or as the model (`tool_call_sse("<name>"` or `("<name>", json!`). A test that
+# reaches a tool any other way is not found. A new source file, a build-config.json change or an added
+# `defineExtension` can register an extension, so each picks the reserved-name test.
 affected_tests() {
   local f dir src stem names tests="$ROOT/core/pidroid-core/tests" registry="" out=()
+  if git -C "$ROOT" diff -U0 "$(git -C "$ROOT" merge-base origin/main HEAD)" -- 'runtime-js/src/*.ts' ':!*.test.ts' |
+    grep -E '^\+.*defineExtension\(' >/dev/null; then registry=1; fi
   while IFS= read -r f; do
     case "$f" in
       *.test.ts) continue ;;
@@ -94,9 +97,12 @@ affected_tests() {
     done
     [ -d "$src" ] || continue
     names="$(grep -rhoE --include='*.ts' --exclude='*.test.ts' '^[[:space:]]+name: "[a-z][a-z0-9_]*"' "$src" |
-      cut -d'"' -f2 | sort -u | paste -sd'|' -)"
+      cut -d'"' -f2 | sort -u | paste -sd'|' - || true)" # a directory may define no tool
     [ -n "$names" ] || continue
-    for f in $(grep -lE "tools\.($names)([^a-z0-9_]|\$)" "$tests"/*.rs); do out+=("$(basename "$f" .rs)"); done
+    # -z: a model's call may span lines.
+    for f in $(grep -lzP "tools\\.($names)(?![a-z0-9_])|tool_calls?_sse\\w*\\(\\s*(&\\[\\s*)?\\(?\\s*\"($names)\"|\\(\\s*\"($names)\",\\s*&?(serde_json::)?json!" "$tests"/*.rs); do
+      out+=("$(basename "$f" .rs)")
+    done
   done <<<"$1"
   if [ -n "$registry" ]; then out+=("tool_views::registry_names_are_reserved_against_the_booted_registry"); fi
   if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" | sort -u; fi
@@ -222,7 +228,8 @@ run() {
       run rust-quick-tier
       ;;
     rust-affected) (
-      tests="$(affected_tests "$(changed_files)")"
+      files="$(changed_files)"
+      tests="$(affected_tests "$files")"
       if [ -z "$tests" ]; then echo "no affected tests"; exit 0; fi
       echo "$tests"
       # `rust` builds the runtime-js tree; without a core change nothing has yet.
