@@ -1804,7 +1804,7 @@ fn format_versions_pinned() {
     );
     pinned(
         FIXTURE_2_5_0,
-        pidroid_core::policy::SCHEMA_VERSION,
+        pidroid_core::policy::RELEASE_2_5_0,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );
