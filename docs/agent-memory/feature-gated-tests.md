@@ -1,7 +1,7 @@
 ---
 name: Feature-gated tests
 description: Default runs skip feature-gated tests; a new host fn breaks a pinned fixture; a schema bump needs a 2.0.0 migration
-last-checked: 2026-12-25
+last-checked: 2026-12-29
 ---
 
 Some tests are behind Cargo features, and a default `cargo nextest` run skips them. When you change a shared
@@ -15,6 +15,9 @@ after several tasks' focused runs passed):
   (`approvals.rs` `no_host_fn_answers_approvals`, `ext_propose.rs` `no_runtime_path_installs`), and add it to
   `core/pidroid-core/tests/host_functions.txt` (`interface_pin.rs`; a removed name stays there and is listed in
   `RETIRED_HOST_FUNCTIONS`).
+- A new host function must also refuse junk arguments, even when it takes none (`device_online` parses a
+  `deny_unknown_fields` empty struct): `adversarial_boundary::decoders_never_panic` calls every one with hostile
+  text, and neither PR CI's quick tier nor `pr-checks.sh` runs it (2026-12-29).
 - A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): 2.0.0 is released, so the bump
   needs a migration from 2.0.0's version (AGENTS.md, "Data compatibility"). For `policy.db` and `surfaces.db`, add the
   change to `SINCE_2_0_0` and to the migration in their open; never edit `SCHEMA` (2.0.0's, frozen). Never re-capture

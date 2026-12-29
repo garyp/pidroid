@@ -1,6 +1,6 @@
 ---
 id: pid-bt6s
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T00:23:13Z
