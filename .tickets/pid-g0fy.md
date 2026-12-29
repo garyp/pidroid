@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T12:36:42Z
 type: task
 priority: 3
-tags: [release-2-6, runtime-js]
+tags: [release-2-6, runtime-js, owner-observations]
 ---
 # Drop the DeviceError export from pidroid:device
 

@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T12:36:42Z
 type: feature
 priority: 2
-tags: [release-2-6, runtime-js, core, design]
+tags: [release-2-6, runtime-js, core, design, owner-observations]
 ---
 # Date, Intl and Temporal know the phone's time zone; then remove or shrink pidroid:time
 

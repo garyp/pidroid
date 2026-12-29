@@ -6,7 +6,7 @@ links: [pid-fixt]
 created: 2026-12-28T13:05:09Z
 type: feature
 priority: 1
-tags: [core, ui, security, release-2-6]
+tags: [core, ui, security, release-2-6, owner-observations]
 ---
 # Reviewed change, step 1: one review with its states, card and answer, and the extension kind
 

@@ -6,7 +6,7 @@ links: [pid-qabj, pid-jrvy]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 2
-tags: [core, android, ui, release-2-6]
+tags: [core, android, ui, release-2-6, owner-observations]
 ---
 # One 'waiting on you' mechanism for approvals and extension dialogs
 

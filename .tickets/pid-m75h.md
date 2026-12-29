@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
 parent: pid-8far
-tags: [release-2-6, core, ui]
+tags: [release-2-6, core, ui, owner-observations]
 ---
 # Upgrade PiDroid's own npm packages from the phone
 

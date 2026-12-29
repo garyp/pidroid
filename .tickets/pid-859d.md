@@ -6,7 +6,7 @@ links: [pid-5sk5]
 created: 2026-12-28T16:04:21Z
 type: feature
 priority: 2
-tags: [runtime-js, release-2-6]
+tags: [runtime-js, release-2-6, owner-observations]
 ---
 # Clone a git history of more than 1.5 million objects
 
