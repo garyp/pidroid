@@ -35,3 +35,7 @@ pid-hep8: the github tool is one of the tools whose results scripts now get as o
 **2026-12-28T22:39:16Z**
 
 pid-fics: name in the notes the new extension APIs (pidroid:files, the pidroid:device helpers, pidroid:time, pidroid:images), that extensions can read the phone's time zone without a permission, and that installed extensions can compute device requests.
+
+**2026-12-29T01:45:09Z**
+
+pid-hep8: git is one of them too: scripts get {result, truncated} instead of the JSON text.
