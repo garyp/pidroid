@@ -5098,6 +5098,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         settings.broker.clone(),
         settings.watch_backend,
         settings.shared.clone(),
+        settings.disk.clone(),
     );
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());

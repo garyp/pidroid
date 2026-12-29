@@ -68,8 +68,8 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
   refuses symbolic links and checks `write` once more, since minutes can have passed.
 - **One free-storage reserve, in the core's file layer.** `DiskSpace::claim(path, bytes)` in `disk_space.rs` refuses, as
   a full disk does, a write that would leave less than `RESERVE_BYTES`. Bytes that others are writing at that moment
-  count as gone. `vfs_write`, `vfs_writer_write`, the growing side of `vfs_truncate`, staging, and the copy of a stream
-  that cannot seek all pass it. git's packs, indexes and temporary files are written with these calls, so they need
+  count as gone. `vfs_write`, `vfs_writer_write`, staging, and the copy of a stream that cannot seek all pass it
+  (`vfs_truncate` does not: growing a file with it leaves a hole, which takes no storage until it is written). git's packs, indexes and temporary files are written with these calls, so they need
   nothing of their own, and no feature has a number of its own. The package store (pid-u2z3) takes the same call in
   place of its 128 MiB. Section 4 has the number and what it is made of. Removing, renaming and shrinking never need it.
 - **Two ways to write.** `replace` (used by `writeFile` over one piece) stages the content and puts it in place on

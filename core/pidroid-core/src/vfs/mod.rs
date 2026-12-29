@@ -58,6 +58,7 @@ use crate::broker::capability::{FsOp, Mode, Mount};
 use crate::broker::Request;
 use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
+use crate::disk_space::{Claim, DiskSpace, RESERVE_BYTES};
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
@@ -205,6 +206,8 @@ pub struct Vfs {
     watch_backend: WatchBackend,
     /// The provider of `/shared`; without one `/shared` does not exist.
     shared: Option<Arc<dyn SharedFs>>,
+    /// The free storage that every write of a file takes its room from.
+    disk: DiskSpace,
     /// The data directory's lock, held until the last owner of this VFS (an in-flight
     /// blocking closure included) is gone.
     _data_dir: Option<Arc<DataDir>>,
@@ -226,22 +229,26 @@ impl Vfs {
             handles: Mutex::new(Handles::default()),
             watch_backend,
             shared: None,
+            disk: DiskSpace::default(),
             _data_dir: None,
         })
     }
 
     /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) and `/shared` over `shared`
-    /// (if any), that keeps the data directory (and its lock) open while it lives.
+    /// (if any), that keeps the data directory (and its lock) open while it lives and takes the
+    /// room of its writes from `disk`.
     pub fn in_data_dir(
         data_dir: Arc<DataDir>,
         broker: Arc<Broker>,
         watch_backend: WatchBackend,
         shared: Option<Arc<dyn SharedFs>>,
+        disk: DiskSpace,
     ) -> Arc<Self> {
         let vfs = Self::new(data_dir.vfs_root(), broker, watch_backend);
         let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
         vfs._data_dir = Some(data_dir);
         vfs.shared = shared;
+        vfs.disk = disk;
         Arc::new(vfs)
     }
 
@@ -593,6 +600,18 @@ impl Vfs {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos() as u64);
         Ok((mtime, meta.len()))
+    }
+
+    /// Room for writing `bytes` more to `what` (a VFS path), held while it is written: "storage
+    /// is full" when the write would take of the core's reserve ([`DiskSpace::claim`]).
+    pub(crate) fn claim(&self, what: &str, bytes: u64) -> Result<Claim, FsError> {
+        self.disk.claim(&self.root, bytes).map_err(|_| {
+            // Not the file system's own refusal: it says whose limit this is.
+            FsError::storage_full(&format!(
+                "{what}: PiDroid keeps {} MB free for its own data",
+                RESERVE_BYTES >> 20
+            ))
+        })
     }
 
     fn mount_root(&self, m: Mount) -> PathBuf {

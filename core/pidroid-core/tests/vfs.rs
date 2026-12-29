@@ -12,6 +12,7 @@ use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval};
+use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
 use pidroid_core::vfs::{
     DirSharedFs, FsError, SharedEntry, SharedFs, SharedStat, MAX_SHARED_READER_BYTES,
@@ -1326,6 +1327,55 @@ async fn json_ops_refuse_buffers() {
             .unwrap_err();
         assert!(err.starts_with("BadHandle:"), "{name}: {err}");
     }
+}
+
+// ---- The storage reserve ----
+
+/// How the message of a write that found storage full ends.
+const STORAGE_FULL: &str = "your phone's storage is full";
+
+/// A free-space answer a test can change, in place of the file system's.
+#[derive(Clone)]
+struct Free(Arc<std::sync::atomic::AtomicU64>);
+
+impl Free {
+    fn new(bytes: u64) -> Self {
+        Self(Arc::new(bytes.into()))
+    }
+    fn set(&self, bytes: u64) {
+        self.0.store(bytes, Ordering::SeqCst);
+    }
+    fn disk(&self) -> DiskSpace {
+        let free = self.clone();
+        DiskSpace::new(move |_| Ok(free.0.load(Ordering::SeqCst)))
+    }
+}
+
+fn assert_full<T: std::fmt::Debug>(res: Result<T, (String, String)>) {
+    let (code, message) = res.unwrap_err();
+    assert_eq!(code, "unknown", "{message}");
+    assert!(message.ends_with(STORAGE_FULL), "{message}");
+    assert!(message.contains("PiDroid keeps 128 MB free"), "{message}");
+}
+
+/// A write that would leave less than the reserve is refused as a full disk is, before anything changes. What needs no
+/// room still works: an empty file, and removing one.
+#[tokio::test]
+async fn writes_keep_the_storage_reserve() {
+    let free = Free::new(RESERVE_BYTES + 4);
+    let disk = free.disk();
+    let f = Fixture::with_config(move |cfg| cfg.disk = disk).await;
+    f.write("/workspace/a", b"four").await.unwrap();
+    assert_full(f.write("/workspace/a", b"fives").await);
+    assert_full(f.write_with("/workspace/a", b"fives", true).await);
+    assert_eq!(f.read("/workspace/a").await.unwrap(), b"four");
+    assert_full(f.write("/workspace/new", b"fives").await);
+    assert!(!f.vfs_dir().join("workspace/new").exists());
+    free.set(0);
+    f.write("/workspace/empty", b"").await.unwrap();
+    f.call("vfs_remove", json!({"path": "/workspace/a"}))
+        .await
+        .unwrap();
 }
 
 // ---- /shared (plan 1b Task 4) ----

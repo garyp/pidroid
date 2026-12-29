@@ -129,6 +129,7 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
+    let _room = vfs.claim(&r.vfs, data.len() as u64)?;
     if let (Some(parent), Some((above, _))) = (disk.parent(), r.vfs.rsplit_once('/')) {
         vfs.make_folders(parent, above, call)
             .map_err(|e| FsError::io(&r.vfs, &e))?;
