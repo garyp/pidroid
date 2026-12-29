@@ -1,6 +1,6 @@
 ---
 id: pid-3zgj
-status: open
+status: in_progress
 deps: []
 links: [pid-hyyl]
 created: 2026-12-29T17:27:28Z
