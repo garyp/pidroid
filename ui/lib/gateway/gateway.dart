@@ -440,6 +440,14 @@ abstract interface class Gateway {
   /// the agent stopped). Settings → PiDroid's own code.
   Future<List<UiJsGeneration>> jsGenerations();
 
+  /// What version [id] of PiDroid's own code changes, read from disk. Throws [UiError]
+  /// (`invalid`, with the text to show).
+  Future<UiJsVersion> jsVersion(int id);
+
+  /// The diff of the file [path] in version [id]: of [commit], or with `null` of the whole
+  /// version. Throws [UiError] (`invalid`).
+  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path);
+
   /// Runs version [id] of PiDroid's own code, or, with `null`, the original code only. Waits for
   /// PiDroid to be idle, then restarts it on that code. Throws [UiError] (`invalid`, with the
   /// text to show: the version is gone or was set aside).

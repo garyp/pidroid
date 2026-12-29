@@ -406,6 +406,13 @@ class RustGateway implements Gateway {
   Future<List<UiJsGeneration>> jsGenerations() => api.jsGenerations();
 
   @override
+  Future<UiJsVersion> jsVersion(int id) => api.jsVersion(id: id);
+
+  @override
+  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) =>
+      api.jsFileDiff(id: id, commit: commit, path: path);
+
+  @override
   Future<void> setJsGeneration(int? id) => api.setJsGeneration(id: id);
 
   @override
