@@ -17,7 +17,7 @@ nothing of extensions. `ext/proposal.rs` implements the kind. The UI draws one `
   `UiExtensionProposal`, `UiInbox.extensions`, `answer_extension_proposal`.
 - **Runtime call (core to its own runtime, not for extensions):** `noteReview(conversationId, requestId, text)`: a
   Durable `write` submission of entry kind `pidroid.review-note`. The model reads it on its next turn; it starts no
-  turn and the feed does not show it.
+  turn, and the feed shows the note's line when it has one.
 - **Notice kind:** `ReviewWithdrawn {noun, name, version?, reason}`.
 - No host function, `pidroid:*` export, manifest key, grant kind or verb. `ext_propose` keeps its name, arguments and
   result: the spec ends it only when a flow moves to `review_propose`, which is step 2's.
@@ -37,7 +37,12 @@ self-contained module); trusted-side design step 0 (one review, so less to move;
 4. **Apply** = run the tests if the stamp is stale, install, activate. A failure removes what it installed and returns
    to `waiting` with the reason. `can_retry` is true for I/O, sandbox-unavailable and retryable build failures only;
    otherwise Install stays off and the assistant gets the reason as a note.
-5. **Dismiss** notes `The user dismissed your proposal to install <name> <version>. It was not installed.`
+5. **Dismiss** notes `The user dismissed your proposal to install extension <name> <version>. It was not installed.`,
+   with the line `You dismissed <name> <version>.` **Install** notes `The user installed extension <name> <version>,
+   which you proposed. It is now active.`, with the line `You installed <name> <version>.`, in the commit that ends the
+   review, also when the next start finds the install complete. For an update (the card compares with an installed
+   version, on or off) every note says `proposal to update extension <name> to <version>`, `Updating … failed` or `The
+   user updated …`, and the line reads `You updated <name> to <version>.`
 6. **Replaced:** a row reaching `waiting` removes the waiting one of the same item and sets `replaced`. A refused or
    failing newer proposal leaves the older one waiting. `MAX_PENDING` stays, counted over the extension kind.
 7. **No notification here.** Extension proposals raise none today, and spec 4.2 makes it a kind of pid-fixt's one
@@ -81,6 +86,9 @@ dismiss before a restart delivers it after.
 ### Task 4: one card
 **Files:** `ui/api/{types.rs,mod.rs}`, `ui/app.rs`, `ui/lib/trusted/review_card.dart` (replaces
 `extension_card.dart`), `conversation/{overlay,conversation_page}.dart`, Inbox, gateways, generated bridge.
+In the conversation, a card taller than the feed first shows from its title and is held there while the reply arrives
+under it, until the user returns to the newest end or answers (`FeedScrollController.reveal`,
+`ui/test/review_card_in_chat_test.dart`).
 **Tests:** `ui/test/review_card_test.dart` from the extension card's tests; plus reason with "Try again", reason
 without it (Install off), "replaces the earlier proposal", applying shows "Installing…" with both buttons off.
 Button labels: Install and Dismiss.

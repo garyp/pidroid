@@ -259,6 +259,10 @@ void main() {
   });
 
   testWidgets('review_card_under_the_call_that_proposed_it', (tester) async {
+    // Room for the card and the reply under it.
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final gateway = FakeGateway();
     await pumpChat(
       tester,

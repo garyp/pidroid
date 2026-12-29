@@ -504,7 +504,14 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 - **Expected:** the install card reads `Install fetch-page 1.0.0?` and `Tests: passed: 1 test …`;
   the request asks on the call's card in the chat (`article.html`); the answer holds `HTTP 200` and the page's
   text (`heron waits by the river`); the Inbox stays empty. A redirect's hop card is desktop
-  `ext_web_fetch_copy.rs` since the journey audit of 2026-12-07.
+  `ext_web_fetch_copy.rs` since the journey audit of 2026-12-07. The card also shows in the
+  conversation, under `propose_extension` (whose result reads `The user reviews it in this
+  conversation or the Inbox`): one taller than the screen opens at its title and capabilities, stays
+  there while the reply arrives, and is scrolled down to its buttons
+  (`review_card_in_chat_test.dart`). After **Install** the conversation reads `You installed
+  fetch-page 1.0.0.` (`You updated <name> to <version>.` for an update) and the assistant is told on
+  its next turn (desktop `ext_propose.rs`, as is what Dismiss and a failed or withdrawn proposal
+  tell it).
 - **Crosses:** JS (`extension-install`, the extension's `fetch` shim naming its call) → core
   (snapshot, sandbox tests, install, egress following the redirect, the broker filing each card)
   → UI (Inbox install card, chat cards) → mock web server → `pidroid:html` (the isolated
