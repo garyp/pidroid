@@ -12,20 +12,34 @@ files under `runtime-js/src/` are.
 
 Whoever reads your change takes what it says as checked, so before you propose it or open a pull request:
 
+- **Run the examples**, exactly as written: an A2UI block with `render_ui`, under a surface id that this conversation
+  has not used and that is not pinned (afterwards `deleteSurface` what it drew), JavaScript with `codemode`.
+  `propose_source_change` builds the code under `runtime-js/src` without checking types, and builds no example in a
+  comment or Markdown file. Do not run an example that changes or sends something. An example you cannot run (TypeScript,
+  one with imports, or one no tool of yours runs) is not checked.
+- **Make only claims you have checked.** State what the software does only if you ran it or read it in the code, and say
+  which. Say what you have not checked.
+
+A change you share as a pull request also needs these, which a change that stays on the phone does not:
+
 1. **A ticket.** Tickets are files in `/files/repos/pidroid/.tickets/`; the conventions are in
    `.agents/skills/tickets/SKILL.md` there. Search them with `grep` first and reuse one that fits. Otherwise create one
-   with `ticket_write` (`dir: "/files/repos/pidroid"`; `tool_search` loads it). Commit the ticket file with the change.
-2. **A test** that fails without the change, in `runtime-js/test/`. This covers text the model reads too: a test can
-   check that a skill's examples compile. The phone has no Node.js, so you cannot run these tests; CI runs them on a
-   pull request.
-3. **Examples you have run**, exactly as written: an A2UI block with `render_ui` (afterwards `deleteSurface` what it
-   drew), JavaScript with `codemode`. `propose_source_change` builds the code under `runtime-js/src` without checking
-   types, and builds no example in a comment or Markdown file. Do not run an example that changes or sends something.
-4. **Only claims you have checked.** State what the software does only if you ran it or read it in the code, and say
-   which.
+   with `ticket_write` (`dir: "/files/repos/pidroid"`; `tool_search` loads it). The ticket goes in your branch. Never
+   push to `main`: skip that file's steps that commit and push a ticket's start there.
+2. **A test** that fails without the change, in a file `runtime-js/test/*.test.mjs` (CI runs no others). This covers
+   text the model reads too: a test can check that a skill's examples compile. The phone has no Node.js, so you write
+   it without running it: say so, and list it under Not checked.
 
-A pull request's `body` says what changes and why, names the ticket, and has two lists: **Checked** (each thing run or
-read in the code) and **Not checked** (everything else it relies on, including tests and examples you could not run).
+The pull request's `body` says what changes and why, names the ticket, and has two lists: **Checked** (each thing run or
+read in the code) and **Not checked** (everything else it relies on, including the tests and examples you did not run).
+
+### Keep the source change in its own commit
+
+After an update, PiDroid replays every commit up to the installed one, each whole. A ticket or test in one of them can
+conflict, and then your change is left out. So commit only `runtime-js/src` and call `propose_source_change` on that.
+For a pull request, make another branch at the proposed commit (`branch` with `object` set to its id), `checkout` it,
+and commit the ticket and test there. Then `checkout` your earlier branch: start the next change from the proposed
+commit, not from the one with the ticket and test.
 
 ## Change the code
 

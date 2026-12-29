@@ -23,3 +23,7 @@ A pull request the assistant makes on an emulator has a ticket, a test, examples
 **2026-12-29T19:51:04Z**
 
 Guidance changed: "What a change comes with" in runtime-js/agent-docs/docs/own-code.md, and the propose_source_change description points to it. On a run.cloud emulator with the mock model, the description reaches the model request, the section reads from /resources, and grep and ticket_write work on /files/repos/pidroid. Acceptance not met: no real model was available, so no pull request was written by the assistant. Left: ask an assistant with a real model for a small own-code change (GitHub mock: docs/agent-memory/runcloud-tunnel.md) and check its pull request for a ticket, a test, examples that run and no unchecked claim.
+
+**2026-12-29T20:24:10Z**
+
+The repository's AGENTS.md is left unchanged although the description names it: it is not loaded into the assistant's prompt on the phone (no code under runtime-js/src or core/pidroid-core/src reads it into the prompt), so the guidance is in runtime-js/agent-docs/docs/own-code.md.
