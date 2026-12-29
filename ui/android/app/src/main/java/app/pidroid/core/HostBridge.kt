@@ -19,6 +19,8 @@ import app.pidroid.runtime.RuntimeClient
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
 import app.pidroid.shared.SafTrees
+import app.pidroid.trusted.ProcessFacts
+import app.pidroid.trusted.TrustedClient
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,6 +33,24 @@ class HostBridge(context: Context) {
 
     /** The Anytype bridge's host side (one per process: Rust holds the one `HostBridge`). */
     private val anytype = AnytypeHost(LibraryAnytypePort.Factory(this.context))
+
+    init {
+        ProcessFacts.install(this.context)
+    }
+
+    /**
+     * A fresh isolated `TrustedService` process ([TrustedClient.spawn]):
+     * `[handle, readFd, writeFd, pid]`; Rust owns both descriptors.
+     */
+    fun trustedSpawn(): IntArray = TrustedClient.spawn(context)
+
+    /** Kills the trusted process [handle] by unbinding it ([TrustedClient.kill]). */
+    fun trustedKill(handle: Int) {
+        TrustedClient.kill(handle)
+    }
+
+    /** Android's facts about PiDroid's processes ([ProcessFacts.json]). */
+    fun processFacts(): String = ProcessFacts.json(context)
 
     /** Wraps [plain] (the data key) under Keystore key [alias], creating that key if missing. */
     fun wrapKey(alias: String, plain: ByteArray): ByteArray = KeystoreWrapper.wrap(alias, plain)

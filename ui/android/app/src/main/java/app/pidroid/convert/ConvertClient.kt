@@ -15,6 +15,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
+import app.pidroid.trusted.ProcessFacts
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
@@ -78,6 +79,7 @@ object ConvertClient {
         var dead = false
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            ProcessFacts.watch(binder)
             service.complete(IConvert.Stub.asInterface(binder))
         }
 

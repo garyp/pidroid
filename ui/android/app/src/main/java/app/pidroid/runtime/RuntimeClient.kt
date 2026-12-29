@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
 import app.pidroid.DebugHooks
+import app.pidroid.trusted.ProcessFacts
 import java.io.Closeable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -108,6 +109,7 @@ object RuntimeClient {
         val service = CompletableFuture<IRuntime>()
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            ProcessFacts.watch(binder)
             service.complete(IRuntime.Stub.asInterface(binder))
         }
 

@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use crate::ui::api::types::UiDebugInfo;
+use crate::trusted_supervisor::record::{self, Range, Record};
+use crate::ui::api::types::{UiDebugInfo, UiTrustedProcess};
 
 /// What the host says: the app's version and the operating system.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +68,21 @@ fn system_property(_name: &str) -> Option<String> {
 
 /// The debug facts for the host `host`, the data directory `root` (its Durable schema version).
 pub fn collect(host: &HostInfo, root: &Path) -> UiDebugInfo {
-    collect_with(host, root, &system_property)
+    collect_with(
+        host,
+        root,
+        &system_property,
+        crate::trusted_supervisor::ENABLED,
+    )
 }
 
-/// [`collect`] with the system-property reader `prop` (a stub in tests).
+/// [`collect`] with the system-property reader `prop` (a stub in tests); `trusted` says
+/// whether to show the process record.
 pub fn collect_with(
     host: &HostInfo,
     root: &Path,
     prop: &dyn Fn(&str) -> Option<String>,
+    trusted: bool,
 ) -> UiDebugInfo {
     UiDebugInfo {
         app_version_name: host.version_name.clone(),
@@ -93,7 +101,44 @@ pub fn collect_with(
         device_manufacturer: prop("ro.product.manufacturer"),
         device_model: prop("ro.product.model"),
         build_fingerprint: prop("ro.build.fingerprint"),
+        trusted_process: trusted.then(|| trusted_process(root)).flatten(),
     }
+}
+
+/// The process record of the data directory `root`.
+fn trusted_process(root: &Path) -> Option<UiTrustedProcess> {
+    let path = record::path(root);
+    if !path.exists() {
+        return None;
+    }
+    let r = Record::load(&path, 0);
+    let latest = |v: Option<Range>| v.map(|r| r.latest as i64);
+    let highest = |v: Option<Range>| v.map(|r| r.highest as i64);
+    Some(UiTrustedProcess {
+        since_ms: r.since_ms as i64,
+        running: r.running,
+        app_starts: r.app_starts,
+        restarts: r.restarts,
+        last_restart_ms: r.last_restart_ms.map(|v| v as i64),
+        spawn_failures: r.spawn_failures,
+        unanswered: r.unanswered,
+        other_stops: r.other_stops.values().sum(),
+        other_crashes: r.other_crashes.values().sum(),
+        start_ms: latest(r.start_ms),
+        start_highest_ms: highest(r.start_ms),
+        ready_after_return_ms: latest(r.ready_after_return_ms),
+        ready_after_return_highest_ms: highest(r.ready_after_return_ms),
+        ping_us: latest(r.ping_us),
+        ping_highest_us: highest(r.ping_us),
+        big_ping_us: latest(r.big_ping_us),
+        big_ping_highest_us: highest(r.big_ping_us),
+        pss_kb: latest(r.pss_kb),
+        pss_highest_kb: highest(r.pss_kb),
+        private_kb: latest(r.private_kb),
+        private_highest_kb: highest(r.private_kb),
+        swap_pss_kb: latest(r.swap_pss_kb),
+        swap_pss_highest_kb: highest(r.swap_pss_kb),
+    })
 }
 
 /// `info` as the bug report's manifest `build` object.
@@ -131,6 +176,29 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_process_record_beside_the_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("pidroid");
+        assert_eq!(
+            collect_with(&host(), &data, &|_| None, true).trusted_process,
+            None
+        );
+        let mut r = Record::load(&record::path(&data), 7);
+        r.restarted(8, None, "gone", serde_json::Value::Null);
+        r.other_stops.insert("runtime".into(), 2);
+        r.other_stops.insert("convert".into(), 1);
+        r.other_crashes.insert("codemode".into(), 4);
+        r.save(&record::path(&data)).unwrap();
+        let shown = |on| collect_with(&host(), &data, &|_| None, on).trusted_process;
+        // A build without the process shows nothing, whatever an earlier build recorded.
+        assert_eq!(shown(false), None);
+        let t = shown(true).unwrap();
+        assert_eq!((t.since_ms, t.restarts, t.other_stops), (7, 1, 3));
+        assert_eq!(t.other_crashes, 4);
+        assert_eq!(t.last_restart_ms, Some(8));
+    }
+
+    #[test]
     fn reads_the_device_properties() {
         let props = |n: &str| {
             Some(
@@ -146,13 +214,13 @@ mod tests {
             )
         };
         let dir = tempfile::tempdir().unwrap();
-        let i = collect_with(&host(), dir.path(), &props);
+        let i = collect_with(&host(), dir.path(), &props, false);
         assert_eq!(i.android_release.as_deref(), Some("16"));
         assert_eq!(i.android_sdk.as_deref(), Some("36"));
         assert_eq!(i.device_manufacturer.as_deref(), Some("Google"));
         assert_eq!(i.device_model.as_deref(), Some("Pixel 9"));
         assert!(i.build_fingerprint.unwrap().starts_with("google/husky"));
-        let j = to_json(&collect_with(&host(), dir.path(), &props));
+        let j = to_json(&collect_with(&host(), dir.path(), &props, false));
         assert_eq!(j["deviceModel"], "Pixel 9");
         assert_eq!(j["androidSdk"], "36");
         // Off Android (here): nothing, and nothing else is affected.

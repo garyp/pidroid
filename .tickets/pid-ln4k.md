@@ -24,6 +24,14 @@ The idle process runs signed in a development build, the release workflow signs 
 
 2026-12-29, architect's ruling: no separate bundle signing. The trusted bundle is embedded in the APK, whose signature covers it, and the core loads it only from there, never from a copy in app data; a second signature comes only with step 4 (changes from the phone, with the phone's key). So 'the release workflow signs the trusted bundle' in this ticket's text and acceptance is dropped as not needed (docs/superpowers/specs/2026-12-28-trusted-side-design.md section 6, rows 0b and 2). Product ruling: the owner's trial build for pid-alfp is a release-signed APK from the v2.5.0 tag plus only this work, installed over his app, with a trial version name; the manual release-workflow run needs his yes, asked once through the coordinator when the build is ready.
 
+**2026-12-29T22:10:05Z**
+
+2026-12-29, Product manager: on main the idle trusted process starts only in debug and dev builds until step 2 gives it work. In a 2.6.0 release build it does not start and Diagnostics shows no trusted-process section or empty heading. Release packaging must stay covered until then: the bundle is still built into the release APK, or a test catches it breaking (if that costs more than a small check, tell the architect and the Product manager). Updating from the trial build to 2.6.0 is an ordinary update; the PR says whether the trial's process-record.json is removed or left.
+
 **2026-12-29T22:10:36Z**
 
 2026-12-29, architect's ruling: the recording harness is out of this ticket's scope; it is the first task of the 2.7.0 split (note on pid-sov5). The idle process starts only in debug and dev builds and the trial build. This ticket is then: the idle trusted process, the trial build for pid-alfp, and the paper review (done).
+
+**2026-12-29T23:20:00Z**
+
+2026-12-29: the idle process is ported to main. A release build does not start it, leaves out the filler, shows nothing in Diagnostics or the bug report, and leaves a trial build's process-record.json in place; scripts/release-check.sh checks the bundle is still in the release library. Signing stays dropped (see above).

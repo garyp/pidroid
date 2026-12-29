@@ -788,6 +788,23 @@ void main() {
       expect(find.textContaining('changed or removed'), findsNothing);
     });
 
+    testWidgets('bug_report_note_names_the_process_record_only_where_kept', (
+      tester,
+    ) async {
+      final (gateway, _) = await onChat(tester);
+      // A build without the trusted process: the report holds no record of it.
+      await choose(tester, 'Export for a bug report');
+      expect(find.textContaining('memory or time'), findsOneWidget);
+      expect(find.textContaining('processes have run'), findsNothing);
+      expect(find.textContaining("phone's model"), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      gateway.nextTrustedProcessEnabled = true;
+      await choose(tester, 'Export for a bug report');
+      expect(find.textContaining('processes have run'), findsOneWidget);
+      expect(find.textContaining("phone's model"), findsOneWidget);
+    });
+
     testWidgets('export_error_snackbar', (tester) async {
       final (gateway, host) = await onChat(tester);
       // Rust refuses the export: its message, and the host is never asked.

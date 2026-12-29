@@ -163,6 +163,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiToolSays dco_decode_box_autoadd_ui_tool_says(dynamic raw);
 
   @protected
+  UiTrustedProcess dco_decode_box_autoadd_ui_trusted_process(dynamic raw);
+
+  @protected
   UiWider dco_decode_box_autoadd_ui_wider(dynamic raw);
 
   @protected
@@ -377,6 +380,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolSays? dco_decode_opt_box_autoadd_ui_tool_says(dynamic raw);
+
+  @protected
+  UiTrustedProcess? dco_decode_opt_box_autoadd_ui_trusted_process(dynamic raw);
 
   @protected
   UiWider? dco_decode_opt_box_autoadd_ui_wider(dynamic raw);
@@ -685,6 +691,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiToolView dco_decode_ui_tool_view(dynamic raw);
 
   @protected
+  UiTrustedProcess dco_decode_ui_trusted_process(dynamic raw);
+
+  @protected
   UiWaiting dco_decode_ui_waiting(dynamic raw);
 
   @protected
@@ -868,6 +877,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolSays sse_decode_box_autoadd_ui_tool_says(SseDeserializer deserializer);
+
+  @protected
+  UiTrustedProcess sse_decode_box_autoadd_ui_trusted_process(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiWider sse_decode_box_autoadd_ui_wider(SseDeserializer deserializer);
@@ -1144,6 +1158,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolSays? sse_decode_opt_box_autoadd_ui_tool_says(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiTrustedProcess? sse_decode_opt_box_autoadd_ui_trusted_process(
     SseDeserializer deserializer,
   );
 
@@ -1472,6 +1491,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiToolView sse_decode_ui_tool_view(SseDeserializer deserializer);
 
   @protected
+  UiTrustedProcess sse_decode_ui_trusted_process(SseDeserializer deserializer);
+
+  @protected
   UiWaiting sse_decode_ui_waiting(SseDeserializer deserializer);
 
   @protected
@@ -1696,6 +1718,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_tool_says(
     UiToolSays self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_trusted_process(
+    UiTrustedProcess self,
     SseSerializer serializer,
   );
 
@@ -2068,6 +2096,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ui_tool_says(
     UiToolSays? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_trusted_process(
+    UiTrustedProcess? self,
     SseSerializer serializer,
   );
 
@@ -2478,6 +2512,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_tool_view(UiToolView self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_trusted_process(
+    UiTrustedProcess self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_waiting(UiWaiting self, SseSerializer serializer);

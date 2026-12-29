@@ -31,6 +31,7 @@ use crate::broker::SystemClock;
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::runtime_child::ProcessSandbox;
 use crate::secrets::{FileKeyCipher, SecretCipher};
+use crate::trusted_supervisor::{self, Supervisor};
 use bridge::AndroidBridge;
 
 /// The Keystore alias of the key that wraps the data key (`keys/secret.key`).
@@ -58,6 +59,8 @@ struct Core {
     runtimes: Arc<crate::perf::SwitchFactory>,
     /// The Anytype link (`AgentConfig::anytype`): `Native.anytypeLost` reports to it.
     anytype: Arc<AnytypeLink>,
+    /// Keeps the trusted process (`trusted_supervisor`), in a build that runs one.
+    trusted: Option<Arc<Supervisor>>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -313,6 +316,15 @@ fn init(
     {
         agent.debug_tools = true;
     }
+    // The trusted process, started once the first boot returns, or, while the user has stopped
+    // PiDroid, once the app is opened; nothing waits on it.
+    let trusted = trusted_supervisor::ENABLED.then(|| {
+        Arc::new(Supervisor::new(
+            Arc::new(bridge.trusted()),
+            trusted_supervisor::record::path(&agent.data_dir),
+            trusted_supervisor::Timing::default(),
+        ))
+    });
     let paused = cfg.paused;
     let mut app_cfg = AppConfig::new(agent, bridge.clone());
     app_cfg.attachments_staging = Some(cfg.cache_dir.join(crate::ui::attachments::STAGING_DIR));
@@ -335,7 +347,13 @@ fn init(
     // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).
     crate::ui::api::attach(app.clone(), rt.handle().clone());
     let starting = app.clone();
-    rt.spawn(async move { starting.start(paused).await });
+    let after_start = trusted.clone();
+    rt.spawn(async move {
+        starting.start(paused).await;
+        if let (Some(trusted), false) = (after_start, paused) {
+            trusted.begin();
+        }
+    });
     let status = if paused {
         AppStatus::Paused
     } else {
@@ -353,6 +371,7 @@ fn init(
         #[cfg(feature = "test-hooks")]
         runtimes,
         anytype,
+        trusted,
     };
     if CORE.set(core).is_err() {
         unreachable!("CORE is set only under INIT");
@@ -413,7 +432,13 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
     entry(unowned_env, |_| {
         Ok(with_core(|core| {
             let app = core.app.clone();
-            core.rt.spawn(async move { app.app_opened().await });
+            let trusted = core.trusted.clone();
+            core.rt.spawn(async move {
+                app.app_opened().await;
+                if let Some(trusted) = trusted {
+                    trusted.begin();
+                }
+            });
             status_json(&core.app, &core.app.status())
         }))
     })
@@ -474,7 +499,12 @@ pub extern "system" fn Java_app_pidroid_core_Native_uiVisible<'caller>(
     unowned_env
         .with_env(|_| -> Result<(), ::jni::errors::Error> {
             match CORE.get() {
-                Some(core) => core.app.set_ui_visible(visible),
+                Some(core) => {
+                    core.app.set_ui_visible(visible);
+                    if let Some(trusted) = &core.trusted {
+                        trusted.ui_visible(visible);
+                    }
+                }
                 None => log::warn!("uiVisible: the core is not initialized"),
             }
             Ok(())

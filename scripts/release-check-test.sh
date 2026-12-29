@@ -9,7 +9,8 @@
 # keys live in that temp dir, which is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
 # It also tests the two Rolldown steps and the base-archive and loose-bytecode steps
 # on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step is
-# tested on stand-in libraries too.
+# tested on stand-in libraries too, and so is the
+# trusted-bundle step.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -262,8 +263,30 @@ hooks_case "journey hooks: the install and restart ops in the release core" fail
 hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so
 hooks_case "journey hooks: the GitHub mock key in the release core" fail "contains the journey hook 'githubMockOrigin'" github-mock.so
 
+# --- the trusted bundle ---
+mkdir -p "$T/tb"
+printf 'x pidroid-trusted-bundle x\n' >"$T/tb/bundle.so"
+printf 'x pidroid-trusted-bundle x rule 0 refused x\n' >"$T/tb/filler.so"
+printf 'a runtime library without it\n' >"$T/tb/none.so"
+trusted_case() { # name, pass|fail, pattern, release runtime library
+  local out rc=0
+  out="$("$PLAIN" --trusted-bundle-only "$T/tb/$4" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+trusted_case "trusted bundle: in the release runtime library" pass "trusted bundle check passed" bundle.so
+trusted_case "trusted bundle: missing" fail "no trusted bundle" none.so
+trusted_case "trusted bundle: built to start the process" fail "has the trusted process's filler" filler.so
+
 if [ "$failures" -gt 0 ]; then
   echo "FAIL: $failures release-check case(s)" >&2
   exit 1
 fi
-echo "== release-check certificate, Rolldown, stray-library, base-archive, loose-bytecode and journey-hook cases passed =="
+echo "== release-check certificate, Rolldown, stray-library, base-archive, loose-bytecode, journey-hook and trusted-bundle cases passed =="

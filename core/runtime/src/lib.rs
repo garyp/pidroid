@@ -10,6 +10,9 @@ pub mod child;
 pub mod runtime;
 #[cfg(feature = "engine")]
 pub mod shims;
+#[cfg(feature = "engine")]
+pub mod trusted_child;
+pub mod trusted_wire;
 pub mod wire;
 
 #[cfg(all(feature = "jni", target_os = "android"))]

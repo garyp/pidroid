@@ -8,6 +8,7 @@
 #   scripts/release-check.sh --stray-libs-only <apk>    (the two Rolldown steps alone; for their tests)
 #   scripts/release-check.sh --base-archive-only <core.so>     (the base archive step alone; for its tests)
 #   scripts/release-check.sh --journey-hooks-only <core.so>    (the journey test hooks step alone; for its tests)
+#   scripts/release-check.sh --trusted-bundle-only <runtime.so>   (the trusted bundle step alone; for its tests)
 #   scripts/release-check.sh --loose-bytecode-only <apk>   (the no-loose-bytecode step alone; for its tests)
 #
 # `--abi` is the one ABI the release APK must carry (default `arm64-v8a`, Decision 32; test.sh
@@ -46,6 +47,8 @@
 #     which install the one looping source change that skips the smoke gate, or the marker of the code it installs);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
+#   - libpidroid_runtime.so lacks the trusted bundle, or holds its filler (a library built to start the idle
+#     trusted process, which the release build does not);
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
 #     signing, without v2 and v3, or, when a fingerprint is committed or set, with another
 #     certificate;
@@ -75,6 +78,7 @@ STRAY_ONLY=0
 ARCHIVE_ONLY=0
 HOOKS_ONLY=0
 LOOSE_ONLY=0
+TRUSTED_ONLY=0
 ARCHIVE_LIBS=()
 ROLLDOWN_LIBS=()
 while [ $# -gt 0 ]; do
@@ -90,6 +94,9 @@ while [ $# -gt 0 ]; do
     --journey-hooks-only)
       [ $# -eq 2 ] || { echo "usage: $0 --journey-hooks-only <core.so>" >&2; exit 2; }
       HOOKS_ONLY=1; ARCHIVE_LIBS=("$2"); shift 2 ;;
+    --trusted-bundle-only)
+      [ $# -eq 2 ] || { echo "usage: $0 --trusted-bundle-only <runtime.so>" >&2; exit 2; }
+      TRUSTED_ONLY=1; ARCHIVE_LIBS=("$2"); shift 2 ;;
     --abi) ABI="${2:?--abi needs an ABI}"; shift 2 ;;
     --certificate-only) CERT_ONLY=1; shift ;;
     -*) echo "usage: $0 [--abi <abi>] <release.apk> | $0 --certificate-only <apk>" >&2; exit 2 ;;
@@ -98,8 +105,8 @@ while [ $# -gt 0 ]; do
 done
 if [ "$ROLLDOWN_ONLY" = 1 ]; then
   [ -z "$APK" ] || { echo "usage: --rolldown-only takes two libraries, no APK" >&2; exit 2; }
-elif [ "$ARCHIVE_ONLY" = 1 ] || [ "$HOOKS_ONLY" = 1 ]; then
-  [ -z "$APK" ] || { echo "usage: --base-archive-only and --journey-hooks-only take one library, no APK" >&2; exit 2; }
+elif [ "$ARCHIVE_ONLY" = 1 ] || [ "$HOOKS_ONLY" = 1 ] || [ "$TRUSTED_ONLY" = 1 ]; then
+  [ -z "$APK" ] || { echo "usage: --base-archive-only, --journey-hooks-only and --trusted-bundle-only take one library, no APK" >&2; exit 2; }
 elif [ -z "$APK" ]; then
   echo "usage: $0 [--abi <abi>] <release.apk> | $0 --certificate-only <apk>" >&2
   exit 2
@@ -212,6 +219,18 @@ check_journey_hooks() {
   done
 }
 
+# The trusted bundle (runtime-js/trusted, compiled by core/runtime/build.rs) is in the release's runtime library,
+# though the release does not start the process, so that its packaging cannot break unseen. The filler, which a
+# library built to start the process carries, is not.
+# check_trusted_bundle <runtime.so>
+check_trusted_bundle() {
+  echo "== libpidroid_runtime.so: the trusted bundle, without its filler =="
+  grep -a -q -F pidroid-trusted-bundle "$1" || fail "no trusted bundle in the release libpidroid_runtime.so"
+  if grep -a -q -F 'rule 0 refused' "$1"; then
+    fail "the release libpidroid_runtime.so has the trusted process's filler (built with trusted-process)"
+  fi
+}
+
 # check_no_loose_bytecode <apk file listing: unzip -Z1>
 check_no_loose_bytecode() {
   local loose
@@ -219,6 +238,11 @@ check_no_loose_bytecode() {
   [ -z "$loose" ] || fail "the APK packages precompiled bytecode: $(tr '\n' ' ' <<<"$loose")"
 }
 
+if [ "$TRUSTED_ONLY" = 1 ]; then
+  check_trusted_bundle "${ARCHIVE_LIBS[@]}"
+  echo "== trusted bundle check passed (--trusted-bundle-only: no other release check ran) =="
+  exit 0
+fi
 if [ "$HOOKS_ONLY" = 1 ]; then
   check_journey_hooks "${ARCHIVE_LIBS[@]}"
   echo "== journey hooks check passed (--journey-hooks-only: no other release check ran) =="
@@ -357,7 +381,7 @@ echo "== libpidroid_core.so: no test hooks, no converter, codemode VM or JS engi
 syms="$("$nm" -D --defined-only "$so")"
 # The positive check proves llvm-nm read the exports at all.
 grep Java_app_pidroid_core_Native_init <<<"$syms" >/dev/null || fail "llvm-nm read no Java_app_pidroid_core_Native_init in $so"
-for entry in Java_app_pidroid_debug_ Java_app_pidroid_convert_ Java_app_pidroid_codemode_ Java_app_pidroid_runtime_; do
+for entry in Java_app_pidroid_debug_ Java_app_pidroid_convert_ Java_app_pidroid_codemode_ Java_app_pidroid_runtime_ Java_app_pidroid_trusted_; do
   if grep "$entry" <<<"$syms"; then fail "the release libpidroid_core.so exports $entry*"; fi
 done
 check_journey_hooks "$so"
@@ -402,6 +426,7 @@ echo "== libpidroid_codemode.so and libpidroid_runtime.so: their own code only =
 "$nm" -D --defined-only "$cm" | grep Java_app_pidroid_codemode_CodemodeNative_serve >/dev/null || fail "no codemode entry in $cm"
 grep -a -q -F '(function (bridge,' "$cm" || fail "no codemode prelude in $cm: the prelude check reads nothing"
 "$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_runtime_RuntimeNative_serve >/dev/null || fail "no runtime entry in $rtl"
+"$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_trusted_TrustedNative_serve >/dev/null || fail "no trusted entry in $rtl"
 for lib in "$cm" "$rtl"; do
   if grep -a -q 'pidroid-core/src/' "$lib"; then
     fail "a codemode or runtime library contains pidroid-core ($lib)"
@@ -413,6 +438,8 @@ hostile='stall-mid-frame|eof-mid-frame|oversize-frame|reused-id|request-with-buf
 if grep -a -q -E "$hostile" "$rtl"; then
   fail "the release libpidroid_runtime.so has the test hooks' hostile mode"
 fi
+
+check_trusted_bundle "$rtl"
 
 # --- symbols ---
 echo "== the release libraries are stripped =="

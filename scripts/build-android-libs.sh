@@ -2,28 +2,39 @@
 # Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b),
 # libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) and
 # libpidroid_runtime.so (the JS runtime's isolated processes, Phase 4 Task 7) for the Android app
-# (called by the Gradle tasks buildRustDebug and buildRustRelease; see ui/android/README.md).
+# (called by the Gradle tasks buildRustDebug, buildRustDev and buildRustRelease; see ui/android/README.md).
 #
-#   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
+#   scripts/build-android-libs.sh <outDir> <abis> [test-hooks] [trusted-process]
 #
 # <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so,
 # <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so, and nothing else (a dependency's cdylib such as
 # liboxc_sourcemap-*.so, which cargo-ndk copies too, is removed); <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
-# no features (the device build). Both are --release builds. The host tools that run here first (the bundler and the
+# no features (the device build). With `trusted-process` (the debug and dev APKs) the core starts the idle trusted
+# process and the runtime library's trusted bundle carries its filler. All are --release builds. The host tools that run here first (the bundler and the
 # prefill) are debug builds: they write the same bytes and compile several times faster.
 set -euo pipefail
 
-if [ $# -lt 2 ] || [ $# -gt 3 ] || { [ $# -eq 3 ] && [ "$3" != test-hooks ]; }; then
-  echo "usage: $0 <outDir> <abis> [test-hooks]" >&2
+usage() {
+  echo "usage: $0 <outDir> <abis> [test-hooks] [trusted-process]" >&2
   exit 2
-fi
+}
+[ $# -ge 2 ] || usage
 OUT="$1"
 ABIS="$2"
+shift 2
 FEATURES=()
-if [ $# -eq 3 ]; then
-  FEATURES=(--features test-hooks)
-fi
+RUNTIME_FEATURES=jni
+for flag in "$@"; do
+  case "$flag" in
+    test-hooks) FEATURES+=(--features test-hooks) ;;
+    trusted-process)
+      FEATURES+=(--features trusted-process)
+      RUNTIME_FEATURES=jni,trusted-filler
+      ;;
+    *) usage ;;
+  esac
+done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/android-env.sh"
 # For the debug host tools, as scripts/test.sh sets them: no debug info or incremental caches.
@@ -102,7 +113,7 @@ env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-andro
 # modes stay desktop-only (preflight F9).
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
-  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features "$RUNTIME_FEATURES"
 # cargo-ndk copies every cdylib a build writes, and Rolldown's dependency oxc_sourcemap is one
 # (`liboxc_sourcemap-<hash>.so`, built by the converter's build above): it is no library of ours, and
 # the APK must not carry it (scripts/release-check.sh fails if it does). Keep the four, and libc++_shared.so if

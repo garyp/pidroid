@@ -21,6 +21,7 @@
 //! | `policy/reports.jsonl` | Durable's `reports` about the thread or its tasks |
 //! | `surfaces/surfaces.jsonl` | `surfaces.db` `surfaces` pinned from the thread |
 //! | `runtime/limits.jsonl` | [`crate::limit_log`]: the latest runtime limits hit, app-wide, without content |
+//! | `runtime/processes.json` | [`crate::trusted_supervisor::record`], in builds that run the trusted process: it and Android's stops of PiDroid's processes, without content |
 //! | `manifest.json` | the build (`build`: [`super::debug_info`]), what it holds, and what was redacted |
 //!
 //! Pi Durable's `SqliteStorage` schema (the tables above are all of it, `pi-durable` 1.8.0 and
@@ -98,6 +99,8 @@ pub struct BugReport<'a> {
     pub secrets: &'a [(String, String)],
     /// The largest compressed size ([`MAX_BUG_REPORT_BYTES`]; tests lower it).
     pub max_bytes: u64,
+    /// Whether to include the process record ([`crate::trusted_supervisor::ENABLED`]).
+    pub trusted_process: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -620,6 +623,9 @@ fn fill(
     }
 
     add_limits(r.root, zip, &mut written)?;
+    if r.trusted_process {
+        add_processes(r.root, zip, &mut written)?;
+    }
 
     let conversations: Vec<String> = scope.conversations.iter().map(|c| c.to_string()).collect();
     let (title, title_hits) = redactor.apply_title(r.title);
@@ -660,6 +666,26 @@ fn fill(
         bytes: 0,
         conversations: conversations_of(&scope),
     })
+}
+
+/// Writes the process record, when there is one.
+fn add_processes(
+    root: &Path,
+    zip: &mut ZipWriter<Sink>,
+    written: &mut Written,
+) -> Result<(), String> {
+    const NAME: &str = "runtime/processes.json";
+    let text = match std::fs::read(crate::trusted_supervisor::record::path(root)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{NAME}: {e}")),
+    };
+    start(zip, NAME)?;
+    zip.write_all(&text).map_err(|e| e.to_string())?;
+    written
+        .files
+        .push(json!({"path": NAME, "rows": 1, "bytes": text.len()}));
+    Ok(())
 }
 
 /// Writes the runtime-limit record, when there is one.
@@ -978,6 +1004,7 @@ mod tests {
                 exported_at_ms: 1_765_000_000_000,
                 secrets: &secrets,
                 max_bytes: max,
+                trusted_process: false,
             },
             &out,
         );
@@ -1002,6 +1029,50 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{name}: {l}: {e}")))
             .collect()
+    }
+
+    #[test]
+    fn holds_the_process_record() {
+        let files = report_beside_a_process_record(true);
+        assert_eq!(files["runtime/processes.json"], "{\"restarts\":1}");
+        assert!(files["manifest.json"].contains("runtime/processes.json"));
+    }
+
+    #[test]
+    fn leaves_out_the_process_record_in_a_build_without_the_process() {
+        let files = report_beside_a_process_record(false);
+        assert!(!files.contains_key("runtime/processes.json"));
+        assert!(!files["manifest.json"].contains("processes.json"));
+    }
+
+    /// A report's files, with a process record beside the data directory.
+    fn report_beside_a_process_record(
+        trusted_process: bool,
+    ) -> std::collections::BTreeMap<String, String> {
+        let f = fixture();
+        // The record sits beside the data directory, so the data directory is one level down.
+        let data = f.dir.path().join("pidroid");
+        std::fs::create_dir(&data).unwrap();
+        for dir in ["db", "policy"] {
+            std::fs::rename(f.dir.path().join(dir), data.join(dir)).unwrap();
+        }
+        let record = "{\"restarts\":1}";
+        std::fs::write(crate::trusted_supervisor::record::path(&data), record).unwrap();
+        let out = f.dir.path().join("report.zip");
+        let secrets = secrets();
+        let report = BugReport {
+            root: &data,
+            conversation: "2",
+            title: "My thread",
+            context: &host(),
+            exported_at: "2026-12-11 09:30",
+            exported_at_ms: 1_765_000_000_000,
+            secrets: &secrets,
+            max_bytes: MAX_BUG_REPORT_BYTES,
+            trusted_process,
+        };
+        write(&report, &out).unwrap();
+        read_zip(&out)
     }
 
     #[test]
@@ -1314,6 +1385,7 @@ mod tests {
                 exported_at_ms: 1_765_000_000_000,
                 secrets: &secrets,
                 max_bytes: MAX_BUG_REPORT_BYTES,
+                trusted_process: false,
             },
             &out,
         )

@@ -259,6 +259,8 @@ if section no-hooks; then
     echo "FAIL: pidroid-runtime built without test hooks has the hostile mode" >&2
     exit 1
   fi
+  # The trusted bundle with the filler debug and dev builds carry.
+  cargo nextest run -p pidroid-runtime --features trusted-filler --test trusted
   cargo nextest run -p pidroid-core --features test-hooks --test integration sandbox_process::job_runs_in_child
   build_test_children
   # The lib's unit tests only, which include the one test of the no-hooks build
