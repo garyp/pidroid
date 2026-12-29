@@ -1,6 +1,6 @@
 ---
 id: pid-3s58
-status: open
+status: closed
 deps: [pid-vx0r]
 links: []
 created: 2026-12-29T13:18:09Z
