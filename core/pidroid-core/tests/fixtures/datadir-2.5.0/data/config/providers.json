@@ -1,0 +1,1 @@
+{"version":1,"providers":[{"name":"fixture-llm","baseUrl":"https://llm.fixture.example.org/v1","localNetwork":false,"key":true,"models":[{"id":"fixture-model"}]}]}

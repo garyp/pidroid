@@ -58,13 +58,17 @@ const FIXTURE_2_3_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures
 /// The 2.4.0 release fixture: what the 2.2.0 one holds, a saved GitHub token, and named
 /// permissions of past conversations, git, Tinfoil and the greeter in the states 2.4.0 stores.
 const FIXTURE_2_4_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.4.0");
+/// The 2.5.0 release fixture: what the 2.2.0 one holds, and the cache of fetched model lists
+/// (`db/models.db`), which is empty.
+const FIXTURE_2_5_0: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.5.0");
 /// Every release fixture.
-const FIXTURES: [&str; 5] = [
+const FIXTURES: [&str; 6] = [
     FIXTURE_2_0_0,
     FIXTURE_2_1_0,
     FIXTURE_2_2_0,
     FIXTURE_2_3_0,
     FIXTURE_2_4_0,
+    FIXTURE_2_5_0,
 ];
 /// The fixture export's passphrase (test only).
 const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
@@ -1545,6 +1549,12 @@ async fn release_2_4_0_fixture_opens_with_its_pending_update() {
     opens_with_pending_update(FIXTURE_2_4_0, true).await;
 }
 
+/// The same for the 2.5.0 fixture.
+#[tokio::test]
+async fn release_2_5_0_fixture_opens_with_its_pending_update() {
+    opens_with_pending_update(FIXTURE_2_5_0, true).await;
+}
+
 /// Opens `fixture` and installs the greeter update it left unanswered. `has_call` says whether
 /// its release stored the tool call that proposed the update.
 async fn opens_with_pending_update(fixture: &str, has_call: bool) {
@@ -1665,6 +1675,12 @@ async fn export_archive_2_4_0_restores() {
     export_restores(FIXTURE_2_4_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
 }
 
+/// The same for 2.5.0's archive.
+#[tokio::test]
+async fn export_archive_2_5_0_restores() {
+    export_restores(FIXTURE_2_5_0, &[FIXTURE_PROMPT, FIXTURE_PROPOSE_PROMPT]).await;
+}
+
 /// Permissions restored without their conversations lose the exact ones on extensions' own paths,
 /// which may name a conversation; the summary and the audit log count what is left.
 #[test]
@@ -1782,6 +1798,12 @@ fn format_versions_pinned() {
     pinned(
         FIXTURE_2_4_0,
         pidroid_core::policy::RELEASE_2_4_0,
+        pidroid_core::surfaces::SURFACES_VERSION,
+        pidroid_core::export::FORMAT,
+    );
+    pinned(
+        FIXTURE_2_5_0,
+        pidroid_core::policy::SCHEMA_VERSION,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );
