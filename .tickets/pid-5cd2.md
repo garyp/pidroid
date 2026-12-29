@@ -1,6 +1,6 @@
 ---
 id: pid-5cd2
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-28T16:30:00Z
