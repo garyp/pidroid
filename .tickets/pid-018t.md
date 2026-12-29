@@ -16,3 +16,9 @@ jsbuild::candidate::pipeline_tests::a_proposal_made_before_the_installed_source_
 
 The cause is known and the test passes reliably in a full quick-tier run.
 
+
+## Notes
+
+**2026-12-29T00:00:02Z**
+
+Seen again on 2026-12-28 (pid-omnu PR checks): jsbuild::candidate::pipeline_tests::adding_a_tool_to_a_builtin_builds_passes_smoke_and_is_listed, same message, 874 of 875 passed; 3 of 3 passes alone.

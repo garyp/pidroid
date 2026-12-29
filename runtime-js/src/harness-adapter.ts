@@ -83,8 +83,8 @@ import { bind as bindConversations } from "./pidroid/conversations.ts";
 import pastConversations from "./builtins/past-conversations/index.ts";
 import { Codemode, closeCodemode } from "./core/codemode/index.ts";
 import codemodePkg from "./core/codemode/package.json";
-import { Device } from "./builtins/device/index.ts";
-import { Calendar } from "./builtins/calendar/index.ts";
+import device from "./builtins/device/index.ts";
+import calendar from "./builtins/calendar/index.ts";
 import { Schedule } from "./core/schedule/index.ts";
 import {
   ConversationMetaExtension,
@@ -122,7 +122,7 @@ import git from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
 import github from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
-import { Tickets } from "./builtins/tickets/index.ts";
+import tickets from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
 import tinfoil from "./builtins/tinfoil/index.ts";
 import tinfoilPkg from "./builtins/tinfoil/package.json";
@@ -532,8 +532,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "past-conversations", pastConversationsPkg, pastConversations);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
-  installBuiltin(registry, "device", devicePkg, Device);
-  installBuiltin(registry, "calendar", calendarPkg, Calendar);
+  installBuiltin(registry, "device", devicePkg, device);
+  installBuiltin(registry, "calendar", calendarPkg, calendar);
   installBuiltin(registry, "schedule", schedulePkg, Schedule);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
@@ -545,7 +545,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // `github`: pull requests through GitHub's API.
   installBuiltin(registry, "github", githubPkg, github);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
-  installBuiltin(registry, "tickets", ticketsPkg, Tickets);
+  installBuiltin(registry, "tickets", ticketsPkg, tickets);
   // The conversation's folder, when it is not `/workspace`, and where to put files that outlive it.
   installBuiltin(registry, "working-folder", workingFolderPkg, WorkingFolder);
   // The Tinfoil model provider and `tinfoil_status`.

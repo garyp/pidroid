@@ -5,13 +5,13 @@
 // fixed Android query and checks the reply against the op's JSCalendar result schema; this file holds no permission
 // code and writes no text into results.
 //
-// Each tool declares its request with the op's builder (`calendar.events.request(args)`), so the approval card shows
-// it before the call runs; returns the op's value as data (`toolResult`): the value as
+// Each tool's request is its op's builder's (`permissions`, `calendar.events.request(args)`), so the approval card
+// shows it before the call runs. Each returns the op's value as data (`toolResult`): the value as
 // `structuredOutput` and its JSON for the model (a list one entry a line, by the op's `listPointer`, so a cut keeps
 // whole entries), a typed `DeviceError` as `{error: {code, …}}`, both checked by Durable against the op's
 // `toolSchema`; and `details {count, truncated}`, never event text.
 //
-// Results hold what other people wrote (titles, descriptions, invitations), so each tool declares `untrustedContent`
+// Results hold what other people wrote (titles, descriptions, invitations), so each tool is marked `untrustedContent`
 // (B45): the approvals extension frames what the model sees, once; a nested call (a code mode script) gets the clean
 // value. Fitting the model's context is Durable's `outputLimits` (64 KiB, head kept; pi-durable 1.8.0
 // `dist/harness/types.d.ts` L377–L381, `harness/tool.js` `outputLimits`): the JSON text is cut for the model and the
@@ -25,14 +25,15 @@
 // `timeZone`, and `utcStart` is the same instant in UTC. A `section` names the phone's zone and today's date to the
 // model: that text changes once a day at most, so the prompt cache holds.
 //
-// Imports: pi-durable, pi-schema, `pidroid:device`, `pidroid:time`, and the internal `declareCapabilities` and
-// `declareToolTraits`.
+// Built as an installed extension would be: it imports only the import map (pi-durable, pi-schema, `pidroid:device`,
+// `pidroid:extension`, `pidroid:permissions`, `pidroid:time`).
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { calendar, toolResult } from "pidroid:device";
+import { definePiDroidExtension } from "pidroid:extension";
+import type { Declarations } from "pidroid:permissions";
 import { now } from "pidroid:time";
-import { declareCapabilities, declareToolTraits } from "../../approvals.ts";
 
 /** The model's output cap of each tool (P30, B29). */
 const MAX_OUTPUT_BYTES = 65_536;
@@ -62,13 +63,24 @@ const READ = { replay: "safe", outputLimits: { maxBytes: MAX_OUTPUT_BYTES } } as
 // Each call's request is the op's, with the call's arguments as given (the Harness validated them against the tool's
 // parameters; Rust checks them again).
 type ArgsOf<Op extends (args: never) => unknown> = Parameters<Op>[0];
-declareCapabilities("calendar_list", args => [calendar.list.request(args as ArgsOf<typeof calendar.list>)]);
-declareCapabilities("calendar_events", args => [calendar.events.request(args as ArgsOf<typeof calendar.events>)]);
-declareCapabilities("calendar_search", args => [calendar.search.request(args as ArgsOf<typeof calendar.search>)]);
-declareCapabilities("calendar_event", args => [calendar.event.request(args as ArgsOf<typeof calendar.event>)]);
-for (const name of ["calendar_list", "calendar_events", "calendar_search", "calendar_event"]) {
-  declareToolTraits(name, { untrustedContent: true });
-}
+export const permissions: Declarations = {
+  calendar_list: {
+    requests: args => [calendar.list.request(args as ArgsOf<typeof calendar.list>)],
+    untrustedContent: true,
+  },
+  calendar_events: {
+    requests: args => [calendar.events.request(args as ArgsOf<typeof calendar.events>)],
+    untrustedContent: true,
+  },
+  calendar_search: {
+    requests: args => [calendar.search.request(args as ArgsOf<typeof calendar.search>)],
+    untrustedContent: true,
+  },
+  calendar_event: {
+    requests: args => [calendar.event.request(args as ArgsOf<typeof calendar.event>)],
+    untrustedContent: true,
+  },
+};
 
 /** The details of an events result: how many, and whether it was cut. */
 const eventsDetails = ({ events, truncated }: { events: unknown[]; truncated: boolean }) => ({
@@ -165,3 +177,5 @@ export const Calendar = defineExtension({
     }),
   ],
 });
+
+export default definePiDroidExtension({ ...Calendar, permissions });

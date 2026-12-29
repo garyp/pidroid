@@ -17,3 +17,9 @@ Owner, 2026-12-28: 'Yes I should be able to turn off and upgrade/replace built-i
 
 The harness names none of the moved extensions; each can be turned off and replaced and works offline from install.
 
+
+## Notes
+
+**2026-12-28T23:24:06Z**
+
+From pid-omnu: tickets now uses only pidroid modules for its permissions, but is not in build-config.json publicBuiltins because lib/format.ts and lib/validate.ts import the npm package yaml, which the public-import check refuses. calendar and device are listed.

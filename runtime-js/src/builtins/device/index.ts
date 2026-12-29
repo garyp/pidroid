@@ -3,7 +3,7 @@
 // opens a link in another app. All go through the generated wrappers of `pidroid:device` (Rust `device_call` on the
 // declared sources, core/pidroid-core/src/device/mod.rs), which validate, authorize and call the platform.
 //
-// Each tool declares its request with the op's builder (`share.request`, …) carrying exactly the arguments the host
+// Each tool's request is its op's builder's (`permissions`, `share.request`, …), carrying exactly the arguments the host
 // call will carry, so the approval card shows them (F4) and an `Allow once` lease on the call covers that one host
 // call (ruling O9). `/device/share` asks by default and only once at a time, as does `/device/open` (every scheme, the
 // card showing the exact URI; G2); `/device/notify` is allowed (spec §7.3). All are `replay: "unsafe"` (pi-durable
@@ -21,8 +21,9 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { errorResult, notify, open, share, toolResult } from "pidroid:device";
+import { definePiDroidExtension } from "pidroid:extension";
 import { resolvePath } from "pidroid:files";
-import { declareCapabilities } from "../../approvals.ts";
+import type { Declarations } from "pidroid:permissions";
 
 type ShareArgs = { path: string } | { text: string; title?: string };
 
@@ -46,23 +47,26 @@ export function notifyArgs(args: JsonObject, conversationId: string): { title: s
   return { title: String(args.title), text: String(args.text), conversationId };
 }
 
-declareCapabilities("share", (args, cwd) => {
-  const a = shareArgs(args, cwd);
-  return a === undefined ? [] : [share.request(a)];
-});
-declareCapabilities("notify", (args, _cwd, conversationId) => [
-  notify.request(notifyArgs(args, conversationId)),
-]);
-
 /** The `/device/open` `open` arguments: the tool's `url`, as given (the card shows it exactly). */
 export function openArgs(args: JsonObject): { url: string } | undefined {
   return typeof args.url === "string" ? { url: args.url } : undefined;
 }
 
-declareCapabilities("open_url", args => {
-  const a = openArgs(args);
-  return a === undefined ? [] : [open.request(a)];
-});
+export const permissions: Declarations = {
+  share: {
+    requests: (args, { cwd }) => {
+      const a = shareArgs(args, cwd);
+      return a === undefined ? [] : [share.request(a)];
+    },
+  },
+  notify: { requests: (args, { conversationId }) => [notify.request(notifyArgs(args, conversationId))] },
+  open_url: {
+    requests: args => {
+      const a = openArgs(args);
+      return a === undefined ? [] : [open.request(a)];
+    },
+  },
+};
 
 /** The refusal of arguments the tool checks itself, as Rust refuses them (`invalid_args`). */
 function invalidArgs(arg: string, rule: string) {
@@ -142,3 +146,5 @@ const openUrlTool = defineTool({
 });
 
 export const Device = defineExtension({ name: "device", tools: [shareTool, notifyTool, openUrlTool] });
+
+export default definePiDroidExtension({ ...Device, permissions });

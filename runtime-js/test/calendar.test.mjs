@@ -26,9 +26,9 @@ await bundleNode({
   // It bundles the codemode sandbox, which holds the prelude (the shipped agent bundle must not).
   unchecked: true,
   contents: [
-    'export { Calendar } from "./src/builtins/calendar/index.ts";',
+    'export { Calendar, default as calendar } from "./src/builtins/calendar/index.ts";',
     'export { default as calendarPkg } from "./src/builtins/calendar/package.json";',
-    'export { UNTRUSTED_FRAME, declarationOf, toolTraits } from "./src/approvals.ts";',
+    'export { UNTRUSTED_FRAME, toolTraits } from "./src/approvals.ts";',
     'export { bind as bindDevice } from "./src/pidroid/device.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
@@ -170,7 +170,7 @@ async function turn(calls, { codemode = false } = {}) {
   if (codemode) {
     registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm: quickjs }), models: false }));
   }
-  m.installBuiltin(registry, "calendar", m.calendarPkg, m.Calendar);
+  m.installBuiltin(registry, "calendar", m.calendarPkg, m.calendar);
   registry.install(m.Stamp);
   const settled = [];
   registry.install(
@@ -210,6 +210,9 @@ function settledOf(settled, name, nested = false) {
   assert.ok(found, `${name} settled`);
   return found.result;
 }
+
+// Its traits come with installing it.
+m.installBuiltin({ install() {} }, "calendar", m.calendarPkg, m.calendar);
 
 test("four tools with schemas", () => {
   assert.equal(m.Calendar.name, "calendar");
@@ -261,17 +264,6 @@ test("parameters", () => {
   assert.equal(p("calendar_events").properties.limit.maximum, 200);
   assert.equal(p("calendar_search").properties.query.minLength, 1);
   assert.equal(p("calendar_search").properties.query.maxLength, 200);
-});
-
-test("declares the request", () => {
-  for (const [name, { op, args }] of Object.entries(SAMPLES)) {
-    const declare = m.declarationOf(name).declare;
-    assert.deepEqual(declare(args, "/workspace", "1"), [calendar[op].request(args)], name);
-    assert.deepEqual(declare(args, "/workspace", "1")[0].path, "/device/calendar");
-  }
-  assert.deepEqual(m.declarationOf("calendar_list").declare({}, "/workspace", "1"), [
-    { verb: "read", path: "/device/calendar", args: { op: "list" } },
-  ]);
 });
 
 /** The model's text of `value` whose list is at top-level `key`: each entry on its own line, that key last. */

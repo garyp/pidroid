@@ -87,3 +87,21 @@ test("the_suite_puts_the_host_back", async () => {
   const steps = await m.runSmoke(fakeTable, {});
   assert.equal(steps[0].ok, true);
 });
+
+test("run_builtin_tool_installs_every_built_in", async () => {
+  // A tool that no built-in has: the turn runs only if the built-in installs.
+  const names = BUILTIN_ROOTS.flatMap(root => fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name));
+  assert.ok(names.includes("calendar"), names.join());
+  for (const extension of names) {
+    useHost(m.recordingHost().table);
+    const res = await m.runBuiltinTool({ extension, tool: "nonesuch", args: {} }, fakeTable);
+    assert.match(res.text, /nonesuch/, extension);
+  }
+});
+
+test("run_builtin_tool_asks_with_the_built_ins_computed_permissions", async () => {
+  const rec = m.recordingHost();
+  useHost(rec.table);
+  await m.runBuiltinTool({ extension: "device", tool: "notify", args: { title: "t", text: "x" } }, rec.table);
+  assert.ok(rec.calls.some(c => c.name === "broker_check" && c.json.includes("/device/notify")), "notify asked");
+});

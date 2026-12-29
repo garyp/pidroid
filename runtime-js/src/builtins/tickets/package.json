@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "declares": {
+      "ticket_list": ["fs"],
+      "ticket_show": ["fs"],
+      "ticket_write": ["fs"]
+    },
     "toolViews": {
       "ticket_list": {
         "displayName": "Tickets",

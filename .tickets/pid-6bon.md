@@ -16,3 +16,9 @@ An installed extension may declare "<verb> /device/<source>" in pidroid.declares
 
 A stored version naming a missing device source or verb is left off with a notice; the other extensions still list and load; a test covers it
 
+
+## Notes
+
+**2026-12-28T23:24:06Z**
+
+Must be done before any release that removes a device source or drops a source's last op of a verb.

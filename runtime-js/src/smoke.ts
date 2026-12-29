@@ -26,7 +26,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { installBuiltin } from "./core/install.ts";
 import type { PiDroidExtension } from "./pidroid/extension.ts";
 import { compileUi, runtimeCatalog } from "./core/a2ui/compile.ts";
-import { BUILTINS, describeDerived } from "./derived.ts";
+import { BUILTINS, BUILTIN_PACKAGES, describeDerived } from "./derived.ts";
 import { hostCall, swapHost, type HostTable } from "./host.ts";
 import { toolViewProblems } from "./tool-views-check.js";
 
@@ -173,7 +173,7 @@ async function fauxTurn(
   faux.setResponses(responses);
   const registry = createRegistry();
   installBuiltin(registry, "approvals", { version: "1.0.0" }, Approvals);
-  for (const [name, ext] of extensions) installBuiltin(registry, name, { version: "1.0.0" }, ext);
+  for (const [name, ext] of extensions) installBuiltin(registry, name, BUILTIN_PACKAGES[name] ?? { version: "1.0.0" }, ext);
   const harness = await Harness.open(new MemoryStorage(), { models, registry, ...(env === undefined ? {} : { env: () => env }) }, ctx);
   try {
     const conversation = await harness.createConversation(

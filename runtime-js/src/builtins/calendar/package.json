@@ -3,6 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "declares": {
+      "calendar_list": ["read /device/calendar"],
+      "calendar_events": ["read /device/calendar"],
+      "calendar_search": ["read /device/calendar"],
+      "calendar_event": ["read /device/calendar"]
+    },
     "toolViews": {
       "calendar_list": { "displayName": "Calendars", "icon": "event", "summary": "{details.count} calendars" },
       "calendar_events": { "displayName": "Calendar", "icon": "event", "summary": "{args.from} – {args.to}" },

@@ -523,7 +523,7 @@ fn describe_declared(kind: &str) -> String {
             // `check_row` refuses a manifest whose source or verb this build lacks, so the
             // fallback only gives an unparsed item a line.
             let line = device_line(verb, path).unwrap_or_else(|| format!("Ask to {kind}"));
-            return clean(&format!("{line}, chosen at each call"));
+            return clean(&format!("{line}, decided each time it is used"));
         }
         let segments = crate::broker::path::parse(path)
             .ok()
@@ -543,7 +543,7 @@ fn describe_declared(kind: &str) -> String {
         None if kind == "fs" => "files".into(),
         None => "web requests to any site".into(),
     };
-    clean(&format!("Ask for {what}, chosen at each call"))
+    clean(&format!("Ask for {what}, decided each time it is used"))
 }
 
 /// A request template as the install card describes it: the card's line for the request
@@ -1212,15 +1212,15 @@ mod tests {
     fn declared_items_read_as_what_may_be_asked_for() {
         assert_eq!(
             describe_declared("fs"),
-            "Ask for files, chosen at each call"
+            "Ask for files, decided each time it is used"
         );
         assert_eq!(
             describe_declared("net"),
-            "Ask for web requests to any site, chosen at each call"
+            "Ask for web requests to any site, decided each time it is used"
         );
         assert_eq!(
             describe_declared("net:https://a.example"),
-            "Ask for web requests to https://a.example, chosen at each call"
+            "Ask for web requests to https://a.example, decided each time it is used"
         );
         for (item, words) in [
             // One line for a source's several ops.
@@ -1232,19 +1232,19 @@ mod tests {
         ] {
             assert_eq!(
                 describe_declared(item),
-                format!("Ask to {words}, chosen at each call")
+                format!("Ask to {words}, decided each time it is used")
             );
         }
         // A source whose default is to allow is not asked about.
         assert_eq!(
             describe_declared("call /device/notify"),
-            "Post a notification, chosen at each call"
+            "Post a notification, decided each time it is used"
         );
         // No stored manifest lists a source this build lacks (`check_row` refuses it): the item
         // itself stands for the line.
         assert_eq!(
             describe_declared("read /device/gone"),
-            "Ask to read /device/gone, chosen at each call"
+            "Ask to read /device/gone, decided each time it is used"
         );
         for (item, words) in [
             (
