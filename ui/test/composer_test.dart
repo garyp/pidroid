@@ -461,6 +461,9 @@ void main() {
     await pickFiles(tester);
     await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsNWidgets(100));
+    // One pick is one change to the draft.
+    expect(gateway.draftSaves, 1);
+    expect(gateway.storedDrafts['2']!.attachments, hasLength(100));
     // The chips scroll in their own box: the field and Send stay on screen.
     final chips = find.ancestor(
       of: find.byType(InputChip).first,

@@ -44,6 +44,7 @@ import java.util.concurrent.Executors
  *
  * The pickers are Activity Result contracts (J2) that [MainActivity] registers in `onCreate`
  * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments],
+ * [openDocument],
  * [createMarkdown], [approveAnytype] for Anytype's approval screen, and [askPermission] for
  * Settings → Device access); their callbacks are [onTreePicked], [onExportTarget],
  * [onBackupPicked], [onAttachmentsPicked], [onSaveTarget], [onAnytypeApproval] and
@@ -120,6 +121,7 @@ class HostChannel(
     lateinit var openBackup: ActivityResultLauncher<Array<String>>
     lateinit var pickMedia: ActivityResultLauncher<PickVisualMediaRequest>
     lateinit var pickDocuments: ActivityResultLauncher<Array<String>>
+    lateinit var openDocument: ActivityResultLauncher<Array<String>>
     lateinit var createMarkdown: ActivityResultLauncher<String>
     lateinit var approveAnytype: ActivityResultLauncher<Intent>
     lateinit var askPermission: ActivityResultLauncher<String>
@@ -237,6 +239,12 @@ class HostChannel(
             }
         }
         if (open(callback, pendingAttachments, launch)) pendingAttachments = callback
+    }
+
+    override fun pickDocument(callback: (Result<StagedFile?>) -> Unit) {
+        // One picked-file request at a time, of either kind.
+        val answer: (Result<List<StagedFile>>) -> Unit = { files -> callback(files.map { it.firstOrNull() }) }
+        if (open(answer, pendingAttachments) { openDocument.launch(arrayOf("*/*")) }) pendingAttachments = answer
     }
 
     override fun pickSaveTarget(mime: String, suggestedName: String, callback: (Result<String?>) -> Unit) {
@@ -507,7 +515,7 @@ class HostChannel(
     }
 
     /**
-     * `PickMultipleVisualMedia`'s or `OpenMultipleDocuments`' answer: each picked file staged
+     * `PickMultipleVisualMedia`'s, `OpenMultipleDocuments`' or `OpenDocument`'s answer: each picked file staged
      * ([Attachments.stageAll], F2 and P0-3), answered one by one, failures included; an empty pick
      * answers an empty list. A pick with no caller (the process died meanwhile) is dropped: the
      * picker's grant ends with the activity, so the user picks again.

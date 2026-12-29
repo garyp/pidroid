@@ -100,6 +100,11 @@ abstract class PidroidHostApi {
   @asyncCallback
   List<StagedFile> pickAttachments(bool media);
 
+  /// Shows the document picker for one file (`OpenDocument`) and stages it, or answers its
+  /// failure as [pickAttachments] does; null when the user backed out.
+  @asyncCallback
+  StagedFile? pickDocument();
+
   /// Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
   /// `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
   /// cancelled. [copyToTarget] writes only to the URI this returned, once.

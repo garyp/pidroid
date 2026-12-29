@@ -110,19 +110,19 @@ class _SkillsPageState extends State<SkillsPage> {
   });
 
   Future<void> _import() => _run(() async {
-    final List<StagedFile> picked;
+    final StagedFile? picked;
     try {
-      picked = await widget.host.pickAttachments(media: false);
+      picked = await widget.host.pickDocument();
     } on HostError catch (e) {
       if (e.cancelled) return;
       rethrow;
     }
-    if (picked.isEmpty) return;
-    if (picked.first.error case final error?) {
+    if (picked == null) return;
+    if (picked.error case final error?) {
       if (mounted) setState(() => _error = error);
       return;
     }
-    final import = await widget.gateway.importSkill(picked.first.path);
+    final import = await widget.gateway.importSkill(picked.path);
     if (!mounted) return;
     if (import.skill case final review?) {
       await _openReview(review, imported: true);

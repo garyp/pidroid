@@ -658,6 +658,26 @@ class PidroidHostApi {
     return (pigeonVar_replyValue! as List<Object?>).cast<StagedFile>();
   }
 
+  /// Shows the document picker for one file (`OpenDocument`) and stages it, or answers its
+  /// failure as [pickAttachments] does; null when the user backed out.
+  Future<StagedFile?> pickDocument() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.pickDocument$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as StagedFile?;
+  }
+
   /// Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
   /// `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
   /// cancelled. [copyToTarget] writes only to the URI this returned, once.

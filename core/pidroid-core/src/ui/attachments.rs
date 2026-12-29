@@ -5,7 +5,7 @@
 //! its conversation and is part of backups (owner 2026-11-28, plan 2a Task 0).
 //!
 //! F3: the source must be a regular file directly inside the staging directory Kotlin copies
-//! into (`<cache>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
+//! into (`<no backup>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
 //! can name nothing else. Kotlin names staging files itself (`File.createTempFile("att", …)`,
 //! P0-3: never the provider's display name), which travels only as `name` and is cleaned by
 //! [`safe_name`].
@@ -24,7 +24,7 @@ use crate::ui::conversation::visible_conversation_id;
 
 /// Longest imported name, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 120;
-/// The staging directory's name inside the app's cache directory.
+/// The staging directory's name inside the app's `noBackupFilesDir`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub const STAGING_DIR: &str = "attachments-staging";
 
@@ -147,8 +147,8 @@ pub(crate) fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metad
 /// `<vfs_root>/inbox/<kind>/<conversation>/<stamp>/<safe name>` and returns its VFS path.
 /// `conversation` must be a conversation id other than root's ([`AppError::Invalid`]; whether it
 /// is listed is checked when it is submitted). Renames when source and target share a
-/// filesystem, else copies from the opened source and then deletes it. A refused `src` is left
-/// where it is (the caller deletes it).
+/// filesystem, else copies from the opened source and then deletes it. A staged file whose import
+/// fails is deleted; a `src` that is not one (F3) is left alone.
 pub(crate) fn import(
     vfs_root: &Path,
     staging: &Path,
@@ -158,8 +158,28 @@ pub(crate) fn import(
     name: &str,
     src: &Path,
 ) -> Result<String, AppError> {
+    let (file, meta) = open_staged(staging, src)?;
+    let placed = place(vfs_root, clock, kind, conversation, name, src, file, &meta);
+    if placed.is_err() {
+        // Nothing else would delete it before the next start.
+        let _ = fs::remove_file(src);
+    }
+    placed
+}
+
+/// [`import`] of the opened staged file.
+#[allow(clippy::too_many_arguments)]
+fn place(
+    vfs_root: &Path,
+    clock: &dyn Clock,
+    kind: ImportKind,
+    conversation: &str,
+    name: &str,
+    src: &Path,
+    mut file: File,
+    meta: &fs::Metadata,
+) -> Result<String, AppError> {
     check_conversation(conversation)?;
-    let (mut file, meta) = open_staged(staging, src)?;
     let name = safe_name(name);
     let kind_dir = vfs_root.join("inbox").join(kind.dir()).join(conversation);
     fs::create_dir_all(&kind_dir).map_err(|e| io_err("inbox", e))?;

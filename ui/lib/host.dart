@@ -65,6 +65,10 @@ abstract interface class Host {
   /// `Gateway.importAttachment('attachments', conversationId, …)`. Throws [HostError].
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media});
 
+  /// [pickAttachments] with the document picker for a single file; null when the user backed
+  /// out. Throws [HostError].
+  Future<pigeon.StagedFile?> pickDocument();
+
   /// Shows the system save picker for a [mime] file (only `text/markdown`) suggesting
   /// [suggestedName]: the document URI, or `null` when cancelled. Throws [HostError].
   Future<String?> pickSaveTarget(String mime, String suggestedName);
@@ -204,6 +208,9 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
   @override
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media}) =>
       _guard(() => _api.pickAttachments(media));
+
+  @override
+  Future<pigeon.StagedFile?> pickDocument() => _guard(_api.pickDocument);
 
   @override
   Future<String?> pickSaveTarget(String mime, String suggestedName) =>

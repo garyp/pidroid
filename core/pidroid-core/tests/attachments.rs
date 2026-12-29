@@ -467,6 +467,22 @@ async fn large_file_imports() {
 }
 
 #[tokio::test]
+async fn a_failed_import_removes_the_staged_file() {
+    let d = dirs();
+    let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
+    // A file where the inbox directory goes.
+    let kind_dir = d.data.join("vfs/inbox/attachments");
+    std::fs::create_dir_all(&kind_dir).unwrap();
+    std::fs::write(kind_dir.join(FIRST), "in the way").unwrap();
+    let src = stage(&d, b"x");
+    let res = app
+        .import_attachment("attachments", FIRST, "n.txt", &src)
+        .await;
+    assert!(matches!(res, Err(AppError::Io(_))), "{res:?}");
+    assert!(!src.exists());
+}
+
+#[tokio::test]
 async fn import_refuses_outside_staging() {
     let d = dirs();
     let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
@@ -663,6 +679,6 @@ async fn attachments_live_under_their_conversation() {
             .import_attachment("attachments", bad, "n.txt", &src)
             .await;
         assert!(matches!(res, Err(AppError::Invalid(_))), "{bad:?}: {res:?}");
-        assert!(src.exists());
+        assert!(!src.exists(), "{bad:?}: the refused copy is removed");
     }
 }

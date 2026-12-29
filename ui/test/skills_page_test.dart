@@ -209,7 +209,7 @@ void main() {
     gateway.nextReview = review();
     await tester.tap(find.widgetWithText(TextButton, 'Import'));
     await tester.pumpAndSettle();
-    expect(host.calls, contains('pickAttachments(files)'));
+    expect(host.calls, contains('pickDocument'));
     expect(gateway.calls, contains('importSkill(/stage/att1)'));
     expect(find.byType(SkillReviewPage), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, 'Not now'));

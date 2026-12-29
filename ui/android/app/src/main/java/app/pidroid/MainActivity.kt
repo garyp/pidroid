@@ -58,6 +58,10 @@ class MainActivity : FlutterFragmentActivity() {
             ActivityResultContracts.OpenMultipleDocuments(),
             host::onAttachmentsPicked,
         )
+        // Settings → Skills → Import: one file.
+        host.openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+            host.onAttachmentsPicked(listOfNotNull(it))
+        }
         // Anytype's approval screen (Anytype phase): for a result, so Anytype sees the caller.
         host.approveAnytype = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),

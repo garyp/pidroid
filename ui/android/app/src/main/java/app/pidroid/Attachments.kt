@@ -16,8 +16,8 @@ import java.io.InputStream
 
 /**
  * The composer's pickers (plan 1d Task 11): picked files are copied into
- * `cacheDir/attachments-staging/`, the one directory Rust's `import_attachment` takes files from
- * (F3), before Dart imports them into `/inbox`. (Share-in from other apps is deferred to after v1
+ * `noBackupFilesDir/attachments-staging/`, the one directory Rust's `import_attachment` takes
+ * files from (F3), before Dart imports them into `/inbox`. (Share-in from other apps is deferred to after v1
  * by the owner.)
  *
  * - **F2:** only `content://` URIs of other apps' providers are staged. `file:`,
@@ -28,6 +28,11 @@ import java.io.InputStream
  * - **P0-3:** the staging file is named `File.createTempFile("att", null, dir)`, never from the
  *   provider's `DISPLAY_NAME` ("Untrustworthy ContentProvider-provided filename"); the display
  *   name travels only as `name`, which Rust's `safe_name` cleans.
+ * - The staging directory is not in `cacheDir`, whose files Android may delete when storage runs
+ *   low, also to satisfy this app's own `allocateBytes` for a later file of the same pick
+ *   (developer.android.com "Access app-specific files", "Create cache files";
+ *   `StorageManager.allocateBytes`). Import and `import_skill` delete what they take, and
+ *   [emptyStaging] clears the rest at process start.
  * - A file is bounded by free storage alone: it is copied in pieces, and the copy stops while
  *   [RESERVE_BYTES] are still free.
  * - Every file is copied byte for byte and never decoded here (Task 11b): images, HEIF/AVIF
@@ -53,9 +58,6 @@ object Attachments {
     /** Longest display name or type passed on (Rust cuts names to 120 bytes). */
     private const val MAX_NAME_CHARS = 1024
     private const val MAX_MIME_CHARS = 255
-
-    /** Staged files older than this are deleted on the next stage (never imported). */
-    private const val STALE_MS = 24L * 3600 * 1000
 
     private const val TAG = "Pidroid"
 
@@ -102,7 +104,12 @@ object Attachments {
     class StageException(message: String) : IOException(message)
 
     /** The staging directory, created if needed. */
-    fun stagingDir(ctx: Context): File = File(ctx.cacheDir, STAGING_DIR).apply { mkdirs() }
+    fun stagingDir(ctx: Context): File = File(ctx.noBackupFilesDir, STAGING_DIR).apply { mkdirs() }
+
+    /** Deletes every staged file in [dir]: for process start, before anything is picked. */
+    fun emptyStaging(dir: File) {
+        dir.listFiles()?.forEach { it.delete() }
+    }
 
     /**
      * F2 for [uri]: [acceptable] on its scheme and its decoded authority, the one
@@ -137,7 +144,8 @@ object Attachments {
     /**
      * Copies [input] into a new `att…` file in [dir] (never named from [displayName]). [size] is
      * what the provider says the file holds, if it does: it is checked and allocated first. Either
-     * way the copy stops while [RESERVE_BYTES] are still free, and a refused copy leaves nothing.
+     * way no copy starts, and none goes on, with less than [RESERVE_BYTES] free, and a refused
+     * copy leaves nothing.
      * Pure JVM, unit-tested.
      */
     fun stageStream(
@@ -153,6 +161,7 @@ object Attachments {
             val file = File.createTempFile("att", null, dir).also { out = it }
             FileOutputStream(file).use { o ->
                 if (size != null && size > 0) allocate(o, dir, size, space)
+                checkReserve(dir, space)
                 var total = 0L
                 var nextCheck = SPACE_CHECK_BYTES
                 val buf = ByteArray(64 * 1024)
@@ -163,7 +172,7 @@ object Attachments {
                     total += n
                     if (total >= nextCheck) {
                         nextCheck = total + SPACE_CHECK_BYTES
-                        if (space.usable(dir) < RESERVE_BYTES) throw StageException(NO_SPACE)
+                        checkReserve(dir, space)
                     }
                 }
                 // The provider may have said more than it gave.
@@ -180,6 +189,10 @@ object Attachments {
             path = out!!.path,
             mime = (mime ?: "application/octet-stream").take(MAX_MIME_CHARS),
         )
+    }
+
+    private fun checkReserve(dir: File, space: Space) {
+        if (space.usable(dir) < RESERVE_BYTES) throw StageException(NO_SPACE)
     }
 
     /** Refuses a file of [size] bytes that would not leave [RESERVE_BYTES] free, else reserves its space. */
@@ -210,7 +223,6 @@ object Attachments {
     private fun stageFile(ctx: Context, uri: Uri, own: Set<String>): Staged {
         if (!acceptable(uri, own)) throw StageException("This file cannot be attached.")
         val dir = stagingDir(ctx)
-        sweep(dir)
         val resolver = ctx.contentResolver
         val name = displayName(resolver, uri)
         val type = try { resolver.getType(uri) } catch (e: Exception) { null }
@@ -240,12 +252,6 @@ object Attachments {
         }
     } catch (e: Exception) {
         null
-    }
-
-    /** Deletes staged files older than [STALE_MS]: picked, never imported. */
-    private fun sweep(dir: File) {
-        val cutoff = System.currentTimeMillis() - STALE_MS
-        dir.listFiles()?.forEach { if (it.isFile && it.lastModified() < cutoff) it.delete() }
     }
 
     /**

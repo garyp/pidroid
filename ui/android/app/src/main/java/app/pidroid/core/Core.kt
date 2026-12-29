@@ -3,6 +3,7 @@ package app.pidroid.core
 import android.app.Application
 import android.os.SystemClock
 import android.util.Log
+import app.pidroid.Attachments
 import app.pidroid.DebugHooks
 import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.AskNotifier
@@ -33,11 +34,14 @@ object Core {
         if (ready) return
         // Before the core can report what waits: the foreground/background switch (J4).
         AskNotifier.register(app)
+        // Whatever an earlier process left staged: no pick survives it, so nothing will import it.
+        Attachments.emptyStaging(Attachments.stagingDir(app))
         val mockOrigin = DebugHooks.beforeInit(app)
         val config = JSONObject()
             .put("dataDir", dataDir(app).path)
-            // Attachments and shared files are staged in its `attachments-staging/` (F3).
             .put("cacheDir", app.cacheDir.path)
+            // Picked files are staged in its `attachments-staging/` (F3).
+            .put("noBackupDir", app.noBackupFilesDir.path)
             .put("paused", UserStop.checkAtStart(app))
         if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
         // The debug build's own certificate, so Rust trusts its in-APK fake Anytype bridge;

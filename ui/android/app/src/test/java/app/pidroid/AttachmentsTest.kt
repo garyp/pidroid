@@ -129,6 +129,27 @@ class AttachmentsTest {
     }
 
     @Test
+    fun aSmallFileOfNoSizeIsRefusedWhenTheReserveIsAlreadyGone() {
+        val dir = tempDir()
+        val unread = object : InputStream() {
+            override fun read(): Int = throw AssertionError("read")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = read()
+        }
+        refusedForSpace(dir) { Attachments.stageStream(unread, "f", null, dir, null, Volume(4 * mib)) }
+    }
+
+    @Test
+    fun emptyingStagingRemovesEveryFile() {
+        val dir = tempDir()
+        File.createTempFile("att", null, dir).writeText("left over")
+        File.createTempFile("att", null, dir)
+        Attachments.emptyStaging(dir)
+        assertEquals(0, dir.list()!!.size)
+        // A directory not made yet is nothing to empty.
+        Attachments.emptyStaging(File(dir, "missing"))
+    }
+
+    @Test
     fun aFullDiskIsReportedAsSuch() {
         val dir = tempDir()
         val full = object : InputStream() {

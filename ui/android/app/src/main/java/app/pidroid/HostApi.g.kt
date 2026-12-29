@@ -506,6 +506,11 @@ interface PidroidHostApi {
    */
   fun pickAttachments(media: Boolean, callback: (Result<List<StagedFile>>) -> Unit)
   /**
+   * Shows the document picker for one file (`OpenDocument`) and stages it, or answers its
+   * failure as [pickAttachments] does; null when the user backed out.
+   */
+  fun pickDocument(callback: (Result<StagedFile?>) -> Unit)
+  /**
    * Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
    * `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
    * cancelled. [copyToTarget] writes only to the URI this returned, once.
@@ -790,6 +795,24 @@ interface PidroidHostApi {
             val args = message as List<Any?>
             val mediaArg = args[0] as Boolean
             api.pickAttachments(mediaArg) { result: Result<List<StagedFile>> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(HostApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(HostApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.pickDocument$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            api.pickDocument{ result: Result<StagedFile?> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(HostApiPigeonUtils.wrapError(error))

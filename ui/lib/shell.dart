@@ -740,7 +740,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   /// Shows a picker (`Host.pickAttachments`), then imports each picked file into
   /// `/inbox/attachments/<conversation shown>/` and stages it in that conversation's draft, also
   /// if another is shown by then. The files that could not be copied or imported are listed with
-  /// their reasons; the rest are staged.
+  /// their reasons; the rest are staged, all in one change to the draft.
   Future<void> _attach({required bool media}) async {
     final conversation = _pending == null ? _current : null;
     if (conversation == null) {
@@ -749,6 +749,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
     }
     final draft = _drafts.of(conversation);
     final failed = <(String, String)>[];
+    final added = <StagedAttachment>[];
     draft.adding.value++;
     try {
       final picked = await widget.host.pickAttachments(media: media);
@@ -764,14 +765,13 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
             f.name,
             f.path,
           );
-          draft.attachments.value = [
-            ...draft.attachments.value,
+          added.add(
             StagedAttachment(
               name: path.substring(path.lastIndexOf('/') + 1),
               vfsPath: path,
               mime: f.mime,
             ),
-          ];
+          );
         } catch (e) {
           failed.add((f.name, e is UiError ? e.message : '$e'));
         }
@@ -780,7 +780,12 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
       if (!e.cancelled) _tell(e.message);
     } finally {
       // The drafts go with the shell.
-      if (mounted) draft.adding.value--;
+      if (mounted) {
+        if (added.isNotEmpty) {
+          draft.attachments.value = [...draft.attachments.value, ...added];
+        }
+        draft.adding.value--;
+      }
     }
     if (failed.isNotEmpty) await _showNotAttached(failed);
   }

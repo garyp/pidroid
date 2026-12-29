@@ -159,6 +159,12 @@ class FakeHost implements Host {
   }
 
   @override
+  Future<StagedFile?> pickDocument() async {
+    calls.add('pickDocument');
+    return nextAttachments.firstOrNull;
+  }
+
+  @override
   Future<String?> pickSaveTarget(String mime, String suggestedName) async {
     calls.add('pickSaveTarget($mime, $suggestedName)');
     return nextSaveTarget;

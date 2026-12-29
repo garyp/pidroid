@@ -159,7 +159,7 @@ pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
     origins.into_iter().map(|o| (o, to.to_string())).collect()
 }
 
-/// `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?,"githubMockOrigin"?}`.
+/// `{"dataDir","cacheDir","noBackupDir","paused","mockOrigin"?,"anytypeTestPin"?,"githubMockOrigin"?}`.
 /// `anytypeTestPin` and `githubMockOrigin` exist in a test-hooks build only, so any other build
 /// refuses a config that carries one (preflight F12), and its library holds neither name
 /// (`scripts/release-check.sh` checks).
@@ -167,9 +167,11 @@ pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InitConfig {
     data_dir: PathBuf,
-    /// The app's cache directory: Kotlin stages attachments and shared files in its
-    /// `attachments-staging/` (F3); Rust stages surface media in its `media/`.
+    /// The app's cache directory: Rust stages surface media in its `media/`.
     cache_dir: PathBuf,
+    /// The app's `noBackupFilesDir`, which Android does not purge: Kotlin stages picked files in
+    /// its `attachments-staging/` (F3).
+    no_backup_dir: PathBuf,
     paused: bool,
     mock_origin: Option<String>,
     /// The debug APK's own signing certificate (SHA-256, hex; Decision 7): added to the Anytype
@@ -327,7 +329,7 @@ fn init(
     });
     let paused = cfg.paused;
     let mut app_cfg = AppConfig::new(agent, bridge.clone());
-    app_cfg.attachments_staging = Some(cfg.cache_dir.join(crate::ui::attachments::STAGING_DIR));
+    app_cfg.attachments_staging = Some(cfg.no_backup_dir.join(crate::ui::attachments::STAGING_DIR));
     app_cfg.export_staging = Some(cfg.cache_dir.join(crate::ui::export_md::EXPORT_STAGING_DIR));
     // The debug APK signs in to the mock with the client id it requires; SIWC keeps its own
     // port 1455 there (`port: None`), as a release build does (Decision 5, F4).
