@@ -208,6 +208,7 @@ measurement, and has a ticket under the epic pid-4lgq. **A PR that adds, changes
 | 32 MiB for a file that isomorphic-git is given | the 256 MiB heap | As before 2.6.0, when `readFile` had it. It holds a file at least twice, to hash it, and reads many at once. The message says "this git command". C takes `status`, `checkout`, `pull` and `merge` off it | pid-pqqz |
 | 60 s of silence from a server | time without progress | A guard. git servers send a keepalive every 5 s | pid-7ej0 |
 | 500,000 objects in one push | heap | About 100 MiB of ids (section 1). The message names objects, not "32 MB". Next step: D's columns | pid-chcu |
+| 32 MiB for a pack that `packObjects` gives as its result | the 256 MiB heap | A result is held whole. With `write: true` the pack goes to a file of any size | pid-neg4 |
 | About 250,000 files directly in one folder | one message | 128 bytes a file in a listing (section 1). Next step: `vfs_list` in pages, as upstream's `openDirReader` allows | pid-qaov |
 | `stash`: 10,000 files, 3,000 in a folder, 2.5 MB of index | heap, CPU slice | 2.5.0's measurements. The message names the command | pid-ncm5 |
 | `updateIndex`, and `core.autocrlf` repositories: the same | heap, CPU slice | The same | pid-9szg |

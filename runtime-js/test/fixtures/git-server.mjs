@@ -72,6 +72,10 @@ export async function startGitServer({ repos, seed, from, finish, answer }) {
     const cgi = spawn(BACKEND, [], { env });
     req.pipe(cgi.stdin).on("error", () => {});
     cgi.stdin.on("error", () => {});
+    // A client that goes in the middle of its body would leave the backend waiting for the rest.
+    req.on("close", () => {
+      if (!req.complete) cgi.kill();
+    });
     let buf = Buffer.alloc(0);
     let headersDone = false;
     cgi.stdout.on("data", chunk => {
@@ -98,6 +102,8 @@ export async function startGitServer({ repos, seed, from, finish, answer }) {
       res.end();
     });
   });
+  // A push over a slow connection takes longer than the 5 minutes that Node gives a request.
+  server.requestTimeout = 0;
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   return {

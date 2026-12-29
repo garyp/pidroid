@@ -493,6 +493,16 @@ struct Rig {
 
 const REPO: &str = "/files/repos/r";
 
+/// Asserts that `text` is the result of a call that succeeded. The result of a push names an `error` in any case.
+fn assert_good(what: &str, text: &str) {
+    let good = if what.starts_with("push") {
+        text.contains(r#""ok":true"#)
+    } else {
+        !text.contains("rror") && !text.contains("PiDroid c")
+    };
+    assert!(good, "{what}: {text}");
+}
+
 impl Rig {
     async fn start(data: &Path, server: &GitServer, calls: &[Value], slice: Duration) -> Rig {
         let mut scripts = vec![
@@ -503,9 +513,20 @@ impl Rig {
             script(HELLO),
         ];
         for call in calls {
-            let mut call = call.clone();
-            call["dir"] = REPO.into();
-            scripts.push(script(&tool_call_sse("git", &call)));
+            // A list is calls that run at once.
+            let at_once: Vec<(&str, Value)> = match call {
+                Value::Array(calls) => calls.clone(),
+                call => vec![call.clone()],
+            }
+            .into_iter()
+            .map(|mut call| {
+                if call.get("dir").is_none() {
+                    call["dir"] = REPO.into();
+                }
+                ("git", call)
+            })
+            .collect();
+            scripts.push(script(&tool_calls_sse(&at_once)));
             scripts.push(script(HELLO));
         }
         // For what another conversation asks meanwhile.
@@ -564,12 +585,7 @@ impl Rig {
     /// [`Rig::next`] of a call that has to succeed.
     async fn ok(&mut self, what: &str) -> Duration {
         let (text, took) = self.next().await;
-        let good = if what.starts_with("push") {
-            text.contains(r#""ok":true"#)
-        } else {
-            !text.contains("rror") && !text.contains("PiDroid c")
-        };
-        assert!(good, "{what}: {text}");
+        assert_good(what, &text);
         println!("{what}: {took:.1?}, peak {} MiB", self.peak() >> 20);
         took
     }
@@ -955,6 +971,95 @@ async fn pushes_with_a_quarter_of_the_cpu_slice() {
     rig.ok("push of 20 MB").await;
     assert_pushed(&server, &repo, "main");
     rig.close().await;
+}
+
+/// The pack is made as it is sent, so the runtime holds little of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_100_mb_file_is_pushed() {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        clone_of("main"),
+        json!({"op": "add", "args": {"filepath": "random.bin"}}),
+        json!({"op": "commit", "args": {"message": "random"}}),
+        push("main"),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    rig.ok("clone").await;
+    let mut bytes = vec![0; 100_000_000];
+    getrandom::fill(&mut bytes).unwrap();
+    std::fs::write(repo.join("random.bin"), bytes).unwrap();
+    rig.ok("add of 100 MB").await;
+    rig.ok("commit").await;
+    rig.ok("push of 100 MB").await;
+    assert!(rig.peak() < 128 << 20, "{} MiB", rig.peak() >> 20);
+    assert_pushed(&server, &repo, "main");
+    rig.close().await;
+}
+
+/// Makes a repository at `repo` whose one commit has `files` small files, 100 to a folder.
+fn make_repo(repo: &Path, files: usize) {
+    use std::io::Write;
+    std::fs::create_dir_all(repo).unwrap();
+    real_git(repo, &["init", "-q", "--initial-branch=main"]);
+    let mut import = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(repo)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = std::io::BufWriter::new(import.stdin.take().unwrap());
+    write!(
+        to,
+        "commit refs/heads/main\ncommitter T <t@example.com> 1 +0000\ndata 1\nm\n"
+    )
+    .unwrap();
+    for i in 0..files {
+        let text = format!("file {i}");
+        let path = format!("d{}/f{i}", i / 100);
+        write!(to, "M 100644 inline {path}\ndata {}\n{text}\n", text.len()).unwrap();
+    }
+    to.flush().unwrap();
+    drop(to);
+    assert!(import.wait().unwrap().success());
+}
+
+/// The ids of a large push take room that a clone may need, so one of the two waits; a small one does not. Neither
+/// needs more than the heap has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_and_a_large_push_at_once() {
+    let server = GitServer::with_args(&["files=100000"]);
+    for files in [40_000, 60_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut clone = clone_of("many");
+        clone["dir"] = "/files/repos/cloned".into();
+        let first = format!("first{files}");
+        let mut send = push("main");
+        send["args"]["remoteRef"] = format!("refs/heads/{first}").into();
+        let calls = [json!([clone, send])];
+        let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        make_repo(&repo, files);
+        let (_, took) = rig.next().await;
+        let results = tool_results(&rig.agent).await;
+        // The one that ends first comes first.
+        let (push, clone): (Vec<_>, Vec<_>) = results[results.len() - 2..]
+            .iter()
+            .partition(|text| text.contains(r#""refs":"#));
+        assert_eq!((push.len(), clone.len()), (1, 1), "{push:?} {clone:?}");
+        assert_good("push", push[0]);
+        assert_good("clone", clone[0]);
+        println!(
+            "clone and push of {files} files: {took:.1?}, peak {} MiB",
+            rig.peak() >> 20
+        );
+        assert_pushed(&server, &repo, &first);
+        let cloned = dir.path().join("vfs/files/repos/cloned");
+        assert_eq!(real_git(&cloned, &["status", "--porcelain"]), "");
+        assert!(rig.peak() < 230 << 20, "{} MiB", rig.peak() >> 20);
+        rig.close().await;
+    }
 }
 
 /// A file system of its own, unmounted when dropped.

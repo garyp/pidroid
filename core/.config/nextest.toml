@@ -75,11 +75,12 @@ filter = 'test(=runtime_remote::turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
 threads-required = "num-cpus"
 
-# A clone of 100,000 files or more takes minutes in a debug build, and has all the CPUs so that it takes no longer.
+# A clone or a push of so many files takes minutes in a debug build, and has all the CPUs so that it takes no longer.
 [[profile.default.overrides]]
 filter = '''
   test(=git_tool::clones_100_000_files) | test(=git_tool::clones_500_000_files)
   | test(=git_tool::a_few_files_in_a_huge_repository) | test(=git_tool::a_few_files_among_500_000)
+  | test(=git_tool::a_clone_and_a_large_push_at_once)
 '''
 slow-timeout = { period = "120s", terminate-after = 15 }
 threads-required = "num-cpus"

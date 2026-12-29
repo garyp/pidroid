@@ -1417,7 +1417,10 @@ async fn one_that_does_not_fit_in_memory_names_duplex_half() {
 #[tokio::test]
 async fn an_error_in_the_stream_aborts_the_request() {
     for (pull, error) in [
-        (r#"() => { throw new Error("disk gone"); }"#, "Error: disk gone"),
+        (
+            r#"() => { throw new Error("disk gone"); }"#,
+            "Error: disk gone",
+        ),
         (r#"c => c.enqueue("text")"#, "TypeError: body chunk"),
     ] {
         let (rt, told, _, _) = streaming_fetch(100);

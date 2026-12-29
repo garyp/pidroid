@@ -27,10 +27,10 @@ import { fetchHttp } from "./http.ts";
 import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
 import type { Repo } from "./loose.ts";
 import { ObjectStore, ObjectTooLarge } from "./objects.ts";
-import { pack } from "./pack-write.ts";
+import { pack, packObjects } from "./pack-write.ts";
 import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
-import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
+import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -303,6 +303,7 @@ const PLAIN_PHASES = new Map([
   ["Enumerating objects", "Preparing"],
   ["Counting objects", "Preparing"],
   ["Compressing objects", "Preparing"],
+  ["Writing objects", "Sending"],
   ["Receiving objects", "Receiving"],
   ["Resolving deltas", "Unpacking"],
   ["Writing the index", "Saving"],
@@ -616,6 +617,11 @@ const tool = defineTool({
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
         return success(op, result);
       }
+      if (op === "packObjects") {
+        if (!Array.isArray(options.oids)) return failure("packObjects needs args.oids, a list of object ids.");
+        const saving: Progress = (phase, loaded, total) => tell(phase === "Writing objects" ? "Compressing objects" : phase, loaded, total);
+        return success(op, await packObjects(env, context, gitdir, pack(objects, options.oids.map(String), pace, saving), options.write === true));
+      }
       let note: string | undefined;
       let result: unknown;
       const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
@@ -635,19 +641,19 @@ const tool = defineTool({
           has: (oid: string) => objects.has(oid),
           expand: (prefix: string) => objects.expand(prefix),
         };
-        if (op === "push" || op === "packObjects") {
+        if (op === "push") {
           /** Waits for the turn of a large job, and keeps it until this call ends. */
           const enlarge = () => new Promise<void>((go, fail) => {
             const end = new Promise<void>(resolve => (ended = resolve));
             largeJob(signal, () => (go(), end), waiting).catch(fail);
           });
-          const tooLarge = op === "push" ? PUSH_TOO_LARGE : "These objects take more than 32 MB. Pack fewer at a time.";
           given = {
             ...fs,
             objects: {
               ...reads,
-              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace),
-              pack: (oids: string[]) => pack(objects, oids, pace, enlarge, tooLarge, tell),
+              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace, enlarge),
+              // One part of the request's body, which `http.ts` opens when it sends it.
+              pack: (oids: string[]) => [pack(objects, oids, pace, tell)],
             },
           };
         } else if (MOVES_BRANCH.has(op)) {

@@ -21,6 +21,7 @@ await bundleNode({
   entry: "src/builtins/git/probe.ts",
   contents: [
     'export { Git } from "./index.ts";',
+    'export { newObjects } from "./trees.ts";',
     'export { default as iso } from "isomorphic-git";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',

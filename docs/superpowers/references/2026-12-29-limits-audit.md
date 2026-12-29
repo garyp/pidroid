@@ -60,14 +60,18 @@ What stands where a limit below was removed or changed, copied here from section
 | Limit | Resource | Measurement or reason | Ticket | Stands for |
 |---|---|---|---|---|
 | 128 MiB of storage left free by every write of files (`RESERVE_BYTES`) | the storage PiDroid's own databases and next start need | Measured on 2026-12-29 (desktop, tmpfs): a first start, which an update repeats, writes 48 MiB; one commit of the largest message (32 MiB) takes 64 MiB, in the log and then in the database; the logs of the four other databases may each reach 4 MiB. 48 + 64 + 16 = 128 | pid-1vqn | new |
-| 32 MiB for one host call's message | memory of one call | A piece size: reads and writes of files go in 4 MiB pieces, and no total is limited | pid-7ej0 | code execution row 22 |
+| 32 MiB for one host call's message, 1 MiB for one chunk of a request body | memory of one call | A piece size: reads and writes of files go in 4 MiB pieces and a streamed request body in chunks, and no total is limited | pid-7ej0, pid-neg4 | code execution row 22, git row 8 |
 | `readFile` of a whole file | the 256 MiB heap | Asked of the engine at the time. In the desktop tests about 60 MiB is in use at rest, so about 165 MiB of bytes or 55 MiB of text fits. A handle has no limit | pid-7ej0, pid-tvw6 | files rows 3 and 4, app row 22 |
 | `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole | pid-7ej0 | files row 3, app row 22 |
 | 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 | pid-7ej0 | files row 37 |
 | 32 MiB for a file that `edit` changes | the 256 MiB heap | As before 2.6.0, when `readTextFile` had it. The tool holds the text whole several times and once in lines; not measured yet | pid-it8j | files row 3 |
 | 32 MiB for a file that isomorphic-git is given | the 256 MiB heap | As before 2.6.0, when `readFile` had it. It holds a file at least twice, to hash it, and reads many at once. The message says "this git command". C takes `status`, `checkout`, `pull` and `merge` off it | pid-pqqz | git rows 11, 13 and 31 |
+| 60 s of silence from a server | time without progress | A guard. It counts from the last bytes the server took or sent, so a slow upload goes on. git servers send a keepalive every 5 s | pid-neg4 | git row 9, app row 4 |
+| 500,000 objects in one push | the 256 MiB heap | About 100 MiB of ids (section 1 of the plan). The message names objects. Past 50,000 a push waits for a clone or fetch to end, and they for it | pid-chcu | git row 8 and the push planning note |
+| 32 MiB for a pack that `packObjects` gives as its result | the 256 MiB heap | A result is held whole. With `write: true` the pack goes to a file of any size | pid-neg4 | git row 8 |
 
-Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone.
+Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone,
+and so is its 32 MB for one push (row 8).
 
 ## Area details
 

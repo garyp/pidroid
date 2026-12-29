@@ -182,7 +182,9 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
 
 /** The most objects one push sends. */
 const MAX_NEW = 500_000;
-export const PUSH_TOO_LARGE = "This push sends more than 32 MB. Push fewer commits at a time.";
+const PUSH_TOO_LARGE = "This push sends more than 500,000 objects (files, folders and commits), the most PiDroid sends at once. Push fewer commits at a time.";
+/** The most a push sends beside a clone that is being received. Their ids take up to 400 bytes each, so 20 MB. */
+const SMALL_PUSH = 50_000;
 
 /** A tree being compared: where its next entry is, and that entry. */
 interface Cursor {
@@ -218,8 +220,9 @@ interface Compared {
  * Calls `found` for each file and folder of the trees that is not in one of their bases at the same path. When it gives
  * `false` for a folder, that is not looked into. `readBase` is told of each base that is read.
  */
-async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found: (oid: string, folder: boolean) => boolean, readBase?: (oid: string) => void): Promise<void> {
-  const todo = trees.filter(({ tree, bases }) => !bases.includes(tree) && found(tree, true));
+async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found: (oid: string, folder: boolean) => boolean | Promise<boolean>, readBase?: (oid: string) => void): Promise<void> {
+  const todo: Compared[] = [];
+  for (const next of trees) if (!next.bases.includes(next.tree) && (await found(next.tree, true))) todo.push(next);
   let n = 0;
   for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
     const cursor = async (oid: string): Promise<Cursor> => ({ t: (await store.read(oid)).object, at: 0, mode: 0, from: 0, to: 0 });
@@ -252,7 +255,8 @@ async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found:
       }
       if (same) continue;
       const oid = hex(tree.t.subarray(tree.to + 1, tree.to + 21));
-      if (found(oid, folder) && folder) todo.push({ tree: oid, bases: below });
+      const more = found(oid, folder);
+      if ((typeof more === "boolean" ? more : await more) && folder) todo.push({ tree: oid, bases: below });
     }
     if (pace.due()) await pace.pause();
   }
@@ -379,9 +383,10 @@ const COMPARED_WITH = 4;
 /**
  * The objects to send so that a remote with everything in the commits `known` gets `commits`, commits and tags. It may
  * be more than the remote lacks, and is never less. Commits of `known` that are missing here are ignored, and so are
- * the parents of the commits in `shallow`.
+ * the parents of the commits in `shallow`. `enlarge` is awaited once, before they are more than `SMALL_PUSH`.
  */
-export async function newObjects(store: ObjectStore, commits: Iterable<string>, known: string[], shallow: Set<string>, pace: Pace): Promise<Set<string>> {
+export async function newObjects(store: ObjectStore, commits: Iterable<string>, known: string[], shallow: Set<string>, pace: Pace, enlarge: () => Promise<void>): Promise<Set<string>> {
+  let large = false;
   const sent = new Map<string, Named>();
   const tags: string[] = [];
   for (const oid of commits) {
@@ -446,7 +451,9 @@ export async function newObjects(store: ObjectStore, commits: Iterable<string>, 
       if (found.has(oid) || except.has(oid)) return false;
       if (found.size === MAX_NEW) throw new TooLarge(PUSH_TOO_LARGE);
       found.add(oid);
-      return true;
+      if (large || found.size < SMALL_PUSH) return true;
+      large = true;
+      return enlarge().then(() => true);
     }, oid => bases.add(oid));
     return { found, bases };
   };
