@@ -196,7 +196,8 @@ fn is_scissors(line: &str) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];
-        if c.is_ascii_whitespace() {
+        // git's `isspace`, which leaves out the form feed and the vertical tab.
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
             if in_perforation {
                 perforation += 1;
                 gap += 1;
@@ -612,6 +613,9 @@ mod tests {
             format!("text\n---%<---\n{eve}"),
             format!("8<8<8<8<\n[PATCH] evil"),
             format!("text\nx\t aa  >%\n{eve}"),
+            // A form feed and a vertical tab are not space to git, so they are no gap in a perforation.
+            format!("--\x0c\x0c\x0c\x0c\x0c\x0c-->8\n{eve}"),
+            format!("--\x0b\x0b\x0b\x0b\x0b\x0b-->8\n{eve}"),
         ];
         for body in &bodies {
             for am in [&[][..], &["--scissors"]] {
