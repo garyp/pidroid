@@ -40,6 +40,9 @@
 //!                                 restored (format 3), except `boot.json`,
 //!                                 `reconcile-*.json` and `pending` markers, which are this
 //!                                 device's own; `js/cache/` is never exported
+//! <root>/packages/                  the package store (crate::jsbuild::packages::PackageStore):
+//!                                 `downloaded/<sha512 hex>/{pkg.tgz,meta.json,files/}` and
+//!                                 `staging/`, emptied when the store is opened; not exported
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -73,6 +76,7 @@
 //! | Durable stamp | `db/opened-by.json` (its shape, [`crate::backup::OpenedBy`]) | none: one field |
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
+//! | Package store entry | `packages/downloaded/<hex>/meta.json` (`format`) | [`crate::jsbuild::packages::STORE_FORMAT`] |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! `db/models.db` has no version: an entry the runtime cannot read counts as absent and is fetched
@@ -255,6 +259,11 @@ impl DataDir {
     /// [`DataDir::open`].
     pub fn backups_dir(&self) -> PathBuf {
         crate::backup::backups_dir(&self.root)
+    }
+
+    /// The package store.
+    pub fn packages_dir(&self) -> PathBuf {
+        self.root.join("packages")
     }
 
     fn policy_dir(&self) -> PathBuf {

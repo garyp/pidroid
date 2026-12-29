@@ -4,6 +4,8 @@
 
 mod fetch;
 mod lock;
+mod store;
 
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
+pub use store::{PackageStore, StoredPackage, STORE_FORMAT};

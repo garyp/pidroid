@@ -70,6 +70,7 @@ pub mod convert_probe;
     mod rename;
     pub mod resources;
     pub mod review;
+    mod staged;
     pub mod runtime_child;
     pub mod secrets;
     pub mod signin;
