@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
  * `pidroid-debug://github-mock?port=N` sends the app's GitHub traffic to 127.0.0.1:N from the next
  * process start (`scripts/emulator/mock-github.mjs`); without a port, back to github.com.
  * `pidroid-debug://ui-go` lets the UI journeys run from the next app start
- * (`ui/integration_test/app_test.dart`).
+ * (`ui/integration_test/app_test.dart`): all of them, or with `?only=<test>,<test>` those.
  */
 class SelfTestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,7 +33,8 @@ class SelfTestActivity : Activity() {
             return
         }
         if (intent.data?.host == "ui-go") {
-            File(filesDir, "selftest/ui-go").apply { parentFile?.mkdirs() }.createNewFile()
+            File(filesDir, "selftest/ui-go").apply { parentFile?.mkdirs() }
+                .writeText(intent.data?.getQueryParameter("only").orEmpty())
             setContentView(TextView(this).apply { text = "UI journeys may start" })
             return
         }

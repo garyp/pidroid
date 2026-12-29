@@ -12,6 +12,7 @@ usage() {
   printf '%s\n' \
     "usage: scripts/pr-checks.sh                 run the PR checks the branch's changes need (against origin/main)" \
     "       scripts/pr-checks.sh --list          print those jobs without running them" \
+    "       scripts/pr-checks.sh --filters PATH... print each path, a tab, and the ci-filters.yml filters it matches" \
     "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
     "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks"
 }
@@ -255,6 +256,16 @@ case "${1:-}" in
   --self-check)
     self_check
     echo "ci.yml matches scripts/pr-checks.sh"
+    exit 0
+    ;;
+  --filters)
+    shift
+    for f in "$@"; do
+      apply_filters "$f"
+      groups=()
+      for group in core js ui android; do [ -z "${!group}" ] || groups+=("$group"); done
+      printf '%s\t%s\n' "$f" "${groups[*]:-}"
+    done
     exit 0
     ;;
   --list) LIST=1 ;;

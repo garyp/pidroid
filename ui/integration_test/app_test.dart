@@ -91,7 +91,7 @@ const _afterExport = '$_filesDir/pidroid/vfs/files/after-export.txt';
 final _pendingFile = File('$_filesDir/selftest/ui-pending.json');
 
 /// Written by `pidroid-debug://ui-go`, which the run's driver opens before its own launch of
-/// the app. A start without it (run.cloud opens the app as it installs it) runs no test, so the
+/// the app; holds the tests to run ([_only]). A start without it (run.cloud opens the app as it installs it) runs no test, so the
 /// run's journeys begin on data no journey has touched.
 final _goFile = File('$_filesDir/selftest/ui-go');
 
@@ -780,14 +780,14 @@ void _report(IntegrationTestWidgetsFlutterBinding binding, {bool end = false}) {
   }
 }
 
-/// `--dart-define=PIDROID_ONLY=<test>,<test>` (from the run's driver:
-/// `UI_ONLY=<test>,<test> scripts/emulator-selftest.sh ui`): only these tests run, in their
-/// usual order, so a new journey can run with just the ones it builds on (say
-/// `set_key_boots,anytype_fake`). Unset: every test.
-const _onlyDefine = String.fromEnvironment('PIDROID_ONLY');
-final Set<String>? _only = _onlyDefine.isEmpty
-    ? null
-    : {for (final n in _onlyDefine.split(',')) n.trim()};
+/// The tests [_goFile] names (`<test>,<test>`, from the run's driver:
+/// `UI_ONLY=<test>,<test> scripts/emulator-selftest.sh ui`): only these run, in their usual
+/// order, so a new journey can run with just the ones it builds on (say
+/// `set_key_boots,anytype_fake`). Null, for an empty file: every test.
+final Set<String>? _only = () {
+  final names = _goFile.existsSync() ? _goFile.readAsStringSync().trim() : '';
+  return names.isEmpty ? null : {for (final n in names.split(',')) n.trim()};
+}();
 
 /// [body] as a test that [_report] logs once the framework has judged it. An exception the
 /// framework caught while the body ran (a build or layout error) fails it too. Not registered

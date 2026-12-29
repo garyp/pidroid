@@ -22,13 +22,25 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
   notes. Read the dependencies' release notes and ticket what is worth adopting or lets PiDroid code go (`AGENTS.md`,
   "Dependencies"); QuickJS comes through `rquickjs`.
-- [ ] **Tests (release-blocking).** In two cloud sessions at once, on the commit to release; record its SHA. Start
-  this round only once every change in the release's scope has merged: one that lands later means running it again.
-  Work that a later change cannot spoil, such as drafting the version PR or seeding the last release's state on an
-  emulator, can start earlier.
+- [ ] **Tests (release-blocking).** On the commit to release; record its SHA. Start this round only once every change
+  in the release's scope has merged. Work that a later change cannot spoil, such as drafting the version PR or seeding
+  the last release's state on an emulator, can start earlier.
+
+  The suite and the journeys run in two cloud sessions at once. A thread cannot open a second session itself: ask the
+  coordinator for a second thread, and give it the SHA and its part.
   - Suite: `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh`, with the Android section.
   - Journeys and self-tests: `mise exec -- scripts/emulator-selftest.sh all` and
     `mise exec -- scripts/emulator-selftest.sh ui`.
+
+  Optional, not the default: a third session splits the core tests, which shortens the suite at the price of one more
+  cold build. The suite's session adds `--partition 1/2`, and the third runs
+  `mise exec -- scripts/test.sh --only runtime-js,workspace,remote --partition 2/2`.
+
+  A failed journey does not stop the others. The `ui` run ends by printing a `rerun:` command for each shard that
+  failed, which runs its failed journeys with the same APK: run it from the same checkout. A failure that passes on a
+  rerun is still reported and ticketed (search first).
+- [ ] **A later commit (a fix, a late merge, the version PR).** For each SHA that a part of the round passed on, run
+  `scripts/release-retest.sh <that SHA> <the new commit>` and run only what it prints. Record the new SHA.
 - [ ] **Data compatibility (release-blocking from the second release).** Data written by the last release opens:
   its data-dir fixture (`core/pidroid-core/tests/fixtures/datadir-<version>/`) passes, and every format changed since
   has a migration (`AGENTS.md`, "Data compatibility").
@@ -55,6 +67,10 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
   for their approval before merging the PR: the merge builds the APK, and What's new is inside it, so a later wording
   change needs a new build. Testing goes on meanwhile. Whenever the entry changes after their approval, show them the
   change and get approval again. In the same message, say whether this release needs a test on their phone (section 3).
+
+  When the release adds public extension API (a `pidroid:*` export, a manifest key, a host function, a permission or
+  grant kind: the "New surface" headings of its PRs), list each new one in that message too: what it does, in one line,
+  and why it is needed and why nothing existing serves.
 - [ ] **No older draft.** Before bumping, check for unpublished drafts
   (`gh api repos/garyp/pidroid/releases --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"'`) and ask the owner to
   publish it (section 3) if it is tested and its notes are approved, or else delete it on the repository's Releases
@@ -145,13 +161,10 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
 `target_commitish` names it in every case. Check it out for the tests below
 (`git fetch origin && git checkout <released>`).
 
-- [ ] **Tests on the released commit (release-blocking).** The suite, journeys and self-tests of section 1 need no
-  rerun if they passed on a commit that differs only in `versionName`, `docs/CHANGELOG.md` and
-  `docs/release/known-limits.md`: `git diff --stat <tested> <released>` lists no file but those two documents and
-  `ui/android/app/build.gradle.kts`, and `git diff <tested> <released> -- ui/android/app/build.gradle.kts` changes only
-  the `versionName` line. Skipping also needs the version PR's CI to have passed, including "Flutter format, analyze
-  and test", whose UI tests render both documents; then run `scripts/changelog-section-test.sh`. Run the audits
-  either way:
+- [ ] **Tests on the released commit (release-blocking).** For each SHA that a part of section 1's round passed on, run
+  `scripts/release-retest.sh <that SHA> <released>`, and run what it prints. `rerun: documents` means only
+  `versionName`, `docs/CHANGELOG.md` or `docs/release/known-limits.md` changed in what a test reads: that also needs
+  the version PR's CI to have passed, including "Flutter format, analyze and test". Run the audits whatever it prints:
   `PIDROID_REQUIRE_AUDIT=1 mise exec -- scripts/test.sh --only deny,npm-audit`.
 - [ ] **Upgrade test (release-blocking).** On the released commit: `mise exec -- scripts/emulator-release.sh` (data
   survives the update from the last release; the release starts, updated and fresh). It passes only when a run ends
@@ -196,6 +209,8 @@ commit, or its `commit` input when it had one (GitHub shows such a run with `mai
 
 ## 4. After the release
 
+- [ ] **Record how long the checks took,** in the message that says the release is out: the start and end (UTC) of the
+  suite, the self-tests, the journeys, the upgrade test and each rerun, with why it ran.
 - [ ] **Keep the APKs for the next upgrade test:** `mise exec -- scripts/emulator-release.sh --save <version>`. A
   missing set is built from the tag by the next test, which takes a full build longer.
 - [ ] **Data-dir fixture (every release).** With the released commit checked out, run

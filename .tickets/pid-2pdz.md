@@ -1,6 +1,6 @@
 ---
 id: pid-2pdz
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T17:08:44Z
