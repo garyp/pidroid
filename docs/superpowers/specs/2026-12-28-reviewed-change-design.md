@@ -312,3 +312,10 @@ text file types (`ext/snapshot.rs`); a skill snapshot is 256 files, 1 MiB a file
    the plain kind (pid-c5au) at the latest, since kept items with images are where the old sizes bite first. A
    release that changes how snapshots are stored migrates waiting reviews from the last release, or withdraws them
    with a notice, as section 3 already does for a changed base.
+
+## Amendment, 2026-12-29: review without a folder
+
+`docs/superpowers/specs/2026-12-29-review-without-a-folder.md` replaces sections 4.3, 4.4 and 4.5, the plain row of
+section 5, the skills paragraph of section 7, and sections 8, 9 and 10 where they speak of the reviewed folder, and
+wins where the two differ. There is no `/reviewed` tree and no `pidroid.stores` key: a review approves content by its
+digest, and the extension hands the assistant only what still matches. Sections 4.1 and 4.2 and step 1 are unchanged.

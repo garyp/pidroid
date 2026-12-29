@@ -34,3 +34,7 @@ Requirements and a design accepted by the owner; then build tickets.
 **2026-12-29T13:49:26Z**
 
 2026-12-29, owner decision 40: the 128 KiB limit on one settings slot entry stays for 2.6.0 as a guard on untrusted extensions' stored surfaces; the design must say what it protects (the policy database and the size of one message to the app) and why 128.
+
+**2026-12-29T17:16:23Z**
+
+Owner observation, 2026-12-29: "What do you think of having the extension register the document schema that it uses for its settings? That would allow the runtime to associate the document with the extension and clean it up later. And perhaps there are other benefits from knowing the schema that the extension is using for its settings?" Taken: the amendment at the end of docs/superpowers/specs/2026-12-28-extension-settings-pages-design.md (manifest key pidroid.documents, optional JSON Schema, not enforced on writes). In 2.7.0: deleting an extension offers "Also delete its saved settings", off by default; saved settings are named by extension; the update card says when a declared document is added or removed. Later, to ticket when the build tickets are cut: a simple settings page drawn by the app from the schema; a power-user view of raw saved settings; the assistant changing a setting through an approved path. removeItem leaves the settings catalog.
