@@ -10,6 +10,9 @@ use std::sync::Arc;
 /// the margin covers space a failed start gives back before this is asked.
 pub const LOW_BYTES: u64 = 8 << 20;
 
+/// What a streaming write leaves free for the database, backups and the app's own writes.
+pub const RESERVE_BYTES: u64 = 128 << 20;
+
 /// Free bytes for an unprivileged user on the file system holding `path` (`statvfs`).
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
     let s = rustix::fs::statvfs(path)?;
@@ -38,6 +41,11 @@ impl std::fmt::Debug for DiskSpace {
 impl DiskSpace {
     pub fn new(free: impl Fn(&Path) -> io::Result<u64> + Send + Sync + 'static) -> Self {
         Self(Arc::new(free))
+    }
+
+    /// Free bytes on the file system holding `path`.
+    pub fn free(&self, path: &Path) -> io::Result<u64> {
+        (self.0)(path)
     }
 
     /// Whether the file system holding `path` has less than [`LOW_BYTES`] free. Space that cannot be read is not low.

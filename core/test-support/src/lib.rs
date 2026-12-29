@@ -1,9 +1,11 @@
 //! Scripted chunked HTTP/1.1 test server; the MCP test server ([`McpTestServer`]); the debug mock
 //! model server ([`mock_provider`]), with its sign-in servers and its MCP authorization server
-//! (`mock_provider::McpOAuthConfig`).
+//! (`mock_provider::McpOAuthConfig`); the npm registry ([`MockRegistry`]).
 mod mcp;
 pub mod mock_provider;
+mod registry;
 pub use mcp::{McpTestConfig, McpTestServer};
+pub use registry::{MockRegistry, Served};
 
 use bytes::Bytes;
 use http_body_util::BodyExt;

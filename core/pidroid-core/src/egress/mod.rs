@@ -2516,8 +2516,8 @@ pub struct FetchHead {
 }
 
 /// Rust's own fetcher over an [`Egress`] ([`Egress::private_fetch`]): the runtime's policy,
-/// SSRF and redirect checks, with a body table of its own. It names no tool call (never a
-/// lease), and its audit rows and refusals carry `ext: "media"` ([`PrivateFetch::open`]) or the
+/// SSRF and redirect checks, with a body table of its own. It names no tool call (only a user
+/// job's lease, [`PrivateFetch::open_for_job`]), and its audit rows and refusals carry `ext: "media"` ([`PrivateFetch::open`]) or the
 /// caller's own reserved name ([`PrivateFetch::open_with`]). Dropping it aborts every body
 /// still open, so a read left running on the I/O thread by a dropped caller (a media stage
 /// given up) ends instead of waiting on a stalled server.
@@ -2558,6 +2558,20 @@ impl PrivateFetch {
         follow_redirects: bool,
         ext: &'static str,
     ) -> Result<FetchHead, EgressError> {
+        self.send_one(url, method, headers, follow_redirects, None, ext)
+            .await
+    }
+
+    /// [`Self::open_with`], naming the lease `call` when the request is a user job's.
+    async fn send_one(
+        &self,
+        url: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        follow_redirects: bool,
+        call: Option<String>,
+        ext: &'static str,
+    ) -> Result<FetchHead, EgressError> {
         let a = OpenArgs {
             method: Some(method.to_owned()),
             url: url.to_owned(),
@@ -2571,10 +2585,18 @@ impl PrivateFetch {
         let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
         self.on_io(async move {
             let who = Who {
-                call: None,
+                call: call.as_deref(),
                 ext: Some(ext),
             };
             let (head, resp, budget, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
+            if call.is_some() {
+                log::info!(
+                    target: "pidroid::egress",
+                    "{ext}: {:?} {}",
+                    resp.version(),
+                    resp.status().as_u16()
+                );
+            }
             let headers = resp
                 .headers()
                 .iter()
@@ -2587,6 +2609,13 @@ impl PrivateFetch {
             })
         })
         .await
+    }
+
+    /// One GET of `url` under user job lease `lease`, redirects not followed: a 3xx comes back
+    /// as it is. Audited as `ext: "packages"`.
+    pub async fn open_for_job(&self, lease: &str, url: &str) -> Result<FetchHead, EgressError> {
+        self.send_one(url, "GET", Vec::new(), false, Some(lease.to_owned()), "packages")
+            .await
     }
 
     /// The next chunk of body `id`; `None` at its end.
