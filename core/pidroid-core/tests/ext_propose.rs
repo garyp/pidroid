@@ -853,17 +853,22 @@ async fn large_diff_is_cut_and_cards_are_cached() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     assert!(card.diff_truncated > 0, "{}", card.diff_truncated);
-    assert!(
-        card.diff.len() <= MAX_DIFF_BYTES + 64,
-        "{}",
-        card.diff.len()
-    );
-    assert!(
-        card.diff
-            .ends_with(&format!("… {} more lines\n", card.diff_truncated)),
-        "{}",
-        &card.diff[card.diff.len() - 60..]
-    );
+    // The cap is on the lines of the diff; the marks standing where lines are left out come on top, and between them
+    // count every line left out.
+    let (mut shown, mut marked) = (0, 0);
+    for line in card.diff.lines() {
+        let mark = line.strip_prefix("… ").and_then(|l| {
+            l.strip_suffix(" lines not shown")
+                .or_else(|| l.strip_suffix(" more lines"))
+        });
+        match mark {
+            Some(n) => marked += n.parse::<u64>().unwrap(),
+            None => shown += line.len() + 1,
+        }
+    }
+    assert!(shown <= MAX_DIFF_BYTES, "{shown}");
+    assert_eq!(marked, card.diff_truncated as u64);
+    assert!(card.diff.ends_with(" more lines\n"));
 
     let reads = app
         .with_agent(async |a| a.extensions().debug_proposal_reads())

@@ -34,8 +34,9 @@ use crate::vfs::Vfs;
 
 /// Most lines of the card's source diff (plan 2a "Caps and values").
 pub const MAX_DIFF_LINES: usize = 3_000;
-/// Most UTF-8 bytes of the card's diff: a line that does not fit is left out and counted. A line is shown whole or not
-/// at all, so what is on the card reads as it is.
+/// Most UTF-8 bytes of the lines of a card's diff: a line that does not fit is left out and counted. A line is shown
+/// whole or not at all, so what is on the card reads as it is. The marks standing where lines are left out come on top,
+/// at most one for each line shown and one more.
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
 /// How long one file's diff may search for the smallest edit before it settles for a larger one
 /// (`similar`'s deadline): the input is the agent's.
@@ -567,7 +568,7 @@ fn describe(t: &Value) -> String {
     clean(&line)
 }
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
-/// order, capped at [`MAX_DIFF_LINES`] lines and [`MAX_DIFF_BYTES`] bytes in all;
+/// order, capped at [`MAX_DIFF_LINES`] lines and [`MAX_DIFF_BYTES`] bytes of them;
 /// returns it and how many lines were left out. A file that is not UTF-8 text on either side is
 /// one line (plan 2d Task 7, owner answer 12): `Binary file <path>, <n> bytes`, `Binary file
 /// <path>: <old> → <new> bytes` or `Binary file <path> removed`. Shared with the skill proposal
