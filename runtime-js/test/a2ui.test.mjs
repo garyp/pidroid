@@ -70,6 +70,18 @@ test("skill_files_written", () => {
   assert.ok(skill("core.md").includes("# A2UI Express DSL Output Contract"));
 });
 
+test("skill_surface_example", () => {
+  // SKILL.md's indented blocks: the create (tree, then data) and the later data-only update.
+  const blocks = skill("SKILL.md").split("\n\n").filter(b => b.startsWith("  "));
+  assert.equal(blocks.length, 3);
+  const state = m.createRenderState();
+  const created = m.compileUi(`<a2ui>\n${blocks[0]}\n${blocks[1]}\n</a2ui>`, state);
+  assert.deepEqual(created.surfaceIds, ["news"]);
+  const updated = m.compileUi(`<a2ui>\n${blocks[2]}\n</a2ui>`, state);
+  assert.deepEqual(updated.updatedIds, ["news"]);
+  assert.ok(updated.messages.every(msg => "updateDataModel" in msg));
+});
+
 test("no_upstream_examples", () => {
   for (const name of Object.keys(m.skillFiles())) {
     const text = skill(name);
