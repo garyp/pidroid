@@ -687,6 +687,16 @@ mod tests {
         assert_eq!(w.admit(HOUR_MS).unwrap_err(), 1);
     }
 
+    #[tokio::test]
+    async fn device_online_takes_no_arguments() {
+        let online = online_host_fn(None);
+        assert_eq!(online("{}".into()).await.unwrap().json, r#"{"online":true}"#);
+        for args in [r#"{"a":1}"#, "[]", "\"x\"", ""] {
+            let e = online(args.into()).await.unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{args}: {e}");
+        }
+    }
+
     #[test]
     fn vfs_refusals_typed() {
         let denied = FsError::permission_denied(
