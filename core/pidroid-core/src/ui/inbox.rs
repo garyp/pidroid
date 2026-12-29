@@ -13,6 +13,7 @@ use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{
     UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
 };
+use crate::waker::Alert;
 
 /// A scheduled run's card and notification when no model provider could take it.
 const NO_PROVIDER_NOTICE: &str =
@@ -649,56 +650,82 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     }
 }
 
-/// Most pending approvals with a notification of their own; the rest share one summary.
+/// Most notifications of each kind. More approvals share one summary; the Inbox lists them all.
 pub(crate) const MAX_NOTIFIED: usize = 5;
 
-/// The approval notifications for Android (`HostBridge.showApprovals`):
-/// `{"approvals":[{"id","tool","title","text","onceAllowed","siteAllowed"}],"more":n}`, the oldest
-/// [`MAX_NOTIFIED`] pending approvals, oldest first, and how many more are pending (one
-/// summary notification). Title and text are Rust's (`PiDroid asks: <tool>`, the capability
-/// schema's description); the agent's explanation is never in a notification.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
-    let list: Vec<serde_json::Value> = pending
+/// The notifications for what waits ([`crate::waker::Platform::asks`]): the oldest
+/// [`MAX_NOTIFIED`] of `pending` (oldest first) and a count of the rest, then the first
+/// [`MAX_NOTIFIED`] of `questions` (newest first).
+pub(crate) fn alerts(pending: &[PendingApproval], questions: &[UiQuestion]) -> Vec<Alert> {
+    let mut out: Vec<Alert> = pending
         .iter()
         .take(MAX_NOTIFIED)
-        .map(|p| {
-            // The notification's text names no item of a picker card and none of an extension's
-            // words, so those are allowed on their cards only: it offers Deny.
-            let on_card = p.picker.is_some() || p.request.path().ext_owner().is_some();
-            serde_json::json!({
-                "id": p.id.0,
-                "tool": p.tool,
-                "title": format!("PiDroid asks: {}", p.tool),
-                "text": p.description,
-                "onceAllowed": p.once_allowed && !on_card,
-                "siteAllowed": p.site_allowed && p.conversation_allowed && !on_card,
-            })
-        })
+        .map(approval_alert)
         .collect();
     let more = pending.len().saturating_sub(MAX_NOTIFIED);
-    serde_json::json!({ "approvals": list, "more": more }).to_string()
+    if more > 0 {
+        out.push(more_alert(more));
+    }
+    out.extend(questions.iter().take(MAX_NOTIFIED).map(dialog_alert));
+    out
 }
 
-/// The question notifications for Android (`HostBridge.showQuestions`):
-/// `{"questions":[{"id","conversationId","title"}]}`, the newest [`MAX_NOTIFIED`] waiting
-/// questions (the Inbox lists them all). `id` is one question's own (run and dialog number);
-/// the title names who asks, and the question's text, the model's words, is never in a
+/// Title and text are Rust's (the capability schema's description); the agent's explanation is
+/// never in a notification, and the lock screen names no request.
+fn approval_alert(p: &PendingApproval) -> Alert {
+    // The text names no item of a picker card and none of an extension's words, so those are
+    // allowed on their cards only.
+    let on_card = p.picker.is_some() || p.request.path().ext_owner().is_some();
+    let mut actions = Vec::new();
+    if p.once_allowed && !on_card {
+        actions.push("allow-once");
+        if p.site_allowed && p.conversation_allowed {
+            actions.push("allow-site");
+        }
+    }
+    actions.push("deny");
+    Alert {
+        tag: p.id.0.clone(),
+        channel: "approvals",
+        title: format!("PiDroid asks: {}", p.tool),
+        text: p.description.clone(),
+        public_title: Some("PiDroid needs your approval".into()),
+        public: false,
+        route: "inbox".into(),
+        actions,
+    }
+}
+
+/// The one alert for the `more` approvals without their own. Its tag stays while `more` changes.
+fn more_alert(more: usize) -> Alert {
+    Alert {
+        tag: "approvals-more".into(),
+        channel: "approvals",
+        title: match more {
+            1 => "1 more approval waiting".into(),
+            _ => format!("{more} more approvals waiting"),
+        },
+        text: "Open the Inbox to answer them.".into(),
+        public_title: None,
+        public: true,
+        route: "inbox".into(),
+        actions: Vec::new(),
+    }
+}
+
+/// Names who asks; the dialog's own text, the model's or an extension's words, is never in a
 /// notification.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn question_notification_json(questions: &[UiQuestion]) -> String {
-    let list: Vec<serde_json::Value> = questions
-        .iter()
-        .take(MAX_NOTIFIED)
-        .map(|q| {
-            serde_json::json!({
-                "id": format!("{}:{}", q.input.run_id, q.input.n),
-                "conversationId": q.conversation_id,
-                "title": format!("{} has a question", q.input.asker),
-            })
-        })
-        .collect();
-    serde_json::json!({ "questions": list }).to_string()
+fn dialog_alert(q: &UiQuestion) -> Alert {
+    Alert {
+        tag: format!("{}:{}", q.input.run_id, q.input.n),
+        channel: "questions",
+        title: format!("{} has a question", q.input.asker),
+        text: "Open PiDroid to answer.".into(),
+        public_title: None,
+        public: false,
+        route: format!("chat:{}", q.conversation_id),
+        actions: Vec::new(),
+    }
 }
 
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
@@ -862,41 +889,129 @@ mod tests {
         );
     }
 
-    /// Rust writes the notification's title and text; the agent's words never reach it.
-    #[test]
-    fn notification_json_is_rust_text() {
-        let v: Value = serde_json::from_str(&notification_json(&[
-            pending("apr_1", "write", true),
-            pending("apr_2", "request_grant", false),
-        ]))
-        .unwrap();
-        assert_eq!(
-            v,
-            json!({"approvals": [
-                {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
-                 "text": "Change or delete files at /files/notes.md", "onceAllowed": true,
-                 "siteAllowed": false},
-                {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
-                 "text": "Change or delete files at /files/notes.md", "onceAllowed": false,
-                 "siteAllowed": false},
-            ], "more": 0})
-        );
-        assert_eq!(
-            serde_json::from_str::<Value>(&notification_json(&[])).unwrap(),
-            json!({"approvals": [], "more": 0})
-        );
+    fn dialog(run: &str, conversation: &str, asker: &str) -> UiQuestion {
+        UiQuestion {
+            conversation_id: conversation.into(),
+            at_ms: 1,
+            input: crate::ui::api::types::UiCustomInput {
+                run_id: run.into(),
+                ext: "ask-user".into(),
+                asker: asker.into(),
+                from_tool: true,
+                n: 1,
+                catalog_id: "c".into(),
+                components_json: r#"["the secret question"]"#.into(),
+                data_json: "{}".into(),
+                title: Some("the secret title".into()),
+            },
+        }
     }
 
-    /// A page request's notification says it can be allowed for its site ("Allow site for 1 hour").
+    fn tags(alerts: &[Alert]) -> Vec<&str> {
+        alerts.iter().map(|a| a.tag.as_str()).collect()
+    }
+
+    /// What Android gets, field by field: Rust's words alone. Neither the agent's explanation nor
+    /// a dialog's text or title is in it.
     #[test]
-    fn notification_json_marks_page_requests() {
+    fn alerts_are_rust_text() {
         let page = PendingApproval {
             site_allowed: true,
             conversation_allowed: true,
-            ..pending("apr_1", "web_fetch", true)
+            ..pending("apr_2", "web_fetch", true)
         };
-        let v: Value = serde_json::from_str(&notification_json(&[page])).unwrap();
-        assert_eq!(v["approvals"][0]["siteAllowed"], true);
+        let alerts = alerts(
+            &[pending("apr_1", "write", true), page],
+            &[dialog("7", "2", "plan-notes extension")],
+        );
+        assert_eq!(
+            serde_json::to_value(&alerts).unwrap(),
+            json!([
+                {"tag": "apr_1", "channel": "approvals", "title": "PiDroid asks: write",
+                 "text": "Change or delete files at /files/notes.md",
+                 "publicTitle": "PiDroid needs your approval", "public": false,
+                 "route": "inbox", "actions": ["allow-once", "deny"]},
+                {"tag": "apr_2", "channel": "approvals", "title": "PiDroid asks: web_fetch",
+                 "text": "Change or delete files at /files/notes.md",
+                 "publicTitle": "PiDroid needs your approval", "public": false,
+                 "route": "inbox", "actions": ["allow-once", "allow-site", "deny"]},
+                {"tag": "7:1", "channel": "questions",
+                 "title": "plan-notes extension has a question", "text": "Open PiDroid to answer.",
+                 "publicTitle": null, "public": false, "route": "chat:2", "actions": []},
+            ])
+        );
+    }
+
+    #[test]
+    fn nothing_waiting_is_no_alert() {
+        assert_eq!(alerts(&[], &[]), []);
+    }
+
+    /// Allow is offered only where the text says what is allowed: not for a request the card
+    /// takes no "once" for, nor for a picker card, whose text names no item.
+    #[test]
+    fn alerts_offer_allow_only_where_the_text_says_what() {
+        let site = |p| PendingApproval {
+            site_allowed: true,
+            conversation_allowed: true,
+            ..p
+        };
+        let picker = PendingApproval {
+            picker: Some(crate::broker::Picker {
+                title: "Items it may read".into(),
+                schema: json!({}),
+                covered: Vec::new(),
+            }),
+            ..site(pending("apr_2", "read_items", true))
+        };
+        let grant = site(pending("apr_1", "request_grant", false));
+        for a in alerts(&[grant, picker], &[]) {
+            assert_eq!(a.actions, ["deny"], "{}", a.tag);
+        }
+    }
+
+    /// Past [`MAX_NOTIFIED`], only the oldest approvals get their own alert; one more counts the
+    /// rest, and names none, so the lock screen may show it.
+    #[test]
+    fn alerts_count_the_approvals_past_the_oldest() {
+        let pending: Vec<PendingApproval> = (0..12)
+            .map(|i| pending(&format!("apr_{i}"), "write", true))
+            .collect();
+        let all = alerts(&pending, &[]);
+        assert_eq!(
+            tags(&all),
+            [
+                "apr_0",
+                "apr_1",
+                "apr_2",
+                "apr_3",
+                "apr_4",
+                "approvals-more"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&all[5]).unwrap(),
+            json!({"tag": "approvals-more", "channel": "approvals",
+                   "title": "7 more approvals waiting", "text": "Open the Inbox to answer them.",
+                   "publicTitle": null, "public": true, "route": "inbox", "actions": []})
+        );
+        assert_eq!(
+            alerts(&pending[..6], &[])[5].title,
+            "1 more approval waiting"
+        );
+        assert_eq!(alerts(&pending[..5], &[]).len(), 5);
+    }
+
+    /// The limit is per kind: many dialogs leave the approvals' alerts in place.
+    #[test]
+    fn alerts_limit_each_kind_apart() {
+        let dialogs: Vec<UiQuestion> = (0..7)
+            .map(|i| dialog(&i.to_string(), &i.to_string(), "Assistant"))
+            .collect();
+        assert_eq!(
+            tags(&alerts(&[pending("apr_1", "write", true)], &dialogs)),
+            ["apr_1", "0:1", "1:1", "2:1", "3:1", "4:1"]
+        );
     }
 
     /// The notification actions' scope strings: `site-1h` is "Allow site for 1 hour", and only
@@ -921,40 +1036,6 @@ mod tests {
         for (allow, scope, want) in cases {
             assert_eq!(notification_answer(allow, scope), want, "{allow} {scope}");
         }
-    }
-
-    /// Final review M3: a picker card's notification offers no Allow (its text names no item,
-    /// so an Allow there would allow items the user never saw); only Deny.
-    #[test]
-    fn notification_json_picker_offers_no_allow() {
-        let picker = PendingApproval {
-            picker: Some(crate::broker::Picker {
-                title: "Items it may read".into(),
-                schema: json!({}),
-                covered: Vec::new(),
-            }),
-            ..pending("apr_1", "read_items", true)
-        };
-        let v: Value = serde_json::from_str(&notification_json(&[picker])).unwrap();
-        assert_eq!(v["approvals"][0]["onceAllowed"], false);
-        assert_eq!(v["approvals"][0]["siteAllowed"], false);
-    }
-
-    /// Past [`MAX_NOTIFIED`], only the oldest get their own notification; the rest are counted.
-    #[test]
-    fn notification_json_caps_list() {
-        let pending: Vec<PendingApproval> = (0..12)
-            .map(|i| pending(&format!("apr_{i}"), "write", true))
-            .collect();
-        let v: Value = serde_json::from_str(&notification_json(&pending)).unwrap();
-        let ids: Vec<&str> = v["approvals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["apr_0", "apr_1", "apr_2", "apr_3", "apr_4"]);
-        assert_eq!(v["more"], 7);
     }
 
     /// An always grant of `verb` on `path`, matched `matching`, in `mode`.

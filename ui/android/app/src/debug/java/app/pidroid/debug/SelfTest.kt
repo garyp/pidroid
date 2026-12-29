@@ -36,8 +36,8 @@ import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.Waker
 import app.pidroid.lifecycle.UserStop
-import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.ApprovalReceiver
+import app.pidroid.notify.AskNotifier
 import app.pidroid.notify.AwakeNotifier
 import app.pidroid.notify.AwakeReceiver
 import app.pidroid.restore.Restore
@@ -954,7 +954,7 @@ object SelfTest {
         val out = call("turn", JSONObject().put("text", "${MockProvider.CALL_MARKER}schedule_create $args"))
         check(out.getString("outcome") == "parked") { "turn: $out" }
         val approval = call("pending").getJSONArray("approvals").getJSONObject(0)
-        ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, approval.getString("id"), allow = true))
+        ApprovalReceiver().onReceive(ctx.context, AskNotifier.answerIntent(ctx.context, approval.getString("id"), allow = true))
         waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
         waitFor(15_000, "the answer to schedule_create") { lastAnswer().contains("Scheduled s-") }
         val scheduleId = Regex("s-\\d+").find(lastAnswer())!!.value
@@ -1768,7 +1768,7 @@ object SelfTest {
         // Rust decides: `site-1h` on a request that is not a web page is refused.
         check(!ApprovalReceiver.answer(ctx.context, id, allow = true, locked = false, site = true)) { "a site answer for a file write" }
         check(pendingIds() == listOf(id)) { "after the site answer: ${pendingIds()}" }
-        ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, id, allow = true))
+        ApprovalReceiver().onReceive(ctx.context, AskNotifier.answerIntent(ctx.context, id, allow = true))
         waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
         var text: String? = null
         waitFor(10_000, "/files/notes.md reading hi") {

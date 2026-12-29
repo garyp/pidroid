@@ -5,9 +5,9 @@
 #[cfg(feature = "test-hooks")]
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
+
 use crate::agent::WakeState;
-use crate::broker::PendingApproval;
-use crate::ui::api::types::UiQuestion;
 
 /// A sleep due this soon (ms) keeps the service running instead of parking on an alarm.
 pub const GRACE_MS: u64 = 120_000;
@@ -91,6 +91,29 @@ pub fn plan_with(wake: WakeState, now_ms: u64, paused: bool, heartbeat_ms: u64) 
     }
 }
 
+/// One notification about something that waits for the user (waiting-on-you design, section 5.2).
+/// Rust writes every word and decides every action; the platform only draws it. Android gets it
+/// as JSON (`HostBridge.showAsks`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alert {
+    /// What waits: the approval's id, or `<run>:<n>` for a dialog. The notification alerts once
+    /// for each tag.
+    pub tag: String,
+    /// The Android channel: `approvals` or `questions`.
+    pub channel: &'static str,
+    pub title: String,
+    pub text: String,
+    /// The lock screen's title, with no text; `None` leaves the lock screen to Android.
+    pub public_title: Option<String>,
+    /// Whether the lock screen may show all of it.
+    pub public: bool,
+    /// Where a tap leads: `inbox` or `chat:<conversation>`.
+    pub route: String,
+    /// The answers it offers, in order: `allow-once`, `allow-site`, `deny`.
+    pub actions: Vec<&'static str>,
+}
+
 /// Carries out plans: the foreground service, the wakelock and the alarm.
 pub trait Platform: Send + Sync {
     /// Carries out `plan`. Called on every change and every tick, often with an unchanged
@@ -104,23 +127,16 @@ pub trait Platform: Send + Sync {
     /// is still recovered.
     fn backstop(&self, at_ms: u64);
 
-    /// The pending approvals changed to `pending` (oldest first): Android shows one
-    /// notification per approval while the app is in the background and cancels the rest.
-    /// Called with each new list, never twice in a row with the same ids. An empty list means
-    /// "cancel every approval notification" (also sent once the agent stops running).
+    /// What waits for the user changed to `alerts`: Android shows one notification per alert
+    /// while the app is in the background and cancels the rest. Called with each new list, never
+    /// twice in a row with the same one. An empty list means "cancel them all" (also sent once the
+    /// agent stops running).
     ///
     /// It is called with `App`'s Inbox lock held, from inside `App`'s status changes: an
     /// implementation must return promptly and must not call back into `App` synchronously
     /// (it would deadlock); hand the list to another thread or queue instead.
-    fn approvals(&self, pending: &[PendingApproval]) {
-        let _ = pending;
-    }
-
-    /// The dialogs waiting for the user changed to `questions`: Android shows one
-    /// notification per question while the app is in the background and cancels the rest.
-    /// Called as [`Platform::approvals`] is, on the same terms.
-    fn questions(&self, questions: &[UiQuestion]) {
-        let _ = questions;
+    fn asks(&self, alerts: &[Alert]) {
+        let _ = alerts;
     }
 
     /// The awake cap paused background work (`true`) or that pause cleared (`false`): Android
@@ -139,12 +155,10 @@ pub struct RecordingPlatform {
     pub plans: Mutex<Vec<WakePlan>>,
     /// Every [`Platform::backstop`] time.
     pub backstops: Mutex<Vec<u64>>,
-    /// The approval ids of every [`Platform::approvals`] call.
-    pub approvals: Mutex<Vec<Vec<String>>>,
+    /// Every [`Platform::asks`] list.
+    pub asks: Mutex<Vec<Vec<Alert>>>,
     /// Every [`Platform::awake_paused`] call.
     pub awake_paused: Mutex<Vec<bool>>,
-    /// The run ids of every [`Platform::questions`] call.
-    pub questions: Mutex<Vec<Vec<String>>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -164,14 +178,8 @@ impl Platform for RecordingPlatform {
         self.backstops.lock().unwrap().push(at_ms);
     }
 
-    fn approvals(&self, pending: &[PendingApproval]) {
-        let ids = pending.iter().map(|p| p.id.0.clone()).collect();
-        self.approvals.lock().unwrap().push(ids);
-    }
-
-    fn questions(&self, questions: &[UiQuestion]) {
-        let ids = questions.iter().map(|q| q.input.run_id.clone()).collect();
-        self.questions.lock().unwrap().push(ids);
+    fn asks(&self, alerts: &[Alert]) {
+        self.asks.lock().unwrap().push(alerts.to_vec());
     }
 
     fn awake_paused(&self, paused: bool) {

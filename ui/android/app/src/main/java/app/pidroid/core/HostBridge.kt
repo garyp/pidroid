@@ -13,9 +13,8 @@ import app.pidroid.device.DeviceSources
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
-import app.pidroid.notify.ApprovalNotifier
+import app.pidroid.notify.AskNotifier
 import app.pidroid.notify.AwakeNotifier
-import app.pidroid.notify.QuestionNotifier
 import app.pidroid.runtime.RuntimeClient
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
@@ -61,23 +60,12 @@ class HostBridge(context: Context) {
     }
 
     /**
-     * The pending approvals changed: [json]
-     * `{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}` (the oldest five,
-     * Rust-written title and text, and how many more; empty cancels every approval
-     * notification). Called with
-     * Rust's Inbox lock held: [ApprovalNotifier.show] only stores it and returns.
+     * What waits for the user changed: [json] is an array of alerts (Rust's `waker::Alert`; empty
+     * cancels every one of their notifications). Called with Rust's Inbox lock held:
+     * [AskNotifier.show] only stores it and returns.
      */
-    fun showApprovals(json: String) {
-        ApprovalNotifier.show(context, json)
-    }
-
-    /**
-     * The questions waiting for the user changed: [json]
-     * `{"questions":[{"id","conversationId","title"}]}` (empty cancels every question
-     * notification). Called as [showApprovals] is: [QuestionNotifier.show] only stores it.
-     */
-    fun showQuestions(json: String) {
-        QuestionNotifier.show(context, json)
+    fun showAsks(json: String) {
+        AskNotifier.show(context, json)
     }
 
     /**

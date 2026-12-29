@@ -3,7 +3,7 @@ package app.pidroid.notify
 /**
  * The three answers an approval notification offers, and what each sends to the core: the one place
  * a button maps to `(allow, scope)`. The notification's action carries [allow] and [site] as intent
- * extras ([ApprovalNotifier.answerIntent]); [ApprovalReceiver] turns them back with [of].
+ * extras ([AskNotifier.answerIntent]); [ApprovalReceiver] turns them back with [of].
  * Plain Kotlin, so a JVM test pins every mapping (`ApprovalActionTest`).
  */
 enum class ApprovalAction(

@@ -284,9 +284,9 @@ dependencies {
     // RestoreActivity: ComponentActivity, OnBackPressedCallback and its ViewModel (J1).
     implementation("androidx.activity:activity:1.13.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
-    // ApprovalNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
+    // AskNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
-    // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
+    // AskNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
     implementation("androidx.core:core:1.20.0")
     // Provider sign-in: the Custom Tab (HostChannel.openSignIn).
     implementation("androidx.browser:browser:1.10.0")

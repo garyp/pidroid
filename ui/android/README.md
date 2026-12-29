@@ -194,8 +194,8 @@ A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped dat
 
 1. sets `TMPDIR` to the app's cache directory, before anything loads the library;
 2. in the `:restore` process, stops there (Task 10);
-3. otherwise calls `Core.init`: `ApprovalNotifier.register` (the foreground/background
-   observer for approval notifications), `DebugHooks.beforeInit` (debug: starts the mock), the
+3. otherwise calls `Core.init`: `AskNotifier.register` (the foreground/background
+   observer for the notifications of what waits), `DebugHooks.beforeInit` (debug: starts the mock), the
    user-Stop check (`UserStop.checkAtStart`, below), then `Native.init` on the main thread. Init opens `filesDir/pidroid/keys/secret.key` with one
    Keystore call (alias `pidroid-secrets-wrap-v1`; the first run creates the Keystore key and a
    fresh data key) and returns while the agent boots in the background.
@@ -681,8 +681,8 @@ is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copi
 
 The `device` suite and `notify`'s notification-shape tests moved off the device (`ui/android/TESTING.md`):
 `DeviceProvider`'s share chooser, agent notifications, `PendingIntent`s and link intents are in the Robolectric
-`DeviceProviderTest`, `ApprovalNotifier`'s actions, foreground suppression and silent re-posts in
-`ApprovalNotifierTest`, `Waker`'s boot re-arm and `PlatformReceiver`'s alarm without a core in `WakerReceiverTest`,
+`DeviceProviderTest`, `AskNotifier`'s actions, foreground suppression and silent re-posts in
+`AskNotifierTest`, `Waker`'s boot re-arm and `PlatformReceiver`'s alarm without a core in `WakerReceiverTest`,
 the sign-in service in `SignInServiceTest`, and the handler/declaration match in the plain
 `DeviceSourcesDeclarationTest`. Suite `notify` keeps `notification_answer_reaches_core` and `keep_going_resumes`
 (they run the Rust core).

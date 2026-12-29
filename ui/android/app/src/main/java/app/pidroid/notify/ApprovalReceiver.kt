@@ -12,7 +12,7 @@ import kotlin.concurrent.thread
 
 /**
  * An approval notification's "Allow once", "Allow site for 1 hour" or "Deny" (extras
- * [ApprovalNotifier.EXTRA_ID], [ApprovalNotifier.EXTRA_ALLOW] and [ApprovalNotifier.EXTRA_SITE]),
+ * [AskNotifier.EXTRA_ID], [AskNotifier.EXTRA_ALLOW] and [AskNotifier.EXTRA_SITE]),
  * reached only through the notification's explicit, immutable `PendingIntent` (not exported).
  * Answers for scope `once` (`site-1h` for the site) on a background thread ([goAsync]); a stale
  * or already answered id is harmless. Rust decides: it refuses `site-1h` for an approval that
@@ -27,13 +27,13 @@ import kotlin.concurrent.thread
 class ApprovalReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val received = SystemClock.elapsedRealtime()
-        val id = intent.getStringExtra(ApprovalNotifier.EXTRA_ID)
+        val id = intent.getStringExtra(AskNotifier.EXTRA_ID)
         if (id == null) {
             Log.w(TAG, "approval answer without an id; ignored")
             return
         }
-        val allow = intent.getBooleanExtra(ApprovalNotifier.EXTRA_ALLOW, false)
-        val site = intent.getBooleanExtra(ApprovalNotifier.EXTRA_SITE, false)
+        val allow = intent.getBooleanExtra(AskNotifier.EXTRA_ALLOW, false)
+        val site = intent.getBooleanExtra(AskNotifier.EXTRA_SITE, false)
         val app = context.applicationContext
         val locked = app.getSystemService(KeyguardManager::class.java).isDeviceLocked
         // Null when called directly (the self-test), not from a broadcast.
@@ -89,7 +89,7 @@ class ApprovalReceiver : BroadcastReceiver() {
                 val out = JSONObject(Native.answerApproval(id, allow, scope))
                 val code = out.optString("code")
                 if (out.optBoolean("ok") || code == "already_answered") {
-                    ApprovalNotifier.cancel(ctx, id)
+                    AskNotifier.cancel(ctx, id)
                     Log.i(TAG, "approval $id answered from its notification (${if (allow) "allow" else "deny"} $scope${if (code.isEmpty()) "" else ", $code"})")
                     true
                 } else {

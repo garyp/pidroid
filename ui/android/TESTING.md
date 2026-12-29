@@ -81,7 +81,7 @@ Moved to the JVM (the device tests are gone):
 
 | Was (suite / test) | Now |
 |---|---|
-| notify / `approval_actions_require_unlock`, `shown_only_in_background`, `summary_repost_is_silent` | Robolectric `notify/ApprovalNotifierTest` (`ShadowNotificationManager`, `ShadowPendingIntent`) |
+| notify / `approval_actions_require_unlock`, `shown_only_in_background`, `summary_repost_is_silent` | Robolectric `notify/AskNotifierTest` (`ShadowNotificationManager`, `ShadowPendingIntent`) |
 | device / `share_builds_chooser`, `background_posts_notification`, `notify_opens_conversation`, `distinct_pending_intents`, `open_builds_view_intent` | Robolectric `device/DeviceProviderTest` (the manifest's own `FileProvider`, `ShadowNotificationManager`, `ShadowPendingIntent`, `grantPermissions`) |
 | device / `handlers_match_declarations` | plain `device/DeviceSourcesDeclarationTest` (reads `core/schema/device-sources.json`, which Rust includes as its release declarations) |
 | lifecycle / `boot_rearms_alarm`, `alarm_without_core_disarms` | Robolectric `lifecycle/WakerReceiverTest` (`ShadowAlarmManager`, `ShadowService`; the service is run with `Robolectric.buildService`) |

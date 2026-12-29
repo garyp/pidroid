@@ -157,7 +157,7 @@
                 android:resource="@xml/file_paths" />
         </provider>
         <!-- An approval notification's "Allow once" / "Allow site for 1 hour" / "Deny" (explicit,
-             immutable PendingIntents only; ApprovalNotifier). -->
+             immutable PendingIntents only; AskNotifier). -->
         <receiver
             android:name=".notify.ApprovalReceiver"
             android:exported="false" />
