@@ -643,6 +643,7 @@ fn expired_entry_has_no_egress_value() {
         url: url::Url::parse("https://api.openai.com/v1/models").unwrap(),
         headers: vec![PreparedHeader::new("authorization", PLACEHOLDER)],
         body: None,
+        streamed: false,
         provider_tag: None,
     };
     let err = check_and_substitute(&mut req, &values)

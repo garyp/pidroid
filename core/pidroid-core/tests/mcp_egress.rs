@@ -267,6 +267,27 @@ async fn endpoint_needs_no_net_card_other_paths_do() {
     agent.close().await.unwrap();
 }
 
+/// The body of a request to a configured server's address is read before it goes, so one that comes as a stream is
+/// refused there, with no card, and nothing of it is taken.
+#[tokio::test]
+async fn an_mcp_address_refuses_a_streamed_body() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    for url in [ENDPOINT.to_owned(), format!("{ORIGIN}/other")] {
+        let args = json!({"method": "POST", "url": url, "headers": json_headers(), "body": {"stream": true},
+            "requestId": "r"});
+        let e = agent
+            .debug_host_call("fetch_open", Message::json(args.to_string()))
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("McpRefused:") && e.contains("stream"), "{e}");
+    }
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
 /// Phase 2i (review I1): the provider check runs before the MCP check. A request tagged with a
 /// configured provider that the endpoint is not on is refused `has no route`, one with an
 /// unknown tag `is not configured`, both audited at the tag and with nothing sent; the same

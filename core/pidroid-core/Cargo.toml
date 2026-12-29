@@ -76,6 +76,7 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 webpki-roots = { workspace = true }
 bytes = { workspace = true }
+h2 = { workspace = true }
 rusqlite = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }

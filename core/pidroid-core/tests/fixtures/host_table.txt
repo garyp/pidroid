@@ -16,6 +16,7 @@ ext_runtime_tools
 fetch_abort
 fetch_open
 fetch_read
+fetch_write
 html_text
 image_prepare
 mcp_config

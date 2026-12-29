@@ -92,13 +92,26 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| null, requestId, call?}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| {stream: true} \| null, requestId, call?}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+//! | `fetch_write` | `{requestId, done, data: {$buf} \| null}` | `{open}` |
 //! | `fetch_read` | `{id}` | `{done, chunk: {$buf} \| null}` |
 //! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
 //!
-//! Bodies are attached buffers: the request body is one buffer of at most
+//! Bodies are attached buffers: a whole request body is one buffer of at most
 //! [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES) (the bridge refuses more), and each
 //! response chunk is one buffer. `fetch_read` and `fetch_abort` refuse a request with buffers.
+//!
+//! **Streamed request bodies** ([`upload`]). With `body: {stream: true}` the body comes from
+//! `fetch_write`, at most 1 MiB a call, while `fetch_open` waits. A call settles when the connection has taken
+//! its chunk, so the sender follows the network and at most two chunks are in memory; nothing is taken before
+//! the hop is authorized and connected, and a call without bytes settles then. `open` is `false` once no more is
+//! wanted. Each chunk is searched for placeholders before it is sent. Such a body is sent once: any
+//! redirect but a 303 after it is a `Network` error, as in the Fetch standard, and a hop whose body must be read
+//! before it goes (an MCP server's origin, Anytype) refuses it. An answer that is not 2xx ends the upload; a 2xx
+//! one is given once the body was sent, since some servers send its head first.
+//!
+//! **Silence.** A hop fails when nothing moves for [`EgressConfig::header_timeout`]: the connection takes no more
+//! of the body, or the response's head does not come after it. How long the body takes in all has no limit.
 //!
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
 //! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
@@ -170,6 +183,7 @@ pub mod mcp;
 pub mod routes;
 mod secrets;
 mod ssrf;
+mod upload;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -206,6 +220,7 @@ use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 use mcp::{BodyWatch, McpHop};
 use routes::{EgressRoutes, ModelRoute};
+use upload::{Clock, Upload};
 
 /// The request header that names the provider a model request is for (Phase 2i): JS puts it on every custom
 /// model's requests (`runtime-js/src/providers.ts` `PROVIDER_TAG`) and Rust's own model fetch sends it too.
@@ -220,6 +235,8 @@ pub const SIGN_IN_UNREACHABLE: &str =
     "This address is PiDroid's own sign-in page while a sign-in runs; only your browser may open it";
 /// The refusal of a 3xx from the Anytype endpoint (Copy).
 pub const ANYTYPE_REDIRECT: &str = "Anytype redirected an MCP request; PiDroid does not follow it";
+/// The refusal of a streamed body to a configured MCP server's origin (Copy).
+const STREAMED: &str = "PiDroid reads what it sends to an MCP server first, so the request body cannot be a stream";
 /// Most Anytype endpoint clients kept ([`Inner::anytype_client`]); the cache starts again past it.
 const MAX_ANYTYPE_CLIENTS: usize = 4;
 /// Added to a `CapabilityRequired` refusal of a fetch that names no live tool call (owner
@@ -370,7 +387,7 @@ pub struct EgressConfig {
     /// Test-only: host -> address, answered by the SSRF resolver instead of a real lookup.
     /// Ignored (with an error log) unless built with the `test-hooks` feature.
     pub dns_overrides: Vec<(String, IpAddr)>,
-    /// How long one hop may wait for its response headers.
+    /// How long one hop may wait for its response headers, or for its connection to take more of its body.
     pub header_timeout: Duration,
     /// Where egress, placeholder refusals and SSRF blocks are recorded.
     pub audit: Arc<dyn AuditSink>,
@@ -671,6 +688,8 @@ struct Inner {
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
+    /// Where `fetch_write` puts the bodies of those that are streamed.
+    uploads: Mutex<HashMap<String, upload::Writer>>,
     /// The runtime's open bodies (`fetch_read`); a [`PrivateFetch`] has its own.
     bodies: Bodies,
 }
@@ -696,6 +715,7 @@ impl Bodies {
         resp: reqwest::Response,
         budget: Option<Arc<ModelBudget>>,
         observer: Option<BodyWatch>,
+        upload: Option<Upload>,
     ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (cancel, _) = watch::channel(false);
@@ -706,6 +726,7 @@ impl Bodies {
                 cancel,
                 budget,
                 observer: Mutex::new(observer),
+                _upload: upload,
             }),
         );
         id
@@ -801,6 +822,8 @@ struct OpenBody {
     budget: Option<Arc<ModelBudget>>,
     /// Reads an MCP `tools/list` answer as JS reads it; taken at the end of the body.
     observer: Mutex<Option<BodyWatch>>,
+    /// The request's streamed body, whose rest the server did not want: the connection stays until this is read.
+    _upload: Option<Upload>,
 }
 
 pub struct Egress {
@@ -866,6 +889,7 @@ impl Egress {
                 anytype: cfg.anytype,
                 anytype_clients: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
+                uploads: Mutex::new(HashMap::new()),
                 bodies: Bodies::new(),
             }),
             io,
@@ -897,17 +921,43 @@ impl Egress {
         self.inner.resolver.set_answers(host, answers);
     }
 
-    /// `fetch_open`, `fetch_read` and `fetch_abort`.
+    /// `fetch_open`, `fetch_write`, `fetch_read` and `fetch_abort`.
     pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
         let mut m: HashMap<String, HostFn> = HashMap::new();
-        m.insert("fetch_open".into(), self.host_fn(Inner::open));
-        // Only `fetch_open` takes a buffer (the body); the others refuse any.
+        m.insert("fetch_open".into(), self.open_fn());
+        m.insert("fetch_write".into(), self.host_fn(Inner::write));
+        // These take no buffer.
         m.insert("fetch_read".into(), refuse_bufs(self.host_fn(Inner::read)));
         m.insert(
             "fetch_abort".into(),
             refuse_bufs(self.host_fn(Inner::abort)),
         );
         m
+    }
+
+    /// `fetch_open`. When the runtime ends, which drops the call, a body that it was still sending ends the request.
+    fn open_fn(self: &Arc<Self>) -> HostFn {
+        let egress = self.clone();
+        let open = self.host_fn(Inner::open);
+        Arc::new(move |msg: Message| {
+            let id = serde_json::from_str(&msg.json)
+                .ok()
+                .and_then(|v| host_args::parse::<OpenArgs>(&v).ok())
+                .filter(|a| is_stream(a.body.as_ref()))
+                .and_then(|a| a.request_id);
+            let answer = open(msg);
+            let Some(id) = id else { return answer };
+            let mut sender = Sender {
+                egress: egress.clone(),
+                id: Some(id),
+            };
+            async move {
+                let answer = answer.await;
+                sender.finished();
+                answer
+            }
+            .boxed()
+        })
     }
 
     /// A fetcher for Rust's own downloads (surface media, [`crate::media`]): every hop gets the
@@ -953,6 +1003,36 @@ impl Egress {
             .boxed()
         })
     }
+}
+
+/// The runtime that sends the body of the request `id`. Dropped before that is over, it ends the request.
+struct Sender {
+    egress: Arc<Egress>,
+    id: Option<String>,
+}
+
+impl Sender {
+    fn finished(&mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let inner = self.egress.inner.clone();
+        // On the I/O thread, so after the `fetch_open` that names the body there.
+        self.egress.io.spawn(async move {
+            if let Some(w) = inner.uploads.lock().unwrap().get(&id) {
+                w.abandon();
+            }
+        });
+    }
+}
+
+/// Whether `fetch_open`'s `body` says that it comes from `fetch_write`.
+fn is_stream(body: Option<&Value>) -> bool {
+    body.is_some_and(|b| b.get("stream") == Some(&Value::Bool(true)))
 }
 
 /// Whether `b`'s placeholder fills one of its slots in a header of `req` not yet substituted,
@@ -1052,7 +1132,7 @@ struct OpenArgs {
     /// `[name, value]` pairs, checked one by one.
     #[serde(default, deserialize_with = "lenient")]
     headers: Vec<Value>,
-    /// An attached buffer; absent or null: no body.
+    /// An attached buffer, or `{stream: true}`: `fetch_write` gives it. Absent or null: no body.
     #[serde(default)]
     body: Option<Value>,
     #[serde(default, deserialize_with = "lenient")]
@@ -1067,6 +1147,16 @@ struct OpenArgs {
     /// nothing will follow it or read it.
     #[serde(skip)]
     unchecked_3xx: bool,
+}
+
+/// `fetch_write`'s arguments. `data` is an attached buffer; absent or null: no bytes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteArgs {
+    request_id: String,
+    done: bool,
+    #[serde(default)]
+    data: Option<Value>,
 }
 
 /// `{id}` of an open fetch body; a mismatch is `BadHandle`.
@@ -1446,6 +1536,7 @@ impl Inner {
             url: req.url.clone(),
             headers: req.headers.clone(),
             body: req.body.take(),
+            streamed: req.streamed,
             provider_tag: req.provider_tag.clone(),
         };
         // An expired sign-in (an empty value) lost its route with its provider: it is refused
@@ -1582,7 +1673,12 @@ impl Inner {
                 .iter()
                 .map(|h| (h.name.as_str(), h.value.as_str()))
                 .collect::<Vec<_>>(),
-        )?;
+        );
+        // What is checked there is the body.
+        if req.streamed && !matches!(hop, Ok(McpHop::NotMcp)) {
+            return Err(EgressError::McpRefused(STREAMED.into()));
+        }
+        let hop = hop?;
         // Every request Rust lets through to an endpoint: a response with its id is not a stray.
         let sent = |e: &Endpoint| {
             if let Some((id, init)) = req.body.as_deref().and_then(mcp::request_id) {
@@ -1972,15 +2068,15 @@ impl Inner {
             call: call.as_deref(),
             ext: None,
         };
-        let (mut head, resp, budget, observer) = self.fetch(a, bufs, who).await?;
-        head["id"] = json!(self.bodies.insert(resp, budget, observer));
+        let (mut head, resp, budget, observer, upload) = self.fetch(a, bufs, who).await?;
+        head["id"] = json!(self.bodies.insert(resp, budget, observer, upload));
         Ok((head, Vec::new()))
     }
 
     /// Sends the request `a` describes and follows its redirects (see the module docs).
     /// Returns the final response's head (without an `id`), the response, the model budget
-    /// its body counts against (for a provider's origin), and the observer of its body (a
-    /// successful answer to an MCP `tools/list`).
+    /// its body counts against (for a provider's origin), the observer of its body (a
+    /// successful answer to an MCP `tools/list`), and what is left of the request's streamed body.
     async fn fetch(
         self: &Arc<Self>,
         a: OpenArgs,
@@ -1992,6 +2088,7 @@ impl Inner {
             reqwest::Response,
             Option<Arc<ModelBudget>>,
             Option<BodyWatch>,
+            Option<Upload>,
         ),
         EgressError,
     > {
@@ -2012,8 +2109,10 @@ impl Inner {
                 _ => return Err(EgressError::Network("bad header pair".into())),
             }
         }
+        let streamed = is_stream(a.body.as_ref());
         let body = match &a.body {
             None => None,
+            Some(_) if streamed => None,
             Some(v) => Some(
                 bufs.take(v)
                     .ok_or_else(|| EgressError::Network("bad request body".into()))?,
@@ -2024,12 +2123,22 @@ impl Inner {
             url,
             headers,
             body,
+            streamed,
             provider_tag: None,
         };
         // Registered before the first await, so a `fetch_abort` sent after this call finds it.
         let cancel = match a.request_id.as_deref() {
             Some(rid) => Some(PendingGuard::register(self, rid)?),
             None => None,
+        };
+        let mut upload = match &cancel {
+            Some(guard) if streamed => Some(guard.upload()),
+            None if streamed => {
+                return Err(EgressError::Network(
+                    "a streamed request body needs a requestId".into(),
+                ))
+            }
+            _ => None,
         };
         let mut cancelled = cancel.as_ref().map(|g| g.rx.clone());
 
@@ -2057,7 +2166,7 @@ impl Inner {
                 through.get_or_insert_with(|| m.server.clone());
             }
             let resp = self
-                .send(&req, &origin, who.ext, cancelled.as_mut())
+                .send(&req, &origin, who.ext, upload.as_ref(), cancelled.as_mut())
                 .await?;
             let status = resp.status();
             if redirects == 0 {
@@ -2081,6 +2190,14 @@ impl Inner {
                 break resp;
             }
             drop(resp);
+            // The Fetch standard's: a body from a stream cannot be sent again, and only a 303 asks for none.
+            if req.streamed && status != StatusCode::SEE_OTHER {
+                return Err(EgressError::Network(format!(
+                    "the server answered with a redirect ({}), and a request body from a stream is sent only once",
+                    status.as_u16()
+                )));
+            }
+            upload = None;
             if redirects == MAX_REDIRECTS {
                 return Err(EgressError::Network(format!(
                     "more than {MAX_REDIRECTS} redirects"
@@ -2173,6 +2290,8 @@ impl Inner {
             resp,
             self.budget.clone().filter(|_| origin.metered),
             observer,
+            // Nothing is left of one that was sent, nor is its connection waiting for more.
+            upload.filter(|u| !u.is_sent()),
         ))
     }
 
@@ -2276,6 +2395,7 @@ impl Inner {
         if to_get {
             req.method = "GET".into();
             req.body = None;
+            req.streamed = false;
             req.headers
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
@@ -2331,7 +2451,8 @@ impl Inner {
         }
     }
 
-    /// Admits the hop to a metered origin with the model budget, counting its body.
+    /// Admits the hop to a metered origin with the model budget, counting its body. A streamed one is counted as it
+    /// goes.
     fn admit(&self, req: &PreparedRequest, origin: &HopOrigin) -> Result<(), EgressError> {
         match &self.budget {
             Some(budget) if origin.metered => budget
@@ -2341,8 +2462,8 @@ impl Inner {
         }
     }
 
-    /// Sends one hop and waits for its response headers, at most `header_timeout` and until
-    /// `cancelled` turns `true`. Only reached after the origin and placeholder checks for this
+    /// Sends one hop, with `upload` as its body if that is streamed, and waits for its response headers until
+    /// nothing moved for `header_timeout` or `cancelled` turns `true`. Only reached after the origin and placeholder checks for this
     /// hop. Audits the hop as `Egress` (status `None` if no headers arrived), or as
     /// `SsrfBlocked` if the filter stopped it before connecting.
     async fn send(
@@ -2350,9 +2471,18 @@ impl Inner {
         req: &PreparedRequest,
         origin: &HopOrigin,
         ext: Option<&str>,
+        upload: Option<&Upload>,
         cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<reqwest::Response, EgressError> {
-        let res = self.send_unaudited(req, origin, cancelled).await;
+        let upload = upload.filter(|_| req.streamed);
+        let mut res = self.send_unaudited(req, origin, upload, cancelled).await;
+        if let Some(upload) = upload {
+            // Found on the way, whatever the server said to what it had by then.
+            if let Some(e) = upload.refusal() {
+                res = Err(self.audit_refusal(ext, &origin.origin, e));
+            }
+            upload.stop();
+        }
         self.audit(
             ext,
             match &res {
@@ -2364,7 +2494,10 @@ impl Inner {
                     method: req.method.clone(),
                     origin: origin.origin.clone(),
                     status: res.as_ref().ok().map(|r| r.status().as_u16()),
-                    bytes_out: req.body.as_ref().map_or(0, |b| b.len() as u64),
+                    bytes_out: upload.map_or_else(
+                        || req.body.as_ref().map_or(0, |b| b.len() as u64),
+                        Upload::sent,
+                    ),
                 },
             },
         );
@@ -2375,6 +2508,7 @@ impl Inner {
         &self,
         req: &PreparedRequest,
         origin: &HopOrigin,
+        upload: Option<&Upload>,
         cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<reqwest::Response, EgressError> {
         let method = Method::from_bytes(req.method.as_bytes())
@@ -2433,9 +2567,21 @@ impl Inner {
             value.set_sensitive(h.secret_origins.is_some());
             rb = rb.header(name, value);
         }
-        if let Some(body) = &req.body {
-            rb = rb.body(body.clone());
-        }
+        let clock = Clock::start();
+        let answered = async {
+            match (upload, &req.body) {
+                (Some(upload), _) => {
+                    let budget = self.budget.clone().filter(|_| origin.metered);
+                    let resp = rb.body(upload.body(clock.clone(), budget)).send().await?;
+                    if resp.status().is_success() {
+                        upload.ended().await;
+                    }
+                    Ok(resp)
+                }
+                (None, Some(body)) => upload::send_whole(rb, body.clone(), &clock).await,
+                (None, None) => rb.send().await,
+            }
+        };
         let cancel = async {
             match cancelled {
                 Some(rx) => {
@@ -2446,9 +2592,9 @@ impl Inner {
         };
         // Dropping the send future on timeout or cancel closes its connection.
         let res = tokio::select! {
-            r = tokio::time::timeout(self.header_timeout, rb.send()) => match r {
-                Ok(Ok(r)) => Ok(r),
-                Ok(Err(e)) => {
+            r = answered => match r {
+                Ok(r) => Ok(r),
+                Err(e) => {
                     // The Anytype listener is gone (refused) or dropped the connection (reset).
                     // The agent is told the link's Copy ("Anytype is not connected: …"), never
                     // the transport text.
@@ -2459,8 +2605,14 @@ impl Inner {
                     }
                     Err(network(e))
                 }
-                Err(_) => Err(EgressError::Network("response headers timed out".into())),
             },
+            _ = clock.silence(self.header_timeout) => Err(EgressError::Network(
+                match upload.is_some_and(|u| !u.is_sent()) {
+                    true => "request body timed out: the server takes no more of it",
+                    false => "response headers timed out",
+                }
+                .into(),
+            )),
             _ = cancel => Err(EgressError::Aborted("fetch was aborted".into())),
         };
         // A 401 means the key is no longer good: dropped before the head reaches JS, and the
@@ -2473,6 +2625,34 @@ impl Inner {
             }
         }
         res
+    }
+
+    /// `fetch_write`: the next chunk of the body of the request `requestId`.
+    async fn write(
+        self: Arc<Self>,
+        args: Value,
+        mut bufs: Bufs,
+    ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
+        let bad = |why: &str| EgressError::Network(format!("bad fetch_write arguments: {why}"));
+        let a: WriteArgs = host_args::parse(&args).map_err(|e| bad(&e.to_string()))?;
+        let data = match &a.data {
+            None => Vec::new(),
+            Some(v) => bufs.take(v).ok_or_else(|| bad("data is no buffer"))?,
+        };
+        if data.len() > upload::MAX_CHUNK {
+            return Err(bad(&format!(
+                "a chunk of {} bytes; one has at most {}",
+                data.len(),
+                upload::MAX_CHUNK
+            )));
+        }
+        // None for a request that is over.
+        let writer = self.uploads.lock().unwrap().get(&a.request_id).cloned();
+        let open = match writer {
+            Some(w) => w.write(data, a.done).await,
+            None => false,
+        };
+        Ok((json!({ "open": open }), Vec::new()))
     }
 
     async fn read(
@@ -2591,14 +2771,14 @@ impl PrivateFetch {
                 call: call.as_deref(),
                 ext: Some(ext),
             };
-            let (head, resp, budget, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
+            let (head, resp, budget, _, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
             let headers = resp
                 .headers()
                 .iter()
                 .map(|(k, v)| (k.as_str().to_owned(), latin1(v.as_bytes())))
                 .collect();
             Ok(FetchHead {
-                id: bodies.insert(resp, budget, None),
+                id: bodies.insert(resp, budget, None, None),
                 status: head["status"].as_u64().unwrap_or(0) as u16,
                 headers,
             })
@@ -2655,7 +2835,7 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// A `requestId` entry in [`Inner::pending`], removed when `fetch_open` finishes or is
+/// A `requestId` entry in [`Inner::pending`] and [`Inner::uploads`], removed when `fetch_open` finishes or is
 /// dropped.
 struct PendingGuard {
     inner: Arc<Inner>,
@@ -2681,8 +2861,19 @@ impl PendingGuard {
     }
 }
 
+impl PendingGuard {
+    /// The request's streamed body, which `fetch_write` finds while this guard lives.
+    fn upload(&self) -> Upload {
+        let (upload, writer) = Upload::new();
+        let mut uploads = self.inner.uploads.lock().unwrap();
+        uploads.insert(self.request_id.clone(), writer);
+        upload
+    }
+}
+
 impl Drop for PendingGuard {
     fn drop(&mut self) {
+        self.inner.uploads.lock().unwrap().remove(&self.request_id);
         self.inner.pending.lock().unwrap().remove(&self.request_id);
     }
 }
@@ -2704,6 +2895,7 @@ mod tests {
             url: Url::parse(url).unwrap(),
             headers: Vec::new(),
             body: None,
+            streamed: false,
             provider_tag: None,
         }
     }
@@ -2836,7 +3028,7 @@ mod tests {
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
             let err = inner
-                .send(&req(url), &authorized, None, None)
+                .send(&req(url), &authorized, None, None, None)
                 .await
                 .unwrap_err();
             assert!(
@@ -2852,7 +3044,7 @@ mod tests {
                 .await
                 .unwrap();
             let err = inner
-                .send(&req(url), &origin, None, None)
+                .send(&req(url), &origin, None, None, None)
                 .await
                 .unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
