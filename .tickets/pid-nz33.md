@@ -38,3 +38,7 @@ The reviewer's results, all files in one folder (desktop, debug build; 2 s is th
 What can still get past the check:
 - Files that are staged but not committed: `HEAD` stands for the index and the work tree, so a wide folder that only the index has is not seen.
 - Several folders at the limit side by side: with 9,000 files in three folders of 3,000, pull ends in CpuBudgetExceeded at 0.5 s, and works at 2 s (244 MiB). At 0.5 s, pull and statusMatrix work with two folders of 3,000 (201 MiB) and with nine of 1,000 (160 MiB).
+
+**2026-12-29T18:04:18Z**
+
+2026-12-29, while timing pid-w425: in a 4-core cloud container on main (c2ea8df7), git_tool::whole_tree_commands_on_the_most_files_they_take failed with Runtime(CpuBudgetExceeded) in 2 of 2 runs, and whole_tree_commands_on_the_widest_folder_they_take and stop_ends_a_clone_in_each_phase failed in 1 of 2 (all 32 git-affected tests running together the first time, the three alone the second). The 2.5.0 release suite passed. scripts/pr-checks.sh's rust-affected job runs these for a git built-in change.

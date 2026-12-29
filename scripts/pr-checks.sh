@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILTERS="$ROOT/.github/ci-filters.yml"
 # The local jobs, and the steps of them that ci.yml and the rust-tests action call one by one.
-JOBS="rustfmt rust runtime-js flutter kotlin"
+JOBS="rustfmt rust rust-affected runtime-js flutter kotlin"
 STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-quick-tier flutter-catalogs flutter-checks kotlin-setup kotlin-tests"
 
 usage() {
@@ -72,10 +72,42 @@ apply_filters() {
   done <<<"$1"
 }
 
-# The jobs ci.yml's `if:` conditions pick; `--self-check` pins those conditions.
+# The pidroid-core integration test modules for the changed files $1, one per line. The quick tier
+# runs few of them, so a changed built-in or core extension (runtime-js/src/{builtins,core}/<dir>)
+# picks its own: those named after <dir>, and those whose scripts call one of its tools
+# (`tools.<name>`). A test that reaches a tool any other way is not found. A new source file or a
+# build-config.json change can register an extension, so either picks the reserved-name test.
+affected_tests() {
+  local f dir src stem names tests="$ROOT/core/pidroid-core/tests" registry="" out=()
+  while IFS= read -r f; do
+    case "$f" in
+      *.test.ts) continue ;;
+      runtime-js/build-config.json) registry=1 ;;
+      runtime-js/src/*) git -C "$ROOT" cat-file -e "origin/main:$f" 2>/dev/null || registry=1 ;;
+    esac
+    [[ "$f" =~ ^(runtime-js/src/(builtins|core)/([^/]+))/ ]] || continue
+    src="$ROOT/${BASH_REMATCH[1]}"
+    dir="${BASH_REMATCH[3]}"
+    stem="${dir//-/_}"
+    for f in "$tests/$stem".rs "$tests/$stem"_*.rs; do
+      if [ -e "$f" ]; then out+=("$(basename "$f" .rs)"); fi
+    done
+    [ -d "$src" ] || continue
+    names="$(grep -rhoE --include='*.ts' --exclude='*.test.ts' '^[[:space:]]+name: "[a-z][a-z0-9_]*"' "$src" |
+      cut -d'"' -f2 | sort -u | paste -sd'|' -)"
+    [ -n "$names" ] || continue
+    for f in $(grep -lE "tools\.($names)([^a-z0-9_]|\$)" "$tests"/*.rs); do out+=("$(basename "$f" .rs)"); done
+  done <<<"$1"
+  if [ -n "$registry" ]; then out+=("tool_views::registry_names_are_reserved_against_the_booted_registry"); fi
+  if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" | sort -u; fi
+}
+
+# The jobs ci.yml's `if:` conditions pick (`--self-check` pins those conditions), and rust-affected,
+# which only a local run has.
 select_jobs() {
   local out=()
   if [ -n "$core" ]; then out+=(rustfmt rust); fi
+  if [ -n "$(affected_tests "${files-}")" ]; then out+=(rust-affected); fi
   if [ -n "$js" ] && [ -z "$core" ]; then out+=(runtime-js); fi
   if [ -n "$ui" ] || [ -n "$js" ]; then out+=(flutter); fi
   if [ -n "$android" ]; then out+=(kotlin); fi
@@ -189,6 +221,24 @@ run() {
       run rust-build-tests
       run rust-quick-tier
       ;;
+    rust-affected) (
+      tests="$(affected_tests "$(changed_files)")"
+      if [ -z "$tests" ]; then echo "no affected tests"; exit 0; fi
+      echo "$tests"
+      # `rust` builds the runtime-js tree; without a core change nothing has yet.
+      if [ -z "${core-}" ]; then run rust-runtime-js; fi
+      filter=""
+      for t in $tests; do
+        # A module, or one test of one.
+        if [[ "$t" == *::* ]]; then term="test(=$t)"; else term="test(/^$t::/)"; fi
+        filter="${filter:+$filter | }$term"
+      done
+      rust_env
+      cd "$ROOT/core"
+      cargo build -p pidroid-codemode --bins
+      cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
+      cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks --test integration -E "$filter"
+    ) ;;
     runtime-js) (
       # For a runtime-js change that leaves core alone (else `rust` covers it).
       rust_env

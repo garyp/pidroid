@@ -8,8 +8,8 @@ Some tests are behind Cargo features, and a default `cargo nextest` run skips th
 struct, grep for every test that builds or checks it, e.g. `cold_build_of_the_real_base_then_hit`, which a field
 change broke while the default run passed.
 
-Two pinned fixtures that only test.sh's `--features pidroid-core/test-hooks` workspace pass checks (found 2026-12-19,
-after several tasks' focused runs passed):
+Pinned fixtures that only a `--features pidroid-core/test-hooks` run checks, so a focused run without it passes (found
+2026-12-19):
 
 - A new host function: add its name, in sorted place, to `core/pidroid-core/tests/fixtures/host_table.txt`
   (`approvals.rs` `no_host_fn_answers_approvals`, `ext_propose.rs` `no_runtime_path_installs`), and add it to
@@ -17,7 +17,7 @@ after several tasks' focused runs passed):
   `RETIRED_HOST_FUNCTIONS`).
 - A new host function must also refuse junk arguments, even when it takes none (`device_online` parses a
   `deny_unknown_fields` empty struct): `adversarial_boundary::decoders_never_panic` calls every one with hostile
-  text, and neither PR CI's quick tier nor `pr-checks.sh` runs it (2026-12-29).
+  text. The quick tier runs it, with the other pinned-list tests (`core/.config/nextest.toml`, `profile.quick`).
 - A schema version bump of any stored format (`policy.db`, `surfaces.db`, ...): 2.0.0 is released, so the bump
   needs a migration from 2.0.0's version (AGENTS.md, "Data compatibility"). For `policy.db` and `surfaces.db`, add the
   change to `SINCE_2_0_0` and to the migration in their open; never edit `SCHEMA` (2.0.0's, frozen). Never re-capture
