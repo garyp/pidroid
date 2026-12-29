@@ -40,3 +40,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-29T18:27:14Z**
 
 2026-12-29, product: skill proposals post no phone notification in 2.6.0 (pid-fixt notifies for waiting reviews of the shared kind only). When skills come onto the shared review they notify like any waiting review: a sound without a pop-up, naming only the kind and the thing, and a tap opens the Inbox.
+
+**2026-12-29T21:37:47Z**
+
+2026-12-29, finding 8 of docs/superpowers/references/2026-12-29-reviewed-change-limits-amendment-review.md: if snapshots share content-addressed blobs they need reference counting; per-review folders avoid it. Sweep by review row on start. The plan chooses and says why. Also from the revised design (item 8): an answer to a review carries the card's digest and Rust refuses it when the card was rebuilt since; pages are refused the same way.
