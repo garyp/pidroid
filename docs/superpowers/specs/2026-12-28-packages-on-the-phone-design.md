@@ -444,15 +444,26 @@ Owner decision 40: limits come from the environment, and features scale to it. T
    4,096 entries, 64 MiB content, and stages in memory: `pi_package.rs`, `skills.rs`). Unpacked files go to storage
    as they are produced; the limit is free storage with the reserve. The path checks stay (relative paths only, no
    duplicates, no links): they are about what the data is, not how big.
-3. **The converter's input (64 MiB, `BUNDLE_MAX_INPUT`).** The resource is the converter process's memory. The
+3. **The converter's input (64 MiB, `BUNDLE_MAX_INPUT`; also the 64 MiB tar and tree file, the 512 MiB tree and the
+   32 MiB output in `core/bundle` and `core/convert-wire`).** The resource is the converter process's memory. The
    measurement in the code says so: a 10.9 MB input peaks at about 228 MB resident, and the process fails under a
-   768 MiB address limit and just passes at 1 GiB (`core/convert/src/bundle.rs`). So:
-   - Where the platform can limit the child's memory, the limit is that memory, sized from the phone, and the input
-     cap goes. A failure reads "these packages need more memory than this phone has free".
-   - Where it cannot (the audit notes the child memory limit is desktop-only today; to be verified for Android),
-     an input size stays as the stand-in, but derived from the measured memory per input byte and the phone's
-     memory, not a fixed 64 MiB. The design step measures this first.
-   - Input and output cross in several frames, so the 24 MiB frame is a piece size, not a ceiling on the bundle.
+   768 MiB address limit and just passes at 1 GiB (`core/convert/src/bundle.rs`). The limits audit
+   (`docs/superpowers/references/2026-12-29-limits-audit.md`, rows 60 and 20 of its parts) adds what decides it: on
+   the phone the converter is an isolated process with no address limit, bounded by Android's low-memory killer,
+   and killing it on failure is already the design (owner decision of 2026-11-27). So:
+   - **On the phone the byte caps go.** The converter process is the memory bound. When Android kills it during a
+     bundle, the install fails with "these packages need more memory than this phone has free", states the size of
+     the set, and keeps the proposal.
+   - **Measure first, in step 1,** on a phone: that a set too large to bundle kills only the converter and not the
+     app or the runtime, and how large a set an ordinary phone bundles. If the app can be taken down with it, keep
+     an input size as the stand-in, derived from that measurement and the phone's memory, not a fixed 64 MiB.
+   - **On desktop and in tests** the 2 GiB address limit stays as the bound; it is the same resource.
+   - Input and output cross in several frames, so the frame size (16 or 24 MiB) is a piece size, not a ceiling on
+     the bundle. The Android service reads its input whole into an array and copies it once more
+     (`ConvertService.kt:122`); for a package set, pass it in pieces.
+   - The per-file source cap of 512 KiB belongs to transpiling TypeScript (parser stack and time on hostile
+     input). It must not apply to a package's JavaScript files, many of which are larger. Say in the plan which
+     path a package file takes.
 4. **256 modules on the output side.** Remove. A count protects nothing that memory does not, and an extension with
    packages will pass it (the 36 packages behind git, tinfoil and yaml are well over 256 modules). This one would
    break the feature, so it is checked in step 1.
