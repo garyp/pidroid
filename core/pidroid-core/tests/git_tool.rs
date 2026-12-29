@@ -984,7 +984,7 @@ impl Drop for Tmpfs {
 /// is answered and saved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_disk_leaves_nothing() {
-    let Some(disk) = Tmpfs::new("160m") else {
+    let Some(disk) = Tmpfs::new("288m") else {
         eprintln!("skipped: a tmpfs cannot be mounted here");
         return;
     };
