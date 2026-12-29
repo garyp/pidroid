@@ -7,7 +7,7 @@ created: 2026-12-16T13:06:09Z
 type: bug
 priority: 3
 parent: pid-qhj6
-tags: [git-source, core, security]
+tags: [git-source, core, security, limits]
 ---
 # Cap the unpacked size of restored archives
 

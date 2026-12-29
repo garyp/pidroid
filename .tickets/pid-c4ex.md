@@ -1,0 +1,19 @@
+---
+id: pid-c4ex
+status: open
+deps: []
+links: []
+created: 2026-12-29T13:53:43Z
+type: bug
+priority: 2
+parent: pid-4lgq
+tags: [limits, owner-observations, ui, core, runtime-js]
+---
+# Say what was left out wherever something is cut
+
+Silent or dead-end cuts other than review diff lines (pid-vx0r): own-code card commit messages (20, 200 characters), conflict list at 100, MCP tools past 256, skills past 100, skill folder listing, the Activity page at 200 rows, chart series cut at 500 points, pie shares computed over the kept slices only (ui/lib/charts/chart_spec.dart), the open-link notification URL cut at 200 characters, approval card arguments, a read of a line over 50 KB suggesting bash. The rows marked SILENT in the audit are the list; take each cap's removal or paging with it where that is small. Source: docs/superpowers/references/2026-12-29-limits-audit.md.
+
+## Acceptance Criteria
+
+Each row marked SILENT that has no ticket of its own either shows everything or says what is missing.
+

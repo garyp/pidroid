@@ -1,6 +1,6 @@
 ---
 id: pid-933s
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T13:47:43Z
@@ -16,3 +16,9 @@ Owner (2026-12-29): there are many arbitrary limits in the app. Limits should ma
 
 A full list of limits with value, behaviour when hit, origin, resource protected and verdict; follow-up tickets filed for the changes worth making.
 
+
+## Notes
+
+**2026-12-29T13:53:43Z**
+
+Audit at docs/superpowers/references/2026-12-29-limits-audit.md: 239 entries. Follow-ups are the children of pid-4lgq.
