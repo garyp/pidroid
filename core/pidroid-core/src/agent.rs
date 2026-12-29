@@ -7680,9 +7680,9 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
     // The runtime has exited, so its host functions are gone; this copy of them is the only
     // other owner of storage and egress.
     p.host.clear();
-    // Readers the old runtime left open must not keep their memory (or the `/shared` reader
-    // budget) past it, even if an in-flight call still holds the VFS.
-    p.vfs.close_readers();
+    // Files the old runtime left open, and what its writers staged, must not outlive it, even if
+    // an in-flight call still holds the VFS.
+    p.vfs.close_files();
     if let Some(sqlite) = p.sqlite.take() {
         match Arc::try_unwrap(sqlite) {
             // Dropping it closes every connection (SQLite rolls back an open transaction).

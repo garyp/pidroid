@@ -14,9 +14,8 @@
 //!
 //! A file is read line by line, so it may be of any size: the memory held is one line (up to
 //! [`MAX_GREP_LINE_BYTES`]; a longer one is not searched and is reported) and the lines of
-//! context. `/shared` files are the exception: the provider returns the whole file, so one over
-//! [`shared::MAX_SHARED_READ`] is skipped, and so is one the `/shared` reader budget has no room
-//! for beside the other reads. Binary files (a NUL in the first 8 KiB) are skipped.
+//! context. A `/shared` file is read the same way, from the descriptor [`shared::open`] gives.
+//! Binary files (a NUL in the first 8 KiB) are skipped.
 //! An aborted call stops reading. The call reads the file through the same authorization as
 //! `vfs_open_reader` (`fs:<mount>:read`).
 
@@ -28,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
-use super::{parse_args, readers, shared, FsError, Resolved, Vfs};
+use super::{parse_args, shared, FsError, Vfs};
 use crate::broker::capability::FsOp;
 use crate::host_args::{lenient, safe_uint};
 
@@ -37,9 +36,6 @@ use crate::host_args::{lenient, safe_uint};
 /// 32-36 MiB, or by 128 MiB when none of it is valid UTF-8 and it is searched as a copy with
 /// replacement characters (measured on x86_64 Linux).
 pub const MAX_GREP_LINE_BYTES: usize = 32 << 20;
-/// Bytes first reserved and asked for when a `/shared` provider states size 0 (empty, or not
-/// known), so such a file costs the reader budget little unless it turns out larger.
-const UNSIZED_SHARED_READ: u64 = 64 << 10;
 /// Bytes read between two looks at whether the call was aborted.
 const ABORT_CHECK_BYTES: usize = 1 << 20;
 /// Units a window of a line shows before its match.
@@ -336,9 +332,6 @@ fn search_bytes(
 
 /// What became of one file.
 enum Searched {
-    Large,
-    /// The `/shared` reader budget has no room to read it.
-    Busy,
     Binary,
     Aborted,
     Found(GrepResult),
@@ -354,28 +347,6 @@ impl From<Option<Option<GrepResult>>> for Searched {
     }
 }
 
-/// The whole `/shared` file at `r`, with its bytes reserved from the reader budget.
-fn read_shared(
-    vfs: &Vfs,
-    r: &Resolved,
-) -> Result<(Vec<u8>, Option<readers::MemoryReservation>), FsError> {
-    // A file of stated size is read at that size. One stated as 0 is asked for a little at
-    // first, and for the whole cap only when it is larger.
-    let size = shared::file_stamp(vfs, r)?.1;
-    let first = if size == 0 {
-        UNSIZED_SHARED_READ
-    } else {
-        shared::MAX_SHARED_READ
-    };
-    let read = match shared::read(vfs, r, first, true) {
-        Err(e) if size == 0 && shared::is_too_large(&e) => {
-            shared::read(vfs, r, shared::MAX_SHARED_READ, true)
-        }
-        read => read,
-    };
-    read.map(|(bytes, _, reserved)| (bytes, reserved))
-}
-
 /// Searches the file `a` names.
 fn search_file(vfs: &Vfs, a: &GrepArgs, s: &Search) -> Result<Searched, FsError> {
     let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
@@ -384,37 +355,30 @@ fn search_file(vfs: &Vfs, a: &GrepArgs, s: &Search) -> Result<Searched, FsError>
             .as_deref()
             .is_some_and(|id| vfs.broker.host_call_aborted(id))
     };
-    let found = if r.shared().is_some() {
-        // Its bytes stay reserved from the reader budget while they are read and searched.
-        match read_shared(vfs, &r) {
-            Ok((bytes, _reserved)) => search_bytes(bytes.as_slice(), s, &aborted),
-            Err(e) if shared::is_too_large(&e) => return Ok(Searched::Large),
-            Err(e) if readers::is_no_room(&e) => return Ok(Searched::Busy),
-            Err(e) => return Err(e),
-        }
+    let file = if r.shared().is_some() {
+        shared::open(vfs, &r)?.0
     } else {
-        let file = open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
-        let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
-        if meta.is_dir() {
-            return Err(FsError::new(
-                "is_directory",
-                format!("{}: is a directory", r.vfs),
-            ));
-        }
-        if !meta.is_file() {
-            return Err(FsError::invalid(format!("{}: not a regular file", r.vfs)));
-        }
-        // Up to the length at open, so a file being appended to ends.
-        search_bytes(file.take(meta.len()), s, &aborted)
+        open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?
     };
-    found
+    let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
+    if meta.is_dir() {
+        return Err(FsError::new(
+            "is_directory",
+            format!("{}: is a directory", r.vfs),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(FsError::invalid(format!("{}: not a regular file", r.vfs)));
+    }
+    // Up to the length at open, so a file being appended to ends.
+    search_bytes(file.take(meta.len()), s, &aborted)
         .map(Searched::from)
         .map_err(|e| FsError::io(&r.vfs, &e))
 }
 
 /// `vfs_grep_file {path, pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes?, call?,
-/// abortId?}` → `{skipped: "large" | "binary" | "busy"}` or `{lines: [{line, text, match, cut,
-/// cutStart?}], matches, more, bytesCut, longLine?}`. `maxMatches` 0 asks only whether the file
+/// abortId?}` → `{skipped: "binary"}` or `{lines: [{line, text, match, cut, cutStart?}], matches,
+/// more, bytesCut, longLine?}`. `maxMatches` 0 asks only whether the file
 /// matches (`more`). An abort of `abortId` ends the search with the error `aborted`.
 pub(super) fn grep_file(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let a: GrepArgs = parse_args(args)?;
@@ -436,9 +400,7 @@ pub(super) fn grep_file(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         max_line: MAX_GREP_LINE_BYTES,
     };
     let res = match search_file(vfs, &a, &s)? {
-        Searched::Large => return Ok(json!({ "skipped": "large" })),
         Searched::Binary => return Ok(json!({ "skipped": "binary" })),
-        Searched::Busy => return Ok(json!({ "skipped": "busy" })),
         Searched::Aborted => {
             return Err(FsError::new(
                 "aborted",

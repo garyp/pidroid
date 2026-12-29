@@ -113,8 +113,7 @@ struct WriteArgs {
     append: bool,
 }
 
-/// The whole content of one `writeFile`/`appendFile` (at most `MAX_CALL_BYTES`, the bridge's
-/// cap), written under one authorization. The buffer is read, not taken: a write that asks runs
+/// Up to `MAX_CALL_BYTES` (what one host call carries), written under one authorization. The buffer is read, not taken: a write that asks runs
 /// again once answered ([`Vfs::host_fns`]).
 pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let data = args
@@ -130,10 +129,8 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
     let _room = vfs.claim(&r.vfs, data.len() as u64)?;
-    if let (Some(parent), Some((above, _))) = (disk.parent(), r.vfs.rsplit_once('/')) {
-        vfs.make_folders(parent, above, call)
-            .map_err(|e| FsError::io(&r.vfs, &e))?;
-    }
+    vfs.make_parents(disk, &r.vfs, call)
+        .map_err(|e| FsError::io(&r.vfs, &e))?;
     let mut opts = OpenOptions::new();
     if append {
         opts.append(true);

@@ -3,25 +3,25 @@ package app.pidroid.shared
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import app.pidroid.core.SafResult
+import app.pidroid.core.SafResult.Companion.NO_FD
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 
 /** The arguments of one [SafFs.call]: [rel] the path's segments below the tree. */
-data class SafArgs(val rel: List<String>, val max: Long?, val recursive: Boolean) {
+data class SafArgs(val rel: List<String>, val recursive: Boolean) {
     companion object {
-        /** `{"rel":[…],"max"?:n,"recursive"?:b}`. */
+        /** `{"rel":[…],"recursive"?:b}`. */
         fun parse(json: String): SafArgs {
             val o = JSONObject(json)
             val rel = o.optJSONArray("rel") ?: JSONArray()
             return SafArgs(
                 (0 until rel.length()).map { rel.getString(it) },
-                if (o.has("max")) o.getLong("max") else null,
                 o.optBoolean("recursive", false),
             )
         }
@@ -50,8 +50,15 @@ object SafFs {
         Document.COLUMN_LAST_MODIFIED,
     )
 
-    /** [op]: `stat|list|read|write|mkdir|remove` on [tree] (a [SafTrees] name). Never throws. */
-    fun call(ctx: Context, op: String, tree: String, args: SafArgs, data: ByteArray?): SafResult {
+    /** The provider of the phone's own storage and of memory cards. */
+    private const val LOCAL_STORAGE = "com.android.externalstorage.documents"
+
+    /**
+     * [op]: `stat|list|open|prepare|fill|mkdir|remove` on [tree] (a [SafTrees] name). [fd] is a `fill`'s content, which
+     * stays Rust's. The reply of `open` carries a descriptor to read the document, and that of `prepare` one of the
+     * storage it is on if that is known; Rust owns them. Never throws.
+     */
+    fun call(ctx: Context, op: String, tree: String, args: SafArgs, fd: Int): SafResult {
         val shown = "/shared/$tree" + args.rel.joinToString("") { "/$it" }
         return try {
             val treeUri = SafTrees.all(ctx)[tree] ?: throw SafError("not_found", "$shown: no such tree")
@@ -59,8 +66,11 @@ object SafFs {
             when (op) {
                 "stat" -> ok(stat(fs.walk(args.rel)))
                 "list" -> ok(fs.list(args.rel))
-                "read" -> SafResult(okJson(JSONObject.NULL), fs.read(args.rel, args.max ?: Long.MAX_VALUE))
-                "write" -> ok(fs.write(args.rel, data ?: ByteArray(0)))
+                "open" -> SafResult(okJson(JSONObject.NULL), fs.open(args.rel).detachFd())
+                "prepare" -> fs.prepare(args.rel).let { (value, storage) ->
+                    SafResult(okJson(value), storage?.detachFd() ?: NO_FD)
+                }
+                "fill" -> ok(fs.fill(args.rel, fd))
                 "mkdir" -> ok(fs.mkdir(args.rel))
                 "remove" -> ok(fs.remove(args.rel, args.recursive))
                 else -> throw SafError("not_supported", "$shown: $op is not supported")
@@ -78,10 +88,10 @@ object SafFs {
 
     private fun okJson(value: Any): String = JSONObject().put("ok", true).put("value", value).toString()
 
-    private fun ok(value: Any): SafResult = SafResult(okJson(value), null)
+    private fun ok(value: Any): SafResult = SafResult(okJson(value), NO_FD)
 
     private fun err(code: String, message: String) =
-        SafResult(JSONObject().put("ok", false).put("code", code).put("message", message).toString(), null)
+        SafResult(JSONObject().put("ok", false).put("code", code).put("message", message).toString(), NO_FD)
 
     private fun stat(d: Doc): JSONObject = JSONObject()
         .put("kind", if (d.isDir) "directory" else "file")
@@ -125,22 +135,15 @@ object SafFs {
             return out
         }
 
-        fun read(rel: List<String>, max: Long): ByteArray {
+        /** The document, open for reading. A cloud provider's descriptor can be a pipe. */
+        fun open(rel: List<String>): ParcelFileDescriptor {
             val d = walk(rel)
             if (d.isDir) throw SafError("is_directory", "$shown: is a directory")
-            val input = r.openInputStream(uri(d)) ?: throw SafError("unknown", "$shown: no input stream")
-            return input.use {
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = it.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > max) throw SafError("invalid", "LimitExceeded: $shown is larger than $max bytes")
-                }
-                out.toByteArray()
-            }
+            return read(uri(d))
         }
+
+        private fun read(uri: Uri): ParcelFileDescriptor =
+            r.openFileDescriptor(uri, "r") ?: throw SafError("unknown", "$shown: no descriptor")
 
         /** The parent directory of [rel] (not the tree's root itself) and the last name. */
         private fun parent(rel: List<String>): Pair<Doc, String> {
@@ -163,17 +166,31 @@ object SafFs {
         }
 
         /**
-         * Create or replace. Not atomic: SAF has no rename-over, so a failure partway (provider
-         * error, storage full) can leave a newly created empty file, or the old file truncated
-         * (`"wt"`) and partly written. The caller sees the error; nothing is rolled back.
+         * Finds the document that [fill] overwrites, or creates it empty: `{"created":b,"size":n}`, and a descriptor on
+         * its storage. It is opened for reading, which changes nothing, and only on the phone's own provider: a cloud
+         * one would fetch the whole document for it.
          */
-        fun write(rel: List<String>, data: ByteArray): Any {
+        fun prepare(rel: List<String>): Pair<JSONObject, ParcelFileDescriptor?> {
             val (p, name) = parent(rel)
             val existing = child(p, name)
             if (existing?.isDir == true) throw SafError("is_directory", "$shown: is a directory")
             val uri = existing?.let(::uri) ?: create(p, mimeFor(name), name)
-            val out = r.openOutputStream(uri, "wt") ?: throw SafError("unknown", "$shown: no output stream")
-            out.use { it.write(data) }
+            val storage = if (treeUri.authority == LOCAL_STORAGE) runCatching { read(uri) }.getOrNull() else null
+            val value = JSONObject().put("created", existing == null).put("size", maxOf(existing?.size ?: 0, 0))
+            return value to storage
+        }
+
+        /**
+         * Replaces the document's content with that of descriptor [fd], from its position on. Not atomic: SAF has no
+         * rename-over, so a failure partway leaves the document cut short. Rust keeps the content for that case.
+         */
+        fun fill(rel: List<String>, fd: Int): Any {
+            val out = r.openOutputStream(uri(walk(rel)), "wt") ?: throw SafError("unknown", "$shown: no output stream")
+            out.use {
+                ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.fromFd(fd)).use { from ->
+                    from.copyTo(it, 1 shl 16)
+                }
+            }
             return JSONObject.NULL
         }
 

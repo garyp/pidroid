@@ -2,9 +2,11 @@
 
 use crate::common;
 
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use common::{end_task, lease, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
@@ -12,11 +14,9 @@ use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Match, Verb};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval};
-use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
+use pidroid_core::disk_space::{DiskSpace, Space, RESERVE_BYTES};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
-use pidroid_core::vfs::{
-    DirSharedFs, FsError, SharedEntry, SharedFs, SharedStat, MAX_SHARED_READER_BYTES,
-};
+use pidroid_core::vfs::{DirSharedFs, FsError, Prepared, SharedEntry, SharedFs, SharedStat};
 use serde_json::{json, Value};
 
 /// No request reaches it; these agents never make a model call.
@@ -1384,8 +1384,8 @@ async fn writes_keep_the_storage_reserve() {
 struct Shared {
     f: Fixture,
     fs: Arc<DirSharedFs>,
-    /// The provider the agent has: `fs`, counting its calls.
-    counting: Arc<Counting>,
+    /// The provider the agent has, over `fs`.
+    provider: Arc<Provider>,
     /// The on-disk directory of tree `docs`.
     docs: PathBuf,
     _tree_dir: tempfile::TempDir,
@@ -1393,21 +1393,26 @@ struct Shared {
 
 impl Shared {
     async fn new() -> Self {
+        Self::with_config(|_| {}).await
+    }
+
+    async fn with_config(edit: impl FnOnce(&mut AgentConfig)) -> Self {
         let tree_dir = tempfile::tempdir().unwrap();
         let docs = tree_dir.path().join("docs");
         std::fs::create_dir(&docs).unwrap();
         let fs = Arc::new(DirSharedFs::new());
         fs.add_tree("docs", docs.clone());
-        let counting = Arc::new(Counting {
-            inner: fs.clone(),
-            calls: AtomicUsize::new(0),
-        });
-        let provider = counting.clone();
-        let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
+        let provider = Provider::new(fs.clone());
+        let shared = provider.clone();
+        let f = Fixture::with_config(move |cfg| {
+            cfg.shared = Some(shared);
+            edit(cfg);
+        })
+        .await;
         Self {
             f,
             fs,
-            counting,
+            provider,
             docs,
             _tree_dir: tree_dir,
         }
@@ -1724,38 +1729,101 @@ async fn shared_refusals_and_ambiguity() {
     assert_err(s.f.read("/shared/docs/gone.txt").await, "not_found", "");
 }
 
-/// A [`SharedFs`] that counts the calls it passes to `inner`.
-struct Counting {
+/// A [`SharedFs`] over `inner` that counts its calls and can behave as a difficult provider.
+struct Provider {
     inner: Arc<DirSharedFs>,
     calls: AtomicUsize,
+    fills: AtomicUsize,
+    /// `open` gives a pipe.
+    pipe: AtomicBool,
+    /// The size `stat` states of every file.
+    stated: Mutex<Option<u64>>,
+    /// What `prepare` tells of the document's storage.
+    space: Mutex<Option<Space>>,
+    /// `fill` empties the document, writes a byte and fails as Android does on a full disk.
+    break_fill: AtomicBool,
+    /// `fill` first copies the files of one folder to another.
+    on_fill: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// Runs once, at the next `open`.
+    on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-impl Counting {
+impl Provider {
+    fn new(inner: Arc<DirSharedFs>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: AtomicUsize::new(0),
+            fills: AtomicUsize::new(0),
+            pipe: AtomicBool::new(false),
+            stated: Mutex::new(None),
+            space: Mutex::new(None),
+            break_fill: AtomicBool::new(false),
+            on_fill: Mutex::new(None),
+            on_open: Mutex::new(None),
+        })
+    }
+
     fn count(&self) {
         self.calls.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-impl SharedFs for Counting {
+impl SharedFs for Provider {
     fn trees(&self) -> Vec<String> {
         self.count();
         self.inner.trees()
     }
     fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
         self.count();
-        self.inner.stat(tree, rel)
+        let mut s = self.inner.stat(tree, rel)?;
+        if let Some(size) = *self.stated.lock().unwrap() {
+            s.size = size;
+        }
+        Ok(s)
     }
     fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
         self.count();
         self.inner.list(tree, rel)
     }
-    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+    fn open(&self, tree: &str, rel: &[&str]) -> Result<File, FsError> {
         self.count();
-        self.inner.read(tree, rel, max)
+        let hook = self.on_open.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut file = self.inner.open(tree, rel)?;
+        if !self.pipe.load(Ordering::SeqCst) {
+            return Ok(file);
+        }
+        let (r, mut w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut file, &mut w));
+        Ok(File::from(std::os::fd::OwnedFd::from(r)))
     }
-    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
+    fn prepare(&self, tree: &str, rel: &[&str]) -> Result<Prepared, FsError> {
         self.count();
-        self.inner.write(tree, rel, bytes)
+        let mut p = self.inner.prepare(tree, rel)?;
+        p.space = *self.space.lock().unwrap();
+        Ok(p)
+    }
+    fn fill(&self, tree: &str, rel: &[&str], from: &File) -> Result<(), FsError> {
+        self.count();
+        self.fills.fetch_add(1, Ordering::SeqCst);
+        if let Some((from, to)) = &*self.on_fill.lock().unwrap() {
+            let _ = std::fs::remove_dir_all(to);
+            std::fs::create_dir_all(to).unwrap();
+            for name in names_in(from) {
+                std::fs::copy(from.join(&name), to.join(&name)).unwrap();
+            }
+        }
+        if self.break_fill.load(Ordering::SeqCst) {
+            let one = tempfile::tempfile().unwrap();
+            one.write_all_at(b"n", 0).unwrap();
+            self.inner.fill(tree, rel, &one)?;
+            return Err(self
+                .inner
+                .failed("java.io.IOException: write failed: ENOSPC (No space left on device)"));
+        }
+        self.inner.fill(tree, rel, from)
     }
     fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
         self.count();
@@ -1808,475 +1876,583 @@ async fn shared_denied_ops_never_reach_the_provider() {
                 .await,
         );
     }
-    assert_eq!(s.counting.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(s.provider.calls.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read(s.docs.join("a.txt")).unwrap(), b"a");
 }
 
-/// Fix round 1: in-memory readers hold at most `MAX_SHARED_READER_BYTES` together, checked
-/// before the provider reads; closing one gives its bytes back.
+/// A `/shared` file of any size is read by offset, and so is one whose provider gives a stream that cannot seek.
 #[tokio::test]
-async fn shared_reader_memory_is_capped() {
-    let s = Shared::new().await;
-    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
-    let size = MAX_SHARED_READER_BYTES / 2 - 1;
-    for name in ["a", "b", "c"] {
-        let file = std::fs::File::create(s.docs.join(name)).unwrap();
+async fn shared_reads_a_40_mib_file_by_offset() {
+    let size: u64 = 40 << 20;
+    for pipe in [false, true] {
+        let s = Shared::new().await;
+        s.provider.pipe.store(pipe, Ordering::SeqCst);
+        s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+        let file = std::fs::File::create(s.docs.join("big")).unwrap();
         file.set_len(size).unwrap();
-    }
-    let big = std::fs::File::create(s.docs.join("big")).unwrap();
-    big.set_len((32 << 20) + 1).unwrap();
-    let open = |name: &str| {
-        s.f.call(
-            "vfs_open_reader",
-            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}),
-        )
-    };
-    assert_err(open("big").await, "invalid", "LimitExceeded");
-    let a = open("a").await.unwrap()["id"].clone();
-    open("b").await.unwrap();
-    let before = s.counting.calls.load(Ordering::SeqCst);
-    assert_err(open("c").await, "invalid", "LimitExceeded");
-    // Only the stat: the provider never read the file that did not fit.
-    assert_eq!(s.counting.calls.load(Ordering::SeqCst), before + 1);
-    s.f.call("vfs_reader_close", json!({ "id": a }))
-        .await
-        .unwrap();
-    let c = open("c").await.unwrap()["id"].clone();
-    let info =
-        s.f.call("vfs_reader_info", json!({ "id": c }))
-            .await
-            .unwrap();
-    assert_eq!(info["size"], size);
-}
-
-/// A [`SharedFs`] that states a 1-byte file but reads back more than `max` (a misbehaving
-/// provider).
-struct Oversized(Arc<DirSharedFs>);
-
-impl SharedFs for Oversized {
-    fn trees(&self) -> Vec<String> {
-        self.0.trees()
-    }
-    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
-        let mut s = self.0.stat(tree, rel)?;
-        s.size = 1;
-        Ok(s)
-    }
-    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
-        self.0.list(tree, rel)
-    }
-    fn read(&self, _tree: &str, _rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
-        Ok(vec![0u8; max as usize + 1])
-    }
-    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
-        self.0.write(tree, rel, bytes)
-    }
-    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
-        self.0.mkdir(tree, rel)
-    }
-    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
-        self.0.remove(tree, rel, recursive)
-    }
-}
-
-/// Task 9 (Task 4 review): the per-file cap holds even when the provider returns more than it
-/// was asked for.
-#[tokio::test]
-async fn shared_read_refuses_an_oversized_provider_result() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    let fs = Arc::new(DirSharedFs::new());
-    fs.add_tree("docs", tree_dir.path().to_path_buf());
-    std::fs::write(tree_dir.path().join("a.txt"), b"a").unwrap();
-    let provider = Arc::new(Oversized(fs));
-    let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
-    f.agent
-        .grants()
-        .set(read_grant("/shared/docs", Mode::Allow, GrantScope::Always))
-        .unwrap();
-    assert_err(
-        f.read("/shared/docs/a.txt").await,
-        "invalid",
-        "LimitExceeded",
-    );
-}
-
-/// Task 9 (Task 4 review): a runtime restart closes the `/shared` readers of the old runtime and
-/// gives their bytes back, even while something still holds the old VFS.
-#[tokio::test]
-async fn shared_readers_closed_on_restart() {
-    let s = Shared::new().await;
-    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
-    let size = MAX_SHARED_READER_BYTES / 2 - 1;
-    for name in ["a", "b"] {
-        let file = std::fs::File::create(s.docs.join(name)).unwrap();
-        file.set_len(size).unwrap();
-    }
-    let open = |name: &str| {
-        s.f.call(
-            "vfs_open_reader",
-            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}),
-        )
-    };
-    let a = open("a").await.unwrap()["id"].clone();
-    // Holds the old runtime's VFS past the restart.
-    let old_info = s.f.agent.debug_host_fn("vfs_reader_info").await.unwrap();
-    s.f.agent.debug_poison_runtime().await.unwrap();
-    let out = old_info(Message::json(json!({ "id": a }).to_string()))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&out.json).unwrap();
-    assert_eq!(v["ok"], json!(false), "{v}");
-    assert_eq!(v["error"]["code"], "invalid", "{v}");
-    // The new runtime has the whole budget.
-    open("a").await.unwrap();
-    open("b").await.unwrap();
-}
-
-/// A [`SharedFs`] whose reads wait until [`Gated::open`]; counts the reads started and records
-/// the `max` each was given. With `stated`, `stat` reports that size for every file (SAF
-/// reports 0 when it does not know).
-struct Gated {
-    inner: Arc<DirSharedFs>,
-    stated: Option<u64>,
-    reads: AtomicUsize,
-    maxes: std::sync::Mutex<Vec<u64>>,
-    open: std::sync::Mutex<bool>,
-    opened: std::sync::Condvar,
-}
-
-impl Gated {
-    fn new(inner: Arc<DirSharedFs>, stated: Option<u64>, open: bool) -> Arc<Self> {
-        Arc::new(Self {
-            inner,
-            stated,
-            reads: AtomicUsize::new(0),
-            maxes: std::sync::Mutex::new(Vec::new()),
-            open: std::sync::Mutex::new(open),
-            opened: std::sync::Condvar::new(),
-        })
-    }
-
-    fn open(&self) {
-        *self.open.lock().unwrap() = true;
-        self.opened.notify_all();
-    }
-}
-
-impl SharedFs for Gated {
-    fn trees(&self) -> Vec<String> {
-        self.inner.trees()
-    }
-    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
-        let mut s = self.inner.stat(tree, rel)?;
-        if let Some(size) = self.stated.filter(|_| !rel.is_empty()) {
-            s.size = size;
-        }
-        Ok(s)
-    }
-    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
-        self.inner.list(tree, rel)
-    }
-    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
-        self.maxes.lock().unwrap().push(max);
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let mut open = self.open.lock().unwrap();
-        while !*open {
-            open = self.opened.wait(open).unwrap();
-        }
-        drop(open);
-        self.inner.read(tree, rel, max)
-    }
-    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
-        self.inner.write(tree, rel, bytes)
-    }
-    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
-        self.inner.mkdir(tree, rel)
-    }
-    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
-        self.inner.remove(tree, rel, recursive)
-    }
-}
-
-/// Tree `docs` over `dir`.
-fn docs_tree(dir: &tempfile::TempDir) -> Arc<DirSharedFs> {
-    let inner = Arc::new(DirSharedFs::new());
-    inner.add_tree("docs", dir.path().to_path_buf());
-    inner
-}
-
-/// An agent whose `/shared` is `gated`, with reads of `/shared/docs` allowed.
-async fn gated_fixture(gated: &Arc<Gated>) -> Fixture {
-    let provider = gated.clone();
-    let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
-    f.agent
-        .grants()
-        .set(read_grant("/shared/docs", Mode::Allow, GrantScope::Always))
-        .unwrap();
-    f
-}
-
-/// Opens `/shared/docs/<name>` with `open_fn` in a task; its result is Durable's shape.
-fn spawn_open(
-    open_fn: &pidroid_core::runtime::HostFn,
-    name: &str,
-) -> tokio::task::JoinHandle<Value> {
-    let open_fn = open_fn.clone();
-    let msg = Message::json(
-        json!({"path": format!("/shared/docs/{name}"), "noFollow": false}).to_string(),
-    );
-    tokio::spawn(async move {
-        let out = open_fn(msg).await.unwrap();
-        serde_json::from_str::<Value>(&out.json).unwrap()
-    })
-}
-
-/// Waits (at most 10 s) until `done` of `tasks` have finished and `gated` has started `reads`
-/// reads; returns whether it happened, opening the gate either way (so a failure leaves no
-/// read blocked).
-async fn held(
-    gated: &Gated,
-    tasks: &[tokio::task::JoinHandle<Value>],
-    done: usize,
-    reads: usize,
-) -> bool {
-    let ok = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let finished = tasks.iter().filter(|t| t.is_finished()).count();
-            if finished == done && gated.reads.load(Ordering::SeqCst) == reads {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .is_ok();
-    gated.open();
-    ok
-}
-
-/// Durable's result shape is a `LimitExceeded` refusal.
-fn is_limit_exceeded(v: &Value) -> bool {
-    v["ok"] == json!(false)
-        && v["error"]["code"] == "invalid"
-        && v["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("LimitExceeded"))
-}
-
-/// Task 2 (1b): concurrent `/shared` opens reserve their stated size before the provider
-/// reads, so the reader budget holds while reads are in flight: of four 32 MiB opens under the
-/// 64 MiB budget, two read and two are refused at once. Closing gives every byte back.
-#[tokio::test]
-async fn concurrent_shared_reads_reserve_first() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    let size = MAX_SHARED_READER_BYTES / 2;
-    for name in ["a", "b", "c", "d"] {
-        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
-        file.set_len(size).unwrap();
-    }
-    let gated = Gated::new(docs_tree(&tree_dir), None, false);
-    let f = gated_fixture(&gated).await;
-    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
-    let open = |name: &str| spawn_open(&open_fn, name);
-    let tasks: Vec<_> = ["a", "b", "c", "d"].into_iter().map(open).collect();
-    // Two refusals while two reads are still held at the gate.
-    assert!(
-        held(&gated, &tasks, 2, 2).await,
-        "reads started: {}",
-        gated.reads.load(Ordering::SeqCst)
-    );
-    let mut ids = Vec::new();
-    let mut limited = 0;
-    for t in tasks {
-        let v = t.await.unwrap();
-        if v["ok"] == json!(true) {
-            ids.push(v["value"]["id"].clone());
-        } else {
-            assert!(is_limit_exceeded(&v), "{v}");
-            limited += 1;
-        }
-    }
-    assert_eq!((ids.len(), limited), (2, 2));
-    assert_eq!(gated.reads.load(Ordering::SeqCst), 2);
-    for id in ids {
-        f.call("vfs_reader_close", json!({ "id": id }))
-            .await
-            .unwrap();
-    }
-    // The whole budget is free again: two more 32 MiB readers fit.
-    for name in ["c", "d"] {
-        let v = open(name).await.unwrap();
-        assert_eq!(v["ok"], json!(true), "{v}");
-    }
-}
-
-/// Task 2 review (I2): a provider that states no size (SAF reports 0 when it does not know)
-/// gets the whole per-file cap reserved before it reads, and is never asked for more: of three
-/// concurrent opens, two reserve 32 MiB each and the third is refused at once. Each reader then
-/// holds only its real length.
-#[tokio::test]
-async fn shared_unknown_size_reserves_the_cap() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    for name in ["a", "b", "c", "d"] {
-        std::fs::write(tree_dir.path().join(name), vec![7u8; 1024]).unwrap();
-    }
-    let gated = Gated::new(docs_tree(&tree_dir), Some(0), false);
-    let f = gated_fixture(&gated).await;
-    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
-    let tasks: Vec<_> = ["a", "b", "c"]
-        .into_iter()
-        .map(|n| spawn_open(&open_fn, n))
-        .collect();
-    assert!(
-        held(&gated, &tasks, 1, 2).await,
-        "reads started: {}",
-        gated.reads.load(Ordering::SeqCst)
-    );
-    let mut ok = 0;
-    for t in tasks {
-        let v = t.await.unwrap();
-        if v["ok"] == json!(true) {
-            let info = f
-                .call("vfs_reader_info", json!({ "id": v["value"]["id"] }))
+        file.write_all_at(b"near the end", size - 100).unwrap();
+        let opened =
+            s.f.call("vfs_open_reader", json!({"path": "/shared/docs/big"}))
                 .await
                 .unwrap();
-            assert_eq!(info["size"], 1024);
-            ok += 1;
-        } else {
-            assert!(is_limit_exceeded(&v), "{v}");
-        }
+        let id = &opened["id"];
+        let info =
+            s.f.call("vfs_reader_info", json!({ "id": id }))
+                .await
+                .unwrap();
+        assert_eq!(info["size"], size, "pipe: {pipe}");
+        assert_eq!(info["path"], "/shared/docs/big");
+        assert!(info["mtimeMs"].as_u64().unwrap() > 0);
+        let got =
+            s.f.reader_read(id, json!(size - 100), json!(12))
+                .await
+                .unwrap();
+        assert_eq!(got, b"near the end", "pipe: {pipe}");
+        // A copy of a stream has no name.
+        assert_eq!(staged(&s.f), Vec::<String>::new());
     }
-    assert_eq!(ok, 2);
-    // Resized to their real lengths, the two readers leave room for another 32 MiB reservation.
-    let v = spawn_open(&open_fn, "d").await.unwrap();
-    assert_eq!(v["ok"], json!(true), "{v}");
-    let max_read = MAX_SHARED_READER_BYTES / 2;
-    assert!(
-        gated.maxes.lock().unwrap().iter().all(|m| *m == max_read),
-        "{:?}",
-        gated.maxes.lock().unwrap()
-    );
 }
 
-/// Task 2 review (I2): the provider is asked for no more than the stated size reserved, so a
-/// file larger than it states is `LimitExceeded`, never read past its reservation.
+/// A stream that ends before the size its provider states is an error, not a shorter file.
 #[tokio::test]
-async fn shared_read_stops_at_the_stated_size() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    std::fs::write(tree_dir.path().join("a"), vec![7u8; 1024]).unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), Some(10), true);
-    let f = gated_fixture(&gated).await;
-    assert_err(f.read("/shared/docs/a").await, "invalid", "LimitExceeded");
-    assert_eq!(*gated.maxes.lock().unwrap(), [10]);
+async fn a_shared_stream_that_ends_early_is_an_error() {
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+    s.provider.pipe.store(true, Ordering::SeqCst);
+    std::fs::write(s.docs.join("a"), b"abc").unwrap();
+    *s.provider.stated.lock().unwrap() = Some(10);
+    let err = s.f.read("/shared/docs/a").await.unwrap_err();
+    assert!(err.1.contains("ended early"), "{err:?}");
 }
 
-/// Task 2 review (I3): a grep of a `/shared` file reserves its bytes from the reader budget
-/// while it reads, and gives them back after.
+/// A runtime restart closes the readers and writers of the old runtime, even while something still holds the old VFS.
+/// What a writer had staged is discarded.
 #[tokio::test]
-async fn shared_grep_reserves_while_reading() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    let size = MAX_SHARED_READER_BYTES / 2;
-    for name in ["a", "b"] {
-        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
-        file.set_len(size).unwrap();
+async fn a_runtime_that_ends_closes_its_handles() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"old").await.unwrap();
+    let r = f
+        .call("vfs_open_reader", json!({"path": "/workspace/a"}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    let w = f.open_writer("/workspace/a", "replace").await.unwrap();
+    f.writer_write(&w, 0, b"new").await.unwrap();
+    assert_eq!(staged(&f).len(), 1);
+    // Holds the old runtime's VFS past the restart.
+    let old_info = f.agent.debug_host_fn("vfs_reader_info").await.unwrap();
+    f.agent.debug_poison_runtime().await.unwrap();
+    for id in [r, w] {
+        let out = old_info(Message::json(json!({ "id": id }).to_string()))
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_str(&out.json).unwrap();
+        assert_eq!(v["ok"], json!(false), "{v}");
+        assert_eq!(v["error"]["code"], "invalid", "{v}");
     }
-    std::fs::write(tree_dir.path().join("notes.txt"), b"one\ntwo needle\n").unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), None, true);
-    let f = gated_fixture(&gated).await;
-    let grep = || {
-        f.call(
-            "vfs_grep_file",
-            json!({"path": "/shared/docs/notes.txt", "pattern": "needle", "maxMatches": 5}),
-        )
-    };
-    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
-    let a = spawn_open(&open_fn, "a").await.unwrap();
-    let b = spawn_open(&open_fn, "b").await.unwrap();
+    assert_eq!(staged(&f), Vec::<String>::new());
     assert_eq!(
-        (a["ok"].clone(), b["ok"].clone()),
-        (json!(true), json!(true))
+        std::fs::read(f.vfs_dir().join("workspace/a")).unwrap(),
+        b"old"
     );
-    // The budget is full: the grep leaves the file out, before the provider reads.
-    let reads = gated.reads.load(Ordering::SeqCst);
-    assert_eq!(grep().await.unwrap(), json!({"skipped": "busy"}));
-    assert_eq!(gated.reads.load(Ordering::SeqCst), reads);
-    f.call("vfs_reader_close", json!({ "id": a["value"]["id"] }))
+}
+
+// ---- Writers ----
+
+/// The names in the staging folder.
+fn staged(f: &Fixture) -> Vec<String> {
+    names_in(&f.vfs_dir().join(".staging"))
+}
+
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+impl Fixture {
+    async fn open_writer(&self, path: &str, flag: &str) -> Result<Value, (String, String)> {
+        self.open_writer_in(path, flag, None).await
+    }
+
+    async fn open_writer_in(
+        &self,
+        path: &str,
+        flag: &str,
+        call: Option<&str>,
+    ) -> Result<Value, (String, String)> {
+        let args = json!({"path": path, "flag": flag, "call": call});
+        Ok(self.call("vfs_open_writer", args).await?["id"].clone())
+    }
+
+    async fn writer_write(
+        &self,
+        id: &Value,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), (String, String)> {
+        let args = json!({"id": id, "offset": offset, "data": {"$buf": 0}});
+        self.call_bufs("vfs_writer_write", args, vec![data.to_vec()])
+            .await?;
+        Ok(())
+    }
+
+    async fn writer_close(&self, id: &Value, commit: bool) -> Result<(), (String, String)> {
+        self.call("vfs_writer_close", json!({"id": id, "commit": commit}))
+            .await?;
+        Ok(())
+    }
+
+    /// Opens, writes `data` at 0 and commits.
+    async fn put(&self, path: &str, flag: &str, data: &[u8]) -> Result<(), (String, String)> {
+        let id = self.open_writer(path, flag).await?;
+        self.writer_write(&id, 0, data).await?;
+        self.writer_close(&id, true).await
+    }
+}
+
+/// A file written in pieces asks once, for the path the user sees, and the old file stays until the commit.
+#[tokio::test]
+async fn a_large_replace_asks_once_and_keeps_the_old_file_until_commit() {
+    const PIECE: usize = 8 << 20;
+    let f = Fixture::new().await;
+    let file = f.vfs_dir().join("files/big");
+    std::fs::write(&file, b"old").unwrap();
+    let k = live_call(&f.agent, "t1").await;
+    let (id, cards) = tokio::join!(
+        f.open_writer_in("/files/big", "replace", Some(&k)),
+        answer_cards(&f.agent, 1, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
+    );
+    let id = id.unwrap();
+    assert_eq!(files_write_path(&cards[0]), "/files/big");
+    for n in 0..5 {
+        f.writer_write(&id, (n * PIECE) as u64, &vec![n as u8; PIECE])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+    }
+    f.writer_close(&id, true).await.unwrap();
+    assert!(f.agent.approvals().pending().unwrap().is_empty());
+    let got = std::fs::read(&file).unwrap();
+    assert_eq!(got.len(), 5 * PIECE);
+    assert!((0..5).all(|n| got[n * PIECE] == n as u8 && got[(n + 1) * PIECE - 1] == n as u8));
+    assert_eq!(staged(&f), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_replace_closed_without_commit_changes_nothing() {
+    let f = Fixture::new().await;
+    let id = f
+        .open_writer("/workspace/new/deep/a", "replace")
         .await
         .unwrap();
-    let found = grep().await.unwrap();
-    assert!(found.to_string().contains("needle"), "{found}");
-    // The grep gave its bytes back: a 32 MiB reader fits again.
-    let a = spawn_open(&open_fn, "a").await.unwrap();
-    assert_eq!(a["ok"], json!(true), "{a}");
+    f.writer_write(&id, 0, b"x").await.unwrap();
+    assert_eq!(staged(&f).len(), 1);
+    f.writer_close(&id, false).await.unwrap();
+    assert_eq!(staged(&f), Vec::<String>::new());
+    assert!(!f.vfs_dir().join("workspace/new").exists());
+    // Closed: it takes nothing more. Closing without a commit again is fine.
+    assert_err(f.writer_write(&id, 0, b"x").await, "invalid", "");
+    assert_err(f.writer_close(&id, true).await, "invalid", "");
+    f.writer_close(&id, false).await.unwrap();
+    // A commit makes the missing folders, as `vfs_write` does.
+    f.put("/workspace/new/deep/a", "replace", b"x")
+        .await
+        .unwrap();
+    assert_eq!(f.read("/workspace/new/deep/a").await.unwrap(), b"x");
 }
 
-/// A `/shared` grep of a file over 1 MiB searches it; only a file over what the provider reads
-/// whole (32 MiB) is left out.
 #[tokio::test]
-async fn shared_grep_searches_up_to_the_read_cap() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    let text = format!("{}needle\n", "hay\n".repeat(600_000));
-    std::fs::write(tree_dir.path().join("big.txt"), text).unwrap();
-    let huge = std::fs::File::create(tree_dir.path().join("huge")).unwrap();
-    huge.set_len(MAX_SHARED_READER_BYTES / 2 + 1).unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), None, true);
-    let f = gated_fixture(&gated).await;
-    let grep = |name: &str| {
-        let args =
-            json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 5});
-        f.call("vfs_grep_file", args)
-    };
-    let found = grep("big.txt").await.unwrap();
-    assert_eq!(found["lines"][0]["line"], 600_001, "{found}");
-    assert_eq!(grep("huge").await.unwrap(), json!({"skipped": "large"}));
+async fn staging_is_emptied_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("vfs/.staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("left"), b"half").unwrap();
+    let agent = Agent::start(test_config(dir.path(), NO_SERVER))
+        .await
+        .unwrap();
+    assert_eq!(names_in(&staging), Vec::<String>::new());
+    assert!(!dir.path().join("vfs/workspace/recovered").exists());
+    drop(agent);
 }
 
-/// A provider that states size 0 (empty, or unknown) costs a grep a small reservation, and only
-/// a file that turns out larger asks for the whole read; with no room for that, the file is left
-/// out rather than failing the search.
+/// A handle opened under a "Once" approval ends with it: its call is over, so a write is refused and files no card.
 #[tokio::test]
-async fn shared_grep_of_an_unsized_file_fits_beside_readers() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    for (name, size) in [("a", MAX_SHARED_READER_BYTES / 2), ("b", 1 << 20)] {
-        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
-        file.set_len(size).unwrap();
+async fn a_writer_ends_with_its_permission() {
+    let f = Fixture::new().await;
+    std::fs::write(f.vfs_dir().join("files/a"), b"old").unwrap();
+    for flag in ["replace", "a"] {
+        let task = format!("t-{flag}");
+        let k = live_call(&f.agent, &task).await;
+        let (id, _) = tokio::join!(
+            f.open_writer_in("/files/a", flag, Some(&k)),
+            answer_cards(&f.agent, 1, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
+        );
+        let id = id.unwrap();
+        f.writer_write(&id, 0, b"").await.unwrap();
+        end_task(&f.agent, &task).await;
+        let refused = "CapabilityRequired: write /fs/files/a";
+        assert_err(
+            f.writer_write(&id, 0, b"x").await,
+            "permission_denied",
+            refused,
+        );
+        assert!(f.agent.approvals().pending().unwrap().is_empty());
+        if flag == "replace" {
+            assert_err(
+                f.writer_close(&id, true).await,
+                "permission_denied",
+                refused,
+            );
+        }
     }
-    std::fs::write(tree_dir.path().join("empty"), b"").unwrap();
-    std::fs::write(tree_dir.path().join("small"), b"needle\n").unwrap();
-    let text = format!("{}needle\n", "hay\n".repeat(100_000));
-    std::fs::write(tree_dir.path().join("larger"), text).unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), Some(0), true);
-    let f = gated_fixture(&gated).await;
-    let grep = |name: &str| {
-        let args =
-            json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 5});
-        f.call("vfs_grep_file", args)
+    assert_eq!(std::fs::read(f.vfs_dir().join("files/a")).unwrap(), b"old");
+    assert_eq!(staged(&f), Vec::<String>::new());
+}
+
+/// The commit looks at the path again: a link, or a folder, put there meanwhile is not written through or replaced.
+#[tokio::test]
+async fn a_commit_checks_the_path_again() {
+    let f = Fixture::new().await;
+    let outside = f.dir.path().join("outside");
+    std::fs::write(&outside, b"mine").unwrap();
+    let id = f.open_writer("/workspace/a", "replace").await.unwrap();
+    std::os::unix::fs::symlink(&outside, f.vfs_dir().join("workspace/a")).unwrap();
+    assert_err(f.writer_close(&id, true).await, "permission_denied", "");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+    let id = f.open_writer("/workspace/b", "replace").await.unwrap();
+    std::fs::create_dir(f.vfs_dir().join("workspace/b")).unwrap();
+    assert_err(f.writer_close(&id, true).await, "is_directory", "");
+    assert_eq!(staged(&f), Vec::<String>::new());
+}
+
+/// The flags of Node's `open`, on a disk mount and in `/shared`.
+#[tokio::test]
+async fn flags_follow_node() {
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared", Mode::Allow);
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    for dir in ["/workspace", "/shared/docs"] {
+        eprintln!("case: {dir}");
+        let f = &s.f;
+        let at = format!("{dir}/a");
+        assert_err(f.open_writer(&at, "r+").await, "not_found", "");
+        f.put(&at, "wx", b"one").await.unwrap();
+        let e = f.open_writer(&at, "wx").await.unwrap_err();
+        assert_eq!(e, ("invalid".into(), format!("{at}: already exists")));
+        // Appends, wherever the write says.
+        f.put(&at, "a", b"two").await.unwrap();
+        assert_eq!(f.read(&at).await.unwrap(), b"onetwo");
+        f.put(&at, "r+", b"ON").await.unwrap();
+        assert_eq!(f.read(&at).await.unwrap(), b"ONetwo");
+        f.put(&at, "w", b"new").await.unwrap();
+        assert_eq!(f.read(&at).await.unwrap(), b"new");
+        // Opened and closed: `w` empties, `a` creates.
+        for (name, flag, want) in [("a", "w", &b""[..]), ("b", "a", b"")] {
+            let id = f.open_writer(&format!("{dir}/{name}"), flag).await.unwrap();
+            f.writer_close(&id, true).await.unwrap();
+            assert_eq!(f.read(&format!("{dir}/{name}")).await.unwrap(), want);
+        }
+        f.call("vfs_mkdir", json!({"path": format!("{dir}/d")}))
+            .await
+            .unwrap();
+        for flag in ["r+", "w", "a", "replace"] {
+            let e = f.open_writer(&format!("{dir}/d"), flag).await.unwrap_err();
+            assert_eq!(e.0, "is_directory", "{flag}: {}", e.1);
+        }
+        // Only `replace` makes missing folders, and only on a disk mount.
+        assert_err(
+            async {
+                let id = f.open_writer(&format!("{dir}/no/a"), "w").await?;
+                f.writer_close(&id, true).await
+            }
+            .await,
+            "not_found",
+            "",
+        );
+        assert_err(f.open_writer(&at, "rw").await, "invalid", "");
+    }
+}
+
+#[tokio::test]
+async fn writes_at_an_offset_are_read_back_through_the_same_handle() {
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared", Mode::Allow);
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    for at in ["/workspace/a", "/shared/docs/a"] {
+        let f = &s.f;
+        f.write(at, b"0123456789").await.unwrap();
+        let id = f.open_writer(at, "r+").await.unwrap();
+        f.writer_write(&id, 12, b"XY").await.unwrap();
+        f.writer_write(&id, 2, b"ab").await.unwrap();
+        let got = f.reader_read(&id, json!(0), json!(100)).await.unwrap();
+        assert_eq!(got, b"01ab456789\0\0XY");
+        let info = f
+            .call("vfs_reader_info", json!({ "id": id }))
+            .await
+            .unwrap();
+        assert_eq!((&info["size"], &info["path"]), (&json!(14), &json!(at)));
+        f.writer_close(&id, true).await.unwrap();
+        assert_eq!(f.read(at).await.unwrap(), b"01ab456789\0\0XY");
+    }
+}
+
+/// No verb implies another: a handle that only writes does not read, and `r+` needs permission to read.
+#[tokio::test]
+async fn a_write_only_handle_does_not_read() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"secret").await.unwrap();
+    for flag in ["a", "replace", "w"] {
+        let id = f.open_writer("/workspace/a", flag).await.unwrap();
+        assert_err(
+            f.reader_read(&id, json!(0), json!(6)).await,
+            "invalid",
+            "/workspace/a: not open for reading",
+        );
+        f.writer_close(&id, false).await.unwrap();
+    }
+    let s = Shared::new().await;
+    std::fs::write(s.docs.join("a"), b"secret").unwrap();
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    let calls = s.provider.calls.load(Ordering::SeqCst);
+    assert_err(
+        s.f.open_writer("/shared/docs/a", "r+").await,
+        "permission_denied",
+        "CapabilityRequired: read /fs/shared/docs/a",
+    );
+    assert_eq!(s.provider.calls.load(Ordering::SeqCst), calls);
+}
+
+/// A handle's writes, its staging and a stream's copy keep the reserve, and what is there stays.
+#[tokio::test]
+async fn handles_keep_the_storage_reserve() {
+    let free = Free::new(RESERVE_BYTES + 4);
+    let disk = free.disk();
+    let s = Shared::with_config(move |cfg| cfg.disk = disk).await;
+    s.grant(Verb::Read, "/shared", Mode::Allow);
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    std::fs::write(s.docs.join("a"), b"fives").unwrap();
+    s.f.write("/workspace/a", b"old").await.unwrap();
+    for (at, flag) in [
+        ("/workspace/a", "replace"),
+        ("/workspace/a", "a"),
+        ("/shared/docs/b", "w"),
+    ] {
+        let id = s.f.open_writer(at, flag).await.unwrap();
+        assert_full(s.f.writer_write(&id, 0, b"fives").await);
+        s.f.writer_write(&id, 0, b"four").await.unwrap();
+        s.f.writer_close(&id, false).await.unwrap();
+    }
+    assert_eq!(
+        std::fs::read(s.f.vfs_dir().join("workspace/a")).unwrap(),
+        b"oldfour"
+    );
+    assert!(!s.docs.join("b").exists());
+    assert_full(s.f.open_writer("/shared/docs/a", "r+").await);
+    assert_full(s.f.write("/shared/docs/a", b"other").await);
+    s.provider.pipe.store(true, Ordering::SeqCst);
+    assert_full(s.f.read("/shared/docs/a").await);
+    assert_eq!(std::fs::read(s.docs.join("a")).unwrap(), b"fives");
+    assert_eq!(staged(&s.f), Vec::<String>::new());
+}
+
+/// Handles share the cap of all VFS handles.
+#[tokio::test]
+async fn writers_count_as_handles() {
+    let f = Fixture::new().await;
+    f.write("/workspace/keep", b"kept").await.unwrap();
+    let mut n = 0;
+    let e = loop {
+        match f.open_writer("/workspace/a", "a").await {
+            Ok(_) => n += 1,
+            Err(e) => break e,
+        }
     };
-    let found = grep("larger").await.unwrap();
-    assert_eq!(found["lines"][0]["line"], 100_001, "{found}");
-    // 33 MiB held: less than a whole read is left.
-    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
-    for name in ["a", "b"] {
-        let v = spawn_open(&open_fn, name).await.unwrap();
-        assert_eq!(v["ok"], json!(true), "{v}");
+    assert!(n > 200 && e.1.starts_with("LimitExceeded"), "{n}: {e:?}");
+    // Refused before it empties the file.
+    f.open_writer("/workspace/keep", "w").await.unwrap_err();
+    assert_eq!(
+        f.vfs_dir().join("workspace/keep").metadata().unwrap().len(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn shared_write_is_published_on_close() {
+    let s = Shared::new().await;
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    std::fs::write(s.docs.join("a"), b"a longer old text").unwrap();
+    let id = s.f.open_writer("/shared/docs/a", "replace").await.unwrap();
+    for n in 0..40u64 {
+        s.f.writer_write(&id, n << 20, &vec![n as u8; 1 << 20])
+            .await
+            .unwrap();
     }
-    assert_eq!(grep("empty").await.unwrap()["matches"], 0);
-    assert_eq!(grep("small").await.unwrap()["matches"], 1);
-    assert_eq!(grep("larger").await.unwrap(), json!({"skipped": "busy"}));
+    assert_eq!(
+        std::fs::read(s.docs.join("a")).unwrap(),
+        b"a longer old text"
+    );
+    s.f.writer_close(&id, true).await.unwrap();
+    let got = std::fs::read(s.docs.join("a")).unwrap();
+    assert_eq!((got.len(), got[39 << 20]), (40 << 20, 39));
+    assert_eq!(staged(&s.f), Vec::<String>::new());
+    // Nothing written through `r+`: the document is not touched.
+    s.grant(Verb::Read, "/shared", Mode::Allow);
+    let id = s.f.open_writer("/shared/docs/a", "r+").await.unwrap();
+    let fills = s.provider.fills.load(Ordering::SeqCst);
+    s.f.writer_close(&id, true).await.unwrap();
+    assert_eq!(s.provider.fills.load(Ordering::SeqCst), fills);
+}
+
+/// Storage that has no room for a document is found before the old one is emptied, and a new one is removed.
+#[tokio::test]
+async fn shared_full_storage_keeps_the_old_document() {
+    let s = Shared::new().await;
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    std::fs::write(s.docs.join("a"), b"old").unwrap();
+    // A card of its own: what counts is its free space, not PiDroid's reserve. The old content makes room.
+    *s.provider.space.lock().unwrap() = Some(Space { free: 4, total: 9 });
+    for name in ["a", "new"] {
+        let e =
+            s.f.write(&format!("/shared/docs/{name}"), b"12345678")
+                .await
+                .unwrap_err();
+        assert!(e.1.ends_with(STORAGE_FULL), "{e:?}");
+        assert!(!e.1.contains("PiDroid keeps"), "{e:?}");
+    }
+    assert_eq!(names_in(&s.docs), ["a"]);
+    assert_eq!(std::fs::read(s.docs.join("a")).unwrap(), b"old");
+    s.f.write("/shared/docs/a", b"1234567").await.unwrap();
+    // Not told: the provider finds out by itself, and a new document that failed goes.
+    *s.provider.space.lock().unwrap() = None;
+    s.provider.break_fill.store(true, Ordering::SeqCst);
+    let e = s.f.write("/shared/docs/new", b"12").await.unwrap_err();
+    assert!(e.1.ends_with(STORAGE_FULL), "{e:?}");
+    assert_eq!(names_in(&s.docs), ["a"]);
+    assert!(!s.f.vfs_dir().join("workspace/recovered").exists());
+}
+
+/// On the phone's own storage a document keeps PiDroid's reserve too.
+#[tokio::test]
+async fn a_document_on_the_same_storage_keeps_the_reserve() {
+    let free = Free::new(RESERVE_BYTES + 10);
+    let disk = free.disk();
+    let s = Shared::with_config(move |cfg| cfg.disk = disk).await;
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    let total = Space::of(&std::fs::File::open(&s.docs).unwrap())
+        .unwrap()
+        .total;
+    *s.provider.space.lock().unwrap() = Some(Space {
+        free: u64::MAX,
+        total,
+    });
+    s.f.write("/shared/docs/a", b"12").await.unwrap();
+    let id = s.f.open_writer("/shared/docs/b", "w").await.unwrap();
+    s.f.writer_write(&id, 0, b"12").await.unwrap();
+    free.set(RESERVE_BYTES + 1);
+    assert_full(s.f.writer_close(&id, true).await);
+    assert_eq!(names_in(&s.docs), ["a"]);
+}
+
+/// A document cannot be replaced in one step. When its provider fails in the middle, the new content is kept in
+/// `/workspace/recovered`, and the message names it. So is one whose app was killed, at the next start.
+#[tokio::test]
+async fn a_failed_shared_replacement_keeps_the_new_content() {
+    let s = Shared::new().await;
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    s.provider.break_fill.store(true, Ordering::SeqCst);
+    // What a kill would leave: a copy of the staging folder while the document is being replaced.
+    let killed = tempfile::tempdir().unwrap();
+    let copy = killed.path().join("vfs/.staging");
+    *s.provider.on_fill.lock().unwrap() = Some((s.f.vfs_dir().join(".staging"), copy.clone()));
+    for (n, want) in [(1, "report.txt"), (2, "report (2).txt")] {
+        std::fs::write(s.docs.join("report.txt"), b"old").unwrap();
+        let text = format!("new content {n}");
+        let e =
+            s.f.write("/shared/docs/report.txt", text.as_bytes())
+                .await
+                .unwrap_err();
+        assert!(e.1.starts_with("/shared/docs/report.txt: "), "{e:?}");
+        assert!(
+            e.1.contains(&format!("/workspace/recovered/{want}")),
+            "{e:?}"
+        );
+        assert!(e.1.ends_with(STORAGE_FULL), "{e:?}");
+        assert_eq!(
+            s.f.read(&format!("/workspace/recovered/{want}"))
+                .await
+                .unwrap(),
+            text.as_bytes()
+        );
+    }
+    assert_eq!(staged(&s.f), Vec::<String>::new());
+
+    assert_eq!(names_in(&copy).len(), 2);
+    let agent = Agent::start(test_config(killed.path(), NO_SERVER))
+        .await
+        .unwrap();
+    let recovered = killed.path().join("vfs/workspace/recovered");
+    assert_eq!(names_in(&recovered), ["report.txt"]);
+    assert_eq!(
+        std::fs::read(recovered.join("report.txt")).unwrap(),
+        b"new content 2"
+    );
+    assert_eq!(names_in(&copy), Vec::<String>::new());
+    drop(agent);
+}
+
+/// The lookup of a `/shared` path that is refused does not reach its provider.
+#[tokio::test]
+async fn a_refused_shared_writer_never_reaches_the_provider() {
+    let s = Shared::new().await;
+    for flag in ["r+", "w", "wx", "a", "replace"] {
+        assert_err(
+            s.f.open_writer("/shared/docs/a", flag).await,
+            "permission_denied",
+            "CapabilityRequired",
+        );
+    }
+    assert_eq!(s.provider.calls.load(Ordering::SeqCst), 0);
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    for path in ["/shared", "/shared/docs"] {
+        assert_err(s.f.open_writer(path, "w").await, "permission_denied", "");
+    }
+}
+
+/// A `/shared` file of any size is searched, also when its provider gives a pipe or does not state the size.
+#[tokio::test]
+async fn shared_grep_searches_a_file_of_any_size() {
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+    let line = format!("{}\n", "hay ".repeat(1 << 18));
+    let text = format!("{}needle\n", line.repeat(40));
+    std::fs::write(s.docs.join("big.txt"), text).unwrap();
+    for (pipe, stated) in [(false, None), (true, None), (true, Some(0))] {
+        s.provider.pipe.store(pipe, Ordering::SeqCst);
+        *s.provider.stated.lock().unwrap() = stated;
+        let args = json!({"path": "/shared/docs/big.txt", "pattern": "needle", "maxMatches": 5});
+        let found = s.f.call("vfs_grep_file", args).await.unwrap();
+        assert_eq!(found["lines"][0]["line"], 41, "{found}");
+    }
+    assert_eq!(staged(&s.f), Vec::<String>::new());
 }
 
 /// `maxMatches: 0` asks only whether the file matches: `more`, with no lines.
 #[tokio::test]
 async fn grep_for_no_matches_says_whether_one_exists() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    std::fs::write(tree_dir.path().join("a"), "hay\nneedle\n").unwrap();
-    std::fs::write(tree_dir.path().join("b"), "hay\n").unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), None, true);
-    let f = gated_fixture(&gated).await;
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+    std::fs::write(s.docs.join("a"), "hay\nneedle\n").unwrap();
+    std::fs::write(s.docs.join("b"), "hay\n").unwrap();
     for (name, more) in [("a", true), ("b", false)] {
         let args =
             json!({"path": format!("/shared/docs/{name}"), "pattern": "needle", "maxMatches": 0});
-        let found = f.call("vfs_grep_file", args).await.unwrap();
+        let found = s.f.call("vfs_grep_file", args).await.unwrap();
         assert_eq!(found["more"], more, "{found}");
         assert_eq!(found["matches"], 0, "{found}");
         assert_eq!(found["lines"], json!([]), "{found}");
@@ -2287,11 +2463,17 @@ async fn grep_for_no_matches_says_whether_one_exists() {
 /// searching.
 #[tokio::test]
 async fn an_aborted_grep_stops_searching() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    std::fs::write(tree_dir.path().join("a"), "needle\n").unwrap();
-    let gated = Gated::new(docs_tree(&tree_dir), None, false);
-    let f = gated_fixture(&gated).await;
-    let grep_fn = f.agent.debug_host_fn("vfs_grep_file").await.unwrap();
+    let s = Shared::new().await;
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+    std::fs::write(s.docs.join("a"), "needle\n").unwrap();
+    let (opening, mut opened) = tokio::sync::mpsc::unbounded_channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    *s.provider.on_open.lock().unwrap() = Some(Box::new(move || {
+        opening.send(()).unwrap();
+        // Ends too when the test fails and drops `go`.
+        let _ = wait.recv();
+    }));
+    let grep_fn = s.f.agent.debug_host_fn("vfs_grep_file").await.unwrap();
     let msg = Message::json(
         json!({"path": "/shared/docs/a", "pattern": "needle", "maxMatches": 5, "abortId": "stop-1"})
             .to_string(),
@@ -2300,18 +2482,14 @@ async fn an_aborted_grep_stops_searching() {
         let out = grep_fn(msg).await.unwrap();
         serde_json::from_str::<Value>(&out.json).unwrap()
     });
-    let reading = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while gated.reads.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    let abort = f.agent.debug_host_fn("broker_abort").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), opened.recv())
+        .await
+        .expect("the grep opens the file");
+    let abort = s.f.agent.debug_host_fn("broker_abort").await.unwrap();
     abort(Message::json(json!({"id": "stop-1"}).to_string()))
         .await
         .unwrap();
-    gated.open();
-    reading.expect("the grep reads");
+    go.send(()).unwrap();
     let v = task.await.unwrap();
     assert_eq!(v["error"]["code"], "aborted", "{v}");
 }
