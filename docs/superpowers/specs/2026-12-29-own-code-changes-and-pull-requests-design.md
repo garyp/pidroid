@@ -43,9 +43,11 @@ struct Change { commit: Option<String>, approved: String }   // commit None: dro
 
 `approved` is the commit the user last said yes to for this change. `commit` is what the version holds now.
 
-- **Install from a card:** each commit of the chain gets `approved = commit`, unless the previous version already
-  records that commit id, whose `approved` it keeps. Dropped entries (`commit: None`) of the previous version are kept in
-  the new record, in their order, so the details screen still lists them.
+- **Install from a card:** each commit of the chain gets `approved = commit`, unless a kept version already records
+  that commit id, whose `approved` it keeps. Every version's record is searched, newest first, not only the active
+  one's: the version built on may be set aside, or the original code switched on. Dropped entries (`commit: None`) come
+  from the newest version that records a commit of the chain (else from the active one) and keep their order among the
+  other entries, also when a commit between them is amended, so the details screen still lists them.
 - **Carried by an update:** each picked commit keeps the `approved` of the commit it came from (or that commit's id
   when there is no record). An empty pick is kept as `commit: None`. If the update creates no new version (nothing is
   left to run), the record stays only on the set-aside old one.

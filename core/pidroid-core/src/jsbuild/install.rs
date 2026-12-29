@@ -166,39 +166,63 @@ pub(super) fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree),
     Ok((base, tree))
 }
 
-/// The record of the changes in the commits `base_commit..commit` of Rust's source store, as the user approved them on
-/// the card: each commit is its own approval, unless `previous`, the version that was active, records an earlier one.
-/// The changes an update dropped, which `previous` records without a commit, keep their place in the list.
+/// The record of the changes in the commits `base_commit..commit` of Rust's source store ([`merged_changes`]).
 fn installed_changes(
     root: &Path,
     base_commit: &str,
     commit: &str,
-    previous: Option<&GenMeta>,
+    records: &[&GenMeta],
+    active: Option<&GenMeta>,
 ) -> Result<Vec<Change>, GitError> {
     let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).map_err(|_| GitError::NotFound);
     let store = git::open_isolated(&repo::store_dir(root))?;
     let chain = git::first_parent_chain(&store, id(base_commit)?, id(commit)?, MAX_COMMITS)?;
+    let chain: Vec<String> = chain.iter().map(ToString::to_string).collect();
+    Ok(merged_changes(&chain, records, active))
+}
+
+/// The record of a version that holds the commits `chain` (oldest first), with what the user approved for each. `records`
+/// are those of every kept version, newest first, and `active` that of the one that runs: each commit is its own
+/// approval, unless a version records an earlier one for it. The changes an update dropped, which have no commit, keep
+/// their place among the others, as the newest version that holds a commit of `chain` (else `active`) records them.
+fn merged_changes(chain: &[String], records: &[&GenMeta], active: Option<&GenMeta>) -> Vec<Change> {
+    let holds = |m: &&&GenMeta| {
+        m.changes
+            .iter()
+            .any(|r| r.commit.as_ref().is_some_and(|c| chain.contains(c)))
+    };
+    let previous = records.iter().find(holds).copied().or(active);
+    let in_chain = |r: &Change| r.commit.as_ref().is_some_and(|c| chain.contains(c));
     let mut changes = Vec::new();
-    let mut recorded = previous.map_or(&[][..], |p| &p.changes).iter();
-    for c in &chain {
-        let c = c.to_string();
-        // The dropped changes recorded before this commit, or all that are left when it is a new one.
-        let is_this = |r: &Change| r.commit.as_deref() == Some(c.as_str());
-        let known = recorded.clone().any(is_this);
-        changes.extend(
-            recorded
-                .by_ref()
-                .take_while(|r| !known || !is_this(r))
-                .filter(|r| r.commit.is_none())
-                .cloned(),
-        );
+    let mut recorded = previous.map_or(&[][..], |p| &p.changes).iter().peekable();
+    for c in chain {
+        let is_this = |r: &Change| r.commit.as_ref() == Some(c);
+        if recorded.clone().any(is_this) {
+            // The dropped changes recorded before this commit; a commit between them is no longer held.
+            while let Some(r) = recorded.next().filter(|r| !is_this(r)) {
+                if r.commit.is_none() {
+                    changes.push(r.clone());
+                }
+            }
+        } else {
+            // A new or amended commit: the dropped changes that come next stay ahead of it, and it takes the place of
+            // the commit recorded there if the chain holds that one no more.
+            while let Some(r) = recorded.next_if(|r| r.commit.is_none()) {
+                changes.push(r.clone());
+            }
+            recorded.next_if(|r| !in_chain(r));
+        }
+        let approved = records
+            .iter()
+            .find_map(|m| m.changes.iter().find(|r| is_this(r)))
+            .map_or_else(|| c.clone(), |r| r.approved.clone());
         changes.push(Change {
-            approved: previous.map_or_else(|| c.clone(), |p| p.approved_for(&c)),
-            commit: Some(c),
+            approved,
+            commit: Some(c.clone()),
         });
     }
     changes.extend(recorded.filter(|r| r.commit.is_none()).cloned());
-    Ok(changes)
+    changes
 }
 
 /// Steps 1 to 3, on a blocking thread: checks the approval, caches the candidate's build, writes the generation. Returns
@@ -268,10 +292,13 @@ fn write_generation(
         log::warn!(target: "pidroid::jsbuild", "caching the installed build: {e}");
     }
     // The record says what was approved; a store that cannot be read for it does not undo the approval.
+    let kept = store.list();
+    let records: Vec<&GenMeta> = kept.iter().rev().map(|g| &g.meta).collect();
     let changes = installed_changes(
         root,
         &staged.base_commit,
         &staged.proposed.commit,
+        &records,
         active.as_ref().map(|(_, _, meta)| meta),
     )
     .unwrap_or_else(|e| {
@@ -548,6 +575,86 @@ mod tests {
             root: root.to_path_buf(),
             ..Default::default()
         })
+    }
+
+    /// A record of `entries`: `(commit, approved)`, the commit `None` for a dropped change.
+    fn record(entries: &[(Option<&str>, &str)]) -> GenMeta {
+        GenMeta {
+            base_commit: COMMIT.into(),
+            commit: COMMIT.into(),
+            interface: 1,
+            created_ms: 1,
+            smoke: Default::default(),
+            snapshot_digest: "d".into(),
+            description: "d".into(),
+            changes: entries
+                .iter()
+                .map(|(commit, approved)| Change {
+                    commit: commit.map(Into::into),
+                    approved: (*approved).into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn merged(chain: &[&str], records: &[&GenMeta], active: Option<&GenMeta>) -> GenMeta {
+        let chain: Vec<String> = chain.iter().map(ToString::to_string).collect();
+        let mut got = record(&[]);
+        got.changes = merged_changes(&chain, records, active);
+        got
+    }
+
+    /// The version that holds the commits need not be the one that runs: the original code may be on, or the version
+    /// set aside.
+    #[test]
+    fn the_record_is_found_in_any_kept_version_newest_first() {
+        let older = record(&[(None, "D"), (Some("x"), "older")]);
+        let newer = record(&[(None, "D"), (Some("x"), "X"), (Some("y"), "Y")]);
+        let unrelated = record(&[(None, "U"), (Some("u"), "U1")]);
+        let want = record(&[(None, "D"), (Some("x"), "X"), (Some("z"), "z")]);
+        let records = [&unrelated, &newer, &older];
+        assert_eq!(merged(&["x", "z"], &records, None), want);
+        assert_eq!(merged(&["x", "z"], &records, Some(&unrelated)), want);
+    }
+
+    #[test]
+    fn dropped_changes_keep_their_order_when_a_commit_is_amended() {
+        let was = record(&[
+            (None, "D1"),
+            (Some("x"), "X"),
+            (None, "D2"),
+            (Some("y"), "Y"),
+        ]);
+        let amend = |chain: &[&str]| merged(chain, &[&was], Some(&was));
+        assert_eq!(
+            amend(&["x2", "y"]),
+            record(&[
+                (None, "D1"),
+                (Some("x2"), "x2"),
+                (None, "D2"),
+                (Some("y"), "Y")
+            ])
+        );
+        assert_eq!(
+            amend(&["x", "y2"]),
+            record(&[
+                (None, "D1"),
+                (Some("x"), "X"),
+                (None, "D2"),
+                (Some("y2"), "y2")
+            ])
+        );
+        // A commit added before a kept one.
+        assert_eq!(
+            amend(&["x", "n", "y"]),
+            record(&[
+                (None, "D1"),
+                (Some("x"), "X"),
+                (None, "D2"),
+                (Some("n"), "n"),
+                (Some("y"), "Y")
+            ])
+        );
     }
 
     #[test]

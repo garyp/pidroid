@@ -1332,7 +1332,7 @@ pub(super) mod tests {
         pub(crate) old_id: u64,
         old_base: String,
         /// The user's commits, oldest first.
-        commits: Vec<String>,
+        pub(crate) commits: Vec<String>,
         pub(crate) new_base: BaseTree,
     }
 

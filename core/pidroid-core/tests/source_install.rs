@@ -1521,6 +1521,159 @@ async fn restore_under_a_newer_apk_replays_the_generation() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// A change installed on top of the version an update made keeps that version's record, whether it runs, the original
+/// code was switched on, or it was set aside.
+#[tokio::test]
+async fn an_install_after_an_update_keeps_the_record() {
+    #[derive(Debug, Clone, Copy)]
+    enum Was {
+        Running,
+        SwitchedOff,
+        SetAside,
+    }
+    for was in [Was::Running, Was::SwitchedOff, Was::SetAside] {
+        let dir = tempfile::tempdir().unwrap();
+        pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+        let fs = base_text(dir.path(), FS_SEARCH);
+        let host = base_text(dir.path(), HOST);
+        let u = an_update(
+            dir.path(),
+            &[
+                ("Drop the old line", &[(HOST, Some(host))]),
+                ("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))]),
+            ],
+            0,
+        );
+        let rig = start(dir.path(), scripts(&[propose_call("more")]), Build::Base).await;
+        let carried = active_meta(dir.path());
+        let id = active(dir.path()).unwrap();
+        let store = GenerationStore::open(dir.path()).unwrap();
+        match was {
+            Was::Running => {}
+            Was::SwitchedOff => store.activate(None).unwrap(),
+            Was::SetAside => {
+                store.park(id, "it kept PiDroid from starting").unwrap();
+                store.activate(None).unwrap();
+            }
+        }
+        drop(store);
+        git_env(
+            &working_copy(dir.path()),
+            &["reset", "-q", "--hard", &u.rebased_ref()],
+            &[],
+        );
+        commit_append(dir.path(), HOST, "\n// two\n");
+        rig.step().await;
+        let card = rig
+            .agent
+            .source_proposals()
+            .card()
+            .expect("a card")
+            .id
+            .clone();
+        rig.agent.answer_source_proposal(&card, true).unwrap();
+        rig.booted(2).await;
+        let meta = active_meta(dir.path());
+        assert_eq!(
+            meta.changes,
+            [
+                Change {
+                    commit: None,
+                    approved: u.commits[0].clone(),
+                },
+                Change {
+                    commit: Some(carried.commit),
+                    approved: u.commits[1].clone(),
+                },
+                Change {
+                    commit: Some(meta.commit.clone()),
+                    approved: meta.commit,
+                },
+            ],
+            "{was:?}"
+        );
+    }
+}
+
+/// What the user approved travels with a backup: restored under another build, the carried version still names it,
+/// and the store holds its commit and that commit's parent.
+#[tokio::test]
+async fn restore_under_a_newer_apk_keeps_the_approved_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    pidroid_core::jsbuild::install_base(&src).unwrap();
+    let fs = base_text(&src, FS_SEARCH);
+    let u = an_update(
+        &src,
+        &[("Comment fs-search", &[(FS_SEARCH, plus(fs, "\n// mine\n"))])],
+        0,
+    );
+    // As after an earlier update: the approved commit is not one the version holds.
+    let approved = commit_tree(
+        &src,
+        &u.old_base,
+        &[&u.old_base],
+        &[("README.md", Some("as approved\n"))],
+        "As approved",
+    );
+    let oid = |h: &str| gix::ObjectId::from_hex(h.as_bytes()).unwrap();
+    let open = |p: PathBuf| pidroid_core::jsbuild::git::open_isolated(&p).unwrap();
+    pidroid_core::jsbuild::git::import(
+        &open(working_copy(&src)),
+        &open(src.join("js/git")),
+        oid(&approved),
+        oid(&u.base.repo_commit),
+        Default::default(),
+    )
+    .unwrap();
+    let mut meta = active_meta(&src);
+    meta.changes = vec![Change {
+        commit: Some(u.tip().into()),
+        approved: approved.clone(),
+    }];
+    std::fs::write(
+        src.join("js/overlay/1/meta.json"),
+        serde_json::to_vec(&meta).unwrap(),
+    )
+    .unwrap();
+
+    pidroid_core::export::debug_set_work_factor(Some(10));
+    let archive = tmp.path().join("backup.age");
+    pidroid_core::export::export_dir(&src, &archive, "pass").unwrap();
+    let digest = pidroid_core::export::inspect_archive(&archive, "pass")
+        .unwrap()
+        .digest;
+    pidroid_core::export::restore(
+        &dest,
+        &archive,
+        "pass",
+        pidroid_core::export::RestoreConfirm::Digest(digest),
+    )
+    .unwrap();
+    let cfg = || config(&dest, "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(&dest, cfg).await;
+    let meta = active_meta(&dest);
+    assert_eq!(meta.base_commit, u.base.repo_commit);
+    assert_eq!(
+        meta.changes,
+        [Change {
+            commit: Some(meta.commit.clone()),
+            approved: approved.clone(),
+        }]
+    );
+    let store = dest.join("js/git");
+    git_env(
+        &store,
+        &["cat-file", "-e", &format!("{approved}^^{{tree}}")],
+        &[],
+    );
+    assert_eq!(
+        git_env(&store, &["show", &format!("{approved}:README.md")], &[]),
+        "as approved"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Installs a generation (as the active one) that replaces `from` (which occurs once) with `to` in `file` of the
 /// installed base.
 fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &str) -> u64 {
