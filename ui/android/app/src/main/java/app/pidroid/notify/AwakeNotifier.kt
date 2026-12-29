@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * notification when the pause clears.
  *
  * "UI attached" is the app process being in the foreground ([register]: `ProcessLifecycleOwner`,
- * the signal [ApprovalNotifier] uses), reported through `Native.uiVisible`.
+ * the signal [AskNotifier] uses), reported through `Native.uiVisible`.
  */
 object AwakeNotifier {
     const val NOTIFICATION_TAG = "awake-paused"

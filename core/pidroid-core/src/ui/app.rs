@@ -33,9 +33,9 @@ use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation, UiConversationMeta,
     UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft, UiDraftAttachment, UiExportFile,
     UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia,
-    UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend, UiReview,
-    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
-    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiReturnedSend, UiReview, UiRunNotice,
+    UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile,
+    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -44,10 +44,11 @@ use crate::ui::conversation::{
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
-use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
+use crate::ui::inbox::{alerts, approval_view, grant_view, notice_conversation, notice_view};
 use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
 use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
+use crate::waker::Alert;
 
 /// Most audit rows [`App::activity`] returns.
 pub const MAX_ACTIVITY: usize = 1_000;
@@ -3146,8 +3147,8 @@ impl App {
         }
     }
 
-    /// Reads the Inbox from the running agent and publishes it, telling the platform when the
-    /// pending approvals changed. Does nothing unless the agent runs (leaving `Running`
+    /// Reads the Inbox from the running agent and publishes it, telling the platform when what
+    /// it notifies changed. Does nothing unless the agent runs (leaving `Running`
     /// publishes an empty Inbox, [`App::clear_inbox`]); a read error keeps the last Inbox.
     async fn refresh_inbox(&self) {
         let slot = self.agent.read().await;
@@ -3178,10 +3179,11 @@ impl App {
             offered: crate::ext::secrets::current_secrets(agent.extensions()),
         };
         let proposals = self.extension_views(agent, &secrets);
+        let waiting = alerts(&pending, &questions);
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
-            questions: questions.clone(),
+            questions,
             reviews: proposals,
             skills: agent.skills().proposals(),
             source: agent
@@ -3190,12 +3192,7 @@ impl App {
                 .map(|c| source_view(&c, &secrets)),
         };
         self.inbox.send_replace(Arc::new(inbox));
-        let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
-        if last.as_ref() != Some(&ids) {
-            self.cfg.platform.approvals(&pending);
-            *last = Some(ids);
-        }
-        self.notify_questions(&questions);
+        self.notify(&mut last, waiting);
     }
 
     /// The proposal cards of `store`, and the installed list published: read again only when
@@ -3248,22 +3245,17 @@ impl App {
         }
     }
 
-    /// Tells the platform the waiting questions when which ones wait has changed. The caller
-    /// holds the Inbox lock.
-    fn notify_questions(&self, questions: &[UiQuestion]) {
-        let ids: Vec<(String, u32)> = questions
-            .iter()
-            .map(|q| (q.input.run_id.clone(), q.input.n))
-            .collect();
-        let mut last = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_ref() != Some(&ids) {
-            self.cfg.platform.questions(questions);
-            *last = Some(ids);
+    /// Tells the platform what waits when that differs from `last`, the list it was told before
+    /// (held in the Inbox lock). Whole alerts are compared, not only their tags: the count of
+    /// further approvals changes under one tag.
+    fn notify(&self, last: &mut Option<Vec<Alert>>, alerts: Vec<Alert>) {
+        if last.as_ref() != Some(&alerts) {
+            self.cfg.platform.asks(&alerts);
+            *last = Some(alerts);
         }
     }
 
-    /// Publishes an empty Inbox and tells the platform no approval is pending (the agent left
-    /// `Running`).
+    /// Publishes an empty Inbox and tells the platform nothing waits (the agent left `Running`).
     pub(crate) fn clear_inbox(&self) {
         *self.proposals.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // A new agent's store may reuse the old one's address.
@@ -3281,11 +3273,7 @@ impl App {
             }
             !empty
         });
-        if last.as_ref().is_none_or(|ids| !ids.is_empty()) {
-            self.cfg.platform.approvals(&[]);
-            *last = Some(Vec::new());
-        }
-        self.notify_questions(&[]);
+        self.notify(&mut last, Vec::new());
     }
 }
 

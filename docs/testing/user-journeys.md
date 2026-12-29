@@ -92,7 +92,7 @@ and the UI code in `ui/lib/`.
 Components: **UI** (Flutter, `ui/lib`), **frb** (flutter_rust_bridge, `crate::ui::api`), **core**
 (Rust: `App`, broker/policy/grants, egress, VFS, budgets, surfaces), **JS** (Durable harness and
 the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), **Android**
-(Kotlin: pickers and `HostChannel`, `ApprovalNotifier`/`ApprovalReceiver`, `DeviceProvider`,
+(Kotlin: pickers and `HostChannel`, `AskNotifier`/`ApprovalReceiver`, `DeviceProvider`,
 `SafTrees`/`SafFs`, `ConvertService` and `PlatformImages`, `AgentService`/`Waker`/`UserStop`,
 `RestoreActivity`).
 
@@ -157,7 +157,7 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
   `ApprovalActionTest` (action to `allow` and scope `once` / `site-1h`; a deny never grants the
   site), and what a deny or a site grant does is covered by the desktop approval and `web_fetch`
   tests.
-- **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
+- **Crosses:** core (`HostBridge.showAsks`) → Android `AskNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
 
 ### J5. Approval from the Inbox
@@ -1141,6 +1141,18 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 - **Crosses:** UI (Settings) → core (`jsbuild/retry.rs`) → runtime restart.
 - **When:** with the full run at a release, or alone for a change to PiDroid's own code versions.
 
+### J69. A question from the notification
+
+- **Preconditions:** key set; notifications allowed; two conversations.
+- **Steps:** in a new conversation the assistant asks with `ask_user` (`Which colour should the shed be?`, options `red`
+  and `green`); open the other conversation; Home; the notification shade; tap the notification `Assistant has a
+  question`; tap `green`.
+- **Expected:** the notification names who asks and not the question; the app opens on the question's conversation with
+  the question in place of the composer; the model gets `The user answered: green`; the question leaves the chat and
+  the Inbox.
+- **Crosses:** JS (`ask_user`, `pidroid:ui` `ask`) → core (the waiting dialog, `HostBridge.showAsks`) → Android
+  `AskNotifier` → UI (the route, `UiCustomInputView`) → core (the answer) → JS resume.
+
 ### The cold-start timing line
 
 Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
@@ -1360,6 +1372,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J56 An edit that does not build never gets a card | not (new in Phase 7; desktop `candidate.rs` `syntax_error_never_reaches_smoke`, `source_edit.rs`) | `ui:broken_edit` |
 | J57 A change that loops at load falls back to the original code | not (new in Phase 7; desktop `source_install.rs` `looping_module_overlay_ends_on_the_base_with_an_inbox_item`) | `ui:looping_edit_watchdog` (hook: debug ops `sourceLoopInstall`, `sourceRestartAgent`); timing: `ui:cold_start_timing` |
 | J68 A set-aside version is tried again | not (new with the retry; desktop `jsbuild/retry.rs` tests) | `ui:set_aside_retry` (hook: debug op `sourceSetAside`) |
+| J69 A question from the notification | not (desktop `ui_runs.rs` answers a question; Robolectric `notify/AskNotifierTest`) | `ui:question_from_notification` |
 | J58 A reminder fires in the background | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`, widget test `actions_test.dart`) | `ui:schedule_reminder_fires` |
 | J59 A remind-then-act schedule delivers its prompt on the tap | not (new with the `schedule` built-in; JS tests `runtime-js/test/schedule.test.mjs`) | `ui:schedule_on_open_tap_delivers` |
 | J60 A reminder survives the app being killed before it is due | not (new with the `schedule` built-in) | `all/lifecycle` `schedule_survives_kill` |

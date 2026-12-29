@@ -3663,6 +3663,56 @@ describe("$name", () => {
     await waitAnswer(tester, before, 'Successfully wrote to $opened');
   });
 
+  pidroidTest('question_from_notification', (tester) async {
+    // A question the assistant asks (`ask_user`) is a notification in the background, which names
+    // who asks and not the question. A tap on it opens the question's conversation, also while
+    // another one is shown, and the answer given there reaches the model.
+    await startApp(tester);
+    await ensureConversation(tester, 'Other conversation');
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final before = await callTool(tester, 'ask_user', {
+      'question': 'Which colour should the shed be?',
+      'options': ['red', 'green'],
+    });
+    final dialog = find.byType(UiCustomInputView);
+    final question = find.descendant(
+      of: dialog,
+      matching: find.text('Which colour should the shed be?'),
+    );
+    await waitFor(tester, question, timeout: const Duration(seconds: 30));
+    await openDrawer(tester);
+    await tap(
+      tester,
+      await drawerRow(tester, 'Other conversation', exact: true),
+    );
+    await drawerClosed(tester);
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId != id && dialog.evaluate().isEmpty,
+      'another conversation shown',
+    );
+    final away = _lifecycle.away;
+    drive('home ; sleep 1 ; shade ; tap Assistant has a question');
+    await awayAndBack(tester, away);
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      'the question\'s conversation shown (now ${_conv?.conversationId}, want $id)',
+    );
+    await waitFor(tester, question);
+    await tap(
+      tester,
+      find.descendant(of: dialog, matching: find.text('green')),
+    );
+    await waitAnswer(tester, before, 'The user answered: green');
+    await waitUntil(
+      tester,
+      () => dialog.evaluate().isEmpty && (_inbox?.questions ?? []).isEmpty,
+      'the question gone from the chat and the Inbox',
+    );
+  });
+
   pidroidTest('notify_opens_conversation', (tester) async {
     // A turn posts an agent notification; tapping it in the shade opens its conversation,
     // also while another one is shown.

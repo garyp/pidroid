@@ -138,8 +138,8 @@ use crate::ui::api::types::{UiAnytypeFind, UiAnytypeServerInput, UiMcpServerInpu
 use crate::ui::api::types::{UiExtension, UiInbox, UiMcpServer, UiReview, UiSurface, UiToolView};
 use crate::ui::ConvFeed;
 use crate::waker::{
-    capped, plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
-    MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
+    capped, plan_with, Alert, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS,
+    HEARTBEAT_MS, MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
 use zeroize::Zeroizing;
 
@@ -552,11 +552,8 @@ pub struct App {
     /// The Inbox ([`App::watch_inbox`]): recomputed on every approval or notice change while
     /// the agent runs, empty otherwise.
     pub(crate) inbox: watch::Sender<Arc<UiInbox>>,
-    /// Held across each Inbox publish; holds the approval ids last given to
-    /// [`Platform::approvals`].
-    pub(crate) inbox_lock: Mutex<Option<Vec<String>>>,
-    /// The questions the platform was last told of, by run id and dialog number.
-    pub(crate) asked: Mutex<Option<Vec<(String, u32)>>>,
+    /// Held across each Inbox publish; holds the alerts last given to [`Platform::asks`].
+    pub(crate) inbox_lock: Mutex<Option<Vec<Alert>>>,
     /// The installed extensions ([`App::watch_extensions`]): reread on every change of the
     /// running agent's extension store; the last list stays while the agent is stopped.
     pub(crate) installed: watch::Sender<Arc<Vec<UiExtension>>>,
@@ -707,7 +704,6 @@ impl App {
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
-            asked: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
             sending: std::sync::Mutex::default(),
             skills: watch::Sender::new(Arc::new(Vec::new())),

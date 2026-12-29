@@ -183,6 +183,12 @@ async fn answer_twice_runs_once() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The tags of the alerts the platform was given last.
+fn told(platform: &RecordingPlatform) -> Option<Vec<String>> {
+    let asks = platform.asks.lock().unwrap();
+    Some(asks.last()?.iter().map(|a| a.tag.clone()).collect())
+}
+
 #[tokio::test]
 async fn platform_gets_approvals() {
     let server = ScriptedServer::start(vec![(
@@ -192,7 +198,7 @@ async fn platform_gets_approvals() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let (app, platform) = running(dir.path(), &server).await;
-    let last = || platform.approvals.lock().unwrap().last().cloned();
+    let last = || told(&platform);
     let id = park(&app).await;
     eventually("[[id]]", || last() == Some(vec![id.clone()])).await;
 
@@ -212,6 +218,84 @@ async fn platform_gets_approvals() {
     within("shutdown", app.shutdown()).await.unwrap();
     assert_eq!(last(), Some(vec![]));
     assert!(app.watch_inbox().borrow().approvals.is_empty());
+}
+
+/// A dialog reaches the platform by the same call: told when it shows, and when it is answered.
+#[tokio::test]
+async fn platform_gets_dialogs() {
+    let call = common::tool_call_sse("ask_user", &json!({"question": "Which colour?"}));
+    let server = server(&call).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform) = running(dir.path(), &server).await;
+    let outcome = within("submit", app.submit_text("pick a colour", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let mut inbox = app.watch_inbox();
+    let shown = until("the dialog", &mut inbox, |i: &Arc<UiInbox>| {
+        i.questions.len() == 1
+    })
+    .await;
+    let q = &shown.questions[0];
+    let tag = format!("{}:{}", q.input.run_id, q.input.n);
+    eventually("the dialog's alert", || {
+        told(&platform) == Some(vec![tag.clone()])
+    })
+    .await;
+    let alert = platform.asks.lock().unwrap().last().unwrap()[0].clone();
+    assert_eq!(alert.title, "Assistant has a question");
+    assert_eq!(alert.route, format!("chat:{}", q.conversation_id));
+
+    let answer = json!({"name": "send", "context": {"value": "red"}});
+    within(
+        "answer",
+        app.answer_custom_input(&q.input.run_id, q.input.n, Some(answer)),
+    )
+    .await
+    .unwrap();
+    eventually("[] after the answer", || told(&platform) == Some(vec![])).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The approvals past the oldest five share one alert, whose tag stays while its count changes:
+/// the platform is told of the new count all the same.
+#[tokio::test]
+async fn platform_gets_the_new_count() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform) = running(dir.path(), &server).await;
+    let ask = async |n: usize| {
+        let msg = Message {
+            json: json!({
+                "taskId": format!("t{n}"), "tool": "write",
+                "requests": [{"verb": "write", "path": format!("/fs/files/{n}.md")}],
+            })
+            .to_string(),
+            bufs: vec![],
+        };
+        app.with_agent(async |a| a.debug_host_call("broker_check", msg).await.unwrap())
+            .await
+            .unwrap()
+    };
+    let summary = || {
+        let asks = platform.asks.lock().unwrap();
+        let last = asks.last()?;
+        assert!(last.len() <= 6, "{last:?}");
+        last.get(5).map(|a| a.title.clone())
+    };
+    for n in 0..6 {
+        ask(n).await;
+    }
+    eventually("the sixth", || {
+        summary().as_deref() == Some("1 more approval waiting")
+    })
+    .await;
+    ask(6).await;
+    eventually("the seventh", || {
+        summary().as_deref() == Some("2 more approvals waiting")
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// Provokes a `CapabilityRequired` notice: a host write with no lease or grant.

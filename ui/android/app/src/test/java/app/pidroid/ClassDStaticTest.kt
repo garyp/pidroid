@@ -114,7 +114,7 @@ class ClassDStaticTest {
                 found++
             }
         }
-        // The positive control: the scan reads the calls (ApprovalNotifier, AwakeNotifier,
+        // The positive control: the scan reads the calls (AskNotifier, AwakeNotifier,
         // DeviceProvider, AgentService, SignInService, Waker).
         assertTrue("only $found PendingIntent calls found", found >= 9)
     }
