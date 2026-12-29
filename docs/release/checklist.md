@@ -75,7 +75,10 @@ to one with no `v<versionName>` tag, the "Release" workflow (`.github/workflows/
   key never enters the repository or a cloud session);
 - fails if the APK is unsigned;
 - runs `scripts/release-check.sh` (R1, release-blocking): manifest, libraries, ABI and certificate, against the
-  committed `RELEASE_CERT_SHA256` (`scripts/release-check.sh`, also in `README.md`);
+  committed `RELEASE_CERT_SHA256` (`scripts/release-check.sh`, also in `README.md`). It also fails unless the source
+  inside the APK is the released commit's clean tree (`PIDROID_RELEASE_COMMIT`): a build step that changes a tracked
+  file, or adds one under `runtime-js/src`, before the JS and the core are built fails the run, which lists the
+  changed files;
 - saves a **draft** GitHub Release `v<versionName>` on the merged commit, with `pidroid-<version>.apk`, the unstripped
   native libraries (`pidroid-<version>-symbols.zip`, to symbolicate crash reports) and notes holding the version's
   `docs/CHANGELOG.md` entry, then the APK's and the certificate's SHA-256. A version with no entry fails the run

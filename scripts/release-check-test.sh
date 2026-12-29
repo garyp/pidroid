@@ -147,7 +147,7 @@ stray_case "libraries: liboxc_sourcemap packaged" fail "liboxc_sourcemap-0123456
 # Stand-in libraries: junk, a gzip tar as the real build writes (manifest.json, build-config.json, src/, and
 # base-cache/<key>/ when prefilled), junk. The key's tree hash is the files' own unless the variant says otherwise.
 mkdir "$T/ba"
-mk_archive() { # variant: ok | none | loose | stale | two | nochunk
+mk_archive() { # variant: ok | none | loose | stale | two | nochunk | dirty
   local v="$1" d="$T/ba/$1"
   mkdir -p "$d/src"
   printf '{}\n' >"$d/build-config.json"
@@ -159,7 +159,9 @@ const { pathToFileURL } = require("url");
 (async () => {
   const { treeHash } = await import(pathToFileURL(script).href);
   const files = new Map([["build-config.json", fs.readFileSync(`${dir}/build-config.json`)], ["src/a.ts", fs.readFileSync(`${dir}/src/a.ts`)]]);
-  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.15.0", interface_version: 2 };
+  const commit = "a".repeat(40);
+  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.15.0", interface_version: 2, build_commit: commit, repo_commit: commit };
+  if (variant === "dirty") Object.assign(manifest, { build_commit: `${commit}-dirty`, repo_commit: "b".repeat(40) });
   fs.writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest));
   if (variant === "loose") fs.writeFileSync(`${dir}/agent.qbc`, "bytecode");
   if (variant === "none") return;
@@ -182,7 +184,7 @@ JS
   tar -C "$d" -czf "$d.tgz" "${members[@]}"
   { head -c 3000 /dev/urandom; cat "$d.tgz"; head -c 3000 /dev/urandom; } >"$T/ba/$v.so"
 }
-for v in ok none loose stale two nochunk; do mk_archive "$v"; done
+for v in ok none loose stale two nochunk dirty; do mk_archive "$v"; done
 printf 'a library with no archive in it\n' >"$T/ba/empty.so"
 ba_case() { # name, pass|fail, pattern, release core
   local out rc=0
@@ -204,6 +206,10 @@ ba_case "base archive: bytecode outside base-cache/" fail "outside base-cache/: 
 ba_case "base archive: an entry for another tree" fail "for another tree" stale.so
 ba_case "base archive: two entries" fail "2 entries, not one" two.so
 ba_case "base archive: an entry with no chunks" fail "no chunk bytecode" nochunk.so
+# PIDROID_RELEASE_COMMIT is the commit a release is built from: the archive must be of its clean tree.
+PIDROID_RELEASE_COMMIT="$(printf 'a%.0s' {1..40})" ba_case "release commit: the archive is of it" pass "base archive check passed" ok.so
+PIDROID_RELEASE_COMMIT="$(printf 'a%.0s' {1..40})" ba_case "release commit: built from a changed tree" fail "-dirty" dirty.so
+PIDROID_RELEASE_COMMIT="$(printf 'c%.0s' {1..40})" ba_case "release commit: built from another commit" fail "not c\{40\}" ok.so
 
 mkdir -p "$T/loose/assets"
 echo x >"$T/loose/classes.dex"

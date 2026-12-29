@@ -128,7 +128,8 @@ jobs:
           # With the committed fingerprint set, an APK signed with any other key, or unsigned, fails.
           PIDROID_RELEASE_CERT_SHA256="$(sed -n 's/^RELEASE_CERT_SHA256="\(.*\)"$/\1/p' ../../scripts/release-check.sh)"
           export PIDROID_RELEASE_CERT_SHA256
-          ../../scripts/release-check.sh "$apk"
+          # The source inside the APK must be the released commit's, with nothing the build changed.
+          PIDROID_RELEASE_COMMIT="$COMMIT" ../../scripts/release-check.sh "$apk"
 
       - name: Collect the APK and symbols
         id: files

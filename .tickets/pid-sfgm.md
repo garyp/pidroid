@@ -17,3 +17,9 @@ Found reviewing PR 386 (gh-386), the pull request made by PiDroid's own assistan
 
 A pull request made from an older release contains only the user's change on top of current main; when the rebase fails the user is told and nothing is pushed.
 
+
+## Notes
+
+**2026-12-29T17:30:16Z**
+
+Source folders from 2.4.0 where the user committed on top of the build's 'Uncommitted changes in this build' commit (mise.lock only, author PiDroid build) still carry it in their history; the rebase onto upstream main should drop it (pid-rypn).

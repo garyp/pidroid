@@ -40,6 +40,8 @@
 #     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache), or
 #     the APK packages a precompiled `agent.qbc` or `chunks/*.qbc` anywhere (the only bytecode is the archive's
 #     own `base-cache/`);
+#   - `PIDROID_RELEASE_COMMIT` is set (the Release workflow) and the archive was not built from that commit's clean
+#     tree: the source the app ships would differ from the release's tag;
 #   - libpidroid_core.so holds a journey test hook (the debug ops `sourceLoopInstall`, `sourceSetAside` and `sourceRestartAgent`,
 #     which install the one looping source change that skips the smoke gate, or the marker of the code it installs);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
@@ -188,7 +190,12 @@ check_no_stray_libs() {
 check_base_archive() {
   local out
   echo "== the base archive: its prefilled cache, and no other bytecode =="
-  out="$(node "$ROOT/scripts/base-archive.mjs" check "$1" 2>&1)" || { printf '%s\n' "$out" >&2; fail "the base archive check failed for $1"; }
+  if ! out="$(node "$ROOT/scripts/base-archive.mjs" check "$1" ${PIDROID_RELEASE_COMMIT:+"$PIDROID_RELEASE_COMMIT"} 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    # What the build changed, when the archive is not of the release's clean tree.
+    if [ -n "${PIDROID_RELEASE_COMMIT:-}" ]; then git -C "$ROOT" status --short >&2 || true; fi
+    fail "the base archive check failed for $1"
+  fi
   echo "$out"
 }
 # The APK packages no precompiled bundle: no `agent.qbc`, no `chunks/*.qbc`, no `.qbc` file at all (the cache entry's
