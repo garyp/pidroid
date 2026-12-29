@@ -1,6 +1,6 @@
 ---
 id: pid-ln4k
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T12:39:02Z
@@ -35,3 +35,7 @@ The idle process runs signed in a development build, the release workflow signs 
 **2026-12-29T23:20:00Z**
 
 2026-12-29: the idle process is ported to main. A release build does not start it, leaves out the filler, shows nothing in Diagnostics or the bug report, and leaves a trial build's process-record.json in place; scripts/release-check.sh checks the bundle is still in the release library. Signing stays dropped (see above).
+
+**2026-12-29T23:58:49Z**
+
+Done in PR 432: idle process on main (debug and dev builds), paper review passed; signing and the recording harness dropped or moved by the architect's rulings. The owner's trial build for the phone check (pid-alfp) is on branch claude/trusted-trial-2.5.0, not yet pushed, with a bundle in the project files (pid-ln4k/trial.bundle), waiting for their yes to the release-workflow run.

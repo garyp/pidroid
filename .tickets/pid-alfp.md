@@ -35,3 +35,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-29T17:45:04Z**
 
 2026-12-29: the packages limits amendment (docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md, last section, item 3) adds a phone check to this one: the converter's memory limit sized from the phone's free memory, measured on an emulator at about 48 bytes per input byte.
+
+**2026-12-29T23:58:49Z**
+
+2026-12-29: the trial build (2.5.0 plus only the idle trusted process, version 2.5.0-trial1, code 20501) is built, reviewed and checked on an emulator, on branch claude/trusted-trial-2.5.0 (bundle: project files pid-ln4k/trial.bundle). Waiting for the owner's yes to push it and run the release workflow on it, asked on a card in the pid-ln4k thread.
