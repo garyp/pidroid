@@ -86,6 +86,11 @@ class AskNotifierTest {
     private fun dialog(tag: String, conversation: String, title: String = "Assistant has a question"): JSONObject =
         alert(tag, "questions", title, "Open PiDroid to answer.", "chat:$conversation")
 
+    private fun review(tag: String): JSONObject = alert(
+        tag, "reviews", "PiDroid asks for your review", "Extension plan-notes", "inbox",
+        publicTitle = "PiDroid has something for you to review",
+    )
+
     private fun json(vararg alerts: JSONObject): String = JSONArray(alerts.toList()).toString()
 
     private fun post(vararg alerts: JSONObject, foreground: Boolean = false) =
@@ -196,6 +201,45 @@ class AskNotifierTest {
         // Without a public version Android writes the lock screen's.
         assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility)
         assertNull(n.publicVersion)
+    }
+
+    /** The card must be read before Install, so the notification only leads to it. */
+    @Test
+    fun aReviewOpensTheInboxAndOffersNoAction() {
+        val n = posted(review("review-a:0"))
+        assertEquals("reviews", n.channelId)
+        assertEquals("PiDroid asks for your review", title(n))
+        assertEquals("Extension plan-notes", text(n))
+        assertTrue(n.actions.isNullOrEmpty())
+        assertEquals("inbox", route(n))
+        // The lock screen does not name the extension.
+        assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility)
+        assertEquals("PiDroid has something for you to review", title(n.publicVersion))
+        assertNull(text(n.publicVersion))
+    }
+
+    /** Each attempt to install has its own tag: a failure sounds although the review did before. */
+    @Test
+    fun aFailedReviewAlertsAgain() {
+        assertFalse("the first is silent", isSilent(posted(review("review-b:0"))))
+        // Being applied: nothing is asked.
+        post()
+        assertTrue(shown().isEmpty())
+        val failed = alert(
+            "review-b:1", "reviews", "An extension wasn't installed", "Open PiDroid to see why: plan-notes", "inbox",
+            publicTitle = "PiDroid has something for you to review",
+        )
+        assertFalse("the failure is silent", isSilent(posted(failed)))
+        assertEquals(setOf("review-b:1"), shown().keys)
+    }
+
+    /** A review makes a sound and does not pop up: it holds nothing up. */
+    @Test
+    fun theReviewsChannelDoesNotPopUp() {
+        post(review("review-c:0"))
+        val c = nm.getNotificationChannel("reviews")
+        assertEquals("Reviews", c.name.toString())
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, c.importance)
     }
 
     /** Alerts that open different places keep their own intents: Android compares them without extras. */

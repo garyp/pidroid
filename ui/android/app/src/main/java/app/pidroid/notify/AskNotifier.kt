@@ -71,6 +71,13 @@ object AskNotifier {
             NotificationManager.IMPORTANCE_HIGH,
             android.R.drawable.ic_menu_help,
         ),
+        // A review holds nothing up, so it makes a sound and does not pop up.
+        "reviews" to Channel(
+            "Reviews",
+            "The assistant has made something for you to review",
+            NotificationManager.IMPORTANCE_DEFAULT,
+            android.R.drawable.ic_menu_view,
+        ),
     )
 
     /** Rust's names for the actions. */

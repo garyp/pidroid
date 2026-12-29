@@ -1,7 +1,7 @@
 ---
 name: run.cloud emulator cleanup
-description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant and airplane mode
-last-checked: 2026-12-28
+description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant, airplane mode and the cooldown notice that hides notification actions
+last-checked: 2026-12-29
 ---
 
 The runcloud CLI is installed in `~/.cache/pidroid-runcloud` (setup in `AGENTS.md` › "run.cloud"). Emulators are
@@ -45,3 +45,7 @@ saving and restoring a state, and `android delete --save-state --wait` can end w
 To test what happens after a day or more (a schedule's hold window), move the clock in Android's Settings (search "date
 time", turn off Automatic date and time, pick a later date): the RTC alarm fires at once (2026-12-28). The debug mock
 answers in airplane mode, so a run that must fail offline needs an extension's provider such as Tinfoil.
+
+A fresh emulator can show Android's one-time notice "Notification cooldown is now on" above PiDroid's notification, which
+Android then draws collapsed, without its actions: a drive's `press Allow once` fails with "no node", and the next
+notification journeys fail after it. It is not the app; rerun (ticket pid-zsnn, 2026-12-29).
