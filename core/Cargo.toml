@@ -31,6 +31,8 @@ thiserror = "=2.0.21"
 futures = "=0.3.34"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
+# Exact package versions (jsbuild/packages/lock.rs); already in the tree.
+semver = "=1.0.28"
 sha2 = "=0.11.3"
 sha1 = "=0.11.0"
 getrandom = "=0.4.4"
