@@ -4745,6 +4745,7 @@ dependencies = [
 name = "pidroid-convert"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "html2text",
  "image",
  "jni",
@@ -4754,7 +4755,9 @@ dependencies = [
  "pidroid-convert-wire",
  "rayon",
  "rustix",
+ "serde",
  "serde_json",
+ "tar",
 ]
 
 [[package]]

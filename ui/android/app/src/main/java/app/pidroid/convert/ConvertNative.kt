@@ -39,4 +39,5 @@ object ConvertNative {
     const val IMAGE = 2
     const val TRANSPILE = 3
     const val BUNDLE = 4
+    const val UNPACK = 5
 }

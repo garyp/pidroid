@@ -29,10 +29,12 @@ pidroid-convert-wire = { path = "../convert-wire" }
 # Rolldown, here and nowhere else: the `build` feature is on for this crate only,
 # so a build of pidroid-core alone, which links pidroid-bundle without it, holds none. See bundle.rs.
 pidroid-bundle = { path = "../bundle", features = ["build"] }
+# A package's tarball, streamed (unpack.rs), and its package.json.
+tar = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true, optional = true }
 rustix = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }

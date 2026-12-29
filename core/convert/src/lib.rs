@@ -17,6 +17,7 @@ pub mod bundle;
 pub mod html;
 pub mod image;
 pub mod transpile;
+pub mod unpack;
 
 pub use pidroid_convert_wire::{
     decode, encode, encode_image, ImageLimits, Op, Text, WireError, COMPLETE, CUT, UNCAPPED,
@@ -37,6 +38,7 @@ pub fn max_input(op: Op) -> usize {
                 + pidroid_convert_wire::MAX_TRANSPILE_SOURCE
         }
         Op::Bundle { .. } => bundle::MAX_INPUT_BYTES,
+        Op::Unpack => UNCAPPED,
     }
 }
 
@@ -74,6 +76,7 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
             Ok(pidroid_convert_wire::encode_transpiled(&outcome))
         }
         Op::Bundle { max_out } => bundle::bundle(input, max_out),
+        Op::Unpack => Err("unpacking is streamed".into()),
     }
 }
 
@@ -100,6 +103,10 @@ impl std::fmt::Display for StreamError {
 /// of a cut source wrong code, so those are refused over it; the other ops convert what fits
 /// (their outputs say they were cut).
 pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<(), StreamError> {
+    // Read and written piece by piece: a package is never held.
+    if op == Op::Unpack {
+        return unpack::unpack(input, &mut output).map_err(|e| StreamError::Io("unpacking", e));
+    }
     let mut data = Vec::new();
     // One byte past the cap tells a cut input from one that fits.
     if let Err(e) = input
@@ -133,7 +140,7 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
 
 /// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image
 /// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` or `pidroid-convert
-/// transpile <max_out>` or `pidroid-convert bundle <max_out>` reads its input from stdin and
+/// transpile <max_out>`, `pidroid-convert bundle <max_out>` or `pidroid-convert unpack` reads its input from stdin and
 /// writes the wire format to stdout ([`run_stream`]). Exits 0 on success, 2 on bad
 /// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline and
 /// caps its memory; nothing here limits either.
@@ -142,7 +149,7 @@ pub fn child_main() -> ExitCode {
     let code = args.first().map_or(0, |a| Op::code_of(a));
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out>");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> | unpack");
         return ExitCode::from(2);
     };
     match run_stream(op, std::io::stdin().lock(), std::io::stdout().lock()) {
