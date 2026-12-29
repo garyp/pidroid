@@ -5621,8 +5621,7 @@ describe("$name", () => {
     );
     await waitFor(tester, find.textContaining('Running now'));
     await shot('retried-running');
-    await tester.pageBack();
-    await openPage();
+    await settledBack(tester);
     await tap(tester, find.text(originalCodeLabel));
     await waitGenerations(
       tester,
@@ -5652,7 +5651,7 @@ describe("$name", () => {
     }
     await shot('retry-failed');
     await settledBack(tester);
-    await tester.pageBack();
+    await settledBack(tester);
 
     await debugOp('sourceSetAside', {
       'generation': good,

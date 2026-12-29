@@ -510,7 +510,7 @@ class _FileDiffPageState extends State<FileDiffPage> {
                     if (diff.leftOut > 0)
                       Text(
                         '${_counted(diff.leftOut, 'line')} of this diff not '
-                        'shown whole.',
+                        'shown.',
                       ),
                     if (diff.lines.isEmpty)
                       const Text('No lines differ.')

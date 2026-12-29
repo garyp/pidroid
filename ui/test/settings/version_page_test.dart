@@ -196,6 +196,16 @@ void main() {
     expect(find.textContaining('--- kept'), findsOneWidget);
   });
 
+  testWidgets('a_file_diff_says_how_many_lines_are_left_out', (tester) async {
+    final gateway = _gateway([_change('Shout', 'none')])..nextDiffLeftOut = 2;
+    await _pump(tester, gateway);
+    await tester.tap(find.text('Shout'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('runtime-js/src/a.ts'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 lines of this diff not shown.'), findsOneWidget);
+  });
+
   testWidgets('a_set_aside_version_says_why_and_what_can_be_done', (
     tester,
   ) async {
