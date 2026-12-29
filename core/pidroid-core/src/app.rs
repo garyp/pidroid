@@ -527,6 +527,18 @@ impl AppError {
     }
 }
 
+/// The Inbox's review cards and their notifications, as last read.
+pub(crate) struct ReviewCards {
+    /// The address of the extension store they were read from.
+    pub store: usize,
+    /// [`crate::ext::ExtensionStore::generation`] then.
+    pub generation: u64,
+    /// The saved values' bindings then, which the cards' secret lines tell of.
+    pub bindings: Vec<crate::egress::SecretBinding>,
+    pub cards: Vec<UiReview>,
+    pub alerts: Vec<Alert>,
+}
+
 /// [`App::tool_views`]'s cache: the store's address, its generation and the views.
 pub(crate) type ToolViewCache = (usize, u64, Arc<Vec<UiToolView>>);
 
@@ -576,10 +588,8 @@ pub struct App {
     /// Each published server's sign-in need as its stored credential says it (P6), before
     /// [`McpState::auth_state`] is applied: the state lines follow both ([`McpView::apply`]).
     mcp_stored_needs: Mutex<std::collections::HashMap<String, Option<String>>>,
-    /// The Inbox's proposal cards and the store change they were read at (the store's address
-    /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
-    pub(crate) proposals:
-        Mutex<Option<(usize, u64, Vec<crate::egress::SecretBinding>, Vec<UiReview>)>>,
+    /// The Inbox's review cards: reread only when the store changed.
+    pub(crate) proposals: Mutex<Option<ReviewCards>>,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
     /// `proposals`.
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,

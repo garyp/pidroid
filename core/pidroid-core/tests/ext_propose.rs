@@ -110,12 +110,31 @@ async fn model(turns: &[Turn]) -> ScriptedServer {
 }
 
 async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
-    let app = App::new(AppConfig::new(
-        test_config(dir, &server.origin()),
-        RecordingPlatform::new(),
-    ));
+    running_on(dir, server, RecordingPlatform::new()).await
+}
+
+/// [`running`], telling `platform` what waits.
+async fn running_on(
+    dir: &Path,
+    server: &ScriptedServer,
+    platform: Arc<RecordingPlatform>,
+) -> Arc<App> {
+    let app = App::new(AppConfig::new(test_config(dir, &server.origin()), platform));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app
+}
+
+/// Waits until the alerts `platform` was given last are `want`: each one's tag and title.
+async fn until_told(platform: &RecordingPlatform, want: &[(String, &str)]) {
+    until(&format!("told of {want:?}"), || {
+        let asks = platform.asks.lock().unwrap();
+        asks.last().is_some_and(|last| {
+            last.iter()
+                .map(|a| (a.tag.clone(), a.title.as_str()))
+                .eq(want.iter().cloned())
+        })
+    })
+    .await;
 }
 
 /// The greeter's `package.json` at `version`, with `extra` capability requests for `greet`.
@@ -1965,4 +1984,76 @@ async fn a_blocked_update_says_it_is_one() {
         .unwrap();
     let told = "Your proposal to update extension greeter to 1.0.1 can no longer be installed. ";
     assert_eq!(said(&server, before, told), 1);
+}
+
+const ASKS: &str = "PiDroid asks for your review";
+const FAILED: &str = "An extension wasn't installed";
+
+/// The platform is told of a review when its card shows, and when the user dismissed it or it was withdrawn.
+#[tokio::test]
+async fn the_platform_is_told_of_a_review_until_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Propose, Turn::Propose]).await;
+    let platform = RecordingPlatform::new();
+    let app = running_on(dir.path(), &server, platform.clone()).await;
+    let card = propose(&app).await;
+    until_told(&platform, &[(format!("{}:0", card.id), ASKS)]).await;
+    answer(&app, card.id, false).await.unwrap();
+    until_told(&platform, &[]).await;
+
+    let card = propose(&app).await;
+    until_told(&platform, &[(format!("{}:0", card.id), ASKS)]).await;
+    answer(&app, card.id, true).await.unwrap();
+    until_told(&platform, &[]).await;
+    write_draft(dir.path(), "1.0.1", "Hi", "", &[]);
+    let update = propose(&app).await;
+    until_told(&platform, &[(format!("{}:0", update.id), ASKS)]).await;
+    within("delete", app.delete_extension("greeter".into(), None))
+        .await
+        .unwrap();
+    until_told(&platform, &[]).await;
+}
+
+/// The user said yes and may have left: a failure is an alert of its own, not the one they saw.
+#[tokio::test]
+async fn a_failed_install_alerts_again() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(
+        dir.path(),
+        "1.0.0",
+        "Hello",
+        &agent_only("throw new Error(\"boom at load\");"),
+        &[],
+    );
+    let server = model(&[Turn::Propose]).await;
+    let platform = RecordingPlatform::new();
+    let app = running_on(dir.path(), &server, platform.clone()).await;
+    let card = propose(&app).await;
+    until_told(&platform, &[(format!("{}:0", card.id), ASKS)]).await;
+    answer(&app, card.id.clone(), true).await.unwrap_err();
+    until_told(&platform, &[(format!("{}:1", card.id), FAILED)]).await;
+    answer(&app, card.id, false).await.unwrap();
+    until_told(&platform, &[]).await;
+}
+
+/// A card prepared in the background after a start is told once it is there, and nothing waits for a stopped agent.
+#[tokio::test]
+async fn a_review_prepared_at_the_start_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose]).await;
+    let platform = RecordingPlatform::new();
+    let app = running_on(dir.path(), &server, platform.clone()).await;
+    let card = propose(&app).await;
+    let told = [(format!("{}:0", card.id), ASKS)];
+    until_told(&platform, &told).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    until_told(&platform, &[]).await;
+    // 2.5.0's row has no card this build can show: the start prepares it.
+    as_2_5_0(dir.path());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    until_told(&platform, &told).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    until_told(&platform, &[]).await;
 }

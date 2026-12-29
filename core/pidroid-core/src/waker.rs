@@ -97,10 +97,10 @@ pub fn plan_with(wake: WakeState, now_ms: u64, paused: bool, heartbeat_ms: u64) 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Alert {
-    /// What waits: the approval's id, or `<run>:<n>` for a dialog. The notification alerts once
-    /// for each tag.
+    /// What waits: the approval's id, `<run>:<n>` for a dialog, or `<id>:<attempts>` for a review.
+    /// The notification alerts once for each tag.
     pub tag: String,
-    /// The Android channel: `approvals` or `questions`.
+    /// The Android channel: `approvals`, `questions` or `reviews`.
     pub channel: &'static str,
     pub title: String,
     pub text: String,

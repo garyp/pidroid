@@ -14,6 +14,7 @@ use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request}
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::jsbuild::history::ToCheck;
 use crate::policy::{Notice, NoticeKind};
+use crate::review::{Review, State};
 use crate::ui::api::types::{
     UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
 };
@@ -810,6 +811,47 @@ fn dialog_alert(q: &UiQuestion) -> Alert {
     }
 }
 
+/// The notifications for the reviews whose card shows, `shown` (oldest first): the newest [`MAX_NOTIFIED`], newest
+/// first. One being applied asks nothing.
+pub(crate) fn review_alerts<'a>(
+    shown: impl IntoIterator<Item = &'a Review, IntoIter: DoubleEndedIterator>,
+) -> Vec<Alert> {
+    shown
+        .into_iter()
+        .rev()
+        .filter(|r| r.state == State::Waiting)
+        .take(MAX_NOTIFIED)
+        .map(extension_alert)
+        .collect()
+}
+
+/// The words of an extension review, the one kind there is. They name the item alone: the rest of a review is the
+/// proposer's words, or a reason that can quote them. It offers no Install, since the card must be read first. Each time
+/// the user says yes the tag changes, so a failure alerts although the review alerted before.
+fn extension_alert(r: &Review) -> Alert {
+    let (title, text) = if r.attempts > 0 && r.reason.is_some() {
+        (
+            "An extension wasn't installed",
+            format!("Open PiDroid to see why: {}", r.item),
+        )
+    } else {
+        (
+            "PiDroid asks for your review",
+            format!("Extension {}", r.item),
+        )
+    };
+    Alert {
+        tag: format!("{}:{}", r.id, r.attempts),
+        channel: "reviews",
+        title: title.into(),
+        text,
+        public_title: Some("PiDroid has something for you to review".into()),
+        public: false,
+        route: "inbox".into(),
+        actions: Vec::new(),
+    }
+}
+
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
 /// `1h`, `always`, or `site-1h` ("Allow site for 1 hour": [`ApprovalAnswer::AllowSite`] for one
 /// hour, allow only). Anything else is refused with the error text.
@@ -1093,6 +1135,92 @@ mod tests {
         assert_eq!(
             tags(&alerts(&[pending("apr_1", "write", true)], &dialogs)),
             ["apr_1", "0:1", "1:1", "2:1", "3:1", "4:1"]
+        );
+    }
+
+    /// A review of extension `item` tried `attempts` times, whose card, version and reason must not show.
+    fn review(id: &str, item: &str, attempts: i64, reason: Option<&str>) -> Review {
+        Review {
+            id: id.into(),
+            kind: "extension".into(),
+            item: item.into(),
+            state: State::Waiting,
+            version: "9.8.7".into(),
+            digest: "d".into(),
+            card_json: Some(r#"{"description":"the secret description"}"#.into()),
+            base: String::new(),
+            stamp: String::new(),
+            reason: reason.map(Into::into),
+            retry: true,
+            blocked: false,
+            replaced: false,
+            attempts,
+            origin: crate::review::Origin {
+                conversation: Some("2".into()),
+                call_id: None,
+            },
+            created_ms: 1,
+        }
+    }
+
+    /// A review's alert names the kind and the item, and nothing of the content: not the version, the description
+    /// or the reason. The lock screen names no item.
+    #[test]
+    fn a_review_alert_names_the_item_alone() {
+        let reviews = [
+            review("r1", "plan-notes", 1, Some("the secret reason")),
+            review("r2", "fetch-page", 0, None),
+        ];
+        assert_eq!(
+            serde_json::to_value(review_alerts(&reviews)).unwrap(),
+            json!([
+                {"tag": "r2:0", "channel": "reviews", "title": "PiDroid asks for your review",
+                 "text": "Extension fetch-page",
+                 "publicTitle": "PiDroid has something for you to review", "public": false,
+                 "route": "inbox", "actions": []},
+                {"tag": "r1:1", "channel": "reviews", "title": "An extension wasn't installed",
+                 "text": "Open PiDroid to see why: plan-notes",
+                 "publicTitle": "PiDroid has something for you to review", "public": false,
+                 "route": "inbox", "actions": []},
+            ])
+        );
+    }
+
+    /// Nothing is asked while a review is prepared or applied. Each failure has a tag of its own, so it alerts again.
+    #[test]
+    fn a_review_alerts_while_it_waits_and_again_after_a_failure() {
+        let mut r = review("r1", "plan-notes", 0, None);
+        assert_eq!(tags(&review_alerts([&r])), ["r1:0"]);
+        for state in [State::Preparing, State::Applying] {
+            r.state = state;
+            assert_eq!(review_alerts([&r]), [], "{state:?}");
+        }
+        for attempts in [1, 2] {
+            let failed = review("r1", "plan-notes", attempts, Some("no"));
+            assert_eq!(tags(&review_alerts([&failed])), [format!("r1:{attempts}")]);
+        }
+    }
+
+    /// A review that cannot be applied before the user ever said yes did not fail to install.
+    #[test]
+    fn a_blocked_review_never_tried_asks_for_a_review() {
+        let r = Review {
+            blocked: true,
+            ..review("r1", "plan-notes", 0, Some("Its tests fail"))
+        };
+        assert_eq!(review_alerts([&r])[0].title, "PiDroid asks for your review");
+    }
+
+    #[test]
+    fn only_the_newest_reviews_alert() {
+        let mut reviews: Vec<Review> = (0..7)
+            .map(|i| review(&format!("r{i}"), "x", 0, None))
+            .collect();
+        // One being applied takes no place.
+        reviews[6].state = State::Applying;
+        assert_eq!(
+            tags(&review_alerts(&reviews)),
+            ["r5:0", "r4:0", "r3:0", "r2:0", "r1:0"]
         );
     }
 

@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::agent::{Agent, AgentError, SubmitOutcome, WakeState};
 use crate::app::UI_OPEN_PREFIX;
 use crate::app::{model_unavailable, unavailable_model};
-use crate::app::{App, AppError, AppStatus, McpKeys};
+use crate::app::{App, AppError, AppStatus, McpKeys, ReviewCards};
 use crate::broker::capability::card_unsafe;
 use crate::broker::capability::Mode;
 use crate::broker::Request;
@@ -45,7 +45,8 @@ use crate::ui::conversation::{
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{
-    alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view, say_changed,
+    alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view,
+    review_alerts, say_changed,
 };
 use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
 use crate::ui_slots::SlotName;
@@ -3327,8 +3328,9 @@ impl App {
             bindings: bindings.clone(),
             offered: crate::ext::secrets::current_secrets(agent.extensions()),
         };
-        let proposals = self.extension_views(agent, &secrets);
-        let waiting = alerts(&pending, &questions);
+        let (reviews, review_alerts) = self.extension_views(agent, &secrets);
+        let mut waiting = alerts(&pending, &questions);
+        waiting.extend(review_alerts);
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices
@@ -3343,7 +3345,7 @@ impl App {
                 })
                 .collect(),
             questions,
-            reviews: proposals,
+            reviews,
             skills: agent.skills().proposals(),
             source: agent
                 .source_proposals()
@@ -3354,33 +3356,42 @@ impl App {
         self.notify(&mut last, waiting);
     }
 
-    /// The proposal cards of `store`, and the installed list published: read again only when
+    /// The review cards of `agent`'s store with their notifications, and the installed list published: read again only when
     /// the store changed since the last read (an approval or notice change reuses them, since
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
-    fn extension_views(&self, agent: &Agent, secrets: &SavedSecrets) -> Vec<UiReview> {
+    fn extension_views(
+        &self,
+        agent: &Agent,
+        secrets: &SavedSecrets,
+    ) -> (Vec<UiReview>, Vec<Alert>) {
         self.deliver_review_notes_if_any(agent);
         let store = agent.extensions();
-        let mut key = (Arc::as_ptr(store) as usize, store.generation());
+        let address = Arc::as_ptr(store) as usize;
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ptr, generation, bindings, cards)) = cache.as_ref() {
+        if let Some(c) = cache.as_ref() {
             // A card's secret lines say whether a value is saved.
-            if (*ptr, *generation) == key && *bindings == secrets.bindings {
-                return cards.clone();
+            if (c.store, c.generation) == (address, store.generation())
+                && c.bindings == secrets.bindings
+            {
+                return (c.cards.clone(), c.alerts.clone());
             }
         }
         // After a store change, cards are brought up to date with what is installed before they are read.
         Extensions { agent }.settle();
-        key.1 = store.generation();
-        let cards: Vec<UiReview> = match store.reviews() {
-            Ok(reviews) => reviews
-                .iter()
-                .filter_map(|r| review_view(r, secrets))
-                .collect(),
+        let generation = store.generation();
+        let (cards, alerts) = match store.reviews() {
+            Ok(reviews) => {
+                let (shown, cards): (Vec<&Review>, Vec<UiReview>) = reviews
+                    .iter()
+                    .filter_map(|r| Some((r, review_view(r, secrets)?)))
+                    .unzip();
+                (cards, review_alerts(shown))
+            }
             Err(e) => {
                 log::error!(target: LOG, "reading the reviews: {e}");
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             }
         };
         match store.all_versions() {
@@ -3392,8 +3403,14 @@ impl App {
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }
-        *cache = Some((key.0, key.1, secrets.bindings.clone(), cards.clone()));
-        cards
+        *cache = Some(ReviewCards {
+            store: address,
+            generation,
+            bindings: secrets.bindings.clone(),
+            cards: cards.clone(),
+            alerts: alerts.clone(),
+        });
+        (cards, alerts)
     }
 
     fn deliver_review_notes_if_any(&self, agent: &Agent) {
