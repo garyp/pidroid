@@ -1,0 +1,18 @@
+---
+id: pid-g4yv
+status: open
+deps: []
+links: []
+created: 2026-12-29T12:36:42Z
+type: feature
+priority: 2
+tags: [release-2-6, runtime-js, core, design]
+---
+# Date, Intl and Temporal know the phone's time zone; then remove or shrink pidroid:time
+
+Owner decision 39: time is fully covered by web standards. docs/superpowers/specs/2026-12-29-extension-api-choice.md section 5 item 2: give the engine the phone's zone and its rules, and update them when the zone changes. Start with Date's local methods and Intl.DateTimeFormat().resolvedOptions().timeZone, which date libraries from npm rely on; then decide on Temporal (check whether the bundled QuickJS has it, and the size of a polyfill). Then remove pidroid:time or cut it to what the standards lack, with a migration note for extensions and a line in the release notes. Needs a design first. Check that a replayed run still sees the same time (api.now() is the rule for durable code). Matters for the packages work (pid-8far): npm date libraries expect these to be right.
+
+## Acceptance Criteria
+
+A design; then Date and Intl report the phone's zone on an emulator, a zone change is picked up, and pidroid:time is removed or reduced with a migration note.
+
