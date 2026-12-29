@@ -16,7 +16,16 @@ Product decisions (product manager, 2026-12-29): (1) Only questions asked by too
 
 ## Acceptance Criteria
 
-An answered question shows as the assistant's text with the user's answer as their own bubble under it; neither folds; the tool call folds like any step. A dismissed question leaves one small centred line. The same for a question asked by an installed extension's tool and for one asked from a script. Search in Chats and search_conversations find the question and the answer. The model receives the answer once, in the tool's result. After a restart, and after a restore of Conversations alone, the question and answer are still shown. No code names ask_user; details._keepVisible is gone from the app, the runtime, ask_user and the guide. A secret field's value is not in the transcript. The three points under To verify before building are answered in the plan, with upstream citations.
+- An answered question shows as the assistant's text with the user's answer as their own bubble under it; neither folds; the tool call folds like any step.
+- A dismissed question leaves one small centred line.
+- The same for a question asked by an installed extension's tool and for one asked from a script.
+- Search in Chats and search_conversations find the question and the answer.
+- The model receives the answer once, in the tool's result.
+- After a restart, and after a restore of Conversations alone, the question and answer are still shown.
+- Several fields show as label and value, each on its own line. An obscured field's value is not in the entry the core writes: only its label and "entered" or "left empty".
+- An entry of this kind written by a tool is not shown, searched or exported.
+- No code names ask_user; details._keepVisible is gone from the app and the runtime.
+- The plan cites the upstream points and tries the one commit on PiDroid's SQLite storage with a real tool call.
 
 
 ## Notes
