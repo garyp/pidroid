@@ -1,5 +1,5 @@
 //! Plan 2a Task 8: the agent proposes an extension from its draft (`propose_extension`), Rust
-//! stages a snapshot of the draft with a card the user reviews in the Inbox, and only the
+//! stages a snapshot of the draft with a card the user reviews in the conversation or the Inbox, and only the
 //! user's answer installs it, hot, keeping the previous version when the new one fails.
 //!
 //! Plan 2b Task 6: the draft's tests run in the sandbox first; a failing suite makes no card,
@@ -47,7 +47,7 @@ const NOTIFIER: [(&str, &str); 4] = [
     ("test.ts", include_str!("fixtures/ext/notifier/test.ts")),
 ];
 const PROPOSED: &str =
-    "Proposed greeter 1.0.0. The user reviews it in the Inbox; it is not installed until they approve.";
+    "Proposed greeter 1.0.0. The user reviews it in this conversation or the Inbox; it is not installed until they approve.";
 const NET: &str = r#"{"verb":"read","url":"https://api.example.com/"}"#;
 
 /// One Anthropic SSE answer that calls each of `calls` (a tool name and its input).
@@ -703,8 +703,10 @@ async fn failed_activation_waits_with_the_reason() {
     let before = server.requests().len();
     assert_eq!(greet(&app).await, "Hello, Ada!");
     // The assistant was told why.
-    let told = "Installing extension greeter 1.0.1 failed, and nothing was changed: ";
+    let told = "Updating extension greeter to 1.0.1 failed, and nothing was changed: ";
     assert_eq!(said(&server, before, told), 1);
+    assert_eq!(said(&server, before, UPDATED), 0);
+    assert_eq!(note_lines(&app), ["You installed greeter 1.0.0."]);
     assert_failed_activation(&app, dir.path(), "boom at load").await;
 }
 
@@ -1340,6 +1342,76 @@ async fn shipped_example_installs_and_shares() {
     assert_eq!(last_result(&app).await, r#"{"shown":"activity"}"#);
 }
 
+const INSTALLED: &str =
+    "The user installed extension greeter 1.0.0, which you proposed. It is now active.";
+const UPDATED: &str =
+    "The user updated extension greeter to 1.0.1, which you proposed. It is now active.";
+
+/// Install tells the conversation that proposed it, as Dismiss does: a line in the feed, and the text once in the next
+/// request. An update says so.
+#[tokio::test]
+async fn install_tells_the_proposing_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Say, Turn::Propose, Turn::Say]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    let before = server.requests().len();
+    answer(&app, card.id, true).await.unwrap();
+    until("the note line", || {
+        note_lines(&app) == ["You installed greeter 1.0.0."]
+    })
+    .await;
+    assert_eq!(server.requests().len(), before, "the note starts no turn");
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(said(&server, before, INSTALLED), 1);
+
+    write_draft(dir.path(), "1.0.1", "Hi", "", &[]);
+    let update = propose(&app).await;
+    answer(&app, update.id, true).await.unwrap();
+    until("the update's line", || {
+        note_lines(&app)
+            == [
+                "You installed greeter 1.0.0.",
+                "You updated greeter to 1.0.1.",
+            ]
+    })
+    .await;
+    let before = server.requests().len();
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    // The provider keeps the thread, so a request holds only what it has not been sent.
+    assert_eq!(said(&server, before, UPDATED), 1);
+    assert_eq!(said(&server, before, INSTALLED), 0);
+}
+
+/// Dismissing an update says it was one.
+#[tokio::test]
+async fn dismissing_an_update_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose, Turn::Say]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    answer(&app, update.id, false).await.unwrap();
+    until("the note line", || {
+        note_lines(&app)
+            == [
+                "You installed greeter 1.0.0.",
+                "You dismissed greeter 1.0.1.",
+            ]
+    })
+    .await;
+    let before = server.requests().len();
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    let told =
+        "The user dismissed your proposal to update extension greeter to 1.0.1. It was not installed.";
+    assert_eq!(said(&server, before, told), 1);
+}
+
 const DISMISSED: &str =
     "The user dismissed your proposal to install extension greeter 1.0.0. It was not installed.";
 
@@ -1498,7 +1570,7 @@ async fn deleting_the_extension_withdraws_its_update() {
         said(
             &server,
             before,
-            "Your proposal to install extension greeter 1.0.1 was withdrawn: "
+            "Your proposal to update extension greeter to 1.0.1 was withdrawn: "
         ),
         1
     );
@@ -1539,6 +1611,11 @@ async fn turning_the_extension_off_keeps_the_card() {
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.1")
     );
+    // Off or not, it was an update.
+    until("the update's line", || {
+        note_lines(&app).last().map(String::as_str) == Some("You updated greeter to 1.0.1.")
+    })
+    .await;
 }
 
 /// A death while applying leaves the row `applying`; the next start settles it.
@@ -1588,11 +1665,20 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     assert_eq!(exts[0].active.as_deref(), Some("1.0.0"));
     assert_eq!(exts[0].versions.len(), 1);
 
-    // Died after the activation: the review is over.
+    // Died after the activation, before the review ended: it is over, and the conversation is told once, however
+    // often PiDroid starts.
     within("shutdown", app.shutdown()).await.unwrap();
     let saved = keep_review(dir.path(), &card.id);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    answer(&app, card.id.clone(), true).await.unwrap();
+    within(
+        "install",
+        app.with_agent(async |a| {
+            a.extensions().install(&card.id).unwrap();
+            a.activate("greeter", "1.0.1").await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
     saved.restore("applying");
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
@@ -1606,6 +1692,18 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.1")
     );
+    let told = [
+        "You installed greeter 1.0.0.",
+        "You updated greeter to 1.0.1.",
+    ];
+    until("the note line", || note_lines(&app) == told).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    until("no note left", || {
+        count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0
+    })
+    .await;
+    assert_eq!(note_lines(&app), told);
 }
 
 /// A review's row and staged files, kept to put back as a process that died while applying would have left them.
@@ -1830,4 +1928,41 @@ async fn a_2_5_0_update_of_a_version_that_fails_its_retest_stays() {
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.1")
     );
+}
+
+/// An update from 2.5.0 whose own tests fail on this build is told as an update.
+#[tokio::test]
+async fn a_blocked_update_says_it_is_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose, Turn::Say]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    as_2_5_0(dir.path());
+    let staged = dir.path().join("ext-staging").join(&update.id);
+    std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
+    let digest: String = read_draft(&staged)
+        .unwrap()
+        .digest()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    policy_sql(
+        dir.path(),
+        &format!("UPDATE ext_proposals SET digest = '{digest}';"),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "the blocked card", |i| {
+        i.reviews.iter().any(|r| r.blocked)
+    })
+    .await;
+    until("told", || {
+        count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0
+    })
+    .await;
+    let before = server.requests().len();
+    within("submit", app.submit_text("go on", vec![]))
+        .await
+        .unwrap();
+    let told = "Your proposal to update extension greeter to 1.0.1 can no longer be installed. ";
+    assert_eq!(said(&server, before, told), 1);
 }

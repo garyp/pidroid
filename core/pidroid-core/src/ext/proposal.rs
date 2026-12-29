@@ -1,5 +1,5 @@
 //! Proposals (plan 2a Task 8, spec §7.10): the agent's draft, snapshotted and staged with the
-//! card the user reviews in the Inbox. Only the user's answer, through the trusted UI
+//! card the user reviews in the conversation or the Inbox. Only the user's answer, through the trusted UI
 //! (`App::answer_review`), installs it; the runtime can only propose
 //! (`ext_propose`).
 //!

@@ -124,8 +124,48 @@ impl Extensions<'_> {
         Ok(false)
     }
 
+    /// Whether `review` changes an installed extension, as its card `card_json` says; without a card, whether
+    /// another version is installed.
+    fn is_update(&self, review: &Review, card_json: Option<&str>) -> bool {
+        match card_json.and_then(|j| serde_json::from_str::<ProposalCard>(j).ok()) {
+            // With the name turned off, the version it changes is the diff's base alone.
+            Some(card) => card.previous.is_some() || card.diff_base.is_some(),
+            None => self.store().all_versions().is_ok_and(|all| {
+                all.iter()
+                    .any(|v| v.name == review.item && v.version != review.version)
+            }),
+        }
+    }
+
     fn version_text(review: &Review) -> String {
         format!("{NOUN} {} {}", review.item, review.version)
+    }
+
+    /// What the conversation is told was proposed.
+    fn proposal_text(&self, review: &Review, card_json: Option<&str>) -> String {
+        if self.is_update(review, card_json) {
+            let (item, version) = (&review.item, &review.version);
+            format!("proposal to update {NOUN} {item} to {version}")
+        } else {
+            format!("proposal to install {}", Self::version_text(review))
+        }
+    }
+
+    /// Ends the review of an installed version and tells the conversation that proposed it.
+    fn finish(&self, review: &Review) -> Result<(), ExtError> {
+        let (item, version) = (&review.item, &review.version);
+        let (note, line) = if self.is_update(review, review.card_json.as_deref()) {
+            (
+                format!("The user updated {NOUN} {item} to {version}, which you proposed. It is now active."),
+                format!("You updated {item} to {version}."),
+            )
+        } else {
+            (
+                format!("The user installed {NOUN} {item} {version}, which you proposed. It is now active."),
+                format!("You installed {item} {version}."),
+            )
+        };
+        self.store().finish(&review.id, Some((&note, &line)))
     }
 }
 
@@ -202,7 +242,7 @@ impl Kind for Extensions<'_> {
             })?;
         let store = self.store();
         let finish = || {
-            store.finish(&review.id).map_err(|e| Failure {
+            self.finish(review).map_err(|e| Failure {
                 reason: e.to_string(),
                 retry: true,
             })
@@ -245,7 +285,7 @@ impl Kind for Extensions<'_> {
             .find(|v| v.name == review.item && v.version == review.version);
         match placed {
             Some(v) if v.active => {
-                store.finish(&review.id).map_err(|e| e.to_string())?;
+                self.finish(review).map_err(|e| e.to_string())?;
                 return Ok(false);
             }
             Some(v) => store
@@ -282,8 +322,8 @@ impl Kind for Extensions<'_> {
     ) -> Result<(), String> {
         let note = blocked.map(|reason| {
             format!(
-                "Your proposal to install {} can no longer be installed. {reason}\nYou can fix it and propose it again.",
-                Self::version_text(review)
+                "Your {} can no longer be installed. {reason}\nYou can fix it and propose it again.",
+                self.proposal_text(review, Some(card_json))
             )
         });
         self.store()
@@ -292,9 +332,14 @@ impl Kind for Extensions<'_> {
     }
 
     fn failed(&self, review: &Review, failure: &Failure, blocked: bool) -> Result<(), String> {
+        let (item, version) = (&review.item, &review.version);
+        let attempt = if self.is_update(review, review.card_json.as_deref()) {
+            format!("Updating {NOUN} {item} to {version}")
+        } else {
+            format!("Installing {}", Self::version_text(review))
+        };
         let note = format!(
-            "Installing {} failed, and nothing was changed: {}",
-            Self::version_text(review),
+            "{attempt} failed, and nothing was changed: {}",
             failure.reason
         );
         self.store()
@@ -310,8 +355,8 @@ impl Kind for Extensions<'_> {
 
     fn withdraw(&self, review: &Review, reason: &str) -> Result<(), String> {
         let note = format!(
-            "Your proposal to install {} was withdrawn: {reason}",
-            Self::version_text(review)
+            "Your {} was withdrawn: {reason}",
+            self.proposal_text(review, review.card_json.as_deref())
         );
         let withdrawn = self
             .store()
@@ -336,8 +381,8 @@ impl Extensions<'_> {
     /// The user's no: the review ends and the conversation that proposed it is told.
     pub(crate) fn dismiss(&self, review: &Review) -> Result<(), ExtError> {
         let note = format!(
-            "The user dismissed your proposal to install {}. It was not installed.",
-            Self::version_text(review)
+            "The user dismissed your {}. It was not installed.",
+            self.proposal_text(review, review.card_json.as_deref())
         );
         let line = format!("You dismissed {} {}.", review.item, review.version);
         self.store().dismiss(&review.id, Some((&note, &line)))

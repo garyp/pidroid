@@ -487,7 +487,7 @@ impl ExtensionStore {
     /// [`ExtensionStore::finish`].
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
         let version = self.place(proposal)?;
-        self.finish(proposal)?;
+        self.finish(proposal, None)?;
         Ok(version)
     }
 
@@ -569,13 +569,24 @@ impl ExtensionStore {
         self.version(&name, &version)
     }
 
-    /// Ends the review of proposal `proposal`, whose version is installed: the skills its card showed in full are
-    /// recorded as reviewed, and its staged files removed.
-    pub(crate) fn finish(&self, proposal: &str) -> Result<(), ExtError> {
+    /// Ends the review of proposal `proposal`, whose version is installed, leaving `note` for the conversation that
+    /// proposed it in the same commit: the skills its card showed in full are recorded as reviewed, and its staged
+    /// files removed. A review ends once, so its conversation is told once.
+    pub(crate) fn finish(
+        &self,
+        proposal: &str,
+        note: Option<(&str, &str)>,
+    ) -> Result<(), ExtError> {
         let _w = self.lock();
         let review = self.review(proposal)?;
         let snap = self.staged(proposal);
-        self.policy.with_tx(|tx| review::delete(tx, proposal))?;
+        let note = note_for(&review, note)?;
+        self.policy.with_tx(|tx| {
+            if let Some(note) = &note {
+                review::add_note(tx, note)?;
+            }
+            review::delete(tx, proposal)
+        })?;
         // The version is in place whatever happens to its skills' records.
         match snap.and_then(|s| Ok((s.manifest().map_err(ExtError::Invalid)?, s))) {
             Ok((m, snap)) => {
