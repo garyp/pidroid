@@ -6,7 +6,7 @@ links: []
 created: 2026-12-07T00:00:00Z
 type: epic
 priority: 2
-tags: [phase-10, security]
+tags: [phase-10, security, owner-observations]
 ---
 # Phase 10: The signed trusted side
 

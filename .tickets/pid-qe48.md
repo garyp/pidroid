@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T12:36:42Z
 type: feature
 priority: 2
-tags: [release-2-6, runtime-js, core, design]
+tags: [release-2-6, runtime-js, core, design, owner-observations]
 ---
 # pidroid:bytes covers all hashing and compression
 

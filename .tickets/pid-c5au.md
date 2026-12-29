@@ -6,7 +6,7 @@ links: [pid-9r3c]
 created: 2026-12-28T13:05:09Z
 type: task
 priority: 3
-tags: [core, release-2-6]
+tags: [core, release-2-6, owner-observations]
 ---
 # Reviewed change, step 3: move PiDroid's own-code proposals onto the shared review
 

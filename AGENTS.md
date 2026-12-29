@@ -246,6 +246,9 @@
   the work itself. No pull request and no force push: make the commit on top of the latest `origin/main`, so the push
   is a clean fast-forward, with nothing from your work branch in it. For a new ticket, the same commit creates it and
   marks it in progress (owner, 2026-12-23).
+- The owner's feature requests are not built straight away: file each as a ticket tagged `owner-observations`, and the
+  product manager ranks it with all other work. In that ranking, owner observations and projects that grew out of an
+  owner-observation ticket get more weight than other proposed work (owner, 2026-12-29).
 
 ## Epics (owner, 2026-12-14)
 

@@ -6,7 +6,7 @@ links: []
 created: 2026-12-29T13:18:09Z
 type: feature
 priority: 2
-tags: [ui, ux, owner-observations]
+tags: [ui, ux, owner-observations, release-2-6]
 ---
 # Highlight the changed words in review diffs
 

@@ -7,7 +7,7 @@ created: 2026-12-28T19:11:23Z
 type: task
 priority: 2
 parent: pid-sov5
-tags: [phase-10, android, security, owner, release-2-6]
+tags: [phase-10, android, security, owner, release-2-6, owner-observations]
 ---
 # Check on a phone before the trusted JavaScript ships: start time, memory, and background kills of a long-lived process
 
