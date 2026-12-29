@@ -344,6 +344,12 @@ class FakeGateway implements Gateway {
     target: 'linux-x86_64',
   );
 
+  /// What [trustedProcessEnabled] answers.
+  bool nextTrustedProcessEnabled = false;
+
+  @override
+  bool trustedProcessEnabled() => nextTrustedProcessEnabled;
+
   @override
   UiDebugInfo debugInfo({
     required String versionName,

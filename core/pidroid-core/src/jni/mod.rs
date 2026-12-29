@@ -59,8 +59,8 @@ struct Core {
     runtimes: Arc<crate::perf::SwitchFactory>,
     /// The Anytype link (`AgentConfig::anytype`): `Native.anytypeLost` reports to it.
     anytype: Arc<AnytypeLink>,
-    /// Keeps the trusted process (`trusted_supervisor`).
-    trusted: Arc<Supervisor>,
+    /// Keeps the trusted process (`trusted_supervisor`), in a build that runs one.
+    trusted: Option<Arc<Supervisor>>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -318,11 +318,13 @@ fn init(
     }
     // The trusted process, started once the first boot returns, or, while the user has stopped
     // PiDroid, once the app is opened; nothing waits on it.
-    let trusted = Arc::new(Supervisor::new(
-        Arc::new(bridge.trusted()),
-        trusted_supervisor::record::path(&agent.data_dir),
-        trusted_supervisor::Timing::default(),
-    ));
+    let trusted = trusted_supervisor::ENABLED.then(|| {
+        Arc::new(Supervisor::new(
+            Arc::new(bridge.trusted()),
+            trusted_supervisor::record::path(&agent.data_dir),
+            trusted_supervisor::Timing::default(),
+        ))
+    });
     let paused = cfg.paused;
     let mut app_cfg = AppConfig::new(agent, bridge.clone());
     app_cfg.attachments_staging = Some(cfg.cache_dir.join(crate::ui::attachments::STAGING_DIR));
@@ -348,8 +350,8 @@ fn init(
     let after_start = trusted.clone();
     rt.spawn(async move {
         starting.start(paused).await;
-        if !paused {
-            after_start.begin();
+        if let (Some(trusted), false) = (after_start, paused) {
+            trusted.begin();
         }
     });
     let status = if paused {
@@ -433,7 +435,9 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
             let trusted = core.trusted.clone();
             core.rt.spawn(async move {
                 app.app_opened().await;
-                trusted.begin();
+                if let Some(trusted) = trusted {
+                    trusted.begin();
+                }
             });
             status_json(&core.app, &core.app.status())
         }))
@@ -497,7 +501,9 @@ pub extern "system" fn Java_app_pidroid_core_Native_uiVisible<'caller>(
             match CORE.get() {
                 Some(core) => {
                     core.app.set_ui_visible(visible);
-                    core.trusted.ui_visible(visible);
+                    if let Some(trusted) = &core.trusted {
+                        trusted.ui_visible(visible);
+                    }
                 }
                 None => log::warn!("uiVisible: the core is not initialized"),
             }

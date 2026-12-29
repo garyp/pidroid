@@ -79,6 +79,10 @@ abstract class BuildRustLibs : DefaultTask() {
     @get:Input
     abstract val testHooks: Property<Boolean>
 
+    /** Builds libraries that start the idle trusted process (the debug and dev APKs). */
+    @get:Input
+    abstract val trustedProcess: Property<Boolean>
+
     @get:Internal
     abstract val script: RegularFileProperty
 
@@ -102,6 +106,7 @@ abstract class BuildRustLibs : DefaultTask() {
         exec.exec {
             val args = mutableListOf(out.absolutePath, abis.get().joinToString(","))
             if (testHooks.get()) args += "test-hooks"
+            if (trustedProcess.get()) args += "trusted-process"
             commandLine(listOf("bash", script.get().asFile.absolutePath) + args)
             environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: ndkDir.get().asFile.absolutePath)
         }
@@ -202,7 +207,8 @@ android {
             isShrinkResources = false
             signingConfig = if (releaseSigning != null) signingConfigs.getByName("release") else null
         }
-        // The owner's phone-test build (ui/android/README.md): the release build's production code,
+        // The owner's phone-test build (ui/android/README.md): the release build's production code
+        // (its native libraries also start the idle trusted process, buildRustDev below),
         // as `app.pidroid.dev`, signed with the debug key and never the release key. `initWith`
         // copies the release settings (not debuggable, so the Flutter plugin builds Dart in
         // release mode: FlutterPluginUtils.buildModeFor).
@@ -322,15 +328,19 @@ flutter {
     source = "../.."
 }
 
-fun buildRust(name: String, hooks: Boolean, abiList: List<String>) = tasks.register<BuildRustLibs>(name) {
+fun buildRust(name: String, hooks: Boolean, trusted: Boolean, abiList: List<String>) = tasks.register<BuildRustLibs>(name) {
     abis.set(abiList)
     testHooks.set(hooks)
+    trustedProcess.set(trusted)
     script.set(repoRoot.resolve("scripts/build-android-libs.sh"))
     ndkDir.set(androidComponents.sdkComponents.ndkDirectory)
 }
 
-val buildRustDebug = buildRust("buildRustDebug", hooks = true, abiList = debugAbis)
-val buildRustRelease = buildRust("buildRustRelease", hooks = false, abiList = releaseAbis)
+// The idle trusted process starts in the debug and dev builds only; this is the switch. The dev build's libraries are
+// the release build's but for it.
+val buildRustDebug = buildRust("buildRustDebug", hooks = true, trusted = true, abiList = debugAbis)
+val buildRustDev = buildRust("buildRustDev", hooks = false, trusted = true, abiList = releaseAbis)
+val buildRustRelease = buildRust("buildRustRelease", hooks = false, trusted = false, abiList = releaseAbis)
 
 val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
     sources.from(
@@ -374,7 +384,7 @@ val generateNotices = tasks.register<Exec>("generateNotices") {
     }
     argumentProviders.add { listOf("--android-libraries", list.get().asFile.absolutePath) }
     commandLine("node", repoRoot.resolve("scripts/gen-notices.mjs").absolutePath)
-    mustRunAfter(buildRustDebug, buildRustRelease)
+    mustRunAfter(buildRustDebug, buildRustDev, buildRustRelease)
 }
 
 // A `-Ppidroid.robolectric` build compiles the Dart app but packages nothing: it needs none of them.
@@ -386,7 +396,11 @@ androidComponents {
     onVariants { variant ->
         val debug = variant.buildType == "debug"
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
-            if (debug) buildRustDebug else buildRustRelease,
+            when (variant.buildType) {
+                "debug" -> buildRustDebug
+                "dev" -> buildRustDev
+                else -> buildRustRelease
+            },
             BuildRustLibs::outputDir,
         )
         if (debug) {

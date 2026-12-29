@@ -28,13 +28,14 @@ namespace `app.pidroid`.
 
 | Build type | applicationId | Rust library | Contents |
 |---|---|---|---|
-| `debug` | `app.pidroid.debug` | `--release --features test-hooks` | adds the debug source set (`src/debug`: `DebugHooks`, `MockProvider`, the handle of the core's Rust mock model server) and the debug assets (`conformance.mjs`) |
+| `debug` | `app.pidroid.debug` | `--release --features test-hooks`, starts the idle trusted process | adds the debug source set (`src/debug`: `DebugHooks`, `MockProvider`, the handle of the core's Rust mock model server) and the debug assets (`conformance.mjs`) |
 | `release` (the **device build**) | `app.pidroid` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op), label "PiDroid", `versionName` 2.0.0, `arm64-v8a` only unless `-Ppidroid.abis` says otherwise. Signed only with the release key (below), else unsigned; not minified |
 
 Until the owner's release key exists, the owner tests on the Pixel with the **dev build**: the
 `dev` build type (`initWith(release)`: the release build's production code, `src/release`, no
 test hooks, no debug assets, Dart in release/AOT mode), which is `app.pidroid.dev`, label "PiDroid
-dev", signed with the debug key. Unlike the debug build, it talks to real providers. It is a
+dev", signed with the debug key. Its native libraries differ from the release's in one thing: like
+the debug build's, they start the idle trusted process. Unlike the debug build, it talks to real providers. It is a
 separate package from `app.pidroid`, so it never blocks the real release. Its key is the building
 machine's `~/.android/debug.keystore`, so an update installs only while that keystore is the same.
 `scripts/release-check.sh` rejects it (package other than `app.pidroid`, debug certificate), so it
@@ -144,8 +145,9 @@ cd ui/android
   nothing); `pub get` puts it back for the `ui` test build. `gradle.properties` states AGP 9's
   defaults `android.builtInKotlin=true` and `android.newDsl=true` so that this command's Flutter
   migrators add no opt-outs.
-- The Gradle tasks `buildRustDebug` and `buildRustRelease` run
-  `scripts/build-android-libs.sh <outDir> <abis> [test-hooks]`, and the variant picks the output
+- The Gradle tasks `buildRustDebug`, `buildRustDev` and `buildRustRelease` run
+  `scripts/build-android-libs.sh <outDir> <abis> [test-hooks] [trusted-process]` (the debug and
+  dev tasks pass `trusted-process`), and the variant picks the output
   up as generated `jniLibs` (AGP places it under `app/build/generated/jniLibs/<task>/`). Nothing
   generated is committed.
 - The script builds PiDroid's JS as source (`runtime-js`: `npm ci` only if `node_modules` is

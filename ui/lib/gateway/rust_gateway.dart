@@ -176,6 +176,9 @@ class RustGateway implements Gateway {
   );
 
   @override
+  bool trustedProcessEnabled() => api.trustedProcessEnabled();
+
+  @override
   Future<List<UiSkill>> skills() => api.skills();
 
   @override

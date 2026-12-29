@@ -22,6 +22,10 @@ default = []
 # bundle's bytes), for running the agent runtime in process (`runtime::QuickJsFactory`). Only
 # `test-hooks` turns it on: tests and the debug build may still run the runtime in process.
 in-process-runtime = ["pidroid-runtime/engine"]
+# The idle trusted process starts, and what was recorded about it shows (`trusted_supervisor::ENABLED`).
+# The debug and dev APKs' libraries have it (scripts/build-android-libs.sh, with the runtime library's
+# `trusted-filler`); the release build does not.
+trusted-process = []
 # The converter's child process below, and pidroid-convert with it. Off in the Android builds (and so in
 # libpidroid_core.so): pidroid-convert enables Rolldown (`pidroid-bundle/build`), and a package that has it in
 # its graph builds that for its library too (cargo's features are per package, not per target). The CLI and this

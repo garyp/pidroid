@@ -31,3 +31,7 @@ The idle process runs signed in a development build, the release workflow signs 
 **2026-12-29T22:10:36Z**
 
 2026-12-29, architect's ruling: the recording harness is out of this ticket's scope; it is the first task of the 2.7.0 split (note on pid-sov5). The idle process starts only in debug and dev builds and the trial build. This ticket is then: the idle trusted process, the trial build for pid-alfp, and the paper review (done).
+
+**2026-12-29T23:20:00Z**
+
+2026-12-29: the idle process is ported to main. A release build does not start it, leaves out the filler, shows nothing in Diagnostics or the bug report, and leaves a trial build's process-record.json in place; scripts/release-check.sh checks the bundle is still in the release library. Signing stays dropped (see above).

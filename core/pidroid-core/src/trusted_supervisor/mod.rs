@@ -4,6 +4,8 @@
 //! it, pings it while the app process lives, starts it again with backoff when it ends, and keeps
 //! a [`record`] of how often Android stopped PiDroid's processes and what the process costs.
 //!
+//! Only a build with [`ENABLED`] set creates the supervisor on the phone.
+//!
 //! It runs on a thread of its own and takes no wakelock, alarm or service: a ping is sent only
 //! when the app process happens to be running.
 //!
@@ -13,6 +15,11 @@
 //! again, and its duration is not recorded, since it says nothing about the trusted process.
 
 pub mod record;
+
+/// Whether this build starts the trusted process and shows what was recorded about it
+/// (Diagnostics, the bug report). A build-time choice: the `trusted-process` feature, which
+/// `scripts/build-android-libs.sh` turns on for the debug and dev APKs.
+pub const ENABLED: bool = cfg!(feature = "trusted-process");
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};

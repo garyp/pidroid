@@ -190,6 +190,9 @@ abstract interface class Gateway {
     required String platform,
   });
 
+  /// Whether this build runs the trusted process, so that a bug report holds its record.
+  bool trustedProcessEnabled();
+
   /// The skills as Settings → Skills lists them (plan 2d): name, description, source and
   /// state. The composer's picker offers those whose state is `on`. Names and descriptions are
   /// untrusted plain text: never Markdown.

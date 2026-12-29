@@ -26,6 +26,9 @@ test-hooks = ["engine"]
 # builds it apart from pidroid-core), so the exported symbol never reaches libpidroid_core.so.
 # It never includes `test-hooks`: the device library has no hostile mode.
 jni = ["engine", "dep:jni"]
+# The trusted bundle carries generated filler code, so the loaded process costs about what a real
+# trusted side would (`build.rs`). On in the builds that start the process.
+trusted-filler = ["engine"]
 
 # The child process of `ProcessSandbox` (pidroid-core's `runtime_child`): `pidroid-runtime sandbox`
 # serves one sandbox job over `wire` frames on stdin and stdout (Phase 4 Task 5). With `test-hooks`,

@@ -1516,6 +1516,7 @@ impl App {
                     exported_at_ms: now_ms,
                     secrets: &secrets,
                     max_bytes: export_bug::MAX_BUG_REPORT_BYTES,
+                    trusted_process: crate::trusted_supervisor::ENABLED,
                 },
                 &path,
             )

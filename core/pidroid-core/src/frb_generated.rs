@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1939381213;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -7788758;
 
 // Section: executor
 
@@ -3740,6 +3740,35 @@ fn wire__crate__ui__api__tool_views_impl(
                     .await,
                 )
             }
+        },
+    )
+}
+fn wire__crate__ui__api__trusted_process_enabled_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "trusted_process_enabled",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::ui::api::trusted_process_enabled())?;
+                std::result::Result::Ok(output_ok)
+            })())
         },
     )
 }
@@ -7834,43 +7863,43 @@ fn pde_ffi_dispatcher_primary_impl(
         98 => wire__crate__ui__api__take_back_impl(port, ptr, rust_vec_len, data_len),
         99 => wire__crate__ui__api__take_returned_impl(port, ptr, rust_vec_len, data_len),
         100 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        102 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => {
+        103 => {
             wire__crate__ui__api__types__ui_draft_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        103 => {
+        104 => {
             wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        104 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        105 => wire__crate__ui__api__types__ui_skill_fetch_default_impl(
+        105 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        106 => wire__crate__ui__api__types__ui_skill_fetch_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        106 => {
+        107 => {
             wire__crate__ui__api__types__ui_slots_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        108 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        109 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        110 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7886,7 +7915,8 @@ fn pde_ffi_dispatcher_sync_impl(
         15 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
         16 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
         20 => wire__crate__ui__api__debug_info_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__ui__api__trusted_process_enabled_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

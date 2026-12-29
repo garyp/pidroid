@@ -9,8 +9,9 @@ fn main() {
     compile_trusted_bundle();
 }
 
-/// Bytes of generated code added to the trusted bundle's source, so the loaded process costs
-/// about what a real trusted side would (`PIDROID_TRUSTED_FILLER_BYTES` overrides it).
+/// Bytes of generated code the `trusted-filler` feature adds to the trusted bundle's source, so
+/// the loaded process costs about what a real trusted side would (`PIDROID_TRUSTED_FILLER_BYTES`
+/// overrides it).
 #[cfg(feature = "engine")]
 const TRUSTED_FILLER_BYTES: usize = 1_000_000;
 
@@ -49,6 +50,7 @@ fn compile_trusted_bundle() {
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-env-changed=PIDROID_TRUSTED_FILLER_BYTES");
     let bytes = match std::env::var("PIDROID_TRUSTED_FILLER_BYTES") {
+        _ if std::env::var_os("CARGO_FEATURE_TRUSTED_FILLER").is_none() => 0,
         Ok(v) => v
             .parse()
             .expect("PIDROID_TRUSTED_FILLER_BYTES is not a number"),

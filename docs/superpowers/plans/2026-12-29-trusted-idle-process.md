@@ -16,5 +16,9 @@ new file, `process-record.json`, beside the data directory.
 3. Android: `:trusted` service and client of its own, `ProcessFacts` (exit reasons, app state, memory), the
    `HostBridge` calls, the JNI spawner; the core starts it once the first boot returns.
 4. Diagnostics rows and the bug report's record file.
-5. versionName `2.5.0-trial1`, versionCode 20501.
+5. On main the process starts only in debug and dev builds, until step 2 of the design gives it work: the
+   `trusted-process` feature of `pidroid-core` with `trusted-filler` of `pidroid-runtime`, chosen per build type in
+   `ui/android/app/build.gradle.kts`. A release build still compiles the bundle into its runtime library
+   (`scripts/release-check.sh` checks), shows no record in Diagnostics or the bug report, and leaves a
+   `process-record.json` from the trial build where it is.
 6. Focused tests, `scripts/pr-checks.sh`, the emulator check and the update check.

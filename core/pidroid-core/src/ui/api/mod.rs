@@ -714,6 +714,13 @@ pub fn debug_info(
     ))
 }
 
+/// Whether this build runs the trusted process ([`crate::trusted_supervisor::ENABLED`]), so that
+/// a bug report holds its record.
+#[frb(sync)]
+pub fn trusted_process_enabled() -> bool {
+    crate::trusted_supervisor::ENABLED
+}
+
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
 /// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits
 /// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a
