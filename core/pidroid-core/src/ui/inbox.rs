@@ -12,6 +12,7 @@ use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
+use crate::ext::review::card_updates;
 use crate::jsbuild::history::ToCheck;
 use crate::policy::{Notice, NoticeKind};
 use crate::review::{Review, State};
@@ -830,8 +831,13 @@ pub(crate) fn review_alerts<'a>(
 /// the user says yes the tag changes, so a failure alerts although the review alerted before.
 fn extension_alert(r: &Review) -> Alert {
     let (title, text) = if r.attempts > 0 && r.reason.is_some() {
+        let update = r.card_json.as_deref().and_then(card_updates);
         (
-            "An extension wasn't installed",
+            if update == Some(true) {
+                "An extension wasn't updated"
+            } else {
+                "An extension wasn't installed"
+            },
             format!("Open PiDroid to see why: {}", r.item),
         )
     } else {
@@ -1184,6 +1190,26 @@ mod tests {
                  "route": "inbox", "actions": []},
             ])
         );
+    }
+
+    /// A failed update leaves the version in use on, so it does not read as an extension that is not there.
+    #[test]
+    fn a_failed_update_says_it_was_not_updated() {
+        // With the extension turned off, the diff's base alone names the version it changes.
+        for card in [
+            r#"{"previous":{"version":"1.0.0"}}"#,
+            r#"{"diff_base":"1.0.0"}"#,
+        ] {
+            let r = Review {
+                card_json: Some(card.into()),
+                ..review("r1", "plan-notes", 1, Some("no"))
+            };
+            let [alert] = &review_alerts([&r])[..] else {
+                panic!()
+            };
+            assert_eq!(alert.title, "An extension wasn't updated", "{card}");
+            assert_eq!(alert.text, "Open PiDroid to see why: plan-notes");
+        }
     }
 
     /// Nothing is asked while a review is prepared or applied. Each failure has a tag of its own, so it alerts again.

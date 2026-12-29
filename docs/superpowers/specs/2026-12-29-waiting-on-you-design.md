@@ -276,7 +276,7 @@ The constraint: a notification names the kind and the item, and nothing from the
 | Approval | oldest 5, then one summary | `PiDroid asks: <tool>` | the request in Rust's words, as today | Inbox | as today |
 | Dialog | newest 5 | `<asker> has a question` | `Open PiDroid to answer.` | its conversation | none |
 | Review, waiting | newest 5 | `PiDroid asks for your review` | `Extension plan-notes` | Inbox | none |
-| Review, failed | same 5 | `An extension wasn't installed` | `Open PiDroid to see why: plan-notes` | Inbox | none |
+| Review, failed | same 5 | `An extension wasn't installed`, or `wasn't updated` for an update | `Open PiDroid to see why: plan-notes` | Inbox | none |
 
 - **Reviews meet it.** The words come from the row's `kind` and `item`, not from the card's title, which the first
   version used. The version, the description and the reason are left out. An extension's name is limited to safe

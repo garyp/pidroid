@@ -674,6 +674,7 @@ async fn assert_failed_activation(app: &App, dir: &Path, reason: &str) {
     let card = proposals(app, 1).await.remove(0);
     let why = card.ui.reason.clone().unwrap_or_default();
     assert!(why.contains(reason), "{why}");
+    assert!(why.ends_with("\nVersion 1.0.0 is still on."), "{why}");
     assert!(card.ui.blocked && !card.ui.can_retry, "{:?}", card.ui);
     assert!(!card.ui.applying);
     let exts = app.extensions().await.unwrap();

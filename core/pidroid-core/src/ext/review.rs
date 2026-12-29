@@ -11,6 +11,13 @@ use crate::review::{Failure, Kind, Prepared, Review, State};
 /// What the card and the notices call an item of this kind.
 const NOUN: &str = "extension";
 
+/// Whether the card `card_json` is of a change to an installed extension; `None` when it cannot be read. With the name
+/// turned off, the version it changes is the diff's base alone.
+pub(crate) fn card_updates(card_json: &str) -> Option<bool> {
+    let card: serde_json::Value = serde_json::from_str(card_json).ok()?;
+    Some(!card["previous"].is_null() || !card["diff_base"].is_null())
+}
+
 /// The extension reviews of `agent`.
 pub(crate) struct Extensions<'a> {
     pub agent: &'a Agent,
@@ -127,9 +134,8 @@ impl Extensions<'_> {
     /// Whether `review` changes an installed extension, as its card `card_json` says; without a card, whether
     /// another version is installed.
     fn is_update(&self, review: &Review, card_json: Option<&str>) -> bool {
-        match card_json.and_then(|j| serde_json::from_str::<ProposalCard>(j).ok()) {
-            // With the name turned off, the version it changes is the diff's base alone.
-            Some(card) => card.previous.is_some() || card.diff_base.is_some(),
+        match card_json.and_then(card_updates) {
+            Some(update) => update,
             None => self.store().all_versions().is_ok_and(|all| {
                 all.iter()
                     .any(|v| v.name == review.item && v.version != review.version)
@@ -267,13 +273,16 @@ impl Kind for Extensions<'_> {
         }
         self.agent
             .dismiss_failed_notices(&placed.name, &placed.version);
-        Err(Failure {
-            reason: match e {
-                AgentError::Extension(ExtError::Invalid(why)) => why,
-                e => e.to_string(),
-            },
-            retry,
-        })
+        let mut reason = match e {
+            AgentError::Extension(ExtError::Invalid(why)) => why,
+            e => e.to_string(),
+        };
+        // After a failed update, the card says that the user still has the extension.
+        let kept = store.all_versions().unwrap_or_default();
+        if let Some(on) = kept.iter().find(|v| v.name == placed.name && v.active) {
+            reason = format!("{reason}\nVersion {} is still on.", on.version);
+        }
+        Err(Failure { reason, retry })
     }
 
     async fn recover(&self, review: &Review) -> Result<bool, String> {
