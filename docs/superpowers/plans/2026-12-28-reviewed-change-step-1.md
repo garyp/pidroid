@@ -11,11 +11,11 @@ nothing of extensions. `ext/proposal.rs` implements the kind. The UI draws one `
 
 ## New surface
 
-- **Stored format:** `policy.db` 19: table `reviews`, replacing `ext_proposals`. 18 is taken as 2.5.0's
+- **Stored format:** `policy.db` 19: tables `reviews` (replacing `ext_proposals`) and `review_notes` (notes not yet delivered). 18 is taken as 2.5.0's
   (`RELEASE_2_5_0`).
 - **UI API:** `UiReview`, `UiReviewSection`, `UiReviewLine`, `UiInbox.reviews`, `answer_review(id, accept)`; replace
   `UiExtensionProposal`, `UiInbox.extensions`, `answer_extension_proposal`.
-- **Runtime call (core to its own runtime, not for extensions):** `noteReview(conversationId, requestId, text)`: a
+- **Runtime call (core to its own runtime, not for extensions):** `noteReview(conversationId, requestId, text, line)`: a
   Durable `write` submission of entry kind `pidroid.review-note`. The model reads it on its next turn; it starts no
   turn, and the feed shows the note's line when it has one.
 - **Notice kind:** `ReviewWithdrawn {noun, name, version?, reason}`.
@@ -27,8 +27,8 @@ self-contained module); trusted-side design step 0 (one review, so less to move;
 
 ## Decisions this plan makes
 
-1. **Stored states** are `preparing`, `waiting`, `applying`, `ended`. A row ends by being deleted, except a dismissed
-   one with a conversation, which stays `ended` until the note is delivered (delivered at once, else at the next boot).
+1. **Stored states** are `preparing`, `waiting`, `applying`. A review ends by its row being deleted; what its
+   conversation is told is a `review_notes` row written in the same commit and dropped once delivered.
 2. **Resume:** one routine after boot, in the background: each `preparing` row, and each `waiting` row whose tests
    stamp is not this build's, is prepared again from its staged files. `applying` rows return to `waiting`; an installed
    but inactive version they left is removed first, and one installed and active ends the review.
