@@ -880,6 +880,8 @@ pub struct UiReview {
     pub blocked: bool,
     /// The user said yes and it is being applied.
     pub applying: bool,
+    /// How often the user has said yes: a card that failed the same way twice differs by it.
+    pub attempt: i64,
     /// It took the place of an earlier proposal for the same thing.
     pub replaced: bool,
     /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.

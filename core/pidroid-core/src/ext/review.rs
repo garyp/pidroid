@@ -145,18 +145,27 @@ impl Kind for Extensions<'_> {
             Err(ExtError::Io(e)) => return Prepared::Later(e),
             Err(e) => return Prepared::Gone(e.to_string()),
         };
-        if let Err(e) = store.check_stage(&review.item, &review.version) {
-            return Prepared::Gone(e.to_string());
+        match store.check_stage(&review.item, &review.version) {
+            Ok(()) => {}
+            Err(e @ (ExtError::Policy(_) | ExtError::Io(_))) => {
+                return Prepared::Later(e.to_string())
+            }
+            Err(e) => return Prepared::Gone(e.to_string()),
         }
         let (tests, failed) = match self.agent.extension_tests().run(&snap).await {
             Ok(report) if report.ok() => (report.card_text(), None),
             Ok(report) => {
-                let why = proposal::failures(&report);
+                let why = format!(
+                    "Its tests fail on this version of PiDroid ({} of {}):{}",
+                    report.failed_count,
+                    report.passed_count + report.failed_count,
+                    proposal::failure_list(&report)
+                );
                 ("failed".into(), Some(why))
             }
             Err(TestError::Failed(r)) => (
                 "failed".into(),
-                Some(format!("The tests could not run: {r}")),
+                Some(format!("Its tests could not run: {r}")),
             ),
             Err(TestError::Unavailable(r) | TestError::ConverterFailed(r)) => {
                 return Prepared::Later(r)
@@ -227,7 +236,7 @@ impl Kind for Extensions<'_> {
         })
     }
 
-    fn recover(&self, review: &Review) -> Result<bool, String> {
+    async fn recover(&self, review: &Review) -> Result<bool, String> {
         let store = self.store();
         let placed = store
             .all_versions()
@@ -244,12 +253,41 @@ impl Kind for Extensions<'_> {
                 .map_err(|e| e.to_string())?,
             None => {}
         }
+        // The version the card compared with was on, and the half done one had taken its place.
+        if let Some((was, _)) = review
+            .base
+            .strip_suffix("|on")
+            .and_then(|b| b.split_once(':'))
+        {
+            if !store
+                .all_versions()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .any(|v| v.name == review.item && v.active)
+            {
+                if let Err(e) = self.agent.activate(&review.item, was).await {
+                    log::error!(target: "pidroid::review", "turning {} {was} back on: {e}", review.item);
+                }
+            }
+        }
         Ok(true)
     }
 
-    fn put_up(&self, review: &Review, card_json: &str, stamp: &str) -> Result<(), String> {
+    fn put_up(
+        &self,
+        review: &Review,
+        card_json: &str,
+        stamp: &str,
+        blocked: Option<&str>,
+    ) -> Result<(), String> {
+        let note = blocked.map(|reason| {
+            format!(
+                "Your proposal to install {} can no longer be installed. {reason}\nYou can fix it and propose it again.",
+                Self::version_text(review)
+            )
+        });
         self.store()
-            .ready(&review.id, card_json, stamp)
+            .put_up(&review.id, card_json, stamp, blocked.zip(note.as_deref()))
             .map_err(|e| e.to_string())
     }
 
@@ -275,9 +313,13 @@ impl Kind for Extensions<'_> {
             "Your proposal to install {} was withdrawn: {reason}",
             Self::version_text(review)
         );
-        self.store()
+        let withdrawn = self
+            .store()
             .withdraw(&review.id, Some(&note))
             .map_err(|e| e.to_string())?;
+        if !withdrawn {
+            return Ok(());
+        }
         let detail = serde_json::json!({"noun": NOUN, "name": review.item, "version": review.version, "reason": reason});
         self.agent
             .add_notice(NoticeKind::ReviewWithdrawn, detail)

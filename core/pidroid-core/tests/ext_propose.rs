@@ -493,7 +493,7 @@ async fn tests_that_cannot_load_make_no_card() {
     assert_nothing_staged(&app, dir.path());
 }
 
-/// Review Focus 4: two proposals in one answer (parallel tool calls) both run their tests, one
+/// Two proposals in one answer (parallel tool calls) both run their tests, one
 /// after the other, and both get cards.
 #[tokio::test]
 async fn parallel_proposals_both_get_cards() {
@@ -576,7 +576,6 @@ async fn install_records_the_stamp() {
     );
 }
 
-/// Review Focus 1.
 #[tokio::test]
 async fn install_uses_the_snapshot_not_the_draft() {
     let dir = tempfile::tempdir().unwrap();
@@ -683,7 +682,6 @@ async fn assert_failed_activation(app: &App, dir: &Path, reason: &str) {
     proposals(app, 0).await;
 }
 
-/// Review Focus 5.
 #[tokio::test]
 async fn failed_activation_waits_with_the_reason() {
     let dir = tempfile::tempdir().unwrap();
@@ -1560,7 +1558,7 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     assert_eq!(card.id, update.id);
     assert_eq!(
         card.ui.reason.as_deref(),
-        Some("PiDroid stopped while installing this. Nothing was changed.")
+        Some("PiDroid stopped while installing this.")
     );
     assert!(card.ui.can_retry && !card.ui.blocked);
 
@@ -1731,11 +1729,14 @@ async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
     .await;
     let blocked = proposals(&app, 1).await.remove(0);
     let reason = blocked.ui.reason.clone().unwrap();
-    assert!(reason.starts_with("The tests failed (1 of 1)"), "{reason}");
+    assert!(
+        reason.starts_with("Its tests fail on this version of PiDroid (1 of 1):"),
+        "{reason}"
+    );
     assert!(!blocked.ui.can_retry);
     assert_eq!(blocked.tests, "failed");
     assert!(answer(&app, blocked.id.clone(), true).await.is_err());
-    let told = "Installing extension greeter 1.0.0 failed, and nothing was changed: ";
+    let told = "Your proposal to install extension greeter 1.0.0 can no longer be installed. ";
     let delivered = || count(dir.path(), "SELECT COUNT(*) FROM review_notes") == 0;
     until("told", delivered).await;
     let before = server.requests().len();

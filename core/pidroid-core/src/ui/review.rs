@@ -156,6 +156,7 @@ pub(crate) fn extension_card(
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
+        attempt: review.attempts,
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
     }
@@ -212,22 +213,30 @@ impl App {
     pub(crate) fn deliver_review_notes(&self) {
         let Some(app) = self.arc() else { return };
         tokio::spawn(async move {
-            let slot = app.slot().await;
-            if let Ok(agent) = app.running(&slot) {
+            // Never `slot()`: background work does not reopen a suspended agent. The notes are stored, and the next
+            // start delivers them.
+            if let Some(agent) = app.agent.read().await.as_ref() {
                 agent.deliver_review_notes().await;
             }
         });
     }
 
     /// After a start: settles the reviews as `left` by the last process, once the installed versions were re-tested.
+    /// A start whose agent closed first leaves them to the next one.
     pub(crate) fn resume_reviews(self: &Arc<Self>, agent: &Agent, left: Vec<Review>) {
         let app = self.clone();
         let mut retested = agent.retests_done();
+        let store = Arc::downgrade(agent.extensions());
         tokio::spawn(async move {
-            // It ends when the pass does, which drops the sender.
-            while retested.changed().await.is_ok() {}
-            let slot = app.slot().await;
-            let Ok(agent) = app.running(&slot) else {
+            // An error: the pass was aborted.
+            if retested.changed().await.is_err() {
+                return;
+            }
+            let slot = app.agent.read().await;
+            let Some(agent) = slot
+                .as_ref()
+                .filter(|a| std::ptr::eq(Arc::as_ptr(a.extensions()), store.as_ptr()))
+            else {
                 return;
             };
             let kind = Extensions { agent };

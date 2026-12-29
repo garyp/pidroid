@@ -595,8 +595,8 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
   removes is desktop `ext_store.rs` and `ext_skills.rs`, the icons and the confirmation
   `extensions_page_test.dart`.
 - **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
-  upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
-  `answer_extension_proposal` (install, record each skill shown in full as reviewed, activate,
+  upstream package rules, the card's Skills list, the sandbox test) → UI (`ReviewCard`) → frb
+  `answer_review` (install, record each skill shown in full as reviewed, activate,
   `skillsChanged`) → JS (`skills_extension_dirs`, the skill read at its installed path) → mock
   (the prompt's `<available_skills>`); the agent's `read`/`write` → broker
   (`fs:/extensions:read` allow, `fs:/extensions:write` deny) → Settings → Skills.
@@ -1325,7 +1325,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
 | J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` (import, review, On, the probe); the edit, `Changed since review` and the re-review: `skills.rs` `changed_skill_unlisted_next_request`, `rewritten_and_reapproved_skill_lists_new_text`, `skills_page_test.dart` `skills_page_states_and_actions` (journey audit 2026-12-07) |
 | J30 Agent proposes a skill, Add | not (new in plan 2d; desktop `skills_propose.rs`, widget tests in `skill_card_test.dart`) | `ui:skill_propose_add` |
-| J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` (install from the Inbox, the skill listed); reading, the refused write and the Skills row: `ext_skills.rs` `read_installed_extension_and_write_refused`, `skills_page_test.dart` `skills_page_extension_skill_rows` (journey audit 2026-12-07) |
+| J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `review_card_test.dart`) | `ui:extension_skill_install` (install from the Inbox, the skill listed); reading, the refused write and the Skills row: `ext_skills.rs` `read_installed_extension_and_write_refused`, `skills_page_test.dart` `skills_page_extension_skill_rows` (journey audit 2026-12-07) |
 | J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call`; the call count and the token kept from the model: `mcp_http.rs` `token_reaches_server_never_js` (journey audit 2026-12-07) |
 | J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | desktop and widget only (journey audit 2026-12-07): `mcp_http.rs` `unreachable_server_does_not_block_conversation`, `turning_off_or_removing_dismisses_unreachable_notice`, `mcp_servers_page_test.dart` `lists_states_and_tools`, `delete_confirms` (was `ui:mcp_server_unreachable`) |
 | J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |

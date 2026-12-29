@@ -18,7 +18,7 @@ nothing of extensions. `ext/proposal.rs` implements the kind. The UI draws one `
 - **Runtime call (core to its own runtime, not for extensions):** `noteReview(conversationId, requestId, text)`: a
   Durable `write` submission of entry kind `pidroid.review-note`. The model reads it on its next turn; it starts no
   turn and the feed does not show it.
-- **Notice kind:** `ReviewWithdrawn {name, version, reason}`.
+- **Notice kind:** `ReviewWithdrawn {noun, name, version?, reason}`.
 - No host function, `pidroid:*` export, manifest key, grant kind or verb. `ext_propose` keeps its name, arguments and
   result: the spec ends it only when a flow moves to `review_propose`, which is step 2's.
 

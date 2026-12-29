@@ -16,10 +16,10 @@ import 'trusted_frame.dart';
 /// Source-change lines shown before **Show all**.
 const collapsedDiffLines = 40;
 
-/// How long the second tap of an install with a cut diff may wait (W14).
+/// How long the second tap of an install with a cut diff may wait.
 const cutInstallConfirm = Duration(seconds: 5);
 
-/// The install button's text while Rust cut [truncated] lines of the diff (W14, Copy).
+/// The install button's text while Rust cut [truncated] lines of the diff .
 String cutInstallLabel(int truncated) =>
     'Install without seeing $truncated lines';
 
@@ -32,7 +32,7 @@ const applyingLabel = 'Installing…';
 /// The line of a card that took the place of an earlier proposal.
 const replacedNote = 'This replaces an earlier proposal.';
 
-/// The two-tap install of a cut diff (W14): the first tap only arms a confirm state, and a
+/// The two-tap install of a cut diff: the first tap only arms a confirm state, and a
 /// second tap at least [Arming.delay] later and within [cutInstallConfirm] answers; a quicker
 /// second tap (a habitual double tap) is ignored. Mixed into the extension and skill cards.
 mixin CutInstall<T extends StatefulWidget> on State<T> {
@@ -139,6 +139,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     p.blocked,
     p.applying,
     p.replaced,
+    p.attempt.toString(),
   ]);
 
   @override

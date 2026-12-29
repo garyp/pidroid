@@ -2817,6 +2817,9 @@ class UiReview {
   /// The user said yes and it is being applied.
   final bool applying;
 
+  /// How often the user has said yes: a card that failed the same way twice differs by it.
+  final PlatformInt64 attempt;
+
   /// It took the place of an earlier proposal for the same thing.
   final bool replaced;
 
@@ -2842,6 +2845,7 @@ class UiReview {
     required this.canRetry,
     required this.blocked,
     required this.applying,
+    required this.attempt,
     required this.replaced,
     this.createdMs,
   });
@@ -2866,6 +2870,7 @@ class UiReview {
       canRetry.hashCode ^
       blocked.hashCode ^
       applying.hashCode ^
+      attempt.hashCode ^
       replaced.hashCode ^
       createdMs.hashCode;
 
@@ -2892,6 +2897,7 @@ class UiReview {
           canRetry == other.canRetry &&
           blocked == other.blocked &&
           applying == other.applying &&
+          attempt == other.attempt &&
           replaced == other.replaced &&
           createdMs == other.createdMs;
 }

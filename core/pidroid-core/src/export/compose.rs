@@ -443,10 +443,19 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         take(
             "reviews",
             "id, kind, item, state, version, digest, card_json, base, stamp, reason, retry, \
-             blocked, replaced, conversation, call_id, created_ms",
+             blocked, replaced, conversation, call_id, created_ms, attempts",
             "kind = 'extension'",
         )?;
-        take("review_notes", "id, conversation, text, line", "true")?;
+        if base_is_backup {
+            // These conversations are the backup's: an id of the device's names another one there.
+            tx.execute(
+                "UPDATE main.reviews SET conversation = NULL, call_id = NULL",
+                [],
+            )
+            .map_err(sql)?;
+        } else {
+            take("review_notes", "id, conversation, text, line", "true")?;
+        }
         take(
             "source_proposals",
             "slot, state, description, commit_id, digest, based_on, base_commit, messages_json, \

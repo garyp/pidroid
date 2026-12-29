@@ -135,9 +135,7 @@ use crate::runtime::RuntimeError;
 use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::{UiAnytypeFind, UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
-use crate::ui::api::types::{
-    UiExtension, UiReview, UiInbox, UiMcpServer, UiSurface, UiToolView,
-};
+use crate::ui::api::types::{UiExtension, UiInbox, UiMcpServer, UiReview, UiSurface, UiToolView};
 use crate::ui::ConvFeed;
 use crate::waker::{
     capped, plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
@@ -581,14 +579,8 @@ pub struct App {
     mcp_stored_needs: Mutex<std::collections::HashMap<String, Option<String>>>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
-    pub(crate) proposals: Mutex<
-        Option<(
-            usize,
-            u64,
-            Vec<crate::egress::SecretBinding>,
-            Vec<UiReview>,
-        )>,
-    >,
+    pub(crate) proposals:
+        Mutex<Option<(usize, u64, Vec<crate::egress::SecretBinding>, Vec<UiReview>)>>,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
     /// `proposals`.
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,

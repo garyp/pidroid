@@ -6732,6 +6732,7 @@ impl SseDecode for crate::ui::api::types::UiReview {
         let mut var_canRetry = <bool>::sse_decode(deserializer);
         let mut var_blocked = <bool>::sse_decode(deserializer);
         let mut var_applying = <bool>::sse_decode(deserializer);
+        let mut var_attempt = <i64>::sse_decode(deserializer);
         let mut var_replaced = <bool>::sse_decode(deserializer);
         let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiReview {
@@ -6753,6 +6754,7 @@ impl SseDecode for crate::ui::api::types::UiReview {
             can_retry: var_canRetry,
             blocked: var_blocked,
             applying: var_applying,
+            attempt: var_attempt,
             replaced: var_replaced,
             created_ms: var_createdMs,
         };
@@ -9116,6 +9118,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReview {
             self.can_retry.into_into_dart().into_dart(),
             self.blocked.into_into_dart().into_dart(),
             self.applying.into_into_dart().into_dart(),
+            self.attempt.into_into_dart().into_dart(),
             self.replaced.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
         ]
@@ -11669,6 +11672,7 @@ impl SseEncode for crate::ui::api::types::UiReview {
         <bool>::sse_encode(self.can_retry, serializer);
         <bool>::sse_encode(self.blocked, serializer);
         <bool>::sse_encode(self.applying, serializer);
+        <i64>::sse_encode(self.attempt, serializer);
         <bool>::sse_encode(self.replaced, serializer);
         <Option<i64>>::sse_encode(self.created_ms, serializer);
     }

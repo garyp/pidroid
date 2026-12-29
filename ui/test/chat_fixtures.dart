@@ -360,6 +360,7 @@ UiReview updateProposal({
   bool blocked = false,
   bool applying = false,
   bool replaced = false,
+  int attempt = 0,
 }) {
   final cut = [
     for (final k in skills)
@@ -367,6 +368,7 @@ UiReview updateProposal({
   ];
   return UiReview(
     createdMs: createdMs,
+    attempt: attempt,
     id: 'prop_1',
     kind: 'extension',
     conversationId: conversationId,

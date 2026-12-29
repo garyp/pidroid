@@ -5793,8 +5793,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiReview dco_decode_ui_review(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 20)
-      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
+    if (arr.length != 21)
+      throw Exception('unexpected arr length: expect 21 but see ${arr.length}');
     return UiReview(
       id: dco_decode_String(arr[0]),
       kind: dco_decode_String(arr[1]),
@@ -5814,8 +5814,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       canRetry: dco_decode_bool(arr[15]),
       blocked: dco_decode_bool(arr[16]),
       applying: dco_decode_bool(arr[17]),
-      replaced: dco_decode_bool(arr[18]),
-      createdMs: dco_decode_opt_box_autoadd_i_64(arr[19]),
+      attempt: dco_decode_i_64(arr[18]),
+      replaced: dco_decode_bool(arr[19]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[20]),
     );
   }
 
@@ -8613,6 +8614,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_canRetry = sse_decode_bool(deserializer);
     var var_blocked = sse_decode_bool(deserializer);
     var var_applying = sse_decode_bool(deserializer);
+    var var_attempt = sse_decode_i_64(deserializer);
     var var_replaced = sse_decode_bool(deserializer);
     var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiReview(
@@ -8634,6 +8636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       canRetry: var_canRetry,
       blocked: var_blocked,
       applying: var_applying,
+      attempt: var_attempt,
       replaced: var_replaced,
       createdMs: var_createdMs,
     );
@@ -11251,6 +11254,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.canRetry, serializer);
     sse_encode_bool(self.blocked, serializer);
     sse_encode_bool(self.applying, serializer);
+    sse_encode_i_64(self.attempt, serializer);
     sse_encode_bool(self.replaced, serializer);
     sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
   }

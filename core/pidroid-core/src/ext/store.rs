@@ -81,6 +81,11 @@ fn check_card(card_json: &str) -> Result<(), ExtError> {
     Ok(())
 }
 
+/// Whether review `id` is in `state`.
+fn in_state(tx: &rusqlite::Transaction<'_>, id: &str, state: State) -> Result<bool, PolicyError> {
+    Ok(review::get(tx, id)?.is_some_and(|r| r.state == state))
+}
+
 /// `text` as a note for the conversation `review` was proposed in, if it was proposed in one.
 fn note_for(review: &Review, text: Option<(&str, &str)>) -> Result<Option<review::Note>, ExtError> {
     let Some((conversation, (text, line))) = review.origin.conversation.as_ref().zip(text) else {
@@ -261,7 +266,7 @@ impl ExtensionStore {
         ))
     }
 
-    /// Stages `snap` as a proposal waiting for the user with the card `card_json` (opaque JSON, `ProposalCard`; P9)
+    /// Stages `snap` as a proposal waiting for the user with the card `card_json` (opaque JSON, `ProposalCard`)
     /// and returns its id: [`ExtensionStore::begin`], then [`ExtensionStore::ready`]. `tests_stamp` is the API stamp
     /// its tests passed under; the installed version keeps it.
     pub fn stage(
@@ -341,13 +346,33 @@ impl ExtensionStore {
         card_json: &str,
         tests_stamp: &str,
     ) -> Result<(), ExtError> {
+        self.put_up(id, card_json, tests_stamp, None)
+    }
+
+    /// [`ExtensionStore::ready`]; with `blocked`, why the proposal cannot be installed and what its conversation is
+    /// told of that, in the same commit.
+    pub(crate) fn put_up(
+        &self,
+        id: &str,
+        card_json: &str,
+        tests_stamp: &str,
+        blocked: Option<(&str, &str)>,
+    ) -> Result<(), ExtError> {
         check_card(card_json)?;
         let _w = self.lock();
         let review = self.review(id)?;
         let base = self.base_of(&review.item)?;
-        let replaced = self
-            .policy
-            .with_tx(|tx| review::ready(tx, id, card_json, &base, tests_stamp))?;
+        let note = note_for(&review, blocked.map(|(_, note)| (note, "")))?;
+        let replaced = self.policy.with_tx(|tx| {
+            let replaced = review::ready(tx, id, card_json, &base, tests_stamp)?;
+            if let Some((reason, _)) = blocked {
+                review::block(tx, id, reason)?;
+            }
+            if let Some(note) = &note {
+                review::add_note(tx, note)?;
+            }
+            Ok(replaced)
+        })?;
         for old in replaced {
             remove_dir(&self.staging(&old));
         }
@@ -380,7 +405,11 @@ impl ExtensionStore {
             name: review.item.clone(),
             version: review.version.clone(),
         };
-        let snap = read_installed(&self.staging(id)).map_err(|e| ExtError::Io(e.to_string()))?;
+        // Files that are missing or break the rules will never read; anything else may next time.
+        let snap = read_installed(&self.staging(id)).map_err(|e| match e {
+            ReadError::Rules(_) => mismatch(),
+            ReadError::Io(e) => ExtError::Io(e),
+        })?;
         if hex(&snap.digest()) != review.digest {
             return Err(mismatch());
         }
@@ -390,7 +419,7 @@ impl ExtensionStore {
     /// What a card of `name` is built against: the version it is compared with (the active one, or with none active the
     /// newest installed), as `<version>:<digest>|on` or `|off`; empty with none installed.
     pub(crate) fn base_of(&self, name: &str) -> Result<String, ExtError> {
-        let versions = self.all_versions()?;
+        let versions = self.settled_versions()?;
         let mut mine = versions.iter().filter(|v| v.name == name);
         let active = mine.clone().find(|v| v.active);
         let on = if active.is_some() { "on" } else { "off" };
@@ -398,6 +427,19 @@ impl ExtensionStore {
             .or_else(|| mine.next_back())
             .map(|v| format!("{}:{}|{on}", v.version, v.digest))
             .unwrap_or_default())
+    }
+
+    /// Every version but those an unfinished apply has put in place: what a card compares with.
+    pub(crate) fn settled_versions(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
+        let mut versions = self.all_versions()?;
+        let applying = self.reviews()?;
+        versions.retain(|v| {
+            v.active
+                || !applying.iter().any(|r| {
+                    r.state == State::Applying && r.item == v.name && r.version == v.version
+                })
+        });
+        Ok(versions)
     }
 
     /// Whether version `version` of `name` could be staged now: refused when it is installed or
@@ -530,10 +572,17 @@ impl ExtensionStore {
     pub(crate) fn finish(&self, proposal: &str) -> Result<(), ExtError> {
         let _w = self.lock();
         let review = self.review(proposal)?;
-        let snap = self.staged(proposal)?;
-        let m = snap.manifest().map_err(ExtError::Invalid)?;
+        let snap = self.staged(proposal);
         self.policy.with_tx(|tx| review::delete(tx, proposal))?;
-        self.record_skills(&snap, &m, review.card_json.as_deref().unwrap_or("{}"));
+        // The version is in place whatever happens to its skills' records.
+        match snap.and_then(|s| Ok((s.manifest().map_err(ExtError::Invalid)?, s))) {
+            Ok((m, snap)) => {
+                self.record_skills(&snap, &m, review.card_json.as_deref().unwrap_or("{}"))
+            }
+            Err(e) => {
+                log::warn!(target: "pidroid::ext", "recording the skills of {}: {e}", review.item)
+            }
+        }
         remove_dir(&self.staging(proposal));
         self.changed();
         Ok(())
@@ -736,12 +785,21 @@ impl ExtensionStore {
         let _w = self.lock();
         let review = self.review(proposal)?;
         let note = note_for(&review, note)?;
-        self.policy.with_tx(|tx| {
+        let dismissed = self.policy.with_tx(|tx| {
+            if !in_state(tx, proposal, State::Waiting)? {
+                return Ok(false);
+            }
             if let Some(note) = &note {
                 review::add_note(tx, note)?;
             }
-            review::delete(tx, proposal)
+            review::delete(tx, proposal)?;
+            Ok(true)
         })?;
+        if !dismissed {
+            return Err(ExtError::Invalid(
+                "That proposal was already answered or replaced.".into(),
+            ));
+        }
         remove_dir(&self.staging(proposal));
         self.changed();
         self.audit(
@@ -754,20 +812,26 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// Ends the review of proposal `proposal` for a reason that is not the user's answer, removes its files and
-    /// leaves `note` for its conversation.
-    pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<(), ExtError> {
+    /// Ends the review of waiting proposal `proposal` for a reason that is not the user's answer, removes its files and
+    /// leaves `note` for its conversation. `false`: it is not waiting, and nothing was done.
+    pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<bool, ExtError> {
         let _w = self.lock();
         let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
-        self.policy.with_tx(|tx| {
+        let withdrawn = self.policy.with_tx(|tx| {
+            if !in_state(tx, proposal, State::Waiting)? {
+                return Ok(false);
+            }
             if let Some(note) = &note {
                 review::add_note(tx, note)?;
             }
-            review::delete(tx, proposal)
+            review::delete(tx, proposal)?;
+            Ok(true)
         })?;
-        remove_dir(&self.staging(proposal));
-        self.changed();
-        Ok(())
+        if withdrawn {
+            remove_dir(&self.staging(proposal));
+            self.changed();
+        }
+        Ok(withdrawn)
     }
 
     /// Replaces the card of waiting proposal `proposal`, built against `base`.
@@ -808,6 +872,9 @@ impl ExtensionStore {
         let _w = self.lock();
         let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
         let kept = self.policy.with_tx(|tx| {
+            if !in_state(tx, proposal, State::Applying)? {
+                return Ok(true);
+            }
             if let Some(note) = &note {
                 review::add_note(tx, note)?;
             }

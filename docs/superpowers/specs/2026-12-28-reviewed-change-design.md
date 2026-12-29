@@ -233,8 +233,8 @@ therefore need a file environment; that goes into their design.
   with removal of one whole item as the stated exception.
 - Manifest key: `pidroid.stores` with `noun`.
 - Module: `pidroid:review` with `propose`.
-- Host function: `review_propose`, public. `ext_propose`, `skill_propose` and `source_propose` end as separate entry
-  points when their flow moves.
+- Host function: `review_propose`, public. `ext_propose` stays when the extension kind moves to the review;
+  `skill_propose` and `source_propose` end as separate entry points when their flow moves to `review_propose`.
 - Stored format: the `reviews` table with its states; a digest per reviewed item.
 - UI API: one review card type and one answer call, replacing three of each as each flow moves.
 - New behaviour: the assistant is told when a review is dismissed.

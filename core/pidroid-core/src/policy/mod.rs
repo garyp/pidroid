@@ -539,8 +539,6 @@ impl PolicyStore {
         Ok(())
     }
 
-    /// Dismisses the open notices saying extension `name` is off for being written for an older
-    /// PiDroid.
     /// Dismisses the `ExtensionFailed` notices of a version that was removed again, as its review's card says why.
     pub fn dismiss_failed_notices(&self, name: &str, version: &str) -> Result<(), PolicyError> {
         for n in self.notices()? {
@@ -554,6 +552,8 @@ impl PolicyStore {
         Ok(())
     }
 
+    /// Dismisses the open notices saying extension `name` is off for being written for an older
+    /// PiDroid.
     pub fn dismiss_old_style_notices(&self, name: &str) -> Result<(), PolicyError> {
         for n in self.notices()? {
             if n.kind == NoticeKind::ExtensionFailed

@@ -1,6 +1,6 @@
 //! Proposals (plan 2a Task 8, spec §7.10): the agent's draft, snapshotted and staged with the
 //! card the user reviews in the Inbox. Only the user's answer, through the trusted UI
-//! (`App::answer_extension_proposal`), installs it; the runtime can only propose
+//! (`App::answer_review`), installs it; the runtime can only propose
 //! (`ext_propose`).
 //!
 //! The card is built here, in Rust, from the staged snapshot and the active version: every
@@ -212,7 +212,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let off = match previous {
         Some(_) => None,
         None => store
-            .all_versions()
+            .settled_versions()
             .map_err(|e| e.to_string())?
             .into_iter()
             .rev()
@@ -950,10 +950,16 @@ async fn blocking<T: Send + 'static>(
 /// cleaned by [`ExtTests::run`].
 pub(crate) fn failures(report: &TestReport) -> String {
     let n = report.passed_count + report.failed_count;
-    let mut out = format!(
-        "The tests failed ({} of {n}), so nothing was proposed:",
-        report.failed_count
-    );
+    format!(
+        "The tests failed ({} of {n}), so nothing was proposed:{}",
+        report.failed_count,
+        failure_list(report)
+    )
+}
+
+/// The first [`MAX_LISTED_FAILURES`] failures, each on a line of its own, starting with a newline.
+pub(crate) fn failure_list(report: &TestReport) -> String {
+    let mut out = String::new();
     for (name, error) in report.failed.iter().take(MAX_LISTED_FAILURES) {
         out.push_str(&format!("\n- {name}: {error}"));
     }

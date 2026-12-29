@@ -66,6 +66,8 @@ pub struct Review {
     pub blocked: bool,
     /// It took the place of an earlier waiting proposal for the same item.
     pub replaced: bool,
+    /// How often the user has said yes.
+    pub attempts: i64,
     pub origin: Origin,
     pub created_ms: i64,
 }
@@ -176,10 +178,19 @@ pub fn recard(
 /// Moves a waiting review that can be applied to applying. `false`: it is not one (answered, replaced or withdrawn).
 pub fn start_apply(tx: &Transaction<'_>, id: &str) -> Result<bool, PolicyError> {
     let n = tx.execute(
-        "UPDATE reviews SET state = 'applying', reason = NULL WHERE id = ?1 AND state = 'waiting' AND blocked = 0",
+        "UPDATE reviews SET state = 'applying', reason = NULL, attempts = attempts + 1 WHERE id = ?1 AND state = 'waiting' AND blocked = 0",
         [id],
     )?;
     Ok(n == 1)
+}
+
+/// Marks waiting review `id` as one that cannot be applied, with why.
+pub fn block(tx: &Transaction<'_>, id: &str, reason: &str) -> Result<(), PolicyError> {
+    tx.execute(
+        "UPDATE reviews SET reason = ?2, retry = 0, blocked = 1 WHERE id = ?1 AND state = 'waiting'",
+        params![id, reason],
+    )?;
+    Ok(())
 }
 
 /// Returns review `id` to waiting with `reason`. With `blocked`, it can only be dismissed from now on. When a newer
@@ -248,7 +259,7 @@ pub fn drop_note(tx: &Transaction<'_>, id: &str) -> Result<(), PolicyError> {
 
 const COLUMNS: &str =
     "id, kind, item, state, version, digest, card_json, base, stamp, reason, retry, blocked, replaced, conversation, \
-     call_id, created_ms";
+     call_id, created_ms, attempts";
 
 type Row = (Review, String);
 
@@ -273,6 +284,7 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
                 call_id: r.get(14)?,
             },
             created_ms: r.get(15)?,
+            attempts: r.get(16)?,
         },
         r.get(3)?,
     ))

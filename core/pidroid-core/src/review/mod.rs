@@ -9,8 +9,8 @@ mod store;
 use std::future::Future;
 
 pub use store::{
-    add_note, all, begin, delete, drop_note, fail, get, notes, ready, recard, start_apply, New,
-    Note, Origin, Review, State,
+    add_note, all, begin, block, delete, drop_note, fail, get, notes, ready, recard, start_apply,
+    New, Note, Origin, Review, State,
 };
 
 /// What preparing a review again came to.
@@ -54,10 +54,16 @@ pub(crate) trait Kind: Send + Sync {
 
     /// Settles a review the process died applying: ends it if the change is in place, and removes what is half done
     /// otherwise. `true`: it goes back to waiting.
-    fn recover(&self, review: &Review) -> Result<bool, String>;
+    fn recover(&self, review: &Review) -> impl Future<Output = Result<bool, String>> + Send;
 
-    /// Waiting with the card [`Kind::prepare`] built.
-    fn put_up(&self, review: &Review, card_json: &str, stamp: &str) -> Result<(), String>;
+    /// Waiting with the card [`Kind::prepare`] built. With `blocked`, why it cannot be applied.
+    fn put_up(
+        &self,
+        review: &Review,
+        card_json: &str,
+        stamp: &str,
+        blocked: Option<&str>,
+    ) -> Result<(), String>;
 
     /// [`fail`], with what the proposing conversation is told.
     fn failed(&self, review: &Review, failure: &Failure, blocked: bool) -> Result<(), String>;
@@ -80,44 +86,45 @@ pub(crate) async fn carry_out<K: Kind>(kind: &K, review: &Review) {
     }
 }
 
-/// Run once after each start, on the reviews as the last process left them (read before anything can be answered): a review the last process left half way is dropped or goes
-/// back to waiting, and a waiting one that is outdated is prepared again. A proposal cut off while being prepared is
-/// dropped, as its tool call ended interrupted.
-pub(crate) async fn resume<K: Kind>(kind: &K, reviews: Vec<Review>) {
-    for review in reviews {
+/// Run once after each start, on the reviews as the last process left them (read before anything can be answered): a
+/// review left half way is dropped or goes back to waiting, and a waiting one that is outdated is prepared again. A
+/// proposal cut off while being prepared is dropped, as its tool call ended interrupted. One answered or ended since
+/// they were read is left alone.
+pub(crate) async fn resume<K: Kind>(kind: &K, left: Vec<Review>) {
+    for review in left {
+        let unchanged = kind.reviews().map(|now| {
+            now.iter()
+                .any(|r| r.id == review.id && r.state == review.state)
+        });
+        if !matches!(unchanged, Ok(true)) {
+            continue;
+        }
         let done = match review.state {
             State::Preparing => {
                 kind.discard(&review);
                 Ok(())
             }
-            State::Applying => kind.recover(&review).and_then(|waits| {
-                if waits {
+            State::Applying => match kind.recover(&review).await {
+                Ok(true) => {
                     let failure = Failure {
-                        reason: "PiDroid stopped while installing this. Nothing was changed."
-                            .into(),
+                        reason: "PiDroid stopped while installing this.".into(),
                         retry: true,
                     };
                     kind.failed(&review, &failure, false)
-                } else {
-                    Ok(())
                 }
-            }),
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            },
             State::Waiting if kind.outdated(&review) => match kind.prepare(&review).await {
-                Prepared::Ready { card_json, stamp } => kind.put_up(&review, &card_json, &stamp),
+                Prepared::Ready { card_json, stamp } => {
+                    kind.put_up(&review, &card_json, &stamp, None)
+                }
+                // The stamp keeps it from being checked, and reported, again by the same build.
                 Prepared::Blocked {
                     card_json,
                     reason,
                     stamp,
-                } => {
-                    // The stamp keeps it from being checked, and reported, again by the same build.
-                    kind.put_up(&review, &card_json, &stamp).and_then(|()| {
-                        let failure = Failure {
-                            reason,
-                            retry: false,
-                        };
-                        kind.failed(&review, &failure, true)
-                    })
-                }
+                } => kind.put_up(&review, &card_json, &stamp, Some(&reason)),
                 Prepared::Later(why) => {
                     log::warn!(target: "pidroid::review", "preparing {}: {why}; at the next start", review.id);
                     Ok(())

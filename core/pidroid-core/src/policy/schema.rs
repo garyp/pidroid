@@ -282,6 +282,8 @@ const SINCE_2_5_0: &str = r#"
         retry INTEGER NOT NULL DEFAULT 0,
         blocked INTEGER NOT NULL DEFAULT 0,
         replaced INTEGER NOT NULL DEFAULT 0,
+        -- How often the user has said yes, so a card that failed the same way twice still changes.
+        attempts INTEGER NOT NULL DEFAULT 0,
         conversation TEXT,
         call_id TEXT,
         created_ms INTEGER NOT NULL
