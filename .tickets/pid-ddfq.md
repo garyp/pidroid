@@ -2,18 +2,18 @@
 id: pid-ddfq
 status: open
 deps: []
-links: []
+links: [pid-ruzu]
 created: 2026-12-29T13:53:43Z
 type: task
 priority: 2
 parent: pid-4lgq
 tags: [limits, owner-observations, runtime-js, core, design]
 ---
-# Read and write files in pieces instead of whole
+# Export and show large files without holding them whole
 
-Whole-file reads and writes stop at 32 MiB (MAX_CALL_BYTES: envFs, edit, image read, /shared reads and writes, one write call), Markdown export at 8 MiB, media at 64 MiB, because each holds the whole. Needs a design with the software architect. Source: docs/superpowers/references/2026-12-29-limits-audit.md.
+Markdown export refuses over 8 MiB and surface media over 64 MiB (16 MiB for images) because each is built or read whole in memory. The 32 MiB whole-file reads and writes are pid-ruzu, not this ticket. Source: docs/superpowers/references/2026-12-29-limits-audit.md.
 
 ## Acceptance Criteria
 
-A file larger than 32 MiB can be read, written and edited, bounded by free storage.
+Export and media sizes are bounded by free storage.
 

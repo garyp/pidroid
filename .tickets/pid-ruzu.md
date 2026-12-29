@@ -2,11 +2,11 @@
 id: pid-ruzu
 status: open
 deps: []
-links: [pid-neg4]
+links: [pid-neg4, pid-ddfq]
 created: 2026-12-29T13:55:12Z
 type: feature
 priority: 2
-tags: [release-2-6, core, runtime-js, design, owner-observations]
+tags: [release-2-6, core, runtime-js, design, owner-observations, limits]
 ---
 # Files of any size through pidroid:files, and git's 32 MB limits removed
 

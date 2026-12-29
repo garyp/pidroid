@@ -11,7 +11,7 @@ tags: [limits, owner-observations, runtime-js]
 ---
 # Keep the full text of fetched pages and tool output readable
 
-web_fetch cuts at 64 KiB of text with no way to read the rest; tool output and exports are cut or refused. Spill the full text to a file the model can page, as MCP and code-mode results already do. Related: pid-zjrq and pid-fe05 (git output). Source: docs/superpowers/references/2026-12-29-limits-audit.md.
+web_fetch cuts at 64 KiB of text with no way to read the rest; tool output and exports are cut or refused. Spill the full text to a file the model can page, as MCP and code-mode results already do. Related: pid-zjrq and pid-fe05 (git output). pid-9qbe (download to a workspace file) covers part of this. Source: docs/superpowers/references/2026-12-29-limits-audit.md.
 
 ## Acceptance Criteria
 

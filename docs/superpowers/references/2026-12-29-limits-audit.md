@@ -32,6 +32,20 @@ internal limits that no user could plausibly reach is at the end of the areas th
 6. **Git:** pushes stop at 32 MB; status, checkout, switch and pull stop at 10,000 files.
 7. **Fetched web pages** are cut at 64 KiB of text with no way to read the rest.
 
+## Design verdicts already settled (software architect, under decision 40)
+
+These override the verdict in the area rows below. Do not design them again.
+
+- Package download and unpack: stream to storage with no size or entry cap; free storage with a reserve and time without
+  progress are the limits. Converter input 64 MiB: tie to the converter process's memory (measure first, including
+  whether Android can limit the child's memory). 256 modules: remove. 30 s bundle deadline: measure first. Git skill
+  package caps: same verdict, stream or page. See `docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md`.
+- Review snapshots: stored as files, list and diffs paged; total size, per-file size, file count and depth caps go. The
+  allowed extension file types and the cap on waiting reviews stay. See
+  `docs/superpowers/specs/2026-12-28-reviewed-change-design.md`.
+- The 32 MiB whole-file limit and git's two 32 MB limits: files in pieces (pid-ruzu), see
+  `docs/superpowers/specs/2026-12-29-files-in-pieces.md`.
+
 ## Area details
 
 ---
@@ -265,7 +279,7 @@ Not covered here: git and file storage (other auditors); codemode, extension san
 | 42 | Compaction summary input: each tool result | 2,000 chars | pd/harness/compaction.js:11 | Summary is written from cut results | Upstream | Summary request size | KEEP | - | - |
 | 43 | Device calls per hour; rows per list | notify 20, calendar 60; 200 rows | core/schema/device-sources.json:33,84; core/device/result.rs:385-387 | `rate_limited` with `retryAfterMs`; `truncated: true` | Picked (P26, P6) | Notification spam; context | KEEP | Rows could page (cursor) instead of stopping at 200 | - |
 | 44 | Pending approvals; capability notices; notices returned | 100; 50/day; newest 100 | core/broker/approvals.rs:30; broker/mod.rs:117; policy/mod.rs:47 | Refused instead of asking; one overflow notice; older undismissed notices hidden until newer ones are dismissed | Picked (Global Constraints) | Flooding by a steered agent | KEEP | - | pid-5rae (request budget, related) |
-| 45 | Activity (audit) view | newest 1,000 rows | core/ui/app.rs:52 | SILENT: older rows cannot be viewed. The audit table itself is never pruned | Picked | UI | STREAM | Page it. Separately, decide retention for the audit table (grows with storage) | - |
+| 45 | Activity (audit) view | newest 200 rows (Rust clamps to 1,000) | ui/lib/settings/activity_page.dart:35 | SILENT: older rows cannot be viewed. The audit table itself is never pruned | Picked | UI | STREAM | Page it. Separately, decide retention for the audit table (grows with storage) | - |
 | 46 | Feed tool calls per message; live slots; nested ids | 128; 64; 128 | js/ui-feed.ts:35-39,704; core/ui/conversation.rs:53-57 | SILENT in the chat: later calls run but have no row | Picked | UI | STREAM | Show "+N more" and load on demand (owner decision 37) | - |
 | 47 | Send from composer: text; unconfirmed sends and their bytes; attachments; waiting rows and preview | 1 MiB; 21 and 4 MiB; 8 per message (64 MiB per import); 100 rows, 4,000 chars | core/ui/drafts.rs:19-25; attachments.rs:26-28; conversation.rs:957; js/ui-feed.ts:1172 | "This message is too long to send…"; "Too many messages are waiting…"; previews cut "…" | Picked | UI and draft store | REBASE | Text and attachment counts could follow storage and the model's window; 8 attachments is the one a user may hit | - |
 | 48 | Conversation titles; surface message/answer | 60 chars auto, 200 bytes renamed; 16 KiB | js/core/conversation-meta/index.ts:44-46; core/ui/app.rs:1849 | Cut; "an answer is at most 16384 bytes" (a long typed answer to a question card) | Picked | UI, prompt | KEEP | Raise 16 KiB to match a chat message | - |
