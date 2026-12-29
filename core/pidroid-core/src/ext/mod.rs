@@ -39,11 +39,13 @@ pub fn builtin_extensions() -> BTreeMap<String, Vec<String>> {
 }
 
 /// Names reserved beyond [`builtin_extensions`] (plan 2a P13): the install flow's own name, the
-/// audit name of media downloads ([`PRIVATE_EXT`](crate::egress::PRIVATE_EXT), `media`) and that
+/// audit name of media downloads ([`PRIVATE_EXT`](crate::egress::PRIVATE_EXT), `media`), that of
+/// package downloads ([`PACKAGE_STORE_EXT`](crate::egress::PACKAGE_STORE_EXT)) and that
 /// of Fetch models ([`FETCH_EXT`](crate::providers::fetch::FETCH_EXT), `fetch-models`).
-pub const OTHER_RESERVED_NAMES: [&str; 3] = [
+pub const OTHER_RESERVED_NAMES: [&str; 4] = [
     "extension-install",
     crate::egress::PRIVATE_EXT,
+    crate::egress::PACKAGE_STORE_EXT,
     crate::providers::fetch::FETCH_EXT,
 ];
 

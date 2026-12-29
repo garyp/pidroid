@@ -9,6 +9,7 @@ use hyper_util::rt::TokioIo;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -25,6 +26,8 @@ const CHUNK: usize = 64 * 1024;
 pub enum Served {
     Ok(Vec<u8>),
     Status(u16),
+    /// No answer at all.
+    Silent,
     /// A 302 to this location.
     Redirect(String),
     /// The head promises `body`, its first `send` bytes follow, then nothing more.
@@ -43,6 +46,7 @@ pub enum Served {
 struct Shared {
     files: HashMap<String, Served>,
     requests: Mutex<Vec<String>>,
+    given_up: AtomicUsize,
 }
 
 pub struct MockRegistry {
@@ -58,6 +62,7 @@ impl MockRegistry {
         let shared = Arc::new(Shared {
             files: files.into_iter().collect(),
             requests: Mutex::new(Vec::new()),
+            given_up: AtomicUsize::new(0),
         });
         let sh = shared.clone();
         let accept = tokio::spawn(async move {
@@ -92,6 +97,11 @@ impl MockRegistry {
     pub fn requests(&self) -> Vec<String> {
         self.shared.requests.lock().unwrap().clone()
     }
+
+    /// How many requests for a [`Served::Silent`] path the client has since closed.
+    pub fn given_up(&self) -> usize {
+        self.shared.given_up.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for MockRegistry {
@@ -108,6 +118,13 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
     let (body, send, piece, pause, stall) = match sh.files.get(&path).cloned() {
         None => return Ok(with_status(resp, 404)),
         Some(Served::Status(status)) => return Ok(with_status(resp, status)),
+        Some(Served::Silent) => {
+            // The server drops this future when the client closes the connection.
+            let _closed = OnDrop(|| {
+                sh.given_up.fetch_add(1, Ordering::SeqCst);
+            });
+            return std::future::pending().await;
+        }
         Some(Served::Redirect(to)) => {
             resp.headers_mut().insert(
                 LOCATION,
@@ -139,6 +156,15 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
         }
     });
     Ok(resp)
+}
+
+/// Runs its function when it is dropped.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
 }
 
 /// `resp` with `status` and an empty body.

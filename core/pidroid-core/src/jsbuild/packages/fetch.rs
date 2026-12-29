@@ -9,14 +9,11 @@ use sha2::{Digest as _, Sha512};
 
 use super::{CheckedEntry, Integrity};
 use crate::broker::UserJob;
-use crate::disk_space::{DiskSpace, RESERVE_BYTES};
+use crate::disk_space::DiskSpace;
 use crate::egress::{EgressError, PrivateFetch};
 
 /// The longest a download may go without a byte. There is no limit on its whole duration.
 pub const STALL: Duration = Duration::from_secs(60);
-
-/// Free space is read again after this many bytes are written.
-const CHECK_EVERY: u64 = 4 << 20;
 
 /// Why a package could not be stored.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -76,8 +73,8 @@ impl Drop for Body<'_> {
     }
 }
 
-/// Downloads `entry`'s tarball into the new file `to` under `job`, leaving [`RESERVE_BYTES`]
-/// free. `Ok` means the file holds exactly the bytes the entry's integrity names. A failure
+/// Downloads `entry`'s tarball into the new file `to` under `job`, taking its room from `disk`
+/// ([`DiskSpace::claim`]). `Ok` means the file holds exactly the bytes the entry's integrity names. A failure
 /// leaves what was written: the caller removes the folder.
 pub async fn download(
     fetch: &PrivateFetch,
@@ -117,26 +114,20 @@ async fn download_within(
         .open(to)
         .map_err(write_failed)?;
     let folder = to.parent().unwrap_or(to);
-    let room_for = |bytes: u64| match disk.free(folder) {
-        Ok(free) if free >= bytes.saturating_add(RESERVE_BYTES) => Ok(()),
-        Ok(_) => Err(Reason::StorageFull),
-        Err(e) => Err(Reason::Io(e.to_string())),
-    };
-    room_for(length)?;
+    // A length that does not fit is refused before a byte is written.
+    drop(disk.claim(folder, length).map_err(write_failed)?);
     let mut hash = Sha512::new();
-    let mut unchecked = 0;
     loop {
         let chunk = tokio::time::timeout(stall, fetch.read(body.id))
             .await
             .map_err(|_| Reason::Stalled)??;
         let Some(chunk) = chunk else { break };
+        // Room for each piece as it comes: other writes take from the same storage.
+        let _room = disk
+            .claim(folder, chunk.len() as u64)
+            .map_err(write_failed)?;
         file.write_all(&chunk).map_err(write_failed)?;
         hash.update(&chunk);
-        unchecked += chunk.len() as u64;
-        if unchecked >= CHECK_EVERY {
-            unchecked = 0;
-            room_for(0)?;
-        }
     }
     if Integrity::of(hash.finalize().into()) != entry.integrity {
         return Err(Reason::WrongBytes);
@@ -147,6 +138,7 @@ async fn download_within(
 #[cfg(all(test, feature = "test-hooks"))]
 mod tests {
     use super::*;
+    use crate::disk_space::RESERVE_BYTES;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -237,10 +229,13 @@ mod tests {
         env.get(&entry("yaml", &body), &plenty()).await.unwrap();
         assert_eq!(std::fs::read(&env.to).unwrap(), body);
         assert_eq!(mock.requests(), [PATH]);
-        // The request is put down to the package store.
+        // The request is put down to the package store, under a name no extension may take.
+        assert!(crate::ext::OTHER_RESERVED_NAMES.contains(&"package-store"));
         let audit: Vec<AuditEvent> = env.audit.events.lock().unwrap().clone();
         assert!(
-            audit.iter().any(|e| e.ext.as_deref() == Some("packages")),
+            audit
+                .iter()
+                .any(|e| e.ext.as_deref() == Some("package-store")),
             "{audit:?}"
         );
     }
@@ -325,6 +320,36 @@ mod tests {
         .unwrap();
     }
 
+    /// Waits, at most a few seconds, until `done` holds.
+    async fn until(done: impl Fn() -> bool) -> bool {
+        for _ in 0..500 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn stop_before_the_head_ends_the_request() {
+        let (mock, env) = served(Served::Silent).await;
+        let entry = entry("yaml", b"x");
+        let disk = plenty();
+        {
+            let download = env.get(&entry, &disk);
+            tokio::pin!(download);
+            tokio::select! {
+                got = &mut download => panic!("no head was sent: {got:?}"),
+                sent = until(|| !mock.requests().is_empty()) => assert!(sent),
+            }
+        }
+        assert!(
+            until(|| mock.given_up() == 1).await,
+            "the request is still open"
+        );
+    }
+
     #[tokio::test]
     async fn no_free_space_stores_nothing() {
         let body = bytes(10_000);
@@ -344,6 +369,19 @@ mod tests {
         let got = env.get(&entry("yaml", &body), &disk).await;
         assert_eq!(got, Err(Reason::StorageFull));
         assert_eq!(std::fs::metadata(&env.to).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_room_of_other_writes_is_left_to_them() {
+        let body = bytes(10_000);
+        let (_mock, env) = served(Served::Ok(body.clone())).await;
+        let disk = DiskSpace::new(|_| Ok(RESERVE_BYTES + 10_000));
+        let entry = entry("yaml", &body);
+        let other = disk.claim(env.to.parent().unwrap(), 1).unwrap();
+        assert_eq!(env.get(&entry, &disk).await, Err(Reason::StorageFull));
+        drop(other);
+        std::fs::remove_file(&env.to).unwrap();
+        env.get(&entry, &disk).await.unwrap();
     }
 
     #[tokio::test]
