@@ -1134,6 +1134,7 @@ async fn update_with_a_clean_change_carries_it_over() {
             "result": "applied",
             "base": &u.base.repo_commit[..12],
             "rebased": &u.base.repo_commit[..12],
+            "tip": meta.commit,
             "current": false,
         })]
     );

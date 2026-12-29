@@ -413,7 +413,11 @@ pub(crate) fn say_changed(view: &mut UiNotice, (version, count): (u64, u64)) {
     let were = if count == 1 { "was" } else { "were" };
     view.body.push_str(&format!(
         " {count} of your changes {were} changed in the update. Check that {} what you approved.",
-        if count == 1 { "it still does" } else { "they still do" }
+        if count == 1 {
+            "it still does"
+        } else {
+            "they still do"
+        }
     ));
     view.js_version = Some(to_i64(version));
 }
