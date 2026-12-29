@@ -52,4 +52,104 @@ void main() {
       expect(tint('+b'), isNot(tint('-a')));
     });
   }
+
+  /// The emphasised parts of each line of [lines].
+  List<List<String>> emphasised(List<(String, String)> lines) {
+    final ranges = wordEmphasis(lines);
+    return [
+      for (final (i, (_, text)) in lines.indexed)
+        [for (final (start, end) in ranges[i]) text.substring(start, end)],
+    ];
+  }
+
+  List<(String, String)> pair(String old, String now) => [
+    ('removed', '-$old'),
+    ('added', '+$now'),
+  ];
+
+  test('the_changed_words_of_a_pair_are_emphasised', () {
+    expect(
+      emphasised(
+        pair('the components to redefine.', 'the component to redefine.'),
+      ),
+      [
+        ['components'],
+        ['component'],
+      ],
+    );
+    expect(emphasised(pair('call(a, b)', 'call(a, c)')), [
+      ['b'],
+      ['c'],
+    ]);
+  });
+
+  test('a_change_of_spaces_only_is_emphasised', () {
+    expect(emphasised(pair('if (x) return;', 'if (x)  return;')), [
+      [' '],
+      ['  '],
+    ]);
+  });
+
+  test('a_mostly_rewritten_pair_has_line_colour_only', () {
+    expect(emphasised(pair('one two three', 'four five three')), [[], []]);
+  });
+
+  test('lines_pair_in_order_within_a_run_and_extras_have_none', () {
+    expect(
+      emphasised([
+        ('removed', '-alpha beta gamma'),
+        ('removed', '-delta epsilon zeta'),
+        ('added', '+alpha beta GAMMA'),
+        ('added', '+delta EPSILON zeta'),
+        ('added', '+delta epsilon'),
+        ('context', ' same'),
+        ('added', '+alpha beta gamma'),
+      ]),
+      [
+        ['gamma'],
+        ['epsilon'],
+        ['GAMMA'],
+        ['EPSILON'],
+        [],
+        [],
+        [],
+      ],
+    );
+  });
+
+  test('a_very_long_line_is_not_compared', () {
+    final long = 'word ' * maxEmphasisTokens;
+    expect(emphasised(pair('${long}a', '${long}b')), [[], []]);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('changed_words_are_shaded_and_underlined_${brightness.name}', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: Scaffold(
+            body: DiffText(pair('keep this old', 'keep this new')),
+          ),
+        ),
+      );
+      final text = tester.widget<Text>(find.byType(Text));
+      // Emphasis only adds: the text is the lines.
+      expect(text.textSpan!.toPlainText(), '-keep this old\n+keep this new');
+      final spans = <TextSpan>[];
+      text.textSpan!.visitChildren((s) {
+        spans.add(s as TextSpan);
+        return true;
+      });
+      TextStyle? of(String part) =>
+          spans.singleWhere((s) => s.text == part).style;
+      expect(of('new')?.decoration, TextDecoration.underline);
+      expect(of('old')?.decoration, TextDecoration.underline);
+      expect(
+        of('new')!.backgroundColor!.a,
+        greaterThan(of('+keep this ')!.backgroundColor!.a),
+      );
+    });
+  }
 }

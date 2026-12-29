@@ -1,3 +1,4 @@
+import 'package:diff_match_patch/diff_match_patch.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// The lines of a unified diff as [DiffText] takes them: each with its kind (`header`, `hunk`,
@@ -41,7 +42,98 @@ List<(String, String)> unifiedDiffLines(String diff) {
   ];
 }
 
-/// A diff on a proposal card: plain monospace text, added and removed lines on a tint. One
+/// Most words, spaces and marks of a line that is compared word by word. A longer line has its line colour only, which
+/// keeps a diff of minified code quick to draw.
+const maxEmphasisTokens = 2000;
+
+final _token = RegExp(
+  r'[\p{L}\p{M}\p{N}_]+|\s+|.',
+  unicode: true,
+  dotAll: true,
+);
+
+/// The parts of each line that differ from the line it replaces, as `(start, end)` in the line's text. The removed
+/// lines of a run pair in order with the added lines right after it. A line with no partner has none, and so has a pair
+/// where more than half the words differ: there the line colour says as much.
+List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
+  final out = List<List<(int, int)>>.generate(lines.length, (_) => const []);
+  int run(int from, String kind) {
+    var i = from;
+    while (i < lines.length && lines[i].$1 == kind) {
+      i++;
+    }
+    return i;
+  }
+
+  var i = 0;
+  while (i < lines.length) {
+    final added = run(i, 'removed');
+    final end = run(added, 'added');
+    for (var k = 0; i + k < added && added + k < end; k++) {
+      final pair = _compare(lines[i + k].$2, lines[added + k].$2);
+      if (pair case (final old, final now)) {
+        out[i + k] = old;
+        out[added + k] = now;
+      }
+    }
+    i = end > i ? end : i + 1;
+  }
+  return out;
+}
+
+/// What differs between a removed and an added line, past their `-` and `+`; null when they are not compared.
+(List<(int, int)>, List<(int, int)>)? _compare(String removed, String added) {
+  List<String> tokens(String line) => [
+    for (final m in _token.allMatches(line, 1)) m[0]!,
+  ];
+  final a = tokens(removed), b = tokens(added);
+  if (a.length > maxEmphasisTokens || b.length > maxEmphasisTokens) return null;
+  // The comparison is of characters: one stands for each different token.
+  final codes = <String, int>{};
+  String encode(List<String> line) => String.fromCharCodes([
+    for (final t in line) codes.putIfAbsent(t, () => codes.length + 1),
+  ]);
+  final diffs = diff(encode(a), encode(b), checklines: false, timeout: 0.1);
+
+  var words = 0, changed = 0;
+  var ai = 0, bi = 0, ac = 1, bc = 1;
+  final ar = <(int, int)>[], br = <(int, int)>[];
+  // Takes the next `n` tokens of one line, returns where they end and notes them as changed when `into` is given.
+  int take(
+    List<String> line,
+    int index,
+    int at,
+    int n,
+    List<(int, int)>? into,
+  ) {
+    var end = at;
+    for (var j = index; j < index + n; j++) {
+      end += line[j].length;
+      if (line[j].trim().isNotEmpty) {
+        words++;
+        if (into != null) changed++;
+      }
+    }
+    into?.add((at, end));
+    return end;
+  }
+
+  for (final d in diffs) {
+    final n = d.text.length;
+    if (d.operation != DIFF_INSERT) {
+      ac = take(a, ai, ac, n, d.operation == DIFF_DELETE ? ar : null);
+      ai += n;
+    }
+    if (d.operation != DIFF_DELETE) {
+      bc = take(b, bi, bc, n, d.operation == DIFF_INSERT ? br : null);
+      bi += n;
+    }
+  }
+  return changed * 2 > words ? null : (ar, br);
+}
+
+/// A diff on a proposal card: plain monospace text, added and removed lines on a tint, and the words that differ
+/// between a pair of them ([wordEmphasis]) on a stronger one, underlined. One
 /// [Text], so a selection copies it with its line breaks. No Markdown and no links: the lines
 /// are the agent's.
 class DiffText extends StatelessWidget {
@@ -67,12 +159,41 @@ class DiffText extends StatelessWidget {
       'hunk' => TextStyle(color: theme.colorScheme.onSurfaceVariant),
       _ => null,
     };
+    final strong = dark ? 0.58 : 0.4;
+    TextStyle changed(String kind) => TextStyle(
+      backgroundColor: (kind == 'added' ? Colors.green : Colors.red).withValues(
+        alpha: strong,
+      ),
+      decoration: TextDecoration.underline,
+    );
+    final emphasis = wordEmphasis(lines);
+    TextSpan span(int i, String kind, String text) {
+      if (emphasis[i].isEmpty) return TextSpan(text: text, style: style(kind));
+      var at = 0;
+      final parts = <TextSpan>[];
+      for (final (start, end) in emphasis[i]) {
+        if (start > at) {
+          parts.add(
+            TextSpan(text: text.substring(at, start), style: style(kind)),
+          );
+        }
+        parts.add(
+          TextSpan(text: text.substring(start, end), style: changed(kind)),
+        );
+        at = end;
+      }
+      if (at < text.length) {
+        parts.add(TextSpan(text: text.substring(at), style: style(kind)));
+      }
+      return TextSpan(children: parts);
+    }
+
     return Text.rich(
       TextSpan(
         children: [
           for (final (i, (kind, text)) in lines.indexed) ...[
             if (i > 0) const TextSpan(text: '\n'),
-            TextSpan(text: text, style: style(kind)),
+            span(i, kind, text),
           ],
         ],
       ),

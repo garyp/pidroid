@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/diff_text.dart';
 import 'settings_page.dart';
 
 /// The review screen of Settings → Skills (plan 2d Task 5, owner answers 1 and 2): a skill
@@ -95,10 +96,14 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                   const SizedBox(height: 4),
                   AgentContentFrame(
                     key: const ValueKey('skill-review-changes'),
-                    child: Text(
-                      changes.isEmpty ? 'No files differ.' : changes,
-                      style: const TextStyle(fontFamily: 'monospace'),
-                    ),
+                    child: changes.isEmpty
+                        ? const Text('No files differ.')
+                        // Left to right whatever the app's direction: a right-to-left character in the files cannot
+                        // reorder the lines around it.
+                        : Directionality(
+                            textDirection: TextDirection.ltr,
+                            child: DiffText(unifiedDiffLines(changes)),
+                          ),
                   ),
                   if (r.changesMoreLines.toInt() > 0)
                     Text('${r.changesMoreLines} more lines not shown'),
