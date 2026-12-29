@@ -22,3 +22,7 @@ A file larger than 32 MiB can be read, written and copied by an extension on a d
 **2026-12-29T15:13:13Z**
 
 grep reads a /shared file whole (core/pidroid-core/src/vfs/grep.rs, shared::MAX_SHARED_READ) and skips a larger one as skipped: "large", with a note in its output. When this ticket lifts the /shared limit, have grep read /shared in pieces and remove skipped: "large" (GrepFileResult, NotSearched's large reason, grep's structured output). Audit row 3 (/shared whole-file read).
+
+**2026-12-29T17:27:37Z**
+
+Part A (files in pieces) is built on branch claude/project-thread-ho193m, not merged: write handles, FileHandle, the 128 MiB storage reserve, git in /shared. The rest of the plan's parts B to D is open.
