@@ -1,0 +1,19 @@
+---
+id: pid-sfgm
+status: open
+deps: []
+links: []
+created: 2026-12-29T17:08:17Z
+type: feature
+priority: 2
+external-ref: gh-386
+tags: [release-2-7, core, runtime-js]
+---
+# A pull request from the app is based on current upstream main, not on the installed release's source
+
+Found reviewing PR 386 (gh-386), the pull request made by PiDroid's own assistant on the owner's phone from the 2.4.0 release, 2026-12-29. The assistant worked on the 2.4.0 source and opened the pull request from it without fetching current main, so the reviewer had to rebase it over later changes. When the network is there and the user asks for a pull request, fetch upstream main, rebase the change onto it (the same rebase process as an app update, with a clear notice when it does not apply) and open the pull request from that. Self-modification itself stays fully offline on the installed source (owner decision 34); this is only for the optional push upstream. Needed by the Create pull request button (pid-ye08).
+
+## Acceptance Criteria
+
+A pull request made from an older release contains only the user's change on top of current main; when the rebase fails the user is told and nothing is pushed.
+

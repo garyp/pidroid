@@ -1,8 +1,8 @@
 ---
 id: pid-ye08
 status: in_progress
-deps: [pid-9r3c]
-links: [pid-9r3c]
+deps: [pid-9r3c, pid-rypn, pid-sfgm]
+links: [pid-9r3c, pid-c1au]
 created: 2026-12-29T13:23:05Z
 type: feature
 priority: 3

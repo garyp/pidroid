@@ -2,11 +2,11 @@
 id: pid-38ta
 status: open
 deps: []
-links: []
+links: [pid-c1au]
 created: 2026-12-29T15:05:10Z
 type: bug
 priority: 2
-tags: [a2ui, ui, core]
+tags: [a2ui, ui, core, release-2-6]
 ---
 # A Home pin shows "can't be shown" after a render_ui update leaves a component unreferenced
 
@@ -16,3 +16,9 @@ render_ui accepts an update that drops a component from a tree (upstream allows 
 
 A pinned surface still renders after an update that leaves a component unreferenced.
 
+
+## Notes
+
+**2026-12-29T17:08:17Z**
+
+2026-12-29, product rank: stays P2, in 2.6.0. A pinned card that stops showing on Home is visible to the user and the assistant can cause it with an ordinary update.
