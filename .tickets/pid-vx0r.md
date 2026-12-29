@@ -1,6 +1,6 @@
 ---
 id: pid-vx0r
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T13:18:09Z
