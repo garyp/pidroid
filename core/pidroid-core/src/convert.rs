@@ -374,11 +374,7 @@ fn read_error(e: io::Error) -> BundleError {
 
 /// Copies a streamed build to the new file `to`, keeping storage's reserve, and checks that it is
 /// a whole build.
-fn write_build(
-    mut from: impl Read,
-    to: &Path,
-    disk: &DiskSpace,
-) -> Result<u64, BundleError> {
+fn write_build(mut from: impl Read, to: &Path, disk: &DiskSpace) -> Result<u64, BundleError> {
     /// The most of a refusal's text that is kept.
     const TEXT: usize = 64 << 10;
     let failed = |e: io::Error| {
