@@ -31,3 +31,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-29T12:39:02Z**
 
 2026-12-29: moved to 2.6.0, before any slice moves (docs/superpowers/specs/2026-12-28-trusted-side-design.md step 0b). The owner runs a development build with the idle trusted process (pid-ln4k) for a day or two; it counts how often Android stopped the process and its memory. If the check fails, the plan changes before any policy has moved. This is the one thing the trusted-side work asks of the owner; ask him when the build is ready, not before.
+
+**2026-12-29T17:45:04Z**
+
+2026-12-29: the packages limits amendment (docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md, last section, item 3) adds a phone check to this one: the converter's memory limit sized from the phone's free memory, measured on an emulator at about 48 bytes per input byte.
