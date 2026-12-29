@@ -16,3 +16,9 @@ The count badge over the app bar's menu button (ui/lib/shell.dart) is cut off at
 
 The whole badge is visible on an emulator.
 
+
+## Notes
+
+**2026-12-29T13:46:06Z**
+
+Owner screenshot 2026-12-29 also shows the badge's icon hard to see.
