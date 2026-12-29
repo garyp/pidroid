@@ -15,6 +15,15 @@ const VERSION: u32 = 1;
 /// Events kept, newest last. At a few hundred bytes each the file stays around 100 KB, which
 /// bounds its cost in the bug report and in storage.
 pub const MAX_EVENTS: usize = 200;
+/// The events of ordinary use.
+const ROUTINE_EVENTS: [&str; 6] = [
+    "appStart",
+    "started",
+    "returnReading",
+    "readyAfterReturn",
+    "frozen",
+    "slowPing",
+];
 /// Exits remembered so that one Android reports again is counted once: more than the history
 /// Android keeps for one app (`config_app_exit_info_history_list_size`, 16 per UID).
 const MAX_SEEN: usize = 256;
@@ -212,8 +221,14 @@ impl Record {
             o.insert("event".into(), json!(what));
         }
         self.events.push_back(detail);
+        // The oldest routine event goes first, so that opening the app often does not push out
+        // what happened to a process.
         while self.events.len() > MAX_EVENTS {
-            self.events.pop_front();
+            let routine = self
+                .events
+                .iter()
+                .position(|e| ROUTINE_EVENTS.iter().any(|kind| e["event"] == *kind));
+            self.events.remove(routine.unwrap_or(0));
         }
     }
 
@@ -547,6 +562,17 @@ mod tests {
         r.facts(&exits, None);
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.events[0]["exit"]["reason"], "LOW_MEMORY");
+    }
+
+    #[test]
+    fn routine_events_do_not_push_out_a_death() {
+        let mut r = record();
+        r.event(1, "restart", json!({}));
+        for i in 0..MAX_EVENTS as u64 + 5 {
+            r.event(2 + i, "returnReading", json!({}));
+        }
+        assert_eq!(r.events.len(), MAX_EVENTS);
+        assert_eq!(r.events[0]["event"], "restart");
     }
 
     #[test]
