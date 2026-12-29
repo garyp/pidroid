@@ -44,3 +44,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-29T21:37:47Z**
 
 2026-12-29, finding 8 of docs/superpowers/references/2026-12-29-reviewed-change-limits-amendment-review.md: if snapshots share content-addressed blobs they need reference counting; per-review folders avoid it. Sweep by review row on start. The plan chooses and says why. Also from the revised design (item 8): an answer to a review carries the card's digest and Rust refuses it when the card was rebuilt since; pages are refused the same way.
+
+**2026-12-29T23:17:56Z**
+
+2026-12-29, software architect: the snapshot-storage part of pid-7zx0 is done with the skills move (pid-1m5w and pid-a55s), not pid-c5au, so skills are migrated once. Extension and skill snapshot size caps stay until those paths stop reading snapshots whole; own code needs no new storage.
