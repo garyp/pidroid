@@ -434,40 +434,81 @@ Also taken from the review's answers to the open questions: backups carry the do
 ## Amendment, 2026-12-29: limits follow owner decision 40
 
 Owner decision 40: limits come from the environment, and features scale to it. This section replaces the limits in
-5.2 and wins where the two differ. Today's numbers are from the limits audit (pid-933s), read from main 1cc7c18.
+5.2, and 5.3 and row R6 of the review table read with it; it wins where they differ. Today's numbers are from the
+limits audit (`docs/superpowers/references/2026-12-29-limits-audit.md`). Revised after a fresh reviewer's check of
+the first version of this section; what changed is listed at the end.
 
-1. **Download.** No size cap. The core streams each package file to the store's staging folder and hashes it as it
-   arrives. The limits are free storage, keeping a reserve, and time without progress. The size the registry states
-   is used to tell the user on the card and to refuse at once when storage is short. The lock's sha512 is what stops
-   a file that is not the expected one.
-2. **Unpack.** No fixed cap on entries or bytes (today's nearest code, for skill packages, has 16 MiB compressed,
-   4,096 entries, 64 MiB content, and stages in memory: `pi_package.rs`, `skills.rs`). Unpacked files go to storage
-   as they are produced; the limit is free storage with the reserve. The path checks stay (relative paths only, no
-   duplicates, no links): they are about what the data is, not how big.
-3. **The converter's input (64 MiB, `BUNDLE_MAX_INPUT`; also the 64 MiB tar and tree file, the 512 MiB tree and the
-   32 MiB output in `core/bundle` and `core/convert-wire`).** The resource is the converter process's memory. The
-   measurement in the code says so: a 10.9 MB input peaks at about 228 MB resident, and the process fails under a
-   768 MiB address limit and just passes at 1 GiB (`core/convert/src/bundle.rs`). The limits audit
-   (`docs/superpowers/references/2026-12-29-limits-audit.md`, rows 60 and 20 of its parts) adds what decides it: on
-   the phone the converter is an isolated process with no address limit, bounded by Android's low-memory killer,
-   and killing it on failure is already the design (owner decision of 2026-11-27). So:
-   - **On the phone the byte caps go.** The converter process is the memory bound. When Android kills it during a
-     bundle, the install fails with "these packages need more memory than this phone has free", states the size of
-     the set, and keeps the proposal.
-   - **Measure first, in step 1,** on a phone: that a set too large to bundle kills only the converter and not the
-     app or the runtime, and how large a set an ordinary phone bundles. If the app can be taken down with it, keep
-     an input size as the stand-in, derived from that measurement and the phone's memory, not a fixed 64 MiB.
-   - **On desktop and in tests** the 2 GiB address limit stays as the bound; it is the same resource.
-   - Input and output cross in several frames, so the frame size (16 or 24 MiB) is a piece size, not a ceiling on
-     the bundle. The Android service reads its input whole into an array and copies it once more
-     (`ConvertService.kt:122`); for a package set, pass it in pieces.
-   - The per-file source cap of 512 KiB belongs to transpiling TypeScript (parser stack and time on hostile
-     input). It must not apply to a package's JavaScript files, many of which are larger. Say in the plan which
-     path a package file takes.
-4. **256 modules on the output side.** Remove. A count protects nothing that memory does not, and an extension with
-   packages will pass it (the 36 packages behind git, tinfoil and yaml are well over 256 modules). This one would
-   break the feature, so it is checked in step 1.
-5. **The 30 second deadline.** Measure first. Bundling gives no progress to watch, so a time limit is reasonable, but
-   its number should come from the slowest supported phone on the largest set we expect, and the message should say
-   it ran out of time, with Try again.
-6. "The one limit the user cannot lift" now reads: the phone's memory.
+### What streams to storage (step 1 of the build)
+
+1. **Registry documents and package files.** Both are streamed to the store's staging folder; neither is held
+   whole. A registry document has no size limit of its own either. A package file is hashed as it arrives, and the
+   lock's sha512 is what stops a file that is not the expected one. The limits are:
+   - **Free storage, keeping a reserve.** The plan's number is 128 MiB, unmeasured. State what it protects (the
+     app's own databases and the system must still be able to write) and where the number comes from, and check
+     free storage again while writing, not only at the start, since other writers share the disk.
+   - **Time without progress.** The plan's number is 60 s, unmeasured. It replaces any fixed deadline for the whole
+     download. Say what counts as progress (bytes received).
+   - **Stop.** A download or unpack ends promptly on Stop and leaves nothing half-written in the store.
+   The size the registry states is used to tell the user on the card and to refuse at once when storage is short.
+2. **Unpack.** No cap on total bytes or on the number of entries as such. Files go to storage as they are produced,
+   under the same reserve, no-progress time and Stop. What stays, each with its reason:
+   - Relative paths only, no links: what the data may be, not how big.
+   - **Duplicates are refused by creating each file exclusively,** not by a list of names held in memory.
+   - **A bound on the length of a path:** the file system's own limit, named as that.
+   - **A charge per entry against the reserve,** so that a great many empty files, which use inodes and directory
+     space but few bytes, are counted. Measure what an entry costs on the phone's file system and state it.
+
+### What stays capped until it streams (measure first)
+
+3. **The converter's limits are kept for now: 64 MiB of input (`BUNDLE_MAX_INPUT`, the tar and the tree file),
+   the 512 MiB tree, and 32 MiB for a finished bundle (`BUNDLE_MAX_OUTPUT_BYTES`).** I was wrong to remove them
+   on the phone in the first version. They protect two processes, not one:
+   - **The converter's memory.** The code's measurement: a 10.9 MB input peaks at about 228 MB resident, fails
+     under a 768 MiB address limit and just passes at 1 GiB (`core/convert/src/bundle.rs`). On the phone the
+     converter is an isolated process with no address limit, bounded by Android's low-memory killer.
+   - **The app process's memory.** The core holds the converter's input and output whole: the tar is built in
+     memory (`jsbuild/pipeline.rs`, `tree.to_tar()`), and the bridge and the client read whole arrays (the JNI
+     bridge, `ConvertClient.read`, `ConvertService.kt:122`). Without the caps, a large set could take down the app,
+     not only the converter.
+   So the order is:
+   a. **Measure first:** whether Android can limit the child's memory; that a set too large kills only the
+      converter; memory per input byte in the converter and in the app process; how large a set an ordinary phone
+      bundles.
+   b. **Stream both ways** between the core and the converter (input from the store's files, output to a file), so
+      the app process holds neither whole.
+   c. **Only then** rebase the caps onto memory: the converter's limit becomes its process's memory, and a failure
+      reads "these packages need more memory than this phone has free", with the size of the set. If (a) shows the
+      app can still be taken down, an input size stays as the stand-in, derived from the measurement and the
+      phone's memory.
+   Until (c), a set over the caps is refused with the number named, as section 5.2 first said, and the audit
+   records these as "measure first", not as removed. They are no longer described as a limit that can never be
+   lifted.
+4. **The 32 MiB limit on a finished bundle** is named here because it is the one a large set of packages is most
+   likely to meet first. It goes with step (b), when output is written to a file.
+5. **The 30 second deadline.** Measure first. Bundling gives no progress to watch, so a time limit is reasonable; its
+   number should come from the slowest supported phone on the largest set we expect, and the message should say it
+   ran out of time, with Try again.
+6. **The per-file source cap of 512 KiB** belongs to transpiling TypeScript (parser stack and time on hostile
+   input). It must not apply to a package's JavaScript files, many of which are larger. The plan says which path a
+   package file takes.
+
+### Not converter limits (corrections)
+
+- **256 modules (`MAX_COMPILE_MODULES`)** counts the entry and the output chunks sent to the runtime to compile, not
+  source modules. The base has about 40. Packages are bundled into the extension's chunks, so they do not multiply
+  it. It is not changed here. The first version of this section was wrong to remove it.
+- **The 16 and 24 MiB frames** belong to the runtime's protocol (`core/runtime/src/wire.rs`), not to the converter.
+  They are piece sizes for that exchange and are not changed here.
+
+### For the card (product manager's conditions)
+
+The size of the set is stated as a number before the user decides. A refusal for storage or memory says how much
+was needed against how much is free.
+
+### What changed from the first version of this section
+
+Registry documents added to what streams; the unpack's guards spelled out (exclusive create, path length, a charge
+per entry, no-progress and Stop); the reserve and the no-progress time named as numbers to be justified and the
+reserve rechecked while writing; the converter's caps kept until both directions stream and the measurements are
+in, because the app process holds the data whole today; the 256-module point withdrawn; the frames attributed to
+the runtime protocol; the 32 MiB bundle limit named.

@@ -38,7 +38,7 @@ These override the verdict in the area rows below. Do not design them again.
 
 - Package download and unpack: stream to storage with no size or entry cap; free storage with a reserve and time without
   progress are the limits. Converter input 64 MiB: tie to the converter process's memory (measure first, including
-  whether Android can limit the child's memory). 256 modules: remove. 30 s bundle deadline: measure first. Git skill
+  whether Android can limit the child's memory). 256 modules: not a limit on packages, so not touched (corrected 2026-12-29 after the packages design's review; the converter's size caps also stay until both directions stream and a phone measurement is in). 30 s bundle deadline: measure first. Git skill
   package caps: same verdict, stream or page. See `docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md`.
 - Review snapshots: stored as files, list and diffs paged; total size, per-file size, file count and depth caps go. The
   allowed extension file types and the cap on waiting reviews stay. See
