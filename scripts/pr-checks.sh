@@ -72,12 +72,18 @@ apply_filters() {
   done <<<"$1"
 }
 
+# Tests of repositories at the size limits: they take minutes and can exceed a CPU budget on a shared
+# machine (pid-pvfa). The release's full suite runs them.
+SCALE_TESTS="clones_100_000_files a_few_files_in_a_huge_repository stop_ends_a_clone_in_each_phase
+  whole_tree_commands_on_the_most_files_they_take whole_tree_commands_on_the_widest_folder_they_take"
+
 # The pidroid-core integration test modules for the changed files $1, one per line. The quick tier
 # runs few of them, so a changed built-in or core extension (runtime-js/src/{builtins,core}/<dir>)
 # picks its own: those named after <dir>, and those that call one of its tools, from a script
 # (`tools.<name>`) or as the model (`tool_call_sse("<name>"` or `("<name>", json!`). A test that
 # reaches a tool any other way is not found. A new source file, a build-config.json change or an added
-# `defineExtension` can register an extension, so each picks the reserved-name test.
+# `defineExtension` can register an extension, so each picks the reserved-name test. The job leaves
+# out SCALE_TESTS.
 affected_tests() {
   local f dir src stem names tests="$ROOT/core/pidroid-core/tests" registry="" out=()
   if git -C "$ROOT" diff -U0 "$(git -C "$ROOT" merge-base origin/main HEAD)" -- 'runtime-js/src/*.ts' ':!*.test.ts' |
@@ -240,6 +246,7 @@ run() {
         if [[ "$t" == *::* ]]; then term="test(=$t)"; else term="test(/^$t::/)"; fi
         filter="${filter:+$filter | }$term"
       done
+      for t in $SCALE_TESTS; do filter="($filter) - test(=git_tool::$t)"; done
       rust_env
       cd "$ROOT/core"
       cargo build -p pidroid-codemode --bins

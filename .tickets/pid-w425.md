@@ -23,4 +23,4 @@ A new host function that accepts junk, a new reserved extension name and a chang
 
 **2026-12-29T18:21:27Z**
 
-Done: the quick tier runs the pinned-list tests (about 22 test-seconds, 9 s on 4 cores); scripts/pr-checks.sh has a local rust-affected job for changed built-ins and core extensions (not run by CI). A git built-in change runs git_tool, about 10 minutes, with scale tests that can fail on a CPU budget (note on pid-nz33). Not covered: a test that reaches a tool another way, and built-ins that no Rust test calls.
+Done: the quick tier runs the pinned-list tests (about 22 test-seconds, 9 s on 4 cores); scripts/pr-checks.sh has a local rust-affected job for changed built-ins and core extensions (not run by CI). The job leaves out the large-repository git tests (pid-pvfa); the release suite runs them. Not covered: a test that reaches a tool another way, and built-ins that no Rust test calls.
