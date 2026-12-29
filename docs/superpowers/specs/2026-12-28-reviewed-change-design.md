@@ -294,12 +294,21 @@ limits audit (pid-933s, main 1cc7c18): an extension snapshot is 128 files, 512 K
 text file types (`ext/snapshot.rs`); a skill snapshot is 256 files, 1 MiB a file, 4 MiB, depth 8, any type, with a
 1 MiB record and 256 KiB of review text (`skills.rs`, `ext/proposal.rs`). Snapshots are staged in memory.
 
-1. **A snapshot is stored as files, not held in a record.** The review row holds the snapshot's identity (a tree of
-   content-addressed files in the core's own store), not its bytes. Taking a snapshot copies file by file. The limit
-   is free storage, keeping a reserve.
+1. **A snapshot is stored as files, not held in a record.** The review row holds the snapshot's identity, not its
+   bytes, and each kind keeps the bytes where it already does:
+   - an extension's snapshot is the files it already stages (`ext/store.rs`);
+   - own code's snapshot is in `js/git`: its identity is the commit, the base commit, the active generation and the
+     overlay digest, read back and checked by digest as today. It gets no second store, which would lose the commits
+     the install history needs;
+   - a skill's and the plain kind's (pid-1m5w) is a folder of files for each review in the core's own store, copied
+     file by file. A folder for each review needs no reference counting.
+   The limit is free storage, keeping the core's one storage reserve.
 2. **The card lists and pages.** The file list is read in pages, and each file's diff is read in pieces, as the
    diff-view work (the thread fixing cut-off lines) provides. So the limits on review text go.
-3. **Removed:** the total size, the per-file size as a snapshot rule, the file count and the depth, for every kind.
+3. **Removed:** the total size, the per-file size as a snapshot rule, the file count and the depth, for extensions,
+   skills and the plain kind. **Own code keeps today's caps** (the overlay's, the import's and the tree walk's) until
+   those paths stream: its overlays, trees and diffs are held in memory and read again at every start. The limits
+   audit lists them with that reason, and a ticket removes them with the streaming.
 4. **Kept, with the reason:**
    - Which file types an extension may hold (text types the user can read on a card). This is a rule about what can
      be reviewed, not a size.
@@ -309,9 +318,25 @@ text file types (`ext/snapshot.rs`); a skill snapshot is 256 files, 1 MiB a file
      used by waiting snapshots is bounded by that cap and the reserve, and freed when a review ends.
 5. **A very large change** is said on the card (so many files, so much added), and the user decides (OD-36).
 6. Build: step 1 (pid-qabj) keeps today's rules if it is already built; this amendment is done in the step that adds
-   the plain kind (pid-c5au) at the latest, since kept items with images are where the old sizes bite first. A
+   the plain kind (pid-1m5w) at the latest, since kept items with images are where the old sizes bite first. A
    release that changes how snapshots are stored migrates waiting reviews from the last release, or withdraws them
    with a notice, as section 3 already does for a changed base.
+7. **Own code on the shared review (pid-c5au)**, settled after a fresh review of this amendment
+   (`docs/superpowers/references/2026-12-29-reviewed-change-limits-amendment-review.md`, findings 1 to 5):
+   - **Restore.** Own-code review rows follow the Extensions part of a partial restore, as `source_proposals` does
+     today, so an approval can never install against a restored generation that reuses a number, and a waiting change
+     is not dropped silently.
+   - **Resume.** What happens to a review found half way at start is the kind's to decide, through one function of
+     the kind's own module; the shared lifecycle knows no kind. Own code keeps today's behaviour: one killed while
+     it was evaluated is evaluated again, and one killed after Install is rebuilt and installed. A new own-code
+     proposal is still refused while one is being applied.
+   - **Rows from 2.5.0.** A waiting own-code proposal is withdrawn with the existing "base changed" notice, and
+     without one if its generation is already installed. An `approved` row never becomes a fresh card unannounced.
+     Tests cover all three states.
+   - **Storage a failed proposal leaves behind** (loose objects in `js/git` that nothing prunes, which backups then
+     carry) is ticketed: a scratch store promoted on Install, or safe pruning.
+8. **What the user approves is what they saw.** With a paged diff, an answer carries the card's digest (both sides
+   of the diff), and Rust refuses it when the review's card was rebuilt since. Pages are refused the same way.
 
 ## Amendment, 2026-12-29: review without a folder
 

@@ -2,7 +2,7 @@
 id: pid-c5au
 status: in_progress
 deps: [pid-qabj]
-links: [pid-9r3c]
+links: [pid-9r3c, pid-8jj4, pid-im2s]
 created: 2026-12-28T13:05:09Z
 type: task
 priority: 3
@@ -16,3 +16,9 @@ Build step 3 of docs/superpowers/specs/2026-12-28-reviewed-change-design.md: the
 
 The own-code journeys pass unchanged on the shared review, and an update keeps or withdraws a waiting source proposal with a notice.
 
+
+## Notes
+
+**2026-12-29T21:37:47Z**
+
+2026-12-29: the reviewed-change design's limits amendment is revised after a fresh review (docs/superpowers/references/2026-12-29-reviewed-change-limits-amendment-review.md), item 7: own code keeps its snapshot in js/git and today's size caps until those paths stream (pid-8jj4); own-code review rows follow the Extensions part of a restore; a kind decides its own resume; waiting own-code rows from 2.5.0 are withdrawn with the 'base changed' notice; leftover storage is pid-im2s. The amendment no longer waits for a reviewer.

@@ -2,7 +2,7 @@
 id: pid-jrvy
 status: open
 deps: [pid-fixt]
-links: [pid-fixt]
+links: [pid-fixt, pid-94ud]
 created: 2026-12-29T13:12:04Z
 type: feature
 priority: 2
@@ -18,3 +18,9 @@ Product decisions (product manager, 2026-12-29): (1) Only questions asked by too
 
 An answered question shows as the assistant's text with the user's answer as their own bubble under it; neither folds; the tool call folds like any step. A dismissed question leaves one small centred line. The same for a question asked by an installed extension's tool and for one asked from a script. Search in Chats and search_conversations find the question and the answer. The model receives the answer once, in the tool's result. After a restart, and after a restore of Conversations alone, the question and answer are still shown. No code names ask_user; details._keepVisible is gone from the app, the runtime, ask_user and the guide. A secret field's value is not in the transcript. The three points under To verify before building are answered in the plan, with upstream citations.
 
+
+## Notes
+
+**2026-12-29T21:37:47Z**
+
+2026-12-29: the design is version 2 after an independent review (docs/superpowers/references/2026-12-29-question-and-answer-independent-review.md); acceptance replaced with the revised design's. Known limit: an obscured value is kept out of the entry the core writes, but it still reaches the tool, which could repeat it in its result. The forged user entry the review found is pid-94ud.
