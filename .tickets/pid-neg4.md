@@ -6,7 +6,7 @@ links: [pid-ruzu]
 created: 2026-12-28T20:55:52Z
 type: feature
 priority: 3
-tags: [core, runtime-js, release-2-6]
+tags: [core, runtime-js, release-2-6, limits]
 ---
 # Push more than 32 MB from the git tool: stream request bodies
 
@@ -16,3 +16,9 @@ One push sends at most 32 MB, because fetch takes a whole request body of at mos
 
 A push of a 100 MB file succeeds without holding it in memory.
 
+
+## Notes
+
+**2026-12-29T13:53:43Z**
+
+Limits audit: the request body needs streaming and the 60 s header timeout needs to be idle-based, together. Now under epic-tag limits; see docs/superpowers/references/2026-12-29-limits-audit.md.

@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T08:26:18Z
 type: feature
 priority: 4
-tags: [ux, ui]
+tags: [ux, ui, limits]
 ---
 # Reach a search match beyond the held history limit
 

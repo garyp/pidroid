@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T16:04:22Z
 type: bug
 priority: 2
-tags: [runtime-js]
+tags: [runtime-js, limits]
 ---
 # Let a git result be as long as the git tool says
 
