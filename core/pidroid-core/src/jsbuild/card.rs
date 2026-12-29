@@ -320,7 +320,7 @@ pub fn card(
 /// Each line of a unified diff with its kind. A line of the source can start like a file header
 /// (`-- a/x` removed reads `--- a/x`), so a header is told by where it stands: the `---`,
 /// `+++`, `@@` run that starts a file.
-fn diff_lines(lines: &[&str]) -> Vec<DiffLine> {
+pub(super) fn diff_lines(lines: &[&str]) -> Vec<DiffLine> {
     let starts = |i: usize, prefix: &str| lines.get(i).is_some_and(|l| l.starts_with(prefix));
     let mut in_hunk = false;
     lines

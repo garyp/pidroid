@@ -8,6 +8,7 @@ pub mod derived;
 pub mod follow;
 pub mod generations;
 pub mod git;
+pub mod history;
 mod host_compat;
 pub mod install;
 pub mod overlay;
