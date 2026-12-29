@@ -1,6 +1,6 @@
 ---
 id: pid-u2z3
-status: open
+status: in_progress
 deps: [pid-98fe, pid-brni, pid-qabj]
 links: []
 created: 2026-12-28T12:56:21Z
