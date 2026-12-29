@@ -690,7 +690,10 @@ mod tests {
     #[tokio::test]
     async fn device_online_takes_no_arguments() {
         let online = online_host_fn(None);
-        assert_eq!(online("{}".into()).await.unwrap().json, r#"{"online":true}"#);
+        assert_eq!(
+            online("{}".into()).await.unwrap().json,
+            r#"{"online":true}"#
+        );
         for args in [r#"{"a":1}"#, "[]", "\"x\"", ""] {
             let e = online(args.into()).await.unwrap_err();
             assert!(e.starts_with("BadHandle:"), "{args}: {e}");
