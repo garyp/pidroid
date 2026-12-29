@@ -2,7 +2,7 @@
 // asserted in core/pidroid-core/src/jsbuild/source.rs (`tree_hash_golden_vector`).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { treeHash } from "./base-archive.mjs";
+import { commitProblem, treeHash } from "./base-archive.mjs";
 
 test("tree hash golden vector", () => {
   const files = new Map([
@@ -36,4 +36,15 @@ test("windows fail when a section has too few high-information windows", async (
   const buf = Buffer.alloc(80000);
   for (let i = 0; i < buf.length; i++) buf[i] = i % 4 === 0 ? i & 0xff : 0;
   assert.throws(() => windows(buf, "table.qbc"), /./);
+});
+
+test("commitProblem accepts only an archive built from the clean commit", () => {
+  const c = "a".repeat(40);
+  const other = "b".repeat(40);
+  assert.equal(commitProblem({ build_commit: c, repo_commit: c }, c), null);
+  assert.match(commitProblem({ build_commit: `${c}-dirty`, repo_commit: other }, c), /build_commit is a{40}-dirty/);
+  // An untracked file under runtime-js/src leaves build_commit clean and makes the shipped commit a synthetic one.
+  assert.match(commitProblem({ build_commit: c, repo_commit: other }, c), /repo_commit is b{40}/);
+  assert.match(commitProblem({ build_commit: other, repo_commit: other }, c), /build_commit is b{40}/);
+  assert.match(commitProblem({}, c), /build_commit is missing/);
 });

@@ -3,11 +3,12 @@
 // prefilled bytecode cache in `base-cache/`. `core/pidroid-core/build.rs` packs it and `include_bytes!` embeds it, so
 // there is no such file in the APK: it is a gzip stream inside the library, which this script finds.
 //
-//   node scripts/base-archive.mjs check <core.so>
+//   node scripts/base-archive.mjs check <core.so> [commit]
 //       finds the archive and fails unless it holds `manifest.json`, `build-config.json`, `src/`, exactly one
 //       `base-cache/<key>/` entry (index.json, derived.json, entry.qbc and at least one chunk) whose key is the
 //       tree's own (the SHA-256 over `src/**`, `node_modules/**` and `build-config.json` as pidroid_bundle::tree_hash
-//       computes it, and the manifest's versions), and no bytecode (`*.qbc`) outside `base-cache/`.
+//       computes it, and the manifest's versions), and no bytecode (`*.qbc`) outside `base-cache/`. With `commit`, also
+//       unless the manifest says the build and the shipped repository are that commit's clean tree.
 //   node scripts/base-archive.mjs patterns <core.so> <other.so>...
 //       the entry's and the largest chunk's bytecode, seven high-information 64-byte windows each (the first one
 //       after each k/8 point; see windows()), must be in the decompressed archive
@@ -96,13 +97,25 @@ export function treeHash(files) {
   return h.digest("hex");
 }
 
+/**
+ * Why `manifest` is not of a build from the clean tree of `commit`, or null. `build_commit` carries `-dirty` when
+ * tracked files differed from HEAD; `repo_commit`, the commit the app ships as its own source, is a synthetic one then
+ * and when `runtime-js/src` held untracked files (runtime-js/scripts/pack-repo.mjs).
+ */
+export function commitProblem(manifest, commit) {
+  for (const field of ["build_commit", "repo_commit"]) {
+    if (manifest[field] !== commit) return `the archive's ${field} is ${manifest[field] ?? "missing"}, not ${commit}`;
+  }
+  return null;
+}
+
 function fail(msg) {
   console.error(`FAIL: ${msg}`);
   process.exit(1);
 }
 
 /** Fails unless the archive is as the header says; returns it. */
-export function checkArchive(libPath) {
+export function checkArchive(libPath, commit) {
   const archive = findBaseArchive(fs.readFileSync(libPath));
   if (!archive) fail(`no base archive (base.tar.gz) in ${libPath}`);
   const { files } = archive;
@@ -125,6 +138,8 @@ export function checkArchive(libPath) {
   // The entry is for this very tree: the key's tree hash is the files' own, and its versions the manifest's.
   const index = JSON.parse(files.get(`${dir}/index.json`).toString("utf8"));
   const manifest = JSON.parse(files.get("manifest.json").toString("utf8"));
+  const problem = commit ? commitProblem(manifest, commit) : null;
+  if (problem) fail(`${libPath}: ${problem}`);
   const hash = treeHash(files);
   if (index.key.tree_hash !== hash) {
     fail(`${libPath}: the prefilled entry is for another tree (${index.key.tree_hash}; the archive's files hash to ${hash})`);
@@ -173,8 +188,8 @@ export function windows(bytes, what = "bytecode") {
 
 const [cmd, lib, ...others] = process.argv.slice(2);
 if (import.meta.url === `file://${process.argv[1]}`) {
-  if (cmd === "check" && lib && !others.length) {
-    const a = checkArchive(lib);
+  if (cmd === "check" && lib && others.length <= 1) {
+    const a = checkArchive(lib, others[0]);
     const chunks = [...a.files.keys()].filter((n) => n.startsWith(`${a.dir}/chunks/`)).length;
     console.log(`base archive in ${lib}: ${a.files.size} files, base-cache/${a.key.slice(0, 12)}… with ${chunks} chunks, for its own tree`);
   } else if (cmd === "patterns" && lib && others.length) {
@@ -201,7 +216,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     console.log(`no library holds the bundle's bytecode outside the archive (${checked} patterns, each found in the archive)`);
   } else {
-    console.error("usage: base-archive.mjs check <core.so> | patterns <core.so> <other.so>...");
+    console.error("usage: base-archive.mjs check <core.so> [commit] | patterns <core.so> <other.so>...");
     process.exit(2);
   }
 }

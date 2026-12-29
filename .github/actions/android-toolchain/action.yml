@@ -64,8 +64,12 @@ runs:
 
     # The runner exports ANDROID_NDK_HOME for its own NDK; PiDroid needs the one in
     # ui/android/gradle/libs.versions.toml, which scripts/android-env.sh derives when the variable is unset.
+    # `mise run` would otherwise first install every tool in mise.toml, not only `mise-tools`, without the
+    # action's `--locked`, rewriting the tracked mise.lock: the APK would ship that edit as uncommitted changes.
     - name: Android SDK, NDK and Flutter
       shell: bash
+      env:
+        MISE_AUTO_INSTALL: "false"
       run: |
         mise run setup-android
         mise run setup-flutter
