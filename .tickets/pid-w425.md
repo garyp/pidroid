@@ -24,3 +24,7 @@ A new host function that accepts junk, a new reserved extension name and a chang
 **2026-12-29T18:21:27Z**
 
 Done: the quick tier runs the pinned-list tests (about 22 test-seconds, 9 s on 4 cores); scripts/pr-checks.sh has a local rust-affected job for changed built-ins and core extensions (not run by CI). The job leaves out the large-repository git tests (pid-pvfa); the release suite runs them. Not covered: a test that reaches a tool another way, and built-ins that no Rust test calls.
+
+**2026-12-29T21:45:34Z**
+
+The local rust-affected job also picks integration modules named after a changed pidroid-core source file: PR 412's ext/proposal.rs change broke ext_propose::large_diff_is_cut_and_cards_are_cached (pid-29bg), which the job had not picked. For PR 412's files it runs 124 tests in about 200 s after the build. Picking whole directories was tried and dropped (427 tests, about 30 min).
