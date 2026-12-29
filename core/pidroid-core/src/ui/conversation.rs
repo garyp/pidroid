@@ -24,7 +24,7 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
     UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
-    UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
+    UiEntryText, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
     UiWaitingState,
 };
 
@@ -34,10 +34,13 @@ pub const MAX_UI_TEXT: usize = 256 * 1024;
 pub const MAX_UI_JSON: usize = 64 * 1024;
 /// Most entries in one push or page; more is refused `LimitExceeded`.
 pub const MAX_PUSH_ENTRIES: usize = 200;
-/// Most entries the app holds; the oldest drop past it.
+/// Most entries the app holds: the size of the window on a conversation, not a limit on its
+/// history, which pages in from either end. It bounds the app's memory and what one snapshot
+/// copies to the UI: assembling a snapshot of 1,000 entries taking 16 MiB is about 8 ms on a
+/// desktop (release build).
 pub const MAX_HELD: usize = 1_000;
 /// Most bytes the held entries may take, counted once per entry ([`FeedEntry::held_bytes`]):
-/// the oldest drop past it.
+/// the window's other bound, as [`MAX_HELD`].
 pub const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
 /// Most items one [`UiConversation`] carries before "Load earlier" shows more: every commit
 /// copies the snapshot (the watch, the pump, frb's encoding), so it shows only the newest held
@@ -58,8 +61,6 @@ pub const MAX_TOOL_CALLS: usize = 128;
 pub const MAX_UI_ID: usize = 256;
 /// Most digits of an entry id (a Durable entry id: a safe integer in decimal).
 const MAX_ENTRY_ID_DIGITS: usize = 16;
-/// Most rows of one `ui_conversations` push; more is refused `LimitExceeded`.
-pub const MAX_CONVERSATIONS: usize = 500;
 /// Longest conversation title, in UTF-8 bytes; longer ones are cut at a character boundary.
 pub const MAX_TITLE_BYTES: usize = 200;
 /// A title that is empty once cleaned.
@@ -409,6 +410,16 @@ struct ConversationRow {
 #[serde(deny_unknown_fields)]
 struct ConversationsPush {
     items: Vec<ConversationRow>,
+    /// The list has no room for another row.
+    #[serde(default)]
+    full: bool,
+}
+
+/// One parsed `ui_conversations` call.
+#[derive(Debug, Default, PartialEq)]
+pub struct ConversationList {
+    pub rows: Vec<UiConversationMeta>,
+    pub full: bool,
 }
 
 /// The `UiLive::failure` of a failed run whose row says why: the UI offers Retry and adds no line.
@@ -556,21 +567,34 @@ pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     })
 }
 
-/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
-/// unknown fields are refused, more than [`MAX_CONVERSATIONS`] rows is `LimitExceeded` (counted
-/// before anything is deserialized), a malformed id is `BadHandle`, titles are cleaned
+/// The most bytes of one piece of [`parse_entry_text`]: 64 Ki UTF-16 units take at most this.
+const MAX_PIECE_BYTES: usize = 3 * 64 * 1024;
+
+/// Parses `entryText`'s `{text, next?}` for the piece asked for at `offset`: a piece over
+/// [`MAX_PIECE_BYTES`], or a `next` that does not move on, is an error.
+pub(crate) fn parse_entry_text(v: &Value, offset: i64) -> Result<UiEntryText, String> {
+    let bad = || format!("entryText: {}", cut_for_error(&v.to_string()));
+    let text = v["text"]
+        .as_str()
+        .filter(|t| t.len() <= MAX_PIECE_BYTES)
+        .ok_or_else(bad)?;
+    let next = match &v["next"] {
+        Value::Null => None,
+        n => Some(n.as_i64().filter(|n| *n > offset).ok_or_else(bad)?),
+    };
+    Ok(UiEntryText {
+        text: text.to_owned(),
+        next,
+    })
+}
+
+/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}],
+/// full}`: unknown fields are refused, a malformed id is `BadHandle`, titles are cleaned
 /// ([`clean_title`]) and a repeated id keeps its first row. Sorted pinned first, then the most
 /// recently updated (then the newest id).
-pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>, String> {
+pub(crate) fn parse_conversations(json: &str) -> Result<ConversationList, String> {
     let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversations arguments: {e}");
     let v: Value = serde_json::from_str(json).map_err(bad)?;
-    if let Some(n) = v["items"].as_array().map(Vec::len) {
-        if n > MAX_CONVERSATIONS {
-            return Err(format!(
-                "LimitExceeded: {n} conversations; one push carries at most {MAX_CONVERSATIONS}"
-            ));
-        }
-    }
     let push: ConversationsPush = host_args::parse(&v).map_err(bad)?;
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(push.items.len());
@@ -600,7 +624,10 @@ pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>,
             .then(b.updated_ms.cmp(&a.updated_ms))
             .then(num(&b.id).cmp(&num(&a.id)))
     });
-    Ok(out)
+    Ok(ConversationList {
+        rows: out,
+        full: push.full,
+    })
 }
 
 /// Refuses more than [`MAX_PUSH_ENTRIES`] entries in `v["entries"]`, or more than
@@ -1052,19 +1079,25 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
     }
 }
 
-/// The entries the app holds (at most [`MAX_HELD`] taking at most [`MAX_HELD_BYTES`], oldest
-/// first), whether older ones exist, and a revision that grows on every change. Outlives agent
-/// restarts in the process.
+/// The window pushed last: `before` and its entries.
+type Window = (Option<String>, Arc<Vec<FeedEntry>>);
+
+/// The entries the app holds: one contiguous block of the conversation (at most [`MAX_HELD`]
+/// taking at most [`MAX_HELD_BYTES`], oldest first), whether older and newer ones exist, and a
+/// revision that grows on every change. The block follows the newest entry until paging back or
+/// a jump moves it away (`detached`); then pushes are only recorded. Outlives agent restarts in
+/// the process.
 #[derive(Debug, Default)]
 pub(crate) struct ConvHolder {
     entries: Vec<FeedEntry>,
     ids: HashSet<String>,
     /// The held entries' [`FeedEntry::held_bytes`], summed.
     bytes: usize,
-    /// The last page fit none of its entries in [`MAX_HELD_BYTES`]: no page can add more until
-    /// the held entries are replaced.
-    pages_full: bool,
     has_earlier: bool,
+    /// Newer entries exist than the held ones.
+    detached: bool,
+    /// The newest window pushed with entries, taken again on the way back to the newest end.
+    tail: Option<Window>,
     rev: i64,
     /// Items and bytes "Load earlier" added to the snapshot's budget
     /// ([`MAX_SNAPSHOT_ITEMS`], [`MAX_SNAPSHOT_BYTES`]); reset when the held entries are
@@ -1098,6 +1131,11 @@ impl ConvHolder {
         for id in ids {
             self.ids.remove(id);
         }
+        if let Some((_, tail)) = &mut self.tail {
+            if tail.iter().any(|e| ids.iter().any(|id| id == e.id())) {
+                Arc::make_mut(tail).retain(|e| !ids.iter().any(|id| id == e.id()));
+            }
+        }
         self.entries.retain(|e| self.ids.contains(e.id()));
         if self.entries.len() == before {
             return false;
@@ -1113,11 +1151,31 @@ impl ConvHolder {
     /// An empty window changes nothing while entries are held (ruling R2). With nothing held,
     /// the window is taken. A window that continues what is held (it holds a held id, or
     /// `before` is the newest held id) appends its entries after the last held one; any other
-    /// (a new runtime, a stall) replaces what is held.
-    pub fn merge_window(&mut self, before: Option<String>, entries: Vec<FeedEntry>) -> bool {
+    /// (a new runtime, a stall) replaces what is held. A detached window only records it.
+    pub fn merge_window(
+        &mut self,
+        before: Option<String>,
+        entries: impl Into<Arc<Vec<FeedEntry>>>,
+    ) -> bool {
+        let entries = entries.into();
         if entries.is_empty() && !self.entries.is_empty() {
             return false;
         }
+        if !entries.is_empty() {
+            self.tail = Some((before.clone(), entries.clone()));
+        }
+        if self.detached && !self.entries.is_empty() {
+            return false;
+        }
+        self.merge(before, entries.to_vec())
+    }
+
+    /// The entries of the window recorded last.
+    pub fn last_window(&self) -> Option<&Arc<Vec<FeedEntry>>> {
+        self.tail.as_ref().map(|(_, e)| e)
+    }
+
+    fn merge(&mut self, before: Option<String>, entries: Vec<FeedEntry>) -> bool {
         if self.entries.is_empty() {
             let has_earlier = before.is_some();
             if entries.is_empty() && has_earlier == self.has_earlier {
@@ -1152,51 +1210,135 @@ impl ConvHolder {
     }
 
     /// Puts a page of older entries (oldest first) before the held ones; `more`: older ones
-    /// still exist. Past [`MAX_HELD`] or [`MAX_HELD_BYTES`] only the newest of the page that
-    /// fit are kept. Returns whether entries were added.
+    /// still exist. Past [`MAX_HELD`] or [`MAX_HELD_BYTES`] the newest drop, which detaches the
+    /// window. Returns whether entries were added.
     pub fn prepend_page(&mut self, entries: Vec<FeedEntry>, more: bool) -> bool {
-        let mut seen = HashSet::new();
-        let page: Vec<FeedEntry> = entries
-            .into_iter()
-            .filter(|e| !self.ids.contains(e.id()) && seen.insert(e.id().to_owned()))
-            .collect();
-        let room = MAX_HELD.saturating_sub(self.entries.len());
-        let mut byte_room = MAX_HELD_BYTES.saturating_sub(self.bytes);
-        // The newest of the page that fit both budgets.
-        let fit = page
-            .iter()
-            .rev()
-            .take(room)
-            .take_while(|e| {
-                let b = e.held_bytes();
-                let fits = b <= byte_room;
-                if fits {
-                    byte_room -= b;
-                }
-                fits
-            })
-            .count();
-        let skip = page.len() - fit;
-        let has_earlier = more || skip > 0;
-        let added = page.len() > skip;
-        if !added {
-            let full = skip > 0;
-            if self.has_earlier != has_earlier || self.pages_full != full {
-                self.has_earlier = has_earlier;
-                self.pages_full = full;
+        let page = self.unheld(entries);
+        if page.is_empty() {
+            if self.has_earlier != more {
+                self.has_earlier = more;
                 self.rev += 1;
             }
             return false;
         }
-        let kept: Vec<FeedEntry> = page.into_iter().skip(skip).collect();
-        self.ids.extend(kept.iter().map(|e| e.id().to_owned()));
-        self.bytes += kept.iter().map(FeedEntry::held_bytes).sum::<usize>();
-        self.entries.splice(0..0, kept);
+        self.bytes += page.iter().map(FeedEntry::held_bytes).sum::<usize>();
+        self.entries.splice(0..0, page);
+        self.drop_newest(1);
         // The page is shown: the snapshot's budget grows to take it.
         self.show_from(0);
-        self.has_earlier = has_earlier;
+        self.has_earlier = more;
         self.rev += 1;
         true
+    }
+
+    /// Puts a page of newer entries (oldest first) after the held ones, dropping the oldest past
+    /// the caps; `more`: newer ones still exist. Without more, the window is back at the newest
+    /// end and takes the window recorded meanwhile. Returns whether anything changed.
+    pub fn append_page(&mut self, entries: Vec<FeedEntry>, more: bool) -> bool {
+        // What the snapshot shows stays shown.
+        let shown = self
+            .entries
+            .get(self.shown_from())
+            .map(|e| e.id().to_owned());
+        let page = self.unheld(entries);
+        let added = !page.is_empty();
+        self.bytes += page.iter().map(FeedEntry::held_bytes).sum::<usize>();
+        self.entries.extend(page);
+        self.drop_oldest();
+        let mut changed = added;
+        if !more {
+            changed |= self.reattach();
+        }
+        if let Some(id) = shown {
+            let at = self.entries.iter().position(|e| e.id() == id);
+            self.show_from(at.unwrap_or(0));
+        }
+        if changed {
+            self.rev += 1;
+        }
+        changed
+    }
+
+    /// Follows the newest entry again, taking the window recorded meanwhile. A window that does
+    /// not join what is held (the runtime paged from another state of the conversation) leaves
+    /// the block detached, rather than replacing what the user is reading. Returns whether
+    /// anything changed.
+    fn reattach(&mut self) -> bool {
+        let Some((before, tail)) = self.tail.clone() else {
+            return std::mem::replace(&mut self.detached, false);
+        };
+        let joins =
+            before.as_deref() == self.newest() || tail.iter().any(|e| self.ids.contains(e.id()));
+        if !joins {
+            return !std::mem::replace(&mut self.detached, true);
+        }
+        let was = std::mem::replace(&mut self.detached, false);
+        self.merge(before, tail.to_vec()) || was
+    }
+
+    /// The entries of `page` that are not held, each once; their ids are taken.
+    fn unheld(&mut self, page: Vec<FeedEntry>) -> Vec<FeedEntry> {
+        page.into_iter()
+            .filter(|e| self.ids.insert(e.id().to_owned()))
+            .collect()
+    }
+
+    /// Goes back to the window pushed last. Returns whether the window was away from it.
+    pub fn show_latest(&mut self) -> bool {
+        if !self.detached {
+            return false;
+        }
+        let Some((before, tail)) = self.tail.clone() else {
+            return false;
+        };
+        self.replace(tail.to_vec(), before.is_some());
+        true
+    }
+
+    /// Holds `entries` (a page on each side of entry `target`, oldest first) instead of what is
+    /// held: `earlier` and `later`: entries exist before and after them. The caps drop entries
+    /// farthest from `target` first.
+    pub fn jump(&mut self, entries: Vec<FeedEntry>, earlier: bool, later: bool, target: &str) {
+        self.ids.clear();
+        self.entries.clear();
+        self.entries = self.unheld(entries);
+        self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
+        self.has_earlier = earlier;
+        self.detached = later;
+        self.extra_items = 0;
+        self.extra_bytes = 0;
+        let at = self
+            .entries
+            .iter()
+            .position(|e| e.id() == target)
+            .unwrap_or(0);
+        self.drop_newest(at + 1);
+        self.drop_oldest();
+        if !later {
+            self.reattach();
+        }
+        let at = self.entries.iter().position(|e| e.id() == target);
+        self.show_from(at.unwrap_or(0));
+        self.rev += 1;
+    }
+
+    /// Past the caps, drops the newest entries, keeping at least the first `keep`: the window is
+    /// then detached.
+    fn drop_newest(&mut self, keep: usize) {
+        let mut n = self.entries.len();
+        let mut bytes = self.bytes;
+        while n > keep.max(1) && (n > MAX_HELD || bytes > MAX_HELD_BYTES) {
+            n -= 1;
+            bytes -= self.entries[n].held_bytes();
+        }
+        if n == self.entries.len() {
+            return;
+        }
+        for e in self.entries.drain(n..) {
+            self.ids.remove(e.id());
+        }
+        self.bytes = bytes;
+        self.detached = true;
     }
 
     /// Walks the held entries newest first, calling `go(i, items, bytes)` with entry `i` and
@@ -1308,15 +1450,20 @@ impl ConvHolder {
         self.has_earlier
     }
 
-    /// Whether [`ConvHolder::prepend_page`] could add anything: earlier entries exist, an
-    /// entry is held to page back from, the held entries are under [`MAX_HELD`] and
-    /// [`MAX_HELD_BYTES`], and the last page was not refused for want of bytes.
+    /// The newest held entry's id.
+    pub fn newest(&self) -> Option<&str> {
+        self.entries.last().map(FeedEntry::id)
+    }
+
+    /// Newer entries exist than the held ones.
+    pub fn has_later(&self) -> bool {
+        self.detached
+    }
+
+    /// Whether [`ConvHolder::prepend_page`] could add anything: earlier entries exist and an
+    /// entry is held to page back from.
     pub fn can_load_earlier(&self) -> bool {
-        self.has_earlier
-            && !self.entries.is_empty()
-            && self.entries.len() < MAX_HELD
-            && self.bytes < MAX_HELD_BYTES
-            && !self.pages_full
+        self.has_earlier && !self.entries.is_empty()
     }
 
     /// Replaces the held entries with `entries` (duplicate ids dropped).
@@ -1327,8 +1474,8 @@ impl ConvHolder {
             .filter(|e| self.ids.insert(e.id().to_owned()))
             .collect();
         self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
-        self.pages_full = false;
         self.has_earlier = has_earlier;
+        self.detached = false;
         self.extra_items = 0;
         self.extra_bytes = 0;
         self.drop_oldest();
@@ -1363,7 +1510,12 @@ impl ConvHolder {
     /// is not listed.
     pub fn shown_failure(&self, failure: Option<String>) -> Option<String> {
         let failure = failure?;
-        match (last_turn(&self.entries), failure.split_once(": ")) {
+        // The run is at the newest end, which a detached window does not hold.
+        let newest = match (&self.tail, self.detached) {
+            (Some((_, tail)), true) => tail.as_slice(),
+            _ => &self.entries,
+        };
+        match (last_turn(newest), failure.split_once(": ")) {
             (Turn::Other, _) => Some(failure),
             (Turn::Skipped(_), Some(("model_error", _))) => Some(IN_ROW.to_owned()),
             (Turn::Skipped(_), Some(("no_model", _))) => Some(SKIPPED_ROW.to_owned()),
@@ -1610,6 +1762,7 @@ impl ConvHolder {
             items,
             has_earlier: start > 0 || self.has_earlier,
             can_load_earlier: start > 0 || self.can_load_earlier(),
+            has_later: self.detached,
             // Set by the feed, which knows the conversation.
             conversation_id: String::new(),
         }
@@ -1871,9 +2024,158 @@ mod tests {
         let snap = h.snapshot();
         assert!(snap.has_earlier);
         assert_eq!(snap.items.len(), MAX_SNAPSHOT_ITEMS);
-        // A full page is refused once the cap is reached: nothing fits.
-        assert!(!h.prepend_page(vec![user(0, "t")], false));
-        assert!(h.has_earlier());
+    }
+
+    /// Paging back past [`MAX_HELD`] moves the window: the newest drop, and it no longer reaches
+    /// the newest entry.
+    #[test]
+    fn paging_back_past_the_cap_drops_the_newest() {
+        let mut h = ConvHolder::default();
+        let window: Vec<FeedEntry> = (1000..1100).map(|i| user(i, "t")).collect();
+        h.merge_window(Some("999".into()), window);
+        for start in (0..1000).rev().step_by(100) {
+            let from = start + 1 - 100;
+            assert!(h.prepend_page(
+                (from..=start).map(|i| user(i, "t")).collect::<Vec<_>>(),
+                from > 0
+            ));
+        }
+        assert_eq!(h.entries.len(), MAX_HELD);
+        assert_eq!(h.oldest(), Some("0"));
+        assert_eq!(h.newest(), Some("999"));
+        let c = h.snapshot();
+        assert!(c.has_later && !c.has_earlier && !c.can_load_earlier);
+        // The page's entries are all shown.
+        assert_eq!(c.items[0].key, "0");
+    }
+
+    /// A window that is away from the newest end records pushes and takes them when it gets back.
+    #[test]
+    fn a_detached_window_merges_pushes_when_it_reattaches() {
+        let mut h = detached();
+        let shown = ids(&h);
+        // A push meanwhile is not appended.
+        let tail: Vec<FeedEntry> = (1100..1102).map(|i| user(i, "new")).collect();
+        assert!(!h.merge_window(Some("1099".into()), tail));
+        assert_eq!(ids(&h), shown);
+        // A page towards the newest end, with more beyond it.
+        let next: u32 = h.newest().unwrap().parse::<u32>().unwrap() + 1;
+        assert!(h.append_page(
+            (next..next + 50).map(|i| user(i, "t")).collect::<Vec<_>>(),
+            true
+        ));
+        assert_eq!(h.newest(), Some((next + 49).to_string().as_str()));
+        assert_eq!(h.entries.len(), MAX_HELD);
+        assert!(h.snapshot().has_later && h.snapshot().has_earlier);
+        // The last page reattaches, and what was pushed meanwhile follows.
+        let next = next + 50;
+        assert!(h.append_page(
+            (next..1100).map(|i| user(i, "t")).collect::<Vec<_>>(),
+            false
+        ));
+        assert!(!h.snapshot().has_later);
+        assert_eq!(h.newest(), Some("1101"));
+        assert_eq!(h.entries.len(), MAX_HELD);
+    }
+
+    #[test]
+    fn loading_later_keeps_what_was_shown() {
+        let mut h = detached();
+        let first = h.snapshot().items[0].key.clone();
+        let next: u32 = h.newest().unwrap().parse::<u32>().unwrap() + 1;
+        h.append_page(
+            (next..next + 20).map(|i| user(i, "t")).collect::<Vec<_>>(),
+            true,
+        );
+        // 20 of the oldest went: the oldest shown is the oldest held.
+        let after = h.snapshot();
+        assert_eq!(after.items[0].key, h.entries[0].id());
+        assert_ne!(after.items[0].key, first);
+        assert!(after.items.len() >= MAX_HELD);
+    }
+
+    #[test]
+    fn show_latest_goes_to_the_pushed_window() {
+        let mut h = detached();
+        assert!(h.merge_window(Some("1099".into()), vec![user(1100, "new")]) == false);
+        let rev = h.rev();
+        assert!(h.show_latest());
+        assert!(h.rev() > rev);
+        assert_eq!(ids(&h), ["1100"]);
+        assert!(!h.snapshot().has_later && h.snapshot().has_earlier);
+        assert!(!h.show_latest());
+    }
+
+    /// The window around a match: that block alone, detached while newer entries exist.
+    #[test]
+    fn jump_replaces_the_block() {
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("999".into()),
+            (1000..1100).map(|i| user(i, "t")).collect::<Vec<_>>(),
+        );
+        h.jump(
+            (10..60).map(|i| user(i, "t")).collect::<Vec<_>>(),
+            true,
+            true,
+            "30",
+        );
+        assert_eq!(h.oldest(), Some("10"));
+        assert!(h.snapshot().has_later && h.snapshot().has_earlier);
+        assert_eq!(h.reveal_entry("30"), Some(false));
+        // Reaching the newest end reattaches.
+        h.jump(
+            (1050..1100).map(|i| user(i, "t")).collect::<Vec<_>>(),
+            true,
+            false,
+            "1060",
+        );
+        assert!(!h.snapshot().has_later);
+        assert_eq!(h.newest(), Some("1099"));
+    }
+
+    /// A block that reaches the end of the history but not the recorded window stays detached.
+    #[test]
+    fn a_block_that_misses_the_window_stays_detached() {
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("999".into()),
+            (1000..1100).map(|i| user(i, "t")).collect::<Vec<_>>(),
+        );
+        h.jump((1..5).map(|i| user(i, "t")).collect(), false, false, "2");
+        assert_eq!(h.newest(), Some("4"));
+        assert!(h.snapshot().has_later);
+        assert!(h.show_latest());
+        assert_eq!(h.newest(), Some("1099"));
+    }
+
+    /// Past the byte budget the window keeps the match.
+    #[test]
+    fn jump_keeps_the_match_within_the_budget() {
+        let big = "x".repeat(MAX_UI_TEXT);
+        let mut h = ConvHolder::default();
+        h.jump((1..101).map(|i| user(i, &big)).collect(), true, true, "90");
+        assert!(h.bytes <= MAX_HELD_BYTES);
+        assert!(h.ids.contains("90"));
+        assert!(h.snapshot().items.iter().any(|i| i.key == "90"));
+    }
+
+    /// Entries 0 to 999, held after paging back from a window of 1000 to 1099.
+    fn detached() -> ConvHolder {
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("999".into()),
+            (1000..1100).map(|i| user(i, "t")).collect::<Vec<_>>(),
+        );
+        for from in (0..10).rev() {
+            h.prepend_page(
+                (from * 100..from * 100 + 100)
+                    .map(|i| user(i, "t"))
+                    .collect(),
+                from > 0,
+            );
+        }
+        h
     }
 
     /// Entries of `MAX_UI_TEXT` bytes each: past [`MAX_HELD_BYTES`] the oldest drop, and a
@@ -1889,7 +2191,7 @@ mod tests {
         let all: Vec<u32> = (1..=total).collect();
         for (i, chunk) in all.chunks(100).enumerate() {
             let before = (i > 0).then(|| (i * 100).to_string());
-            let window = chunk.iter().map(|&n| user(n, &big)).collect();
+            let window: Vec<_> = chunk.iter().map(|&n| user(n, &big)).collect();
             assert!(h.merge_window(before, window));
         }
         assert_eq!(h.entries.len(), fit);
@@ -1904,27 +2206,12 @@ mod tests {
             Some((total - fit as u32 + 1).to_string().as_str())
         );
         assert!(h.snapshot().has_earlier);
-        // No room for another big entry: a page adds nothing, and nothing more loads.
-        assert!(!h.prepend_page(vec![user(1, &big)], true));
-        assert!(h.has_earlier());
-        assert!(!h.can_load_earlier());
-        // The snapshot shows only part of the held entries; once it shows them all, nothing
-        // more loads.
-        assert!(h.snapshot().can_load_earlier);
-        while h.reveal_earlier() {}
-        assert_eq!(h.snapshot().items.len(), fit);
-        assert!(!h.snapshot().can_load_earlier);
-        // Room for one small entry: only the page's newest that fits is kept.
-        let mut h = ConvHolder::default();
-        h.merge_window(
-            Some("10".into()),
-            (11..11 + fit as u32 - 1).map(|n| user(n, &big)).collect(),
-        );
-        assert!(h.can_load_earlier());
-        assert!(h.prepend_page(vec![user(8, &big), user(9, &big), user(10, &big)], false));
-        assert_eq!(h.oldest(), Some("10"));
+        // A page past the budget drops the newest instead, and every entry is reached.
+        assert!(h.prepend_page(vec![user(1, &big)], true));
+        assert_eq!(h.oldest(), Some("1"));
+        assert_eq!(h.entries.len(), fit);
         assert!(h.bytes <= MAX_HELD_BYTES);
-        assert!(h.has_earlier());
+        assert!(h.snapshot().has_later && h.snapshot().can_load_earlier);
     }
 
     #[test]
@@ -2670,18 +2957,6 @@ mod tests {
         assert!(h.snapshot().can_load_earlier);
         h.prepend_page(vec![user(2, "b")], false);
         assert!(!h.snapshot().can_load_earlier);
-        // At the cap.
-        let mut h = ConvHolder::default();
-        let all: Vec<FeedEntry> = (0..1_001).map(|i| user(i, "t")).collect();
-        for (i, chunk) in all.chunks(100).enumerate() {
-            h.merge_window((i > 0).then(|| (i * 100 - 1).to_string()), chunk.to_vec());
-        }
-        // Held entries the snapshot leaves out still load; once all show, nothing does.
-        assert!(h.snapshot().can_load_earlier);
-        while h.reveal_earlier() {}
-        let c = h.snapshot();
-        assert_eq!(c.items.len(), MAX_HELD);
-        assert!(c.has_earlier && !c.can_load_earlier);
     }
 
     /// Many small entries: the snapshot carries only the newest [`MAX_SNAPSHOT_ITEMS`] items;
@@ -2741,7 +3016,7 @@ mod tests {
         let big = "x".repeat(MAX_UI_TEXT);
         let per = user(0, &big).held_bytes();
         let mut h = ConvHolder::default();
-        h.merge_window(None, (1..=50).map(|n| user(n, &big)).collect());
+        h.merge_window(None, (1..=50).map(|n| user(n, &big)).collect::<Vec<_>>());
         assert_eq!(h.entries.len(), 50, "all held: {} bytes", 50 * per);
         let c = h.snapshot();
         assert_eq!(c.items.len(), MAX_SNAPSHOT_BYTES / per);
@@ -2792,7 +3067,7 @@ mod tests {
             row("4", "\u{200B}\r\n", 20, false),
             row("5", &"é".repeat(300), 1, false),
         ]});
-        let list = parse_conversations(&push.to_string()).unwrap();
+        let list = parse_conversations(&push.to_string()).unwrap().rows;
         let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["3", "2", "4", "1", "5"]);
         assert_eq!(list[1].title, "Hitherenext");
@@ -2803,11 +3078,14 @@ mod tests {
 
     #[test]
     fn conversations_bounded_and_strict() {
-        let many: Vec<Value> = (1..=MAX_CONVERSATIONS + 1)
+        // However many rows there are, all are taken.
+        let many: Vec<Value> = (1..=10_000)
             .map(|i| row(&i.to_string(), "t", 1, false))
             .collect();
-        let e = parse_conversations(&json!({ "items": many }).to_string()).unwrap_err();
-        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let list = parse_conversations(&json!({ "items": many }).to_string()).unwrap();
+        assert_eq!((list.rows.len(), list.full), (10_000, false));
+        let full = parse_conversations(&json!({"items": [], "full": true}).to_string()).unwrap();
+        assert!(full.full);
         for bad in [
             json!({"items": [row("c1", "t", 1, false)]}),
             json!({"items": [row("1", "t", 1, false)], "x": 1}),

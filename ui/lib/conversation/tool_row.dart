@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../src/rust/ui/api/types.dart';
+import '../gateway/gateway.dart';
 import 'compact_row.dart';
+import 'full_text_page.dart';
 import 'nested_calls.dart';
 import 'overlay.dart';
 import 'tool_view.dart';
@@ -31,7 +33,11 @@ class ToolRow extends StatefulWidget {
     this.conversationId,
     this.active,
     this.onExpanded,
+    this.gateway,
   });
+
+  /// Reads the whole of a cut result; null offers no **Show all**.
+  final Gateway? gateway;
 
   /// Called as the user expands or collapses the row.
   final ValueChanged<bool>? onExpanded;
@@ -267,6 +273,10 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
                               color: scheme.onSurfaceVariant,
                             ),
                           ),
+                        // A live call's output is not stored text yet.
+                        if (truncated > 0 && slot == null && item != null)
+                          if (widget.gateway case final gateway?)
+                            ShowAllButton(gateway: gateway, itemKey: item.key),
                         if (shown.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(left: 8),

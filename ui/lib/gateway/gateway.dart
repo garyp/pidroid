@@ -27,6 +27,10 @@ abstract interface class Gateway {
   /// Titles are untrusted plain text: show them on one line, never as Markdown.
   Stream<List<UiConversationMeta>> conversations();
 
+  /// Whether [conversations] has no room for another row, then each change: a new conversation
+  /// then has none.
+  Stream<bool> conversationsFull();
+
   /// Creates a conversation on [agent] (a pick; not stored as the default), else on the
   /// stored default, in [folder] (else one of its own), and opens it; returns its id. Throws
   /// [UiError] (`model_unavailable`: no default yet, its provider removed or without a key, or
@@ -110,8 +114,19 @@ abstract interface class Gateway {
   Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
+  /// Loads a page of later entries, for a conversation shown at an earlier part
+  /// ([UiConversation.hasLater]); false when nothing was added.
+  Future<bool> loadLater();
+
+  /// Shows the newest end of the conversation shown again.
+  Future<void> showLatest();
+
+  /// A piece of the whole text of the item keyed [key] of the conversation shown, from
+  /// [offset] (0, or the piece's [UiEntryText.next]). Throws [UiError].
+  Future<UiEntryText> entryText(String key, int offset);
+
   /// Makes entry [entryId] of conversation [conversationId] (a [UiConversationHit.entryId])
-  /// part of the conversation shown, loading earlier pages as needed; false when it cannot be
+  /// part of the conversation shown, loading the pages around it; false when it cannot be
   /// reached.
   Future<bool> showEntry(String conversationId, String entryId);
 

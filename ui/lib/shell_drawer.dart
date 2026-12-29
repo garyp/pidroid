@@ -185,6 +185,7 @@ class _ShellDrawerState extends State<ShellDrawer> {
             label: const Text('New conversation'),
           ),
         ),
+        ChatListFullLine(gateway: _gateway),
         for (final r in orderedConversations(_rows))
           ConversationTile(
             key: ValueKey(r.id),

@@ -16,6 +16,7 @@ import '../trusted/approval_card.dart';
 import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'feed_scroll.dart';
+import 'full_text_page.dart';
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
@@ -29,8 +30,12 @@ import 'ui_slots.dart';
 /// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
 const _extentPerStep = 200.0;
 
+/// Room to build beyond the screen for the frame that takes a page: every row, so that the
+/// rows on screen stay built, and are held, however far the page moves them.
+const _pageExtent = 1e7;
+
 /// A search's match the conversation could not be opened at.
-const jumpFailed = "Couldn't jump to the match. Use Load earlier to find it.";
+const jumpFailed = "Couldn't jump to the match.";
 
 /// Under an install card while a reply is still coming.
 const heldCardLine =
@@ -99,6 +104,9 @@ class _ConversationPageState extends State<ConversationPage> {
   String? _error;
   bool _loading = false;
 
+  /// The page asked for and not shown yet, if any: **Load later**'s, or another.
+  ({bool later})? _due;
+
   /// A Retry is in flight.
   bool _retrying = false;
 
@@ -162,6 +170,18 @@ class _ConversationPageState extends State<ConversationPage> {
     _subs
       ..add(
         _gateway.conversation().listen((c) {
+          final due = _due;
+          _due = null;
+          // Back at the newest end (Jump to latest, or a message sent): show it. A later page
+          // that gets there stays where the reader is.
+          if (due?.later != true &&
+              (_conv?.hasLater ?? false) &&
+              !c.hasLater &&
+              _conv?.conversationId == c.conversationId) {
+            _scroll.release();
+            _toNewest();
+          }
+          if (due != null) _buildAllOnce();
           setState(() {
             // Another conversation's rows may reuse keys.
             if (_conv?.conversationId != c.conversationId) {
@@ -331,11 +351,38 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_tinted != null && mounted) setState(() => _tinted = null);
   }
 
-  Future<void> _loadEarlier() async {
+  void _buildAllOnce() {
+    _cacheExtent = _pageExtent;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _cacheExtent = null);
+    });
+  }
+
+  void _toNewest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.minScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _loadEarlier() => _paged(_gateway.loadEarlier, later: false);
+
+  Future<void> _loadLater() => _paged(_gateway.loadLater, later: true);
+
+  /// Runs [load] with the rows on screen held where they are.
+  Future<void> _paged(
+    Future<bool> Function() load, {
+    required bool later,
+  }) async {
     setState(() => _loading = true);
+    _scroll.holdRows();
+    final due = _due = (later: later);
     try {
-      await _gateway.loadEarlier();
+      // Nothing added: no page is coming.
+      if (!await load() && _due == due) _due = null;
     } on UiError catch (e) {
+      _due = null;
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)
             ?.showSnackBar(SnackBar(content: Text(e.message)));
@@ -390,19 +437,25 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     final item = row.item;
     if (item != null && item.kind == UiItemKind.user) {
-      return _UserBubble(
-        key: ValueKey(item.key),
-        text: item.text,
-        origin: item.origin,
-        ext: item.ext,
-        skill: item.skill,
-        template: item.template,
+      return _whole(
+        item,
+        _UserBubble(
+          key: ValueKey(item.key),
+          text: item.text,
+          origin: item.origin,
+          ext: item.ext,
+          skill: item.skill,
+          template: item.template,
+        ),
       );
     }
     if (item != null && item.kind == UiItemKind.note) {
-      return Center(
-        key: ValueKey(item.key),
-        child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
+      return _whole(
+        item,
+        Center(
+          key: ValueKey(item.key),
+          child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
+        ),
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -414,10 +467,9 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (item != null && item.kind == UiItemKind.assistant) {
-      return _Assistant(
-        key: ValueKey(item.key),
-        text: item.text,
-        error: item.error,
+      return _whole(
+        item,
+        _Assistant(key: ValueKey(item.key), text: item.text, error: item.error),
       );
     }
     if (item?.run case final run?) {
@@ -430,6 +482,8 @@ class _ConversationPageState extends State<ConversationPage> {
             status: runRowStatus(run, row.approvals, widget.liveRuns),
             label: _commandLabels['${run.ext}/${run.command}'],
           ),
+          if (item.truncatedBytes > 0)
+            ShowAllButton(gateway: _gateway, itemKey: item.key),
           ..._cards(row),
         ],
       );
@@ -457,12 +511,25 @@ class _ConversationPageState extends State<ConversationPage> {
           conversationId: conv.conversationId.isEmpty
               ? null
               : conv.conversationId,
+          gateway: _gateway,
           onExpanded: onExpanded,
         ),
         ..._cards(row),
       ],
     );
   }
+
+  /// [child], with **Show all** under it when the feed cut [item]'s text.
+  Widget _whole(UiItem item, Widget child) => item.truncatedBytes == 0
+      ? child
+      : Column(
+          key: ValueKey(item.key),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            child,
+            ShowAllButton(gateway: _gateway, itemKey: item.key),
+          ],
+        );
 
   /// Drops the keys of steps that are gone from [_openSteps], and adds those each open run
   /// has now, so that it stays open as they change.
@@ -653,7 +720,18 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final overlaid = overlay(conv, _live, _asks);
+    // At an earlier part of the conversation, what is being made now is not shown with it.
+    final shownLive = conv.hasLater
+        ? UiLive(
+            busy: _live.busy,
+            waiting: _live.waiting,
+            failure: _live.failure,
+            slots: _live.slots,
+            agent: _live.agent,
+            loaded: _live.loaded,
+          )
+        : _live;
+    final overlaid = overlay(conv, shownLive, _asks);
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
@@ -667,7 +745,15 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
       for (final part in parts) ..._part(part, conv, tracks, timedReplies),
-      if (_live.retryAtMs case final at?)
+      if (conv.hasLater)
+        Center(
+          key: const ValueKey('later'),
+          child: TextButton(
+            onPressed: _loading ? null : _loadLater,
+            child: const Text('Load later'),
+          ),
+        ),
+      if (shownLive.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
           'Retrying at ${DateFormat.Hms().format(DateTime.fromMillisecondsSinceEpoch(at))}',
@@ -717,7 +803,13 @@ class _ConversationPageState extends State<ConversationPage> {
         // Questions are marked before grouping, so a run's line counts them.
         final asking = slots?.askingTasks ?? const <String>[];
         final parts = groupSteps([
-          for (final row in overlaid) asked(row, asking),
+          for (final row in overlaid.map((r) => asked(r, asking)))
+            // A call the conversation does not hold here shows only what waits on the user.
+            if (!conv.hasLater ||
+                row.item != null ||
+                row.approvals.isNotEmpty ||
+                row.askingTasks.isNotEmpty)
+              row,
         ], busy: _live.busy);
         _keepOpen(conv, parts);
         final feed = _feed(entries(parts));
@@ -731,6 +823,18 @@ class _ConversationPageState extends State<ConversationPage> {
               live: live,
             ),
             Expanded(child: feed),
+            if (conv.hasLater)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    _scroll.release();
+                    _gateway.showLatest().ignore();
+                  },
+                  icon: const Icon(Icons.arrow_downward),
+                  label: const Text('Jump to latest'),
+                ),
+              ),
           ],
         );
       },

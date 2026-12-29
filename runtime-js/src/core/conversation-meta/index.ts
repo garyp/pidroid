@@ -14,6 +14,10 @@
 // - `watchConversations` pushes the list to Rust (`ui_conversations`) from a `harness.watchDoc` listener, as
 //   `ui-feed.ts` does for the transcript.
 //
+// The list is one document and one push, so it holds what storage can hold in one value ({@link MAX_LIST_BYTES}). No
+// row is ever dropped: at that ceiling a new conversation gets no row, stays reachable by its id, and the push says the
+// list is full. `recover.ts` lists conversations that have no row.
+//
 // Custom: Durable's `ConversationRecord` has no title or other metadata (`dist/types.d.ts`), so the list is our own
 // document. Titles are the first line of the first user text (1d-R4); Rust strips card-unsafe characters again and
 // caps every row (F14).
@@ -38,8 +42,14 @@ export type Conversations = { items: ConversationMeta[] };
 
 /** The title of a conversation with no user text yet. */
 export const DEFAULT_TITLE = "New conversation";
-/** Most rows; past it the oldest unpinned row (by `updatedMs`) is dropped (the conversation itself stays). */
-export const MAX_CONVERSATIONS = 500;
+/**
+ * The largest list, as UTF-8 bytes of its rows' JSON: the storage holds no value over 16 MiB (Rust's
+ * `MAX_VALUE_LENGTH`), and a checkpoint of the document is one value. The 1 MiB left is for what existing rows gain (a
+ * rename, a first title, a folder). Rows are 100 to 400 bytes, so this is some 50,000 to 150,000 conversations.
+ */
+export const MAX_LIST_BYTES = 15 * 1024 * 1024;
+/** More than any row takes (a title of `MAX_TITLE_BYTES`, escaped, with the other fields and a folder). */
+const ROW_BYTES = 2048;
 /** A title made from user text: at most this many characters (code points), `…` included. */
 export const TITLE_CHARS = 60;
 /** Longest title, in UTF-8 bytes (Rust's `MAX_TITLE_BYTES`). */
@@ -111,35 +121,39 @@ export function cleanTitle(title: string): string {
   return out.trimEnd();
 }
 
-/** Drops rows past `MAX_CONVERSATIONS`: the oldest unpinned first, then the oldest pinned. */
-function trim(items: ConversationMeta[]): void {
-  while (items.length > MAX_CONVERSATIONS) {
-    let victim = -1;
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i]!;
-      const best = victim < 0 ? undefined : items[victim]!;
-      if (
-        best === undefined ||
-        (best.pinned && !it.pinned) ||
-        (best.pinned === it.pinned && it.updatedMs < best.updatedMs)
-      ) {
-        victim = i;
-      }
-    }
-    items.splice(victim, 1);
+/** The UTF-8 bytes of `value` as JSON. */
+export function jsonBytes(value: unknown): number {
+  const s = JSON.stringify(value) ?? "";
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // A surrogate is half of a 4-byte character: 2 bytes each.
+    n += c < 0x80 ? 1 : c < 0x800 || (c >= 0xd800 && c <= 0xdfff) ? 2 : 3;
   }
+  return n;
+}
+
+/**
+ * Whether the list has no room for another row. The bytes are counted only when the number of rows, and then the
+ * length of their JSON (at most 3 bytes a unit), leave it open.
+ */
+export function listFull(items: readonly ConversationMeta[]): boolean {
+  const room = MAX_LIST_BYTES - ROW_BYTES;
+  if (items.length * ROW_BYTES < room) return false;
+  if (JSON.stringify(items).length * 3 <= room) return false;
+  return jsonBytes(items) > room;
 }
 
 /**
  * Adds the row of conversation `id` (unless listed), as just created at `now`, and returns it; `undefined` when the
- * cap drops it at once (every other row is pinned).
+ * list is full.
  */
 function addRow(items: ConversationMeta[], id: string, now: number): ConversationMeta | undefined {
   const found = items.find(it => it.id === id);
   if (found) return found;
+  if (listFull(items)) return undefined;
   items.push({ id, title: DEFAULT_TITLE, createdMs: now, updatedMs: now, pinned: false });
-  trim(items);
-  return items.find(it => it.id === id);
+  return items[items.length - 1];
 }
 
 /**
@@ -202,14 +216,14 @@ let listWatch: DocumentWatch<Conversations> | undefined;
 /** Pushes `list` to Rust (`ui_conversations`); never throws. Rust caps and checks it again. */
 async function push(list: Readonly<Conversations>): Promise<void> {
   try {
-    const items = list.items.slice(0, MAX_CONVERSATIONS).map(it => ({
+    const items = list.items.map(it => ({
       id: it.id,
       title: it.title,
       createdMs: it.createdMs,
       updatedMs: it.updatedMs,
       pinned: it.pinned,
     }));
-    await hostCall("ui_conversations", { items });
+    await hostCall("ui_conversations", { items, full: listFull(list.items) });
   } catch {
     // Rust refused, or the runtime is closing: the next change pushes again.
   }

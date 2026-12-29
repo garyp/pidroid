@@ -41,6 +41,8 @@ export {
   debugHangClose,
   settingsForTest,
   entriesBefore,
+  entriesAfter,
+  entryText,
   searchConversations,
   exportMarkdown,
   createConversation,

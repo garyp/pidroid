@@ -19,6 +19,7 @@ UiItem userItem(
   String? skill,
   String? template,
   int? atMs,
+  int truncatedBytes = 0,
 }) => UiItem(
   atMs: atMs,
   key: key,
@@ -27,7 +28,7 @@ UiItem userItem(
   skill: skill,
   template: template,
   redacted: false,
-  truncatedBytes: 0,
+  truncatedBytes: truncatedBytes,
 );
 
 /// The thinking item of assistant entry [entry] (`thinking:<entry>`).
@@ -40,16 +41,21 @@ UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>
       truncatedBytes: 0,
     );
 
-UiItem assistantItem(String key, String text, {String? error, int? atMs}) =>
-    UiItem(
-      atMs: atMs,
-      key: key,
-      kind: UiItemKind.assistant,
-      text: text,
-      error: error,
-      redacted: false,
-      truncatedBytes: 0,
-    );
+UiItem assistantItem(
+  String key,
+  String text, {
+  String? error,
+  int? atMs,
+  int truncatedBytes = 0,
+}) => UiItem(
+  atMs: atMs,
+  key: key,
+  kind: UiItemKind.assistant,
+  text: text,
+  error: error,
+  redacted: false,
+  truncatedBytes: truncatedBytes,
+);
 
 UiItem toolItem(
   String callId, {
@@ -103,12 +109,14 @@ UiConversation conversation(
   List<UiItem> items, {
   bool hasEarlier = false,
   bool canLoadEarlier = false,
+  bool hasLater = false,
   String conversationId = '1',
 }) => UiConversation(
   rev: 1,
   items: items,
   hasEarlier: hasEarlier,
   canLoadEarlier: canLoadEarlier,
+  hasLater: hasLater,
   conversationId: conversationId,
 );
 

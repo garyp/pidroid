@@ -1,0 +1,27 @@
+---
+id: pid-6sst
+status: open
+deps: []
+links: [pid-9yue]
+created: 2026-12-29T16:19:30Z
+type: task
+priority: 3
+parent: pid-4lgq
+tags: [limits, core, runtime-js, ui]
+---
+# Page the conversation list
+
+The conversation list is one Pi Durable session document, held in memory and pushed to the app whole (pid-9yue). No row is dropped, and it holds up to 15 MiB of rows (runtime-js/src/core/conversation-meta/index.ts MAX_LIST_BYTES, under the store's 16 MiB value limit), so it does not fully meet owner decision 40. Page it, or keep rows in a table, when the numbers ask for it. The ceiling also shows in the software architect's review of pid-9yue.
+
+Measured on a desktop at 10,000 rows (2026-12-29, short titles, 1.09 MB of rows):
+- commit of a rename (a touch with the list write), in-process release build: median 77 ms, max 149 ms over 80;
+- the same touch in Node on node:sqlite: median 2 ms, max 13 ms (200 commits, checkpoints included);
+- serializing a push (Node): 5 ms; writing all 10,000 rows in one commit (release build): 174 ms;
+- creating a conversation (Node): 44 ms median (the full-list check serializes the list past 7,680 rows);
+- scan for conversations without a row, all listed (Node): 21 ms; listing 10,000 of them again: 1.2 s.
+None measured on a phone.
+
+## Acceptance Criteria
+
+The list's memory and write cost do not grow with every row, or the measured numbers say they need not.
+

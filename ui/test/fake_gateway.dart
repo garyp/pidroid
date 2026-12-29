@@ -276,6 +276,29 @@ class FakeGateway implements Gateway {
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
 
   @override
+  Future<bool> loadLater() => _call('loadLater', true);
+
+  @override
+  Future<void> showLatest() => _call('showLatest', null);
+
+  /// The pieces [entryText] answers, in order.
+  List<String> nextEntryText = const ['whole text'];
+
+  @override
+  Future<UiEntryText> entryText(String key, int offset) => _call(
+    'entryText($key, $offset)',
+    UiEntryText(
+      text: nextEntryText[offset],
+      next: offset + 1 < nextEntryText.length ? offset + 1 : null,
+    ),
+  );
+
+  final fullController = StreamController<bool>.broadcast(sync: true);
+
+  @override
+  Stream<bool> conversationsFull() => fullController.stream;
+
+  @override
   Future<bool> showEntry(String conversationId, String entryId) =>
       _call('showEntry($conversationId, $entryId)', nextShowEntry);
 

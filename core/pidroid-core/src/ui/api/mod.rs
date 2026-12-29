@@ -34,11 +34,12 @@ use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
     UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
-    UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
-    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiDraft, UiEntryText, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive,
+    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -456,6 +457,12 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
     spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
 }
 
+/// Whether the conversation list has no room for another row, then each change.
+pub fn watch_conversations_full(sink: StreamSink<bool>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_conversations_full();
+    spawn_pump(rx, move |full| sink.add(full).is_ok())
+}
+
 /// Creates a conversation on `agent` (a pick from the required picker; not stored as the
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
@@ -585,8 +592,29 @@ pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
 }
 
+/// Loads a page of later entries, for a conversation shown at an earlier part
+/// (`UiConversation::has_later`); `false` when nothing was added.
+pub async fn load_later() -> Result<bool, UiError> {
+    run(|app| async move { app.load_later().await }).await
+}
+
+/// Shows the newest end of the conversation shown again.
+pub async fn show_latest() -> Result<(), UiError> {
+    run(|app| async move {
+        app.show_latest();
+        Ok(())
+    })
+    .await
+}
+
+/// A piece of the whole text of the item keyed `key` of the conversation shown, from `offset`
+/// (0, or the piece's `next`): for an item whose text the feed cut.
+pub async fn entry_text(key: String, offset: i64) -> Result<UiEntryText, UiError> {
+    run(|app| async move { app.entry_text(&key, offset).await }).await
+}
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
-/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
 pub async fn show_entry(conversation_id: String, entry_id: String) -> Result<bool, UiError> {
     run(|app| async move { app.show_entry(&conversation_id, &entry_id).await }).await

@@ -25,6 +25,9 @@ class RustGateway implements Gateway {
   Stream<List<UiConversationMeta>> conversations() => api.watchConversations();
 
   @override
+  Stream<bool> conversationsFull() => api.watchConversationsFull();
+
+  @override
   Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
       api.newConversation(agent: agent, folder: folder);
 
@@ -105,6 +108,16 @@ class RustGateway implements Gateway {
 
   @override
   Future<bool> loadEarlier() => api.loadEarlier();
+
+  @override
+  Future<bool> loadLater() => api.loadLater();
+
+  @override
+  Future<void> showLatest() => api.showLatest();
+
+  @override
+  Future<UiEntryText> entryText(String key, int offset) =>
+      api.entryText(key: key, offset: offset);
 
   @override
   Future<bool> showEntry(String conversationId, String entryId) =>

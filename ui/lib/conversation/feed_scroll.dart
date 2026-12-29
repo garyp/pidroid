@@ -51,6 +51,10 @@ class FeedScrollController extends ScrollController {
 
   _FeedPosition? get _feed => hasClients ? position as _FeedPosition : null;
 
+  /// Keeps the rows on screen where they are as others come and go around them, until
+  /// [release], also when they are at the newest end.
+  void holdRows() => _feed?.holdRows();
+
   /// Lets the feed follow its newest row again.
   void release() => _feed?.release();
 
@@ -196,6 +200,8 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
 
   void jumpWithin(double to) =>
       jumpTo(to.clamp(minScrollExtent, maxScrollExtent));
+
+  void holdRows() => _held = _onScreen();
 
   /// At the newest end there is nothing to hold: the feed follows.
   void keep() => _held = pixels > minScrollExtent ? _onScreen() : null;

@@ -121,7 +121,8 @@ async fn a_match_several_pages_back_is_paged_in() {
         shown.items[at.expect("the match is shown")].text,
         "the medlar"
     );
-    assert_eq!(shown.items.last().unwrap().text, "Hello there.");
+    // The pages around the match, not all that follows it.
+    assert!(shown.has_later && !shown.has_earlier, "{shown:?}");
     // Held now, so shown again without a page.
     assert!(within("again", app.show_entry(FIRST, &medlar))
         .await
@@ -160,11 +161,12 @@ async fn a_switch_while_paging_ends_the_jump() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// The held entries are at most 1,000: a match before them is not reached, one among them is.
+/// The held entries are at most 1,000: a match before them is reached all the same.
 #[tokio::test]
-async fn a_match_beyond_the_held_limit_is_not_reached() {
+async fn a_match_beyond_the_held_limit_is_reached() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
     let dir = tempfile::tempdir().unwrap();
+    let medlar = history(dir.path(), &server, 3).await;
     let app = running(dir.path(), &server, None).await;
     let mut conv = app.watch_conversation();
     let mut before = 999;
@@ -191,11 +193,99 @@ async fn a_match_beyond_the_held_limit_is_not_reached() {
         .await
         .unwrap();
     }
-    assert!(!within("beyond", app.show_entry(FIRST, "5")).await.unwrap());
-    assert!(within("oldest held", app.show_entry(FIRST, "1000"))
+    assert!(within("show", app.show_entry(FIRST, &medlar))
         .await
         .unwrap());
     let shown = app.watch_conversation().borrow().clone();
-    assert_eq!(shown.items.first().unwrap().key, "1000");
+    assert!(shown.items.iter().any(|i| i.key == medlar), "{shown:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A jump far back leaves the newest end: later pages load, "latest" returns there, and a
+/// submit goes there first.
+#[tokio::test]
+async fn a_detached_window_pages_back_to_the_newest_end() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let medlar = history(dir.path(), &server, 60).await;
+    let app = running(dir.path(), &server, Some(2)).await;
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    let shown = || app.watch_conversation().borrow().clone();
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    assert!(shown().has_later);
+    let mut loads = 0;
+    while shown().has_later {
+        assert!(within("later", app.load_later()).await.unwrap());
+        loads += 1;
+        assert!(loads < 10, "load_later never reaches the end");
+    }
+    assert_eq!(shown().items.last().unwrap().text, "Hello there.");
+    assert!(shown().items.iter().any(|i| i.key == medlar));
+    assert!(!within("none", app.load_later()).await.unwrap());
+
+    // Back at the start of the history, then straight to the newest end.
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    app.show_latest();
+    assert!(!shown().has_later);
+    assert!(!shown().items.iter().any(|i| i.key == medlar));
+
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    assert!(within("show", app.show_entry(FIRST, &medlar))
+        .await
+        .unwrap());
+    assert!(shown().has_later);
+    within("submit", app.submit_text("newest words", vec![]))
+        .await
+        .unwrap();
+    assert!(!shown().has_later);
+    let mut conv = app.watch_conversation();
+    within(
+        "the turn",
+        conv.wait_for(|c| c.items.iter().any(|i| i.text == "newest words")),
+    )
+    .await
+    .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A message over the feed's cap says what it cut, and its whole text reads in pieces.
+#[tokio::test]
+async fn a_cut_message_reads_whole_in_pieces() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let long = format!("start {} end", "x\u{1F600}".repeat(120_000));
+    within("submit", app.submit_text(&long, vec![]))
+        .await
+        .unwrap();
+    let mut conv = app.watch_conversation();
+    let shown = within("the turn", conv.wait_for(|c| c.items.len() == 2))
+        .await
+        .unwrap()
+        .clone();
+    let item = &shown.items[0];
+    assert!(item.truncated_bytes > 0 && item.text.len() < long.len());
+    let mut whole = String::new();
+    let mut offset = 0;
+    loop {
+        let piece = within("piece", app.entry_text(&item.key, offset))
+            .await
+            .unwrap();
+        whole.push_str(&piece.text);
+        match piece.next {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(whole, long);
+    assert!(app.entry_text("999999", 0).await.is_err());
     within("shutdown", app.shutdown()).await.unwrap();
 }

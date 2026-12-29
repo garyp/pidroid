@@ -1016,6 +1016,10 @@ impl App {
             None => self.resolve_target(agent)?,
         };
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
+        // What is sent shows at the newest end.
+        if self.submit_target().as_deref() == Some(target.as_str()) {
+            self.show_latest();
+        }
         agent
             .submit_reporting(
                 text,

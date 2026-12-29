@@ -29,6 +29,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<bool> dco_decode_StreamSink_bool_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<List<String>> dco_decode_StreamSink_list_String_Sse(
     dynamic raw,
   );
@@ -534,6 +537,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDraftAttachment dco_decode_ui_draft_attachment(dynamic raw);
 
   @protected
+  UiEntryText dco_decode_ui_entry_text(dynamic raw);
+
+  @protected
   UiError dco_decode_ui_error(dynamic raw);
 
   @protected
@@ -763,6 +769,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<bool> sse_decode_StreamSink_bool_Sse(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RustStreamSink<List<String>> sse_decode_StreamSink_list_String_Sse(
@@ -1398,6 +1409,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiEntryText sse_decode_ui_entry_text(SseDeserializer deserializer);
+
+  @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
 
   @protected
@@ -1632,6 +1646,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_bool_Sse(
+    RustStreamSink<bool> self,
     SseSerializer serializer,
   );
 
@@ -2450,6 +2470,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiDraftAttachment self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_entry_text(UiEntryText self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);

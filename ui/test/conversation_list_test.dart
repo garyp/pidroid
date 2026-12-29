@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/conversation/conversation_page.dart' show jumpFailed;
 import 'package:pidroid/conversation/conversation_search.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -63,6 +64,23 @@ Future<void> openChats(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a_full_list_says_so', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ConversationListPage(
+          gateway: gateway,
+          conversations: ValueNotifier(const []),
+          shownId: null,
+        ),
+      ),
+    );
+    expect(find.text(chatListFull), findsNothing);
+    gateway.fullController.add(true);
+    await tester.pumpAndSettle();
+    expect(find.text(chatListFull), findsOneWidget);
+  });
+
   testWidgets('list_shows_whole_titles_and_searches_them', (tester) async {
     final gateway = FakeGateway();
     const long =
@@ -177,10 +195,7 @@ void main() {
           ),
           ['openConversation(2)', 'showEntry(2, 5)'],
         );
-        expect(
-          find.text("Couldn't jump to the match. Use Load earlier to find it."),
-          found ? findsNothing : findsOneWidget,
-        );
+        expect(find.text(jumpFailed), found ? findsNothing : findsOneWidget);
       });
     }
 

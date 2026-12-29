@@ -63,6 +63,10 @@ Stream<UiRunNotice> watchRunNotices() =>
 Stream<List<UiConversationMeta>> watchConversations() =>
     RustLib.instance.api.crateUiApiWatchConversations();
 
+/// Whether the conversation list has no room for another row, then each change.
+Stream<bool> watchConversationsFull() =>
+    RustLib.instance.api.crateUiApiWatchConversationsFull();
+
 /// Creates a conversation on `agent` (a pick from the required picker; not stored as the
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
@@ -162,8 +166,22 @@ Future<UiConversationSearch> searchConversations({required String query}) =>
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
+/// Loads a page of later entries, for a conversation shown at an earlier part
+/// (`UiConversation::has_later`); `false` when nothing was added.
+Future<bool> loadLater() => RustLib.instance.api.crateUiApiLoadLater();
+
+/// Shows the newest end of the conversation shown again.
+Future<void> showLatest() => RustLib.instance.api.crateUiApiShowLatest();
+
+/// A piece of the whole text of the item keyed `key` of the conversation shown, from `offset`
+/// (0, or the piece's `next`): for an item whose text the feed cut.
+Future<UiEntryText> entryText({
+  required String key,
+  required PlatformInt64 offset,
+}) => RustLib.instance.api.crateUiApiEntryText(key: key, offset: offset);
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
-/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
 Future<bool> showEntry({
   required String conversationId,

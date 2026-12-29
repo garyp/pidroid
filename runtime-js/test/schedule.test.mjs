@@ -26,7 +26,7 @@ await bundleNode({
     'export { ScheduleTask } from "./src/core/schedule/task.ts";',
     'export { bindModelWait } from "./src/model-wait.ts";',
     'export { cancelSchedule } from "./src/core/schedule/tools.ts";',
-    'export { entriesBeforeIn } from "./src/ui-feed.ts";',
+    'export { entriesAfterIn, entriesBeforeIn } from "./src/ui-feed.ts";',
     'export { bindHarness, declarationOf, deliverNotificationTap } from "./src/approvals.ts";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
     'export { ApprovalResults } from "./src/core/approvals/results.ts";',
@@ -1208,6 +1208,8 @@ test("a prompt due while offline is held, with one line in the conversation", ()
       const page = await m.entriesBeforeIn(conversation, String(before), 50);
       assert.equal(page.entries.some(e => e.id === String(line.id)), false, `before ${before}`);
     }
+    const later = await m.entriesAfterIn(conversation, "1", 200);
+    assert.equal(later.entries.some(e => e.id === String(line.id)), false);
     assert.equal(input.data.lateMs, 10 * 60_000);
     assert.equal(input.data.due, "14:00");
     assert.equal("skipped" in input.data, false);

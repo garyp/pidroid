@@ -704,33 +704,6 @@ async fn title_stripped() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-#[tokio::test]
-async fn oversized_list_refused() {
-    let server = server(script(HELLO)).await;
-    let dir = tempfile::tempdir().unwrap();
-    let app = running(dir.path(), &server, None).await;
-    let mut list = app.watch_conversations();
-    let before = until("first listed", &mut list, |l| l.len() == 1).await;
-    let items: Vec<_> = (1..=501)
-        .map(|i| json!({"id": i.to_string(), "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false}))
-        .collect();
-    let res = app
-        .with_agent(async |a| {
-            a.debug_host_call(
-                "ui_conversations",
-                Message::json(json!({ "items": items }).to_string()),
-            )
-            .await
-        })
-        .await
-        .unwrap();
-    let err = res.unwrap_err();
-    assert!(err.starts_with("LimitExceeded:"), "{err}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(*app.watch_conversations().borrow(), before);
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
 /// Review fix 1: overlapping opens (a double tap, a route and a tap) end with the feed and the
 /// agent on the same, last-asked conversation, also after a runtime restart.
 #[tokio::test]
@@ -897,6 +870,53 @@ async fn root_is_hidden() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A conversation with messages and no row (dropped by an older build) is listed again after a
+/// start, with its title.
+#[tokio::test]
+async fn conversations_without_a_row_come_back() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    within("submit", app.submit_text("in two", vec![]))
+        .await
+        .unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
+    within("submit B", app.submit_text("in B", vec![]))
+        .await
+        .unwrap();
+    set_rows(&app, &[&b]).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let l = until("both", &mut list, |l| l.len() == 2).await;
+    let row = l.iter().find(|r| r.id == FIRST).unwrap();
+    assert_eq!(row.title, "in two");
+    within("open", app.open_conversation(FIRST)).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// With the list full, a new conversation has no row but opens by its id, and the UI is told.
+#[tokio::test]
+async fn a_full_list_is_said_and_keeps_its_rows() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut full = app.watch_conversations_full();
+    assert!(!*full.borrow());
+    let push = json!({"items": [{"id": FIRST, "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false}], "full": true});
+    app.with_agent(async |a| {
+        a.debug_host_call("ui_conversations", Message::json(push.to_string()))
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    within("full", full.wait_for(|f| *f)).await.unwrap();
+    assert_eq!(app.watch_conversations().borrow().len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Task 0: when no conversation is listed, boot creates one and shows it, never root.
 #[tokio::test]
 async fn last_conversation_replaced() {
@@ -910,8 +930,9 @@ async fn last_conversation_replaced() {
     within("shutdown", app.shutdown()).await.unwrap();
     assert_eq!(within("reopen", app.app_opened()).await, AppStatus::Running);
     let mut list = app.watch_conversations();
-    let l = until("a new one", &mut list, |l| l.len() == 1 && l[0].id != FIRST).await;
-    let id = l[0].id.clone();
+    // The conversation that lost its row comes back beside the new one.
+    let l = until("a new one", &mut list, |l| l.len() == 2).await;
+    let id = l.iter().find(|r| r.id != FIRST).unwrap().id.clone();
     assert_ne!(id, ROOT);
     let mut conv = app.watch_conversation();
     until("shown", &mut conv, |c| c.conversation_id == id).await;
