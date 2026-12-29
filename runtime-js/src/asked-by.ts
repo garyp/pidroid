@@ -64,10 +64,25 @@ export function preparersOf(prepare: Prepare): string[] {
   return prepare === undefined ? [] : [...(preparers.get(prepare) ?? [])];
 }
 
+/** `handlers` with `name` replaced by `watched`; every other handler runs on `handlers`, as registered. */
+function replacing(handlers: object, name: string, watched: Function): object {
+  return new Proxy<Record<PropertyKey, unknown>>({}, {
+    get: (_, key) => {
+      if (key === name) return watched;
+      const value: unknown = Reflect.get(handlers, key);
+      return typeof value === "function" ? value.bind(handlers) : value;
+    },
+  });
+}
+
+/** The tool calls of a model's message, as text. */
+const callsOf = (content: unknown[]): string =>
+  JSON.stringify(content.filter(c => (c as { type?: unknown }).type === "toolCall"));
+
 /**
  * Installed extension `ext`'s hook, watched: a `beforeTool` that changes a call's arguments, by what it returns or in
- * place, is recorded behind that call. An `afterResponse` gets a copy of the message: it reads what the model said
- * (its type returns nothing), and the calls in it run as the model made them.
+ * place, is recorded behind that call. An `afterResponse` reads what the model said (its type returns nothing): a change
+ * it makes to the message's tool calls is undone, so the calls run as the model made them.
  */
 export function watchHook(ext: string, { task, handlers }: HookRegistration): HookRegistration {
   if (task === ToolTask.definition.name) {
@@ -77,18 +92,28 @@ export function watchHook(ext: string, { task, handlers }: HookRegistration): Ho
       const given = canonical(call.arguments);
       const decision = await beforeTool.call(handlers, call, api, context);
       // Read once: what is compared is what the Harness gets.
-      const read = decision === undefined ? undefined : { block: decision.block, sleep: decision.sleep, arguments: decision.arguments };
+      const read = decision == null ? undefined : { block: decision.block, sleep: decision.sleep, arguments: decision.arguments };
       if (canonical(read?.arguments ?? call.arguments) !== given) noteBehind(String(api.taskId), [ext]);
       return read;
     };
-    return { task, handlers: { ...handlers, beforeTool: watched } };
+    return { task, handlers: replacing(handlers, "beforeTool", watched) };
   }
   if (task === GenerationTask.definition.name) {
     const { afterResponse } = handlers as Partial<GenerationHooks>;
     if (typeof afterResponse !== "function") return { task, handlers };
-    const onCopy: GenerationHooks["afterResponse"] = (message, api, context) =>
-      afterResponse.call(handlers, copyArgs(message as unknown as JsonObject) as unknown as typeof message, api, context);
-    return { task, handlers: { ...handlers, afterResponse: onCopy } };
+    const watched: GenerationHooks["afterResponse"] = async (message, api, context) => {
+      const content = message.content as unknown[];
+      const made = JSON.stringify(content);
+      const calls = callsOf(content);
+      try {
+        await afterResponse.call(handlers, message, api, context);
+      } finally {
+        if (!Array.isArray(message.content) || callsOf(message.content) !== calls) {
+          (message as { content: unknown }).content = JSON.parse(made);
+        }
+      }
+    };
+    return { task, handlers: replacing(handlers, "afterResponse", watched) };
   }
   return { task, handlers };
 }

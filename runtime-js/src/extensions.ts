@@ -315,7 +315,7 @@ export async function installExtension(
     name,
     tools: found.flatMap(e => e.tools ?? []).map(readOnce),
     sections: found.flatMap(e => e.sections ?? []),
-    hooks: found.flatMap(e => e.hooks ?? []).map(h => watchHook(name, { task: h.task, handlers: readOnce(h.handlers) })),
+    hooks: found.flatMap(e => e.hooks ?? []).map(h => watchHook(name, h)),
     wraps: found.flatMap(e => e.wraps ?? []).map(readOnce),
     tasks: found.flatMap(e => e.tasks ?? []),
   };

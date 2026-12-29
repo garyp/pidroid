@@ -562,7 +562,7 @@ export const Guard = defineExtension({
 });
 ```
 
-- **Generation** (`GenerationTask`): `beforeRequest` (replace the messages of one request), `beforeProviderRequest` (replace the provider request body), `afterResponse` (it gets a copy of the message: changing it changes nothing), `onYield` (`{ kind: "continue", continue }` sends the agent back; `{ kind: "tasks", tasks }` runs tasks that decide whether the answer stands), `afterTools` (tasks to run before the round ends) and `afterRun` (tasks to run after the run answered).
+- **Generation** (`GenerationTask`): `beforeRequest` (replace the messages of one request), `beforeProviderRequest` (replace the provider request body), `afterResponse` (a change it makes to the message's tool calls is undone), `onYield` (`{ kind: "continue", continue }` sends the agent back; `{ kind: "tasks", tasks }` runs tasks that decide whether the answer stands), `afterTools` (tasks to run before the round ends) and `afterRun` (tasks to run after the run answered).
 - **Tools** (`ToolTask`): `beforeTool` (`{ block }`, `{ arguments }` to rewrite them, or `{ sleep: { signals?, until? } }` to park the call before it runs) and `afterTool` (replace the result; it also sees the error results the harness writes itself, told apart by their diagnostic code).
 - **Compaction** (`CompactionTask`): `beforeCompact`.
 

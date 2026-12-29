@@ -969,9 +969,6 @@ pub(crate) fn custom_show_host_fn(
     })
 }
 
-/// Most extensions a dialog's header names.
-const MAX_ASKERS: usize = 4;
-
 /// Who the header of a dialog of `run` says asks. A tool call is the assistant asking: each
 /// installed extension behind it is named beside it, the owner of its tool and those in `by`,
 /// and a built-in is part of the assistant. A command's or tap's dialog is the extension's own
@@ -991,7 +988,6 @@ fn header_asker(run: &RunRecord, by: &[String]) -> String {
     }
     let named: Vec<String> = named
         .into_iter()
-        .take(MAX_ASKERS)
         .map(|e| extension_asker(e))
         .collect();
     format!("Assistant ({})", named.join(", "))
