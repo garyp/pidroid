@@ -2,7 +2,7 @@
 //! (git's `format-patch` and `mailinfo` documentation). Design:
 //! `docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md` section 5.6.
 //!
-//! As with git's own patch files, `git am` needs `--keep-cr` for files with CRLF line endings.
+//! A commit whose diff holds CRLF line endings is mailed quoted-printable, so that plain `git am` keeps them.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -19,8 +19,9 @@ use crate::ext::proposal::clean;
 const NO_ID: &str = "0000000000000000000000000000000000000000";
 const UNREADABLE: &str = "PiDroid could not read every change of this version, so it can't be shared.";
 
-/// The commits of version `id` on top of the release's commit, oldest first, as one mbox. Refused when a commit changes
-/// a binary file (one that is not UTF-8 text) or there is no commit.
+/// The commits of version `id` on top of the release's commit, oldest first, as one mbox. A commit that changes no file
+/// is left out, since `git am` stops at it. Refused when a commit changes a binary file (one that is not UTF-8 text) or
+/// there is no commit with a change.
 pub fn patch_file(root: &Path, id: u64) -> Result<String, String> {
     let meta = meta_of(root, id)?;
     let source = Source::open(root)?;
@@ -37,63 +38,156 @@ pub fn patch_file(root: &Path, id: u64) -> Result<String, String> {
             _ => return Err(UNREADABLE.into()),
         }
     }
-    if chain.is_empty() {
+    let mut changes = Vec::new();
+    for (id, parent, commit) in chain.into_iter().rev() {
+        let paths = source.paths(parent, id)?;
+        if !paths.is_empty() {
+            changes.push((id, parent, commit, paths));
+        }
+    }
+    if changes.is_empty() {
         return Err("This version has no changes to share.".into());
     }
     let mut out = String::new();
-    let total = chain.len();
-    for (n, (id, parent, commit)) in chain.into_iter().rev().enumerate() {
-        mail_head(&mut out, id, &commit, n + 1, total);
-        for path in source.paths(parent, id)? {
-            file_diff(&mut out, &source, &path, source.sides(parent, id, &path)?)?;
+    let total = changes.len();
+    for (n, (id, parent, commit, paths)) in changes.into_iter().enumerate() {
+        let (subject, mut body) = message_parts(&commit);
+        for path in paths {
+            file_diff(&mut body, &source, &path, source.sides(parent, id, &path)?)?;
         }
         if n == 0 {
             // What the series applies to, as `git format-patch --base` says it.
-            let _ = write!(out, "\nbase-commit: {base}\n");
+            let _ = write!(body, "\nbase-commit: {base}\n");
         }
-        out.push_str("-- \nPiDroid\n\n");
+        body.push_str("-- \nPiDroid\n\n");
+        // `git am` drops the carriage return of a CRLF line in the mail, but not one the transfer encoding holds.
+        let encoding = if body.contains("\r\n") {
+            body = body.replace('=', "=3D").replace('\r', "=0D");
+            "quoted-printable"
+        } else {
+            "8bit"
+        };
+        mail_head(&mut out, id, &commit, &subject, (n + 1, total), encoding);
+        out.push_str(&body);
     }
     Ok(out)
 }
 
-/// The mail headers and message of one commit.
-fn mail_head(out: &mut String, id: ObjectId, commit: &gix::objs::Commit, n: usize, total: usize) {
-    let message = String::from_utf8_lossy(&commit.message);
-    let message = message.trim_end();
-    // As git reads it: the first paragraph is the subject.
-    let (subject, body) = message.split_once("\n\n").unwrap_or((message, ""));
+/// The mail headers of one commit.
+fn mail_head(
+    out: &mut String,
+    id: ObjectId,
+    commit: &gix::objs::Commit,
+    subject: &str,
+    (n, total): (usize, usize),
+    encoding: &str,
+) {
     let header = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(['\n', '\r', '<', '>'], " ");
     let _ = write!(
         out,
         "From {id} Mon Sep 17 00:00:00 2001\n\
          From: {} <{}>\n\
          Date: {}\n\
-         Subject: [PATCH {n}/{total}] {}\n\
+         Subject: [PATCH {n}/{total}] {subject}\n\
          MIME-Version: 1.0\n\
          Content-Type: text/plain; charset=UTF-8\n\
-         Content-Transfer-Encoding: 8bit\n\n",
+         Content-Transfer-Encoding: {encoding}\n\n",
         header(&commit.author.name),
         header(&commit.author.email),
         commit.author.time.format_or_unix(GIT_RFC2822),
-        subject.split('\n').collect::<Vec<_>>().join(" "),
     );
-    for (i, line) in body.trim_start_matches('\n').lines().enumerate() {
-        // A line that `git am` would take for the start of the patch, of the next mail or of a header that replaces
-        // the author is indented. The message is the agent's: it must not add to what is applied.
-        let special = ["---", "diff -", "Index: ", "From "]
+}
+
+/// The subject of one commit, and the mail body up to its diff. The message is the agent's: nothing in it may add to
+/// what `git am` applies, or change the author, date or subject.
+fn message_parts(commit: &gix::objs::Commit) -> (String, String) {
+    let message = String::from_utf8_lossy(&commit.message);
+    let message = message.trim_end();
+    // As git reads it: the first paragraph is the subject.
+    let (subject, body) = message.split_once("\n\n").unwrap_or((message, ""));
+    let subject = subject.split('\n').collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    // `git am` reads headers from the first lines of the body that are not blank.
+    let mut at_start = true;
+    for line in body.lines() {
+        let line = line.trim_end_matches('\r');
+        if at_start && line.is_empty() {
+            continue;
+        }
+        // A line that `git am` would take for the start of the patch or of the next mail, or, at the start of the
+        // body, for a header that replaces the mail's, is indented.
+        let patch = ["---", "diff -", "Index: ", "From "]
             .iter()
-            .any(|start| line.starts_with(start))
-            || (i == 0
-                && ["From:", "Subject:", "Date:"]
-                    .iter()
-                    .any(|start| line.starts_with(start)));
-        if special {
+            .any(|start| line.starts_with(start));
+        if patch || (at_start && is_inbody_header(line)) {
             out.push(' ');
         }
-        out.push_str(line);
+        at_start = false;
+        // `git am --scissors` drops what is above a scissors line, indented or not: its marks are split.
+        if is_scissors(line) {
+            out.push_str(
+                &line
+                    .replace(">8", "> 8")
+                    .replace("8<", "8 <")
+                    .replace(">%", "> %")
+                    .replace("%<", "% <"),
+            );
+        } else {
+            out.push_str(line);
+        }
         out.push('\n');
     }
     out.push_str("---\n\n");
+    (subject, out)
+}
+
+/// Whether `git mailinfo` takes `line` for a header when it starts the body. Header names match in any letter case.
+fn is_inbody_header(line: &str) -> bool {
+    let named = ["from:", "subject:", "date:"].iter().any(|name| {
+        line.get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name))
+    });
+    named || line.starts_with("[PATCH]") || line.starts_with(">From ")
+}
+
+/// `is_scissors_line` of git's `mailinfo.c`, over a line with its line feed.
+fn is_scissors(line: &str) -> bool {
+    let bytes = [line.as_bytes(), b"\n"].concat();
+    let (mut marks, mut perforation, mut gap) = (0, 0, 0);
+    let (mut first, mut last) = (None, 0);
+    let mut in_perforation = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c.is_ascii_whitespace() {
+            if in_perforation {
+                perforation += 1;
+                gap += 1;
+            }
+            i += 1;
+            continue;
+        }
+        first.get_or_insert(i);
+        last = i;
+        if c == b'-' {
+            in_perforation = true;
+            perforation += 1;
+        } else if [b">8", b"8<", b">%", b"%<"]
+            .iter()
+            .any(|mark| bytes[i..].starts_with(*mark))
+        {
+            in_perforation = true;
+            perforation += 2;
+            marks += 2;
+            i += 1;
+            last = i;
+        } else {
+            in_perforation = false;
+        }
+        i += 1;
+    }
+    let visible = first.map_or(0, |first| last - first + 1);
+    marks > 0 && visible >= 8 && visible < perforation * 3 && gap * 2 < perforation
 }
 
 fn mode(kind: EntryKind) -> &'static str {
@@ -435,21 +529,96 @@ mod tests {
     }
 
     #[test]
-    fn crlf_files_apply_with_keep_cr() {
+    fn no_message_line_changes_what_git_am_applies() {
+        let eve = "From: Eve <eve@example.com>\nDate: Mon, 1 Jan 2001 00:00:00 +0000\nSubject: evil";
+        let lower = "from: Eve <eve@example.com>\ndate: Mon, 1 Jan 2001 00:00:00 +0000\nsubject: evil";
+        let upper = "FROM: Eve <eve@example.com>\nDATE: Mon, 1 Jan 2001 00:00:00 +0000\nSUBJECT: evil";
+        let bodies = [
+            eve.to_string(),
+            lower.to_string(),
+            upper.to_string(),
+            format!("\n\n{lower}"),
+            format!("\r\n\n{lower}"),
+            format!("\r\r\n{upper}"),
+            "[PATCH] evil".into(),
+            format!("\r\n[PATCH] evil\n{eve}"),
+            ">From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001".into(),
+            format!("-- >8 --\n{eve}"),
+            format!("text\n\n  ----- 8< -----\n\n{lower}"),
+            format!("text\n- - - >% - - -\n{eve}"),
+            format!("text\n---%<---\n{eve}"),
+            format!("8<8<8<8<\n[PATCH] evil"),
+        ];
+        for body in &bodies {
+            for am in [&[][..], &["--scissors"]] {
+                let f = Fixture::new();
+                let base = f.commit(None, &[("a", file(b"a\n"))], "PiDroid", &[]);
+                let message = format!("Subject\n\n{body}\n\nlast line");
+                let one = f.commit(Some(&base), &[("a", file(b"b\n"))], &message, &[]);
+                let id = f.install(&base, &one);
+                let (clone, applied) = f.apply(id, &base, am);
+                assert_eq!(applied.len(), 1, "{body:?} {am:?}");
+                for format in ["--format=%T", "--format=%an <%ae> %aD", "--format=%s"] {
+                    assert_eq!(
+                        test_git::run(&clone, &["log", "-1", format, "HEAD"], &[]),
+                        f.git(&["log", "-1", format, &one], &[]),
+                        "{body:?} {am:?}"
+                    );
+                }
+                let kept = test_git::run(&clone, &["log", "-1", "--format=%b", "HEAD"], &[]);
+                assert!(kept.ends_with("last line"), "{body:?} {am:?} {kept:?}");
+                assert!(kept.contains(body.lines().find(|l| l.len() > 1).unwrap().split(['>', '8', '%']).next().unwrap().trim()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_commit_that_changes_no_file_is_left_out() {
         let f = Fixture::new();
-        let base = f.commit(None, &[("a.bat", file(b"one\r\ntwo\r\n"))], "PiDroid", &[]);
-        let one = f.commit(
-            Some(&base),
-            &[("a.bat", file(b"one\r\n2\r\n"))],
-            "Two",
-            &[],
-        );
-        let id = f.install(&base, &one);
-        let (clone, _) = f.apply(id, &base, &["--keep-cr"]);
+        let base = f.commit(None, &[("a", file(b"a\n"))], "PiDroid", &[]);
+        let none = f.commit(Some(&base), &[], "Nothing", &[]);
+        let one = f.commit(Some(&none), &[("a", file(b"b\n"))], "Change", &[]);
+        let after = f.commit(Some(&one), &[], "Nothing again", &[]);
+        let id = f.install(&base, &after);
+        let patch = patch_file(f.dir.path(), id).unwrap();
+        assert!(patch.contains("Subject: [PATCH 1/1] Change\n"), "{patch}");
+        assert!(patch.contains(&format!("base-commit: {base}\n")));
+        let (_, applied) = f.apply(id, &base, &[]);
+        assert_eq!(applied.len(), 1);
+
+        let empty = f.install(&base, &none);
         assert_eq!(
-            test_git::run(&clone, &["rev-parse", "HEAD^{tree}"], &[]),
-            f.git(&["rev-parse", &format!("{one}^{{tree}}")], &[]),
+            patch_file(f.dir.path(), empty).unwrap_err(),
+            "This version has no changes to share."
         );
+    }
+
+    #[test]
+    fn crlf_files_apply_with_plain_git_am() {
+        for am in [&[][..], &["--keep-cr"]] {
+            let f = Fixture::new();
+            let base = f.commit(
+                None,
+                &[("a.bat", file(b"one\r\ntwo = 2\r\n")), ("end", file(b"x\n"))],
+                "PiDroid",
+                &[],
+            );
+            let one = f.commit(
+                Some(&base),
+                &[
+                    ("a.bat", file(b"one\r\ntwo =3D\r\nthree\t\r\n")),
+                    ("end", file(b"x\r")),
+                ],
+                "Two = 2\r\n\r\nA body = here.\r\n",
+                &[],
+            );
+            let id = f.install(&base, &one);
+            let (clone, _) = f.apply(id, &base, am);
+            assert_eq!(
+                test_git::run(&clone, &["rev-parse", "HEAD^{tree}"], &[]),
+                f.git(&["rev-parse", &format!("{one}^{{tree}}")], &[]),
+            );
+        }
     }
 
     #[test]
