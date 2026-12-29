@@ -74,6 +74,7 @@ import 'package:pidroid/trusted/skill_card.dart';
 import 'package:pidroid/trusted/source_card.dart';
 
 import 'live_binding.dart';
+import 'platform_semantics.dart';
 
 const _expected = 58;
 
@@ -829,6 +830,7 @@ void pidroidTest(
       );
     } finally {
       _ms[name] = watch.elapsedMilliseconds;
+      releasePlatformSemantics(tester);
     }
   });
 }
