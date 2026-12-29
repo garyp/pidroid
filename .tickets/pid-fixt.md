@@ -2,7 +2,7 @@
 id: pid-fixt
 status: open
 deps: []
-links: [pid-qabj]
+links: [pid-qabj, pid-jrvy]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 2
@@ -16,3 +16,9 @@ Owner, 2026-12-28, on pid-qyw0: "Do we have multiple mechanisms in the core for 
 
 One mechanism carries both kinds; the approval and question journeys pass unchanged.
 
+
+## Notes
+
+**2026-12-29T13:12:05Z**
+
+2026-12-29: pid-jrvy (a question and its answer in the chat, replacing details._keepVisible; owner's feedback) builds on this mechanism's end: an answered or dismissed question leaves a transcript entry. Design: docs/superpowers/specs/2026-12-29-question-and-answer-in-the-chat.md.
