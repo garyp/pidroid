@@ -36,3 +36,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-29T17:16:23Z**
 
 2026-12-29: rewritten to the scope of docs/superpowers/specs/2026-12-29-review-without-a-folder.md after the owner's question on skill review (quoted in that spec, section 1). Earlier notes that speak of the reviewed folder, removeItem or one item per review are superseded; openReview stays.
+
+**2026-12-29T18:27:14Z**
+
+2026-12-29, product: skill proposals post no phone notification in 2.6.0 (pid-fixt notifies for waiting reviews of the shared kind only). When skills come onto the shared review they notify like any waiting review: a sound without a pop-up, naming only the kind and the thing, and a tap opens the Inbox.
