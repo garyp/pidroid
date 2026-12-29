@@ -114,6 +114,12 @@ object AskNotifier {
      */
     private val alerted = mutableSetOf<String>()
 
+    /**
+     * Per channel, the tags and titles the last background post listed; empty after the app was in
+     * the foreground.
+     */
+    private var posted: Map<String, Set<Pair<String, String>>> = emptyMap()
+
     private val flush = Runnable {
         scheduled.set(false)
         app?.let { post(it, last, foreground()) }
@@ -157,7 +163,8 @@ object AskNotifier {
     /**
      * Makes the shade match [json]: nothing in the [foreground]; otherwise the notifications whose
      * alert left the list are cancelled and missing ones posted. One that shows is left alone unless
-     * its title changed. Each tag alerts once ([alerted]).
+     * its title changed. Each tag alerts once ([alerted]); one the user swiped away comes back only
+     * when its channel's alerts change, or after the app was in the foreground.
      */
     fun post(ctx: Context, json: String, foreground: Boolean) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -174,7 +181,11 @@ object AskNotifier {
             .filter { it.id == NOTIFICATION_ID && it.notification.channelId in CHANNELS && it.tag != null }
             .associate { it.tag to it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
         for (tag in shown.keys) if (foreground || tag !in tags) nm.cancel(tag, NOTIFICATION_ID)
-        if (foreground) return
+        if (foreground) {
+            posted = emptyMap()
+            return
+        }
+        val listed = list.groupBy { it.channel }.mapValues { (_, alerts) -> alerts.map { it.tag to it.title }.toSet() }
         for (a in list) {
             val channel = CHANNELS[a.channel]
             if (channel == null) {
@@ -182,12 +193,14 @@ object AskNotifier {
                 continue
             }
             if (shown[a.tag] == a.title) continue
+            if (a.tag !in shown && listed[a.channel] == posted[a.channel] && hasAlerted(a.tag)) continue
             nm.createNotificationChannel(
                 NotificationChannel(a.channel, channel.name, channel.importance).apply { description = channel.description },
             )
             val silent = synchronized(alerted) { !alerted.add(a.tag) }
             nm.notify(a.tag, NOTIFICATION_ID, build(ctx, a, channel.icon, silent))
         }
+        posted = listed
     }
 
     /** Cancels the notification of the item [tag] (it was answered). */

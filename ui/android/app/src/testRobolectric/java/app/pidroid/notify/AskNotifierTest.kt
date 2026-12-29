@@ -228,9 +228,10 @@ class AskNotifierTest {
         assertEquals("one notification per alert in the background", tags, shown().keys)
         assertTrue("a first post is silent", shown().values.none { isSilent(it) })
         assertTrue("not marked as alerted", tags.all { AskNotifier.hasAlerted(it) })
-        // Swiped away, then re-posted (say after a background switch): shown again, silently.
+        // Swiped away, then a background switch: shown again, silently.
         nm.cancel("apr_bg", 1)
         assertEquals(setOf("8:1"), shown().keys)
+        post(*both, foreground = true)
         post(*both)
         assertEquals(tags, shown().keys)
         assertTrue("the re-post alerts again", isSilent(shown().getValue("apr_bg")))
@@ -262,10 +263,10 @@ class AskNotifierTest {
         post(a, summary(3))
         assertEquals("3 more approvals waiting", title(more()))
         assertTrue("an updated summary alerts again", isSilent(more()!!))
-        // Swiped away while some still wait: it comes back silently.
+        // Swiped away while some still wait: it comes back silently with the next count.
         nm.cancel(AskNotifier.MORE_TAG, 1)
         assertNull("the summary after the swipe", more())
-        post(a, summary(3))
+        post(a, summary(4))
         assertTrue("the re-posted summary alerts again", isSilent(more()!!))
         // It left the list: the next one is about other approvals, so it alerts.
         post(a)
@@ -306,5 +307,30 @@ class AskNotifierTest {
         AskNotifier.show(ctx, json())
         main.idleFor(Duration.ofMillis(300))
         assertTrue(shown().isEmpty())
+    }
+
+    /** A swiped-away notification stays away while only another channel's alerts change. */
+    @Test
+    fun aSwipedNotificationReturnsOnlyWithItsOwnChannel() {
+        post(approval("swiped"))
+        AskNotifier.cancel(ctx, "swiped")
+
+        post(approval("swiped"), dialog("swiped:1", "c1"))
+        assertEquals(setOf("swiped:1"), shown().keys)
+
+        post(approval("swiped"), approval("swiped-next"), dialog("swiped:1", "c1"))
+        assertEquals(setOf("swiped", "swiped-next", "swiped:1"), shown().keys)
+        assertTrue(isSilent(shown().getValue("swiped")))
+    }
+
+    @Test
+    fun aSwipedNotificationReturnsAtTheNextBackgroundSwitch() {
+        post(approval("back"))
+        AskNotifier.cancel(ctx, "back")
+
+        post(approval("back"), foreground = true)
+        post(approval("back"))
+
+        assertEquals(setOf("back"), shown().keys)
     }
 }
