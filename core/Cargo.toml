@@ -60,7 +60,7 @@ flate2 = "=1.1.11"
 # Skill import (plan 2d Task 5): reads `.zip`/`.skill` archives; only the `deflate` method.
 zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
 unicode-general-category = "=1.1.0"
-rustix = { version = "=1.1.7", features = ["fs", "process", "time"] }
+rustix = { version = "=1.1.7", features = ["event", "fs", "process", "time"] }
 ipnet = "=2.12.3"
 walkdir = "=3.1.1"
 # Parses MCP `tools/list` answers sent as `text/event-stream` (plan 2e Task 4, egress observation).

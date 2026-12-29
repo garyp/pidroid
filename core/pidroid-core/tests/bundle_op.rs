@@ -1,13 +1,15 @@
 //! `Converter::bundle` through the real child process: Rolldown runs in
 //! `pidroid-convert`, capped and killable, never in this process.
 
-use std::io::Write;
+use std::io::{Cursor, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use pidroid_bundle::Tree;
-use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT};
-use pidroid_core::convert::{BundleError, ChildRunner, Converter};
+use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT, UNCAPPED};
+use pidroid_core::convert::{
+    BundleError, ChildRunner, ConvertError, Converter, Op, BUNDLE_MAX_OUTPUT_BYTES,
+};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_pidroid-convert");
 
@@ -156,4 +158,122 @@ fn bundle_without_a_converter_is_unavailable() {
         Err(BundleError::Unavailable(_)) => {}
         other => panic!("{other:?}"),
     }
+}
+
+/// Longer than any conversion here takes, the converter's start included.
+const PATIENT: Duration = Duration::from_secs(60);
+
+fn streamed(
+    runner: &ChildRunner,
+    max_out: usize,
+    input: Vec<u8>,
+    stall: Duration,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    runner
+        .open(Op::Bundle { max_out }, Box::new(Cursor::new(input)), stall)
+        .expect("opens")
+        .read_to_end(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn a_streamed_bundle_gives_the_bytes_of_a_whole_one() {
+    let tar = tiny_tree("export const x: number = 1;\n").to_tar();
+    let max_out = BUNDLE_MAX_OUTPUT_BYTES;
+    let whole = runner()
+        .run(Op::Bundle { max_out }, &tar, max_out + 2, PATIENT)
+        .expect("runs");
+    let pieces = streamed(&runner(), max_out, tar, PATIENT).expect("streams");
+    assert_eq!(pieces, whole);
+}
+
+#[test]
+fn a_streamed_converter_that_dies_is_an_error_not_an_end() {
+    // Too little memory for the converter to load the tree.
+    let tar = tiny_tree("export const x = 1;\n").to_tar();
+    let err = streamed(
+        &runner().with_memory(8 << 20),
+        BUNDLE_MAX_OUTPUT_BYTES,
+        tar,
+        PATIENT,
+    )
+    .expect_err("the converter cannot run in 8 MiB");
+    let inner = err.get_ref().and_then(|e| e.downcast_ref::<ConvertError>());
+    assert!(matches!(inner, Some(ConvertError::Crashed(_))), "{err:?}");
+}
+
+#[test]
+fn a_streamed_bundle_keeps_the_input_cap_unless_uncapped() {
+    // Two files the build never reads, together over the cap.
+    let mut tree = tiny_tree("export const x = 1;\n");
+    for name in ["src/a.bin", "src/b.bin"] {
+        tree.files
+            .insert(name.into(), vec![0; BUNDLE_MAX_INPUT / 2 + 1]);
+    }
+    let tar = tree.to_tar();
+    let err = streamed(&runner(), BUNDLE_MAX_OUTPUT_BYTES, tar.clone(), PATIENT)
+        .expect_err("over the cap");
+    assert!(err.to_string().contains("input over"), "{err}");
+    let out = streamed(&runner(), UNCAPPED, tar, PATIENT).expect("uncapped");
+    assert_eq!(out.first(), Some(&pidroid_convert_wire::BUNDLED), "built");
+}
+
+/// A stand-in converter that says its pid in `pid` and then does nothing.
+#[cfg(unix)]
+fn sleeper(dir: &std::path::Path) -> (ChildRunner, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (exe, pid) = (dir.join("converter.sh"), dir.join("pid"));
+    let script = format!(
+        "#!/bin/sh\necho $$ > {}\nexec /bin/sleep 600\n",
+        pid.display()
+    );
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (ChildRunner::new(exe), pid)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_streamed_converter_that_writes_nothing_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, _) = sleeper(dir.path());
+    let started = std::time::Instant::now();
+    let err = streamed(
+        &runner,
+        BUNDLE_MAX_OUTPUT_BYTES,
+        Vec::new(),
+        Duration::from_millis(500),
+    )
+    .expect_err("nothing comes");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_the_stream_leaves_no_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, pid_file) = sleeper(dir.path());
+    let op = Op::Bundle {
+        max_out: BUNDLE_MAX_OUTPUT_BYTES,
+    };
+    let reader = runner
+        .open(op, Box::new(std::io::empty()), PATIENT)
+        .expect("opens");
+    let started = std::time::Instant::now();
+    let pid = loop {
+        let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        if text.ends_with('\n') {
+            break text.trim().to_string();
+        }
+        assert!(started.elapsed() < PATIENT, "the child never started");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    assert!(proc.exists());
+    drop(reader);
+    // Killed and reaped: not even a zombie is left.
+    assert!(!proc.exists(), "process {pid} is still there");
 }

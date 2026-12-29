@@ -85,6 +85,11 @@ pub struct ImageLimits {
     pub max_bytes: usize,
 }
 
+/// The `max_out` of a streamed [`Op::Bundle`] that lifts the converter's caps on its input and its
+/// output, leaving the process's memory as the limit. The value survives [`Op::encode`] and
+/// [`Op::decode`].
+pub const UNCAPPED: usize = usize::MAX >> 1;
+
 /// What a converter is asked to do; its code and numbers are the child's arguments and the
 /// Android service's `op` and `params`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +108,8 @@ pub enum Op {
     /// `max_out` bytes of it.
     Transpile { max_out: usize },
     /// A tree's tar built into PiDroid's agent bundle (Rolldown), at most `max_out` bytes
-    /// of encoded output.
+    /// of encoded output. The input is at most [`BUNDLE_MAX_INPUT`], unless `max_out` is
+    /// [`UNCAPPED`].
     Bundle { max_out: usize },
 }
 

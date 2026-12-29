@@ -13,8 +13,14 @@
 //!   system's low-memory killer bounds its memory (owner decision 2026-11-27).
 //!
 //! Every output ends in a status byte (`pidroid-convert-wire`): one without it is a crash.
+//!
+//! [`Converter::run`] holds the input and the output whole and ends at a deadline.
+//! [`Converter::open`] streams both, so this process holds neither, and ends when no output
+//! comes for a stated time: there the desktop child has its address space cap and no other.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -62,6 +68,8 @@ pub enum ConvertError {
 
 /// The message for a call that waited for the converter until its deadline ([`ConvertError::Busy`]).
 pub const BUSY: &str = "PiDroid was busy converting another file; try again.";
+
+impl std::error::Error for ConvertError {}
 
 impl std::fmt::Display for ConvertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,6 +120,21 @@ pub trait Converter: Send + Sync {
         read_limit: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, ConvertError>;
+
+    /// `op` with `input` piped in; the returned reader is the converter's output as it is
+    /// produced. The caller checks the output's status byte. A read that gets nothing for
+    /// `stall` fails with [`io::ErrorKind::TimedOut`], and one at the end of the output of a
+    /// converter known to have failed with a [`ConvertError`] inside an [`io::Error`].
+    /// Dropping the reader kills the converter.
+    fn open(
+        &self,
+        op: Op,
+        input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        let _ = (op, input, stall);
+        Err(ConvertError::Failed("no converter".into()))
+    }
 
     /// PiDroid's JS build of the tree in `tree_tar` (`pidroid_bundle::Tree::to_tar`), Rolldown
     /// run in the converter, within about `timeout` ([`BUNDLE_DEADLINE`](pidroid_convert_wire::BUNDLE_DEADLINE)
@@ -180,6 +203,47 @@ const BRIDGE_ERROR: &str = "convert: ";
 /// How a [`ConvertError::Failed`] begins when the converter could not be started at all.
 const CANNOT_START: &str = "cannot start ";
 
+/// Reads from a pipe, waiting at most `stall` for each piece.
+#[cfg(unix)]
+pub(crate) struct StallReader<R: Read + AsFd> {
+    inner: R,
+    stall: Duration,
+}
+
+#[cfg(unix)]
+impl<R: Read + AsFd> StallReader<R> {
+    /// `inner` must hold no buffer of its own: what is waited for is its descriptor.
+    pub(crate) fn new(inner: R, stall: Duration) -> Self {
+        Self { inner, stall }
+    }
+}
+
+#[cfg(unix)]
+impl<R: Read + AsFd> Read for StallReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+
+        let started = Instant::now();
+        loop {
+            let left = self.stall.saturating_sub(started.elapsed());
+            let timeout = Timespec::try_from(left).ok();
+            let mut fds = [PollFd::new(&self.inner, PollFlags::IN)];
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("the converter gave no output for {:?}", self.stall),
+                    ))
+                }
+                // Data, or the other end closed: either way the read does not block.
+                Ok(_) => return self.inner.read(buf),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
 /// The converter in a child process (desktop, the CLI and tests).
 #[derive(Debug, Clone)]
 pub struct ChildRunner {
@@ -231,28 +295,20 @@ impl ChildRunner {
     }
 }
 
-impl Converter for ChildRunner {
-    #[cfg(unix)]
-    fn run(
-        &self,
-        op: Op,
-        input: &[u8],
-        read_limit: usize,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, ConvertError> {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
+impl ChildRunner {
+    /// The child for `op`: its arguments, its pipes, its address space cap and, with `cpu`, a
+    /// cap of that many seconds of CPU.
+    fn command(&self, op: Op, cpu: Option<u64>) -> std::process::Command {
+        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
-        use wait_timeout::ChildExt;
 
-        let started = Instant::now();
         let memory = self.memory.unwrap_or(match op {
             Op::Html { .. } => CHILD_MEMORY_BYTES,
             Op::Image { .. } => IMAGE_CHILD_MEMORY_BYTES,
             Op::Transpile { .. } => TRANSPILE_CHILD_MEMORY_BYTES,
             Op::Bundle { .. } => BUNDLE_CHILD_MEMORY_BYTES,
         });
-        // The CPU backstop: the deadline plus a margin, in whole seconds.
-        let cpu = timeout.as_secs() + 2;
         let (code, params) = op.encode();
         let mut cmd = Command::new(&self.exe);
         debug_assert_eq!(Op::code_of(op.name()), code);
@@ -278,13 +334,104 @@ impl Converter for ChildRunner {
                     maximum: Some(n),
                 };
                 setrlimit(Resource::As, cap(memory))?;
-                setrlimit(Resource::Cpu, cap(cpu))?;
+                if let Some(cpu) = cpu {
+                    setrlimit(Resource::Cpu, cap(cpu))?;
+                }
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().map_err(|e| {
-            ConvertError::Failed(format!("{CANNOT_START}{}: {e}", self.exe.display()))
-        })?;
+        cmd
+    }
+
+    fn cannot_start(&self, e: &io::Error) -> ConvertError {
+        ConvertError::Failed(format!("{CANNOT_START}{}: {e}", self.exe.display()))
+    }
+}
+
+/// What a child's exit says; `stderr` gives the message of one that failed.
+#[cfg(unix)]
+fn exit_result(
+    status: std::process::ExitStatus,
+    stderr: impl FnOnce() -> String,
+) -> Result<(), ConvertError> {
+    use std::os::unix::process::ExitStatusExt;
+
+    if let Some(sig) = status.signal() {
+        return Err(ConvertError::Crashed(format!("signal {sig}")));
+    }
+    if status.success() {
+        return Ok(());
+    }
+    let msg = format!("{status}: {}", stderr().trim());
+    // Exits 2 and 3 are the converter's own errors (`child_main`); anything else (a panic, 101,
+    // an allocation that failed under the cap) is a crash.
+    Err(if matches!(status.code(), Some(2 | 3)) {
+        ConvertError::Failed(msg)
+    } else if status.code() == Some(PANIC_EXIT_CODE) {
+        ConvertError::Panicked(msg)
+    } else {
+        ConvertError::Crashed(msg)
+    })
+}
+
+/// A streamed child's output. Dropping it kills the child and waits for it.
+#[cfg(unix)]
+struct ChildStream {
+    child: std::process::Child,
+    out: StallReader<std::process::ChildStdout>,
+    /// The thread reading the child's stderr, until its message is asked for.
+    said: Option<std::thread::JoinHandle<String>>,
+}
+
+#[cfg(unix)]
+impl Read for ChildStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use wait_timeout::ChildExt;
+
+        let n = self.out.read(buf)?;
+        if n > 0 || buf.is_empty() {
+            return Ok(n);
+        }
+        // The end of the output: the exit says whether the converter finished.
+        let Some(status) = self.child.wait_timeout(self.out.stall)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the converter closed its output and did not exit",
+            ));
+        };
+        let said = &mut self.said;
+        exit_result(status, || {
+            said.take().and_then(|t| t.join().ok()).unwrap_or_default()
+        })
+        .map_err(io::Error::other)?;
+        Ok(0)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ChildStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Converter for ChildRunner {
+    #[cfg(unix)]
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        use wait_timeout::ChildExt;
+
+        let started = Instant::now();
+        // The CPU backstop: the deadline plus a margin, in whole seconds.
+        let cpu = timeout.as_secs() + 2;
+        let mut cmd = self.command(op, Some(cpu));
+        let mut child = cmd.spawn().map_err(|e| self.cannot_start(&e))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
@@ -314,26 +461,56 @@ impl Converter for ChildRunner {
             };
             let _ = writer.join();
             let out = reader.join().unwrap_or_default();
-            if let Some(sig) = status.signal() {
-                return Err(ConvertError::Crashed(format!("signal {sig}")));
-            }
-            if !status.success() {
-                // The child has exited, so this read ends; it writes a line at most.
+            // The child has exited, so this read ends; it writes a line at most.
+            exit_result(status, || {
                 let mut msg = String::new();
                 let _ = (&mut stderr).take(1024).read_to_string(&mut msg);
-                let msg = format!("{status}: {}", msg.trim());
-                // Exits 2 and 3 are the converter's own errors (`child_main`); anything else (a
-                // panic, 101, an allocation that failed under the cap) is a crash.
-                return Err(if matches!(status.code(), Some(2 | 3)) {
-                    ConvertError::Failed(msg)
-                } else if status.code() == Some(PANIC_EXIT_CODE) {
-                    ConvertError::Panicked(msg)
-                } else {
-                    ConvertError::Crashed(msg)
-                });
-            }
+                msg
+            })?;
             Ok(out)
         })
+    }
+
+    #[cfg(unix)]
+    fn open(
+        &self,
+        op: Op,
+        mut input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        let mut child = self
+            .command(op, None)
+            .spawn()
+            .map_err(|e| self.cannot_start(&e))?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let mut stream = ChildStream {
+            child,
+            out: StallReader::new(stdout, stall),
+            said: None,
+        };
+        let failed = |e: io::Error| ConvertError::Failed(format!("{CANNOT_START}a thread: {e}"));
+        // A crashed or killed child closes its end: the copy fails and the thread ends.
+        std::thread::Builder::new()
+            .name("convert-write".into())
+            .spawn(move || {
+                let _ = io::copy(&mut input, &mut stdin);
+            })
+            .map_err(failed)?;
+        // Read as it comes, so a child that says much never waits for a reader.
+        stream.said = Some(
+            std::thread::Builder::new()
+                .name("convert-stderr".into())
+                .spawn(move || {
+                    let mut msg = String::new();
+                    let _ = (&mut stderr).take(1024).read_to_string(&mut msg);
+                    let _ = io::copy(&mut stderr, &mut io::sink());
+                    msg
+                })
+                .map_err(failed)?,
+        );
+        Ok(Box::new(stream))
     }
 
     #[cfg(not(unix))]
