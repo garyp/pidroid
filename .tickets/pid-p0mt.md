@@ -1,6 +1,6 @@
 ---
 id: pid-p0mt
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T03:15:27Z
