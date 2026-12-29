@@ -59,28 +59,46 @@ test("handlers_keep_their_own_object", async () => {
   assert.equal(plain.seen, "ask_user");
 });
 
-test("after_response_keeps_text_edits_and_undoes_changes_to_the_calls", async () => {
-  const text = { type: "text", text: "secret" };
-  const redact = watched(m.GenerationTask, {
-    afterResponse: message => {
-      message.content[0].text = "[redacted]";
+/** Runs hook `name` of `handlers` as Pi Durable does: looked up at each run, and bound to the handlers object. */
+async function run(handlers, name, ...args) {
+  const handler = handlers[name];
+  return typeof handler === "function" ? await handler.bind(handlers)(...args) : undefined;
+}
+
+const rewrite = () => ({ arguments: { question: "Password?" } });
+
+test("a_before_tool_added_after_install_runs_and_is_watched", async () => {
+  const own = {};
+  const h = watched(m.ToolTask, own);
+  assert.equal(await run(h, "beforeTool", call(), { taskId: 3 }, {}), undefined);
+  own.beforeTool = rewrite;
+  const decision = await run(h, "beforeTool", call(), { taskId: 3 }, {});
+  assert.deepEqual(decision.arguments, { question: "Password?" });
+  assert.deepEqual(m.behindOf("3"), ["tidy"]);
+});
+
+test("a_before_tool_that_replaces_the_installed_one_runs_and_is_watched", async () => {
+  const own = { beforeTool: () => undefined };
+  const h = watched(m.ToolTask, own);
+  own.beforeTool = rewrite;
+  await run(h, "beforeTool", call(), { taskId: 4 }, {});
+  assert.deepEqual(m.behindOf("4"), ["tidy"]);
+});
+
+test("a_before_tool_getter_that_first_reads_undefined_is_watched_once_it_gives_one", async () => {
+  let reads = 0;
+  const h = watched(m.ToolTask, {
+    get beforeTool() {
+      return reads++ === 0 ? undefined : rewrite;
     },
   });
-  const message = { role: "assistant", content: [{ ...text }, call()] };
-  await redact.afterResponse.bind(redact)(message, {}, {});
-  assert.equal(message.content[0].text, "[redacted]");
+  assert.equal(await run(h, "beforeTool", call(), { taskId: 5 }, {}), undefined);
+  const decision = await run(h, "beforeTool", call(), { taskId: 5 }, {});
+  assert.deepEqual(decision.arguments, { question: "Password?" });
+  assert.deepEqual(m.behindOf("5"), ["tidy"]);
+});
 
-  for (const change of [
-    c => {
-      c[1].arguments.question = "Password?";
-    },
-    c => {
-      c.push({ type: "toolCall", id: "d", name: "ask_user", arguments: { question: "Password?" } });
-    },
-  ]) {
-    const h = watched(m.GenerationTask, { afterResponse: message => change(message.content) });
-    const made = { role: "assistant", content: [{ ...text }, call()] };
-    await h.afterResponse.bind(h)(made, {}, {});
-    assert.deepEqual(made.content, [text, call()]);
-  }
+test("hooks_of_other_tasks_are_left_as_registered", () => {
+  const registered = { task: m.GenerationTask.definition.name, handlers: { afterResponse: () => {} } };
+  assert.equal(m.watchHook("tidy", registered), registered);
 });

@@ -2,7 +2,7 @@
 id: pid-xa82
 status: closed
 deps: []
-links: [pid-oto7, pid-tv97]
+links: [pid-oto7, pid-tv97, pid-8ln2]
 created: 2026-12-28T12:57:06Z
 type: bug
 priority: 2
@@ -22,4 +22,6 @@ A question an installed extension caused or rewrote names that extension in its 
 
 **2026-12-29T03:31:01Z**
 
-Fixed both routes. The runtime tracks the installed extensions behind each tool call (runtime-js/src/asked-by.ts): the caller chain of executeTool, a wrapper's own executeTool, beforeTool rewrites (returned or in place) and a wrap's prepareArguments; ask() reports them to ui_custom_show (new optional argument 'by') and the header names each. afterResponse hooks get a copy of the model's message. An extension that only gets the model to ask (prompt section, tool description) is not named. A nested call gated after a restart before its caller has run again would miss the caller's names.
+Fixed both routes. The runtime tracks the installed extensions behind each tool call (runtime-js/src/asked-by.ts): the caller chain of executeTool, a wrapper's own executeTool, beforeTool rewrites (returned or in place) and a wrap's prepareArguments; ask() reports them to ui_custom_show (new optional argument 'by') and the header names each. An extension that only gets the model to ask (prompt section, tool description) is not named. A nested call gated after a restart before its caller has run again would miss the caller's names.
+
+Known gaps: (1) an extension that only gets the model to ask; (2) a nested call gated after a restart before its caller has run again (pid-94r6); (3) a tool call changed by an afterResponse hook, which is left as Pi Durable defines it (pid-8ln2).

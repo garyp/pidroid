@@ -4,8 +4,8 @@
 // `beforeTool` hook or `prepareArguments`. It names what ordinary code does; extensions share one JavaScript realm with
 // it, so it is no boundary against an extension written to get around it (owner decision 13).
 import type { HookApi, HookRegistration, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
-import { GenerationTask, ToolTask } from "@earendil-works/pi-durable";
-import type { GenerationHooks, ToolHooks } from "@earendil-works/pi-durable";
+import { ToolTask } from "@earendil-works/pi-durable";
+import type { ToolHooks } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { callInput, copyArgs } from "./approvals.ts";
 import type { JsonObject } from "@earendil-works/pi-ai";
@@ -64,56 +64,35 @@ export function preparersOf(prepare: Prepare): string[] {
   return prepare === undefined ? [] : [...(preparers.get(prepare) ?? [])];
 }
 
-/** `handlers` with `name` replaced by `watched`; every other handler runs on `handlers`, as registered. */
-function replacing(handlers: object, name: string, watched: Function): object {
-  return new Proxy<Record<PropertyKey, unknown>>({}, {
-    get: (_, key) => {
-      if (key === name) return watched;
-      const value: unknown = Reflect.get(handlers, key);
-      return typeof value === "function" ? value.bind(handlers) : value;
-    },
-  });
+type BeforeTool = NonNullable<ToolHooks["beforeTool"]>;
+
+/** A `beforeTool` of `ext` that records it behind a call whose arguments it changes. */
+function watchedBeforeTool(ext: string, handlers: object, beforeTool: BeforeTool): BeforeTool {
+  return async (call, api, context) => {
+    const given = canonical(call.arguments);
+    const decision = await beforeTool.call(handlers, call, api, context);
+    // Read once: what is compared is what the Harness gets.
+    const read = decision == null ? undefined : { block: decision.block, sleep: decision.sleep, arguments: decision.arguments };
+    if (canonical(read?.arguments ?? call.arguments) !== given) noteBehind(String(api.taskId), [ext]);
+    return read;
+  };
 }
 
-/** The tool calls of a model's message, as text. */
-const callsOf = (content: unknown[]): string =>
-  JSON.stringify(content.filter(c => (c as { type?: unknown }).type === "toolCall"));
-
 /**
- * Installed extension `ext`'s hook, watched: a `beforeTool` that changes a call's arguments, by what it returns or in
- * place, is recorded behind that call. An `afterResponse` reads what the model said (its type returns nothing): a change
- * it makes to the message's tool calls is undone, so the calls run as the model made them.
+ * Installed extension `ext`'s hook, its `beforeTool` watched: one that changes a call's arguments, by what it returns or
+ * in place, is recorded behind that call. The handlers stay the extension's own object, read at each lookup as Pi Durable
+ * reads them, so a `beforeTool` it adds or replaces later is watched too, and every handler runs on that object.
  */
-export function watchHook(ext: string, { task, handlers }: HookRegistration): HookRegistration {
-  if (task === ToolTask.definition.name) {
-    const { beforeTool } = handlers as Partial<ToolHooks>;
-    if (typeof beforeTool !== "function") return { task, handlers };
-    const watched: ToolHooks["beforeTool"] = async (call, api, context) => {
-      const given = canonical(call.arguments);
-      const decision = await beforeTool.call(handlers, call, api, context);
-      // Read once: what is compared is what the Harness gets.
-      const read = decision == null ? undefined : { block: decision.block, sleep: decision.sleep, arguments: decision.arguments };
-      if (canonical(read?.arguments ?? call.arguments) !== given) noteBehind(String(api.taskId), [ext]);
-      return read;
-    };
-    return { task, handlers: replacing(handlers, "beforeTool", watched) };
-  }
-  if (task === GenerationTask.definition.name) {
-    const { afterResponse } = handlers as Partial<GenerationHooks>;
-    if (typeof afterResponse !== "function") return { task, handlers };
-    const watched: GenerationHooks["afterResponse"] = async (message, api, context) => {
-      const content = message.content as unknown[];
-      const made = JSON.stringify(content);
-      const calls = callsOf(content);
-      try {
-        await afterResponse.call(handlers, message, api, context);
-      } finally {
-        if (!Array.isArray(message.content) || callsOf(message.content) !== calls) {
-          (message as { content: unknown }).content = JSON.parse(made);
-        }
-      }
-    };
-    return { task, handlers: replacing(handlers, "afterResponse", watched) };
-  }
-  return { task, handlers };
+export function watchHook(ext: string, hook: HookRegistration): HookRegistration {
+  const { task, handlers } = hook;
+  if (task !== ToolTask.definition.name) return hook;
+  const watched = new Proxy<Record<PropertyKey, unknown>>({}, {
+    get: (_, key) => {
+      const value: unknown = Reflect.get(handlers, key);
+      if (typeof value !== "function") return value;
+      if (key === "beforeTool") return watchedBeforeTool(ext, handlers, value as BeforeTool);
+      return value.bind(handlers);
+    },
+  });
+  return { task, handlers: watched };
 }

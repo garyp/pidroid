@@ -71,7 +71,8 @@ disabled while the field is blank.
 - The header's asker is an integrity aid, not a boundary (owner decision 13). It names the installed extensions whose
   code ran `ask_user` through `executeTool`, directly or further up, or changed the arguments of a call on that way
   (`runtime-js/src/asked-by.ts`). It does not name one that only asks the model to ask, in a prompt section or a tool
-  description: that question reads "Assistant asks". After a restart, a nested call gated before its caller runs again
-  can miss the caller's names (pid-94r6).
+  description: that question reads "Assistant asks". Nor does it name one whose `afterResponse` hook changed the
+  model's tool call (pid-8ln2). After a restart, a nested call gated before its caller runs again can miss the caller's
+  names (pid-94r6).
 - A question's extension turned off or replaced cancels its dialog. A dialog a restore dropped is reported to the model
   as dismissed at the next start.
