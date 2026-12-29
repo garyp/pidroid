@@ -10,9 +10,9 @@ import 'package:flutter/services.dart';
 import 'package:meta/meta.dart' show immutable, protected, visibleForTesting;
 
 Object? _extractReplyValueOrThrow(
-  List<Object?>? replyList,
-  String channelName, {
-  required bool isNullValid,
+    List<Object?>? replyList,
+    String channelName, {
+    required bool isNullValid,
 }) {
   if (replyList == null) {
     throw PlatformException(
@@ -34,11 +34,8 @@ Object? _extractReplyValueOrThrow(
   return replyList.firstOrNull;
 }
 
-List<Object?> wrapResponse({
-  Object? result,
-  PlatformException? error,
-  bool empty = false,
-}) {
+
+List<Object?> wrapResponse({Object? result, PlatformException? error, bool empty = false}) {
   if (empty) {
     return <Object?>[];
   }
@@ -47,7 +44,6 @@ List<Object?> wrapResponse({
   }
   return <Object?>[error.code, error.message, error.details];
 }
-
 bool _deepEquals(Object? a, Object? b) {
   if (identical(a, b)) {
     return true;
@@ -60,9 +56,8 @@ bool _deepEquals(Object? a, Object? b) {
   }
   if (a is List && b is List) {
     return a.length == b.length &&
-        a.indexed.every(
-          ((int, dynamic) item) => _deepEquals(item.$2, b[item.$1]),
-        );
+        a.indexed
+            .every(((int, dynamic) item) => _deepEquals(item.$2, b[item.$1]));
   }
   if (a is Map && b is Map) {
     if (a.length != b.length) {
@@ -111,12 +106,19 @@ int _deepHash(Object? value) {
   return value.hashCode;
 }
 
+
 /// A file Kotlin copied into the app's staging directory (`Attachments.stage`): [name] is the
 /// provider's display name (untrusted; Rust's `safe_name` cleans it on import), [path] the
 /// staging file (named by Kotlin, `att…`), [mime] the provider's type (bytes are copied as
-/// they are; a HEIF or AVIF stays one until it is prepared for the model).
+/// they are; a HEIF or AVIF stays one until it is prepared for the model). A picked file that
+/// could not be copied has [error], why in words for the user, and an empty [path] and [mime].
 class StagedFile {
-  StagedFile({required this.name, required this.path, required this.mime});
+  StagedFile({
+    required this.name,
+    required this.path,
+    required this.mime,
+    this.error,
+  });
 
   String name;
 
@@ -124,13 +126,19 @@ class StagedFile {
 
   String mime;
 
+  String? error;
+
   List<Object?> _toList() {
-    return <Object?>[name, path, mime];
+    return <Object?>[
+      name,
+      path,
+      mime,
+      error,
+    ];
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static StagedFile decode(Object result) {
     result as List<Object?>;
@@ -138,6 +146,7 @@ class StagedFile {
       name: result[0]! as String,
       path: result[1]! as String,
       mime: result[2]! as String,
+      error: result[3] as String?,
     );
   }
 
@@ -150,9 +159,7 @@ class StagedFile {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(name, other.name) &&
-        _deepEquals(path, other.path) &&
-        _deepEquals(mime, other.mime);
+    return _deepEquals(name, other.name) && _deepEquals(path, other.path) && _deepEquals(mime, other.mime) && _deepEquals(error, other.error);
   }
 
   @override
@@ -161,29 +168,37 @@ class StagedFile {
 
   @override
   String toString() {
-    return 'StagedFile(name: $name, path: $path, mime: $mime)';
+    return 'StagedFile(name: $name, path: $path, mime: $mime, error: $error)';
   }
 }
 
 /// The installed build's version, as `PackageManager` reports it (Settings → About).
 class AppVersion {
-  AppVersion({required this.name, required this.code});
+  AppVersion({
+    required this.name,
+    required this.code,
+  });
 
   String name;
 
   int code;
 
   List<Object?> _toList() {
-    return <Object?>[name, code];
+    return <Object?>[
+      name,
+      code,
+    ];
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static AppVersion decode(Object result) {
     result as List<Object?>;
-    return AppVersion(name: result[0]! as String, code: result[1]! as int);
+    return AppVersion(
+      name: result[0]! as String,
+      code: result[1]! as int,
+    );
   }
 
   @override
@@ -226,12 +241,16 @@ class RestorePart {
   bool ticked;
 
   List<Object?> _toList() {
-    return <Object?>[id, title, detail, ticked];
+    return <Object?>[
+      id,
+      title,
+      detail,
+      ticked,
+    ];
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static RestorePart decode(Object result) {
     result as List<Object?>;
@@ -252,10 +271,7 @@ class RestorePart {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(id, other.id) &&
-        _deepEquals(title, other.title) &&
-        _deepEquals(detail, other.detail) &&
-        _deepEquals(ticked, other.ticked);
+    return _deepEquals(id, other.id) && _deepEquals(title, other.title) && _deepEquals(detail, other.detail) && _deepEquals(ticked, other.ticked);
   }
 
   @override
@@ -289,12 +305,16 @@ class RestoreView {
   List<RestorePart> parts;
 
   List<Object?> _toList() {
-    return <Object?>[message, busy, canReplace, parts];
+    return <Object?>[
+      message,
+      busy,
+      canReplace,
+      parts,
+    ];
   }
 
   Object encode() {
-    return _toList();
-  }
+    return _toList();  }
 
   static RestoreView decode(Object result) {
     result as List<Object?>;
@@ -315,10 +335,7 @@ class RestoreView {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(message, other.message) &&
-        _deepEquals(busy, other.busy) &&
-        _deepEquals(canReplace, other.canReplace) &&
-        _deepEquals(parts, other.parts);
+    return _deepEquals(message, other.message) && _deepEquals(busy, other.busy) && _deepEquals(canReplace, other.canReplace) && _deepEquals(parts, other.parts);
   }
 
   @override
@@ -331,6 +348,7 @@ class RestoreView {
   }
 }
 
+
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
   @override
@@ -338,16 +356,16 @@ class _PigeonCodec extends StandardMessageCodec {
     if (value is int) {
       buffer.putUint8(4);
       buffer.putInt64(value);
-    } else if (value is StagedFile) {
+    }    else if (value is StagedFile) {
       buffer.putUint8(129);
       writeValue(buffer, value.encode());
-    } else if (value is AppVersion) {
+    }    else if (value is AppVersion) {
       buffer.putUint8(130);
       writeValue(buffer, value.encode());
-    } else if (value is RestorePart) {
+    }    else if (value is RestorePart) {
       buffer.putUint8(131);
       writeValue(buffer, value.encode());
-    } else if (value is RestoreView) {
+    }    else if (value is RestoreView) {
       buffer.putUint8(132);
       writeValue(buffer, value.encode());
     } else {
@@ -379,23 +397,22 @@ class PidroidHostApi {
   /// available for dependency injection. If it is left null, the default
   /// BinaryMessenger will be used which routes to the host platform.
   PidroidHostApi({
-    BinaryMessenger? binaryMessenger,
-    String messageChannelSuffix = '',
-  }) : pigeonVar_binaryMessenger = binaryMessenger,
-       pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty
-           ? '.$messageChannelSuffix'
-           : '';
+      BinaryMessenger? binaryMessenger, 
+      String messageChannelSuffix = '', 
+      })
+      : pigeonVar_binaryMessenger = binaryMessenger,
+        pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
 
   final BinaryMessenger? pigeonVar_binaryMessenger;
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
   final String pigeonVar_messageChannelSuffix;
 
+
   /// The route the app was opened with, once; `null` otherwise. Later routes arrive through
   /// [PidroidHostEvents.route].
   Future<String?> takeRoute() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.takeRoute$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.takeRoute$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -404,17 +421,17 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
     return pigeonVar_replyValue as String?;
   }
 
   /// The `/shared` folders' names.
   Future<List<String>> folders() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.folders$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.folders$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -423,17 +440,17 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return (pigeonVar_replyValue! as List<Object?>).cast<String>();
   }
 
   /// Shows the system folder picker and adds the picked tree (read only); its name.
   Future<String> pickFolder() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.pickFolder$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.pickFolder$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -442,37 +459,35 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as String;
   }
 
   /// Revokes the folder's grants, then forgets it.
   Future<void> forgetFolder(String name) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.forgetFolder$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.forgetFolder$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[name],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[name]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Shows the system save picker: the document URI, or `null` when cancelled.
   Future<String?> pickExportTarget() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.pickExportTarget$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.pickExportTarget$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -481,84 +496,74 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
     return pigeonVar_replyValue as String?;
   }
 
   /// The display name of [uri], the save target just picked.
   Future<String?> exportTargetName(String uri) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.exportTargetName$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.exportTargetName$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[uri],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
     return pigeonVar_replyValue as String?;
   }
 
   /// The user cancelled the export to [uri]: deletes the empty file the picker created.
   Future<void> discardExportTarget(String uri) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.discardExportTarget$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.discardExportTarget$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[uri],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`.
   /// The user's keys and sign-ins go in it only when [includeKeys].
-  Future<String> exportTo(
-    String uri,
-    String passphrase,
-    bool includeKeys,
-  ) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.exportTo$pigeonVar_messageChannelSuffix';
+  Future<String> exportTo(String uri, String passphrase, bool includeKeys) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.exportTo$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[uri, passphrase, includeKeys],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, passphrase, includeKeys]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as String;
   }
 
   /// Shows the system file picker, then hands over to the restore screen.
   Future<void> restoreBackup() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.restoreBackup$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.restoreBackup$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -567,16 +572,16 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Milliseconds since this process started.
   Future<int> processUptimeMs() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.processUptimeMs$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.processUptimeMs$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -585,17 +590,17 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as int;
   }
 
   /// This build's `versionName` and `versionCode` (Settings → About).
   Future<AppVersion> appVersion() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.appVersion$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.appVersion$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -604,18 +609,18 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as AppVersion;
   }
 
   /// True on the first launch of a new `versionName` that arrived by an update (What's new opens
   /// then); the installed version counts as seen from this call on.
   Future<bool> takeWhatsNew() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.takeWhatsNew$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.takeWhatsNew$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -624,33 +629,32 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as bool;
   }
 
-  /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
-  /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
-  /// empty when the user backed out.
+  /// Shows the photo picker (`PickMultipleVisualMedia`) when [media], else the document
+  /// picker (`OpenMultipleDocuments`), and stages what the user picked: one entry per picked
+  /// file, those that failed with their reason; empty when the user backed out.
   Future<List<StagedFile>> pickAttachments(bool media) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.pickAttachments$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.pickAttachments$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[media],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[media]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return (pigeonVar_replyValue! as List<Object?>).cast<StagedFile>();
   }
 
@@ -658,44 +662,40 @@ class PidroidHostApi {
   /// `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
   /// cancelled. [copyToTarget] writes only to the URI this returned, once.
   Future<String?> pickSaveTarget(String mime, String suggestedName) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.pickSaveTarget$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.pickSaveTarget$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[mime, suggestedName],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[mime, suggestedName]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
     return pigeonVar_replyValue as String?;
   }
 
   /// Copies [path], a file directly inside the cache's `export/` directory
   /// (`ExportFiles.staged`), to [uri], the target [pickSaveTarget] just returned.
   Future<void> copyToTarget(String uri, String path) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.copyToTarget$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.copyToTarget$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[uri, path],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, path]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
@@ -703,22 +703,20 @@ class PidroidHostApi {
   /// when no activity of the app is resumed. [subject] (if any) is the chooser's
   /// `EXTRA_SUBJECT`, cut to 200 characters.
   Future<void> shareFile(String path, String mime, String? subject) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.shareFile$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.shareFile$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[path, mime, subject],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[path, mime, subject]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
@@ -727,28 +725,25 @@ class PidroidHostApi {
   /// builds `http://127.0.0.1:<port>/…`, are opened. Fails `no_browser` (no app can open it)
   /// or `host`.
   Future<void> openSignIn(String url, String title) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.openSignIn$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.openSignIn$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[url, title],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[url, title]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Stops `SignInService`; a no-op when it already stopped.
   Future<void> endSignIn() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.endSignIn$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.endSignIn$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -757,10 +752,11 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// The overlay shield (W3 C3, Decision 15): while [on], the Flutter view drops touches that
@@ -769,22 +765,20 @@ class PidroidHostApi {
   /// `CardShield` reference-counts it: on while a trusted card or a granting Settings page
   /// shows. Runs on the main thread.
   Future<void> setCardShield(bool on) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.setCardShield$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.setCardShield$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[on],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[on]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Opens Anytype package [pkg]'s approval screen for a result (`StartActivityForResult`,
@@ -792,22 +786,20 @@ class PidroidHostApi {
   /// and connects either way. Fails `host` with `Anytype could not be opened.` when no activity
   /// answers, or `Anytype's approval screen is already open.`.
   Future<bool> anytypeApprove(String pkg) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeApprove$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeApprove$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[pkg],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pkg]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as bool;
   }
 
@@ -815,44 +807,40 @@ class PidroidHostApi {
   /// Connected apps (`ACTION_APPLICATION_PREFERENCES`). Another kind, or no activity to start,
   /// fails `host` with `Anytype could not be opened.`
   Future<void> anytypeOpen(String pkg, String kind) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeOpen$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeOpen$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[pkg, kind],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pkg, kind]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Whether Android runtime permission [name] (e.g. `android.permission.READ_CALENDAR`) is
   /// granted to PiDroid. Fails `host` with `Unknown permission.` for a name the app's manifest
   /// does not request (`PackageInfo.requestedPermissions`).
   Future<bool> permissionGranted(String name) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.permissionGranted$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.permissionGranted$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[name],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[name]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as bool;
   }
 
@@ -861,30 +849,27 @@ class PidroidHostApi {
   /// denied again after an earlier denial (`shouldShowRequestPermissionRationale` was true before the
   /// request and is false after it: Android will not ask again). Fails `host` with `Unknown permission.` for a name the manifest does not request.
   Future<String> requestPermission(String name) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.requestPermission$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.requestPermission$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[name],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[name]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as String;
   }
 
   /// Opens Android's settings screen for PiDroid (`ACTION_APPLICATION_DETAILS_SETTINGS`), where
   /// the user turns a permission on or off. Fails `host` when it cannot be opened.
   Future<void> openAppSettings() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.PidroidHostApi.openAppSettings$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.openAppSettings$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -893,10 +878,11 @@ class PidroidHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 }
 
@@ -907,20 +893,16 @@ abstract class PidroidHostEvents {
   /// A route delivered later (`onNewIntent`, a late save picker answer, a share).
   Future<void> route(String route);
 
-  static void setUp(
-    PidroidHostEvents? api, {
+  static void setUp(PidroidHostEvents? api, {
     BinaryMessenger? binaryMessenger,
     String messageChannelSuffix = '',
-  }) {
-    messageChannelSuffix = messageChannelSuffix.isNotEmpty
-        ? '.$messageChannelSuffix'
-        : '';
+  }) 
+{
+    messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
     {
       final pigeonVar_channel = BasicMessageChannel<Object?>(
-        'dev.flutter.pigeon.pidroid.PidroidHostEvents.route$messageChannelSuffix',
-        pigeonChannelCodec,
-        binaryMessenger: binaryMessenger,
-      );
+          'dev.flutter.pigeon.pidroid.PidroidHostEvents.route$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
       if (api == null) {
         pigeonVar_channel.setMessageHandler(null);
       } else {
@@ -932,10 +914,8 @@ abstract class PidroidHostEvents {
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
-          } catch (e) {
-            return wrapResponse(
-              error: PlatformException(code: 'error', message: e.toString()),
-            );
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
           }
         });
       }
@@ -950,22 +930,21 @@ class RestoreHostApi {
   /// available for dependency injection. If it is left null, the default
   /// BinaryMessenger will be used which routes to the host platform.
   RestoreHostApi({
-    BinaryMessenger? binaryMessenger,
-    String messageChannelSuffix = '',
-  }) : pigeonVar_binaryMessenger = binaryMessenger,
-       pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty
-           ? '.$messageChannelSuffix'
-           : '';
+      BinaryMessenger? binaryMessenger, 
+      String messageChannelSuffix = '', 
+      })
+      : pigeonVar_binaryMessenger = binaryMessenger,
+        pigeonVar_messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
 
   final BinaryMessenger? pigeonVar_binaryMessenger;
   static const MessageCodec<Object?> pigeonChannelCodec = _PigeonCodec();
 
   final String pigeonVar_messageChannelSuffix;
 
+
   /// What to show now; later changes arrive on [RestoreFlutterApi.show].
   Future<RestoreView> current() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.RestoreHostApi.current$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.current$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -974,57 +953,53 @@ class RestoreHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: false,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
     return pigeonVar_replyValue! as RestoreView;
   }
 
   /// Checks the backup with [passphrase].
   Future<void> check(String passphrase) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.RestoreHostApi.check$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.check$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[passphrase],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[passphrase]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Ticks or unticks the part [id] of the checked backup.
   Future<void> setPart(String id, bool ticked) async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.RestoreHostApi.setPart$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.setPart$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
-      <Object?>[id, ticked],
-    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[id, ticked]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Replaces the ticked parts with the checked backup's, then relaunches the app.
   Future<void> replace() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.RestoreHostApi.replace$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.replace$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -1033,16 +1008,16 @@ class RestoreHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 
   /// Deletes the archive copy and relaunches the app.
   Future<void> cancel() async {
-    final pigeonVar_channelName =
-        'dev.flutter.pigeon.pidroid.RestoreHostApi.cancel$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.RestoreHostApi.cancel$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
@@ -1051,10 +1026,11 @@ class RestoreHostApi {
     final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
-      pigeonVar_replyList,
-      pigeonVar_channelName,
-      isNullValid: true,
-    );
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
   }
 }
 
@@ -1063,20 +1039,16 @@ abstract class RestoreFlutterApi {
 
   void show(RestoreView view);
 
-  static void setUp(
-    RestoreFlutterApi? api, {
+  static void setUp(RestoreFlutterApi? api, {
     BinaryMessenger? binaryMessenger,
     String messageChannelSuffix = '',
-  }) {
-    messageChannelSuffix = messageChannelSuffix.isNotEmpty
-        ? '.$messageChannelSuffix'
-        : '';
+  }) 
+{
+    messageChannelSuffix = messageChannelSuffix.isNotEmpty ? '.$messageChannelSuffix' : '';
     {
       final pigeonVar_channel = BasicMessageChannel<Object?>(
-        'dev.flutter.pigeon.pidroid.RestoreFlutterApi.show$messageChannelSuffix',
-        pigeonChannelCodec,
-        binaryMessenger: binaryMessenger,
-      );
+          'dev.flutter.pigeon.pidroid.RestoreFlutterApi.show$messageChannelSuffix', pigeonChannelCodec,
+          binaryMessenger: binaryMessenger);
       if (api == null) {
         pigeonVar_channel.setMessageHandler(null);
       } else {
@@ -1088,10 +1060,8 @@ abstract class RestoreFlutterApi {
             return wrapResponse(empty: true);
           } on PlatformException catch (e) {
             return wrapResponse(error: e);
-          } catch (e) {
-            return wrapResponse(
-              error: PlatformException(code: 'error', message: e.toString()),
-            );
+          }          catch (e) {
+            return wrapResponse(error: PlatformException(code: 'error', message: e.toString()));
           }
         });
       }

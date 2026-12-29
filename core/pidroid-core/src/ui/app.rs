@@ -1248,8 +1248,8 @@ impl App {
     }
 
     /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
-    /// returned: each in the target conversation's own `/inbox/attachments/<id>/`, existing, at
-    /// most 8), to the conversation shown, under a fresh request id (`"ui_"` and 16 random hex
+    /// returned: each in the target conversation's own `/inbox/attachments/<id>/`, existing), to
+    /// the conversation shown, under a fresh request id (`"ui_"` and 16 random hex
     /// digits), and waits until it is answered or parks. A refused attachment submits nothing.
     pub async fn submit_text(
         &self,
@@ -1805,7 +1805,7 @@ impl App {
     /// submissions take it; root's is `Invalid`), and `name` the provider's display name,
     /// sanitized here (Review Focus 2). F3: `src` must be a
     /// regular, non-symlink file directly inside [`AppConfig::attachments_staging`] (opened
-    /// with `O_NOFOLLOW`), at most 64 MiB; anything else is [`AppError::Invalid`] and moves
+    /// with `O_NOFOLLOW`), of any size; anything else is [`AppError::Invalid`] and moves
     /// nothing (the caller deletes its staged file). Needs no running agent.
     ///
     /// [`AppConfig::attachments_staging`]: crate::app::AppConfig::attachments_staging

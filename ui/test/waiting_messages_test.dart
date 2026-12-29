@@ -134,9 +134,7 @@ void main() {
     expect(find.textContaining('Also had'), findsNothing);
   });
 
-  testWidgets('too_many_returned_files_are_kept_and_send_waits', (
-    tester,
-  ) async {
+  testWidgets('every_returned_file_is_kept_and_can_be_sent', (tester) async {
     final gateway = await start(tester);
     gateway.returned['7'] = [
       returned('1', 'one', files: [for (var i = 0; i < 5; i++) 'a$i']),
@@ -146,15 +144,12 @@ void main() {
       live([waiting('1', 'one', state: UiWaitingState.returned)], busy: false),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.text('A message takes 8 files. Remove 2 to send.'),
-      findsOneWidget,
-    );
+    expect(find.byType(InputChip), findsNWidgets(10));
     expect(
       tester
           .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
           .onPressed,
-      isNull,
+      isNotNull,
     );
   });
 }

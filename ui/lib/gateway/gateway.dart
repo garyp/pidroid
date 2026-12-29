@@ -128,13 +128,13 @@ abstract interface class Gateway {
   /// one removes it.
   Future<void> saveComposerDraft(String conversationId, UiDraft draft);
 
-  /// Submits [text] with [attachments] (paths [importAttachment] returned for [conversationId],
-  /// at most 8) to conversation [conversationId], the one on screen when Send was tapped, and
+  /// Submits [text] with [attachments] (paths [importAttachment] returned for [conversationId])
+  /// to conversation [conversationId], the one on screen when Send was tapped, and
   /// waits until it is answered or parks. An empty id is refused (`invalid`), an unknown one
   /// too (`failed`). [UiSubmitStatus.failed]
   /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
-  /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`; `model_unavailable`:
+  /// attachment is not in `/inbox`; `not_running`; `model_unavailable`:
   /// pi-ai no longer lists the conversation's model, so the user picks another).
   ///
   /// [skill] is a skill chosen in the composer (a [skills] row whose state is `on`): the turn
@@ -255,7 +255,7 @@ abstract interface class Gateway {
   /// [name], sanitized by Rust ([kind]: `attachments`, the composer's picker; share-in is
   /// deferred to after v1); returns its VFS path for [submit]. The file belongs to conversation
   /// [conversationId] (the one shown): only a submission while it is shown takes it. Throws
-  /// [UiError] (`invalid`: not a staged file, over 64 MiB, not a conversation); the staged file
+  /// [UiError] (`invalid`: not a staged file, not a conversation); the staged file
   /// is then left for the host to delete.
   Future<String> importAttachment(
     String kind,

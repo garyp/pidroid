@@ -118,6 +118,10 @@ class _SkillsPageState extends State<SkillsPage> {
       rethrow;
     }
     if (picked.isEmpty) return;
+    if (picked.first.error case final error?) {
+      if (mounted) setState(() => _error = error);
+      return;
+    }
     final import = await widget.gateway.importSkill(picked.first.path);
     if (!mounted) return;
     if (import.skill case final review?) {

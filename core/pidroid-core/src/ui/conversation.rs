@@ -27,7 +27,6 @@ use crate::ui::api::types::{
     UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
     UiWaitingState,
 };
-use crate::ui::attachments::MAX_ATTACHMENTS;
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
 pub const MAX_UI_TEXT: usize = 256 * 1024;
@@ -960,7 +959,6 @@ impl FeedLive {
         for send in &mut self.waiting {
             cap_id(&mut send.id, &mut cut);
             cap_text(&mut send.text, &mut cut);
-            send.attachments.truncate(MAX_ATTACHMENTS);
             for name in &mut send.attachments {
                 cap_id(name, &mut cut);
             }
@@ -2360,6 +2358,23 @@ mod tests {
         h.merge_window(None, vec![skipped(1), answer(2, "done"), by(3, "7")]);
         assert_eq!(h.snapshot().items[2].error.as_deref(), Some("fetch failed"));
         assert_eq!(h.shown_failure(failure.clone()), failure);
+    }
+
+    #[test]
+    fn cap_keeps_every_waiting_name() {
+        let mut live: FeedLive = serde_json::from_value(json!({
+            "busy": true,
+            "slots": [],
+            "waiting": [{
+                "id": "1",
+                "state": "waiting",
+                "text": "t",
+                "attachments": (0..20).map(|i| format!("f{i}")).collect::<Vec<_>>(),
+            }],
+        }))
+        .unwrap();
+        live.cap();
+        assert_eq!(live.waiting[0].attachments.len(), 20);
     }
 
     #[test]

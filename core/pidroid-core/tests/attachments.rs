@@ -420,13 +420,34 @@ async fn bad_attachment_paths_refused() {
         let res = within("submit", app.submit_text("hi", vec![bad.clone()])).await;
         assert!(matches!(res, Err(AppError::Invalid(_))), "{bad}: {res:?}");
     }
-    let res = within("submit", app.submit_text("hi", vec![good.clone(); 9])).await;
-    assert!(matches!(res, Err(AppError::LimitExceeded(_))), "{res:?}");
     assert!(server.requests().is_empty(), "nothing was submitted");
 }
 
 #[tokio::test]
-async fn oversize_import_refused() {
+async fn more_than_eight_attachments_submit() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let mut paths = Vec::new();
+    for i in 0..20 {
+        let src = stage(&d, b"ok");
+        paths.push(
+            app.import_attachment("attachments", FIRST, &format!("f{i}.txt"), &src)
+                .await
+                .unwrap(),
+        );
+    }
+    within("submit", app.submit_text("all", paths.clone()))
+        .await
+        .unwrap();
+    let text = text_of(&last_user_content(&server, 0));
+    for path in &paths {
+        assert!(text.contains(&format!("Attached file: {path} (")), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn large_file_imports() {
     let d = dirs();
     let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
     let src = stage(&d, b"");
@@ -436,15 +457,13 @@ async fn oversize_import_refused() {
         .unwrap()
         .set_len((64 << 20) + 1)
         .unwrap();
-    let res = app
+    let path = app
         .import_attachment("attachments", FIRST, "big.bin", &src)
-        .await;
-    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
-    assert!(src.exists(), "left for the caller to delete");
-    assert!(
-        !d.data.join("vfs/inbox/attachments").exists()
-            || tree(&d.data.join("vfs/inbox/attachments")).len() <= 1
-    );
+        .await
+        .unwrap();
+    let placed = d.data.join("vfs").join(&path[1..]);
+    assert_eq!(std::fs::metadata(placed).unwrap().len(), (64 << 20) + 1);
+    assert!(!src.exists(), "moved");
 }
 
 #[tokio::test]

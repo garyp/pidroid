@@ -203,14 +203,16 @@ class FlutterError (
  * A file Kotlin copied into the app's staging directory (`Attachments.stage`): [name] is the
  * provider's display name (untrusted; Rust's `safe_name` cleans it on import), [path] the
  * staging file (named by Kotlin, `att…`), [mime] the provider's type (bytes are copied as
- * they are; a HEIF or AVIF stays one until it is prepared for the model).
+ * they are; a HEIF or AVIF stays one until it is prepared for the model). A picked file that
+ * could not be copied has [error], why in words for the user, and an empty [path] and [mime].
  *
  * Generated class from Pigeon that represents data sent in messages.
  */
 data class StagedFile (
   val name: String,
   val path: String,
-  val mime: String
+  val mime: String,
+  val error: String? = null
 )
  {
   companion object {
@@ -218,7 +220,8 @@ data class StagedFile (
       val name = pigeonVar_list[0] as String
       val path = pigeonVar_list[1] as String
       val mime = pigeonVar_list[2] as String
-      return StagedFile(name, path, mime)
+      val error = pigeonVar_list[3] as String?
+      return StagedFile(name, path, mime, error)
     }
   }
   fun toList(): List<Any?> {
@@ -226,6 +229,7 @@ data class StagedFile (
       name,
       path,
       mime,
+      error,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -236,7 +240,7 @@ data class StagedFile (
       return true
     }
     val other = other as StagedFile
-    return HostApiPigeonUtils.deepEquals(this.name, other.name) && HostApiPigeonUtils.deepEquals(this.path, other.path) && HostApiPigeonUtils.deepEquals(this.mime, other.mime)
+    return HostApiPigeonUtils.deepEquals(this.name, other.name) && HostApiPigeonUtils.deepEquals(this.path, other.path) && HostApiPigeonUtils.deepEquals(this.mime, other.mime) && HostApiPigeonUtils.deepEquals(this.error, other.error)
   }
 
   override fun hashCode(): Int {
@@ -244,10 +248,11 @@ data class StagedFile (
     result = 31 * result + HostApiPigeonUtils.deepHash(this.name)
     result = 31 * result + HostApiPigeonUtils.deepHash(this.path)
     result = 31 * result + HostApiPigeonUtils.deepHash(this.mime)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.error)
     return result
   }
   override fun toString(): String {
-    return "StagedFile(name=$name, path=$path, mime=$mime)"
+    return "StagedFile(name=$name, path=$path, mime=$mime, error=$error)"
   }
 }
 
@@ -495,9 +500,9 @@ interface PidroidHostApi {
    */
   fun takeWhatsNew(): Boolean
   /**
-   * Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
-   * picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
-   * empty when the user backed out.
+   * Shows the photo picker (`PickMultipleVisualMedia`) when [media], else the document
+   * picker (`OpenMultipleDocuments`), and stages what the user picked: one entry per picked
+   * file, those that failed with their reason; empty when the user backed out.
    */
   fun pickAttachments(media: Boolean, callback: (Result<List<StagedFile>>) -> Unit)
   /**

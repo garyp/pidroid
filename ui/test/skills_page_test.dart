@@ -329,6 +329,22 @@ void main() {
     }
   });
 
+  testWidgets('import_says_why_the_file_could_not_be_copied', (tester) async {
+    final (gateway, host) = await pumpPage(tester, [skill('fresh')]);
+    host.nextAttachments = [
+      StagedFile(
+        name: 'pack.tgz',
+        path: '',
+        mime: '',
+        error: 'Not enough free storage.',
+      ),
+    ];
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not enough free storage.'), findsOneWidget);
+    expect(gateway.calls.where((c) => c.startsWith('importSkill')), isEmpty);
+  });
+
   // Plan 2f Task 8: Import takes a skill or a Pi package; a package opens its own review.
   testWidgets('import_routes_package_to_package_review', (tester) async {
     final (gateway, host) = await pumpPage(tester, [skill('fresh')]);

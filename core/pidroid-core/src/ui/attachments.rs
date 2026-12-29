@@ -22,10 +22,6 @@ use crate::app::AppError;
 use crate::broker::Clock;
 use crate::ui::conversation::visible_conversation_id;
 
-/// Largest file one import takes (Global Constraints "Attachment import").
-pub const MAX_IMPORT_BYTES: u64 = 64 << 20;
-/// Most attachments of one submission.
-pub const MAX_ATTACHMENTS: usize = 8;
 /// Longest imported name, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 120;
 /// The staging directory's name inside the app's cache directory.
@@ -144,12 +140,6 @@ pub(crate) fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metad
     if !meta.is_file() {
         return Err(invalid("not a regular file"));
     }
-    if meta.len() > MAX_IMPORT_BYTES {
-        return Err(AppError::Invalid(format!(
-            "the file is {} bytes; attachments are limited to {MAX_IMPORT_BYTES}",
-            meta.len()
-        )));
-    }
     Ok((file, meta))
 }
 
@@ -217,14 +207,7 @@ fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(),
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(target)?;
-        // At most the cap and one byte more: a file that grew is refused.
-        let n = io::copy(
-            &mut io::Read::take(&mut *file, MAX_IMPORT_BYTES + 1),
-            &mut out,
-        )?;
-        if n > MAX_IMPORT_BYTES {
-            return Err(io::Error::other("the file grew past the limit"));
-        }
+        io::copy(file, &mut out)?;
         out.sync_all()
     })();
     match res {
@@ -252,7 +235,7 @@ fn check_conversation(id: &str) -> Result<(), AppError> {
     }
 }
 
-/// Checks the attachments of a submission to `conversation`: at most [`MAX_ATTACHMENTS`], each
+/// Checks the attachments of a submission to `conversation`: each
 /// `/inbox/attachments/<conversation>/<stamp>/<name>` (that conversation's own directory)
 /// naming an existing regular file (not a link) under `vfs_root`.
 pub(crate) fn check_attachments(
@@ -260,12 +243,6 @@ pub(crate) fn check_attachments(
     conversation: &str,
     paths: &[String],
 ) -> Result<(), AppError> {
-    if paths.len() > MAX_ATTACHMENTS {
-        return Err(AppError::LimitExceeded(format!(
-            "{} attachments; at most {MAX_ATTACHMENTS} per message",
-            paths.len()
-        )));
-    }
     for p in paths {
         let shown = p.chars().take(200).collect::<String>();
         let bad = || AppError::Invalid(format!("{shown:?} is not an attachment in /inbox"));
@@ -346,10 +323,7 @@ mod tests {
                 "{bad}"
             );
         }
-        let nine = vec![good.to_string(); 9];
-        assert!(matches!(
-            check_attachments(root, "7", &nine),
-            Err(AppError::LimitExceeded(_))
-        ));
+        let many = vec![good.to_string(); 200];
+        assert!(check_attachments(root, "7", &many).is_ok());
     }
 }

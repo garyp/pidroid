@@ -7,6 +7,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileDescriptor
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 
@@ -43,7 +45,9 @@ class AttachmentsTest {
     fun stagingNameIsGenerated() {
         // P0-3: the provider's display name never names the staging file; it travels as `name`.
         val dir = tempDir()
-        val staged = Attachments.stageStream(ByteArrayInputStream("hello".toByteArray()), "../../x", "text/plain", dir)
+        val staged = Attachments.stageStream(
+            ByteArrayInputStream("hello".toByteArray()), "../../x", "text/plain", dir, null, Volume(100L shl 20),
+        )
         val file = File(staged.path)
         assertEquals(dir.canonicalFile, file.canonicalFile.parentFile)
         assertTrue(file.name, file.name.startsWith("att"))
@@ -52,31 +56,112 @@ class AttachmentsTest {
         assertEquals("hello", file.readText())
         assertEquals(listOf(file.name), dir.list()!!.toList())
         // No name or type: empty name (Rust names it "file"), octet-stream.
-        val bare = Attachments.stageStream(ByteArrayInputStream(ByteArray(0)), null, null, dir)
+        val bare = Attachments.stageStream(ByteArrayInputStream(ByteArray(0)), null, null, dir, null, Volume(100L shl 20))
         assertEquals("", bare.name)
         assertEquals("application/octet-stream", bare.mime)
     }
 
-    @Test
-    fun oversizeStreamRefusedAndNothingLeft() {
-        val dir = tempDir()
-        // MAX_BYTES + 1 bytes, generated (never held in memory).
-        val big = object : InputStream() {
-            var left = Attachments.MAX_BYTES + 1
-            override fun read(): Int = if (left-- > 0) 0 else -1
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                if (left <= 0) return -1
-                val n = minOf(len.toLong(), left).toInt()
-                left -= n
-                return n
-            }
+    /** [size] zero bytes, generated (never held in memory). */
+    private fun zeros(size: Long): InputStream = object : InputStream() {
+        var left = size
+        override fun read(): Int = if (left-- > 0) 0 else -1
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left <= 0) return -1
+            val n = minOf(len.toLong(), left).toInt()
+            left -= n
+            return n
         }
+    }
+
+    /** A volume with [free] bytes, of which everything in the staging directory is taken. */
+    private class Volume(private val free: Long, private val allocatable: Long? = free) : Attachments.Space {
+        val allocations = mutableListOf<Long>()
+        override fun allocatable(dir: File): Long? = allocatable
+        override fun allocate(fd: FileDescriptor, bytes: Long) {
+            allocations += bytes
+        }
+        override fun usable(dir: File): Long = free - dir.listFiles()!!.sumOf { it.length() }
+    }
+
+    private fun refusedForSpace(dir: File, stage: () -> Unit) {
         try {
-            Attachments.stageStream(big, "big.bin", null, dir)
-            fail("staged a file over the cap")
+            stage()
+            fail("staged a file there is no room for")
         } catch (e: Attachments.StageException) {
-            // expected
+            assertEquals("Not enough free storage.", e.message)
         }
         assertEquals(0, dir.list()!!.size)
+    }
+
+    private val mib = 1L shl 20
+
+    @Test
+    fun knownSizeOverAllocatableRefusedBeforeReading() {
+        val dir = tempDir()
+        val unread = object : InputStream() {
+            override fun read(): Int = throw AssertionError("read")
+        }
+        // The reserve must stay free beside the file.
+        refusedForSpace(dir) {
+            Attachments.stageStream(unread, "big", null, dir, 93 * mib, Volume(100 * mib))
+        }
+    }
+
+    @Test
+    fun knownSizeIsAllocatedWithTheReserveAndCutToWhatWasWritten() {
+        val dir = tempDir()
+        val volume = Volume(100 * mib)
+        // The provider says more than it gives.
+        val staged = Attachments.stageStream(zeros(3 * mib), "f", null, dir, 5 * mib, volume)
+        assertEquals(listOf(5 * mib + Attachments.RESERVE_BYTES), volume.allocations)
+        assertEquals(3 * mib, File(staged.path).length())
+    }
+
+    @Test
+    fun spaceFallingUnderTheReserveMidCopyRefused() {
+        val dir = tempDir()
+        // No size, and a size that is too small.
+        for (size in listOf(null, mib)) {
+            refusedForSpace(dir) {
+                Attachments.stageStream(zeros(100 * mib), "big", null, dir, size, Volume(20 * mib))
+            }
+        }
+    }
+
+    @Test
+    fun aFullDiskIsReportedAsSuch() {
+        val dir = tempDir()
+        val full = object : InputStream() {
+            override fun read(): Int = throw IOException("write failed: ENOSPC (No space left on device)")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = read()
+        }
+        refusedForSpace(dir) { Attachments.stageStream(full, "f", null, dir, null, Volume(100 * mib)) }
+    }
+
+    @Test
+    fun aStreamOver64MibStages() {
+        val dir = tempDir()
+        val size = 64 * mib + 1
+        val staged = Attachments.stageStream(zeros(size), "big.bin", null, dir, null, Volume(200 * mib))
+        assertEquals(size, File(staged.path).length())
+    }
+
+    @Test
+    fun everyPickedFileIsAnsweredStagedOrNot() {
+        val out = Attachments.stageEach(
+            (0 until 20).toList(),
+            name = { "f$it" },
+            stage = {
+                when {
+                    it == 3 -> throw Attachments.StageException("Not enough free storage.")
+                    it == 5 -> throw SecurityException("no")
+                    else -> Attachments.Staged("f$it", "/staging/att$it", "text/plain")
+                }
+            },
+        )
+        assertEquals((0 until 20).map { "f$it" }, out.map { it.name })
+        assertEquals(Attachments.Staged("f3", "", "", "Not enough free storage."), out[3])
+        assertEquals(Attachments.Staged("f5", "", "", "The file could not be read."), out[5])
+        assertEquals(18, out.count { it.error == null })
     }
 }

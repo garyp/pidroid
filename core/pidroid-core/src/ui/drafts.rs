@@ -11,12 +11,8 @@ use crate::agent::AgentError;
 use crate::app::{App, AppError, McpKeys};
 use crate::policy::{PolicyError, PolicyStore};
 use crate::ui::api::types::{UiDraft, UiDraftAttachment};
-use crate::ui::attachments::{check_attachments, MAX_ATTACHMENTS};
+use crate::ui::attachments::check_attachments;
 use crate::ui::conversation::visible_conversation_id;
-
-/// Attachments a stored draft may hold: more than one send takes, since messages handed back to the composer (Stop,
-/// Take back) are all kept and Send waits until enough are removed.
-const MAX_DRAFT_ATTACHMENTS: usize = MAX_ATTACHMENTS * 21;
 
 /// UTF-8 bytes of the typed text one send may hold.
 const MAX_SEND_TEXT: usize = 1 << 20;
@@ -190,7 +186,6 @@ fn drop_unusable(vfs_root: &Path, conversation: &str, draft: &mut UiDraft) {
     draft.attachments.retain(|a| {
         check_attachments(vfs_root, conversation, std::slice::from_ref(&a.vfs_path)).is_ok()
     });
-    draft.attachments.truncate(MAX_DRAFT_ATTACHMENTS);
 }
 
 impl App {
@@ -388,6 +383,31 @@ mod tests {
         assert_eq!(draft.text, "one\n\ntwo\n\ntyped since");
         assert_eq!(draft.attachments, [file("a"), file("b"), file("c")]);
         assert_eq!(draft.skill.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn every_usable_attachment_of_a_draft_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("inbox/attachments/2/s")).unwrap();
+        let mut draft = UiDraft {
+            text: String::new(),
+            attachments: (0..200)
+                .map(|i| {
+                    let vfs_path = format!("/inbox/attachments/2/s/{i}");
+                    std::fs::write(dir.path().join(&vfs_path[1..]), "x").unwrap();
+                    UiDraftAttachment {
+                        name: i.to_string(),
+                        vfs_path,
+                        mime: String::new(),
+                    }
+                })
+                .collect(),
+            skill: None,
+            template: None,
+            template_hint: None,
+        };
+        drop_unusable(dir.path(), "2", &mut draft);
+        assert_eq!(draft.attachments.len(), 200);
     }
 
     #[test]

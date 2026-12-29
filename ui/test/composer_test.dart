@@ -394,8 +394,13 @@ void main() {
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
     show(gateway, '2');
     await pickFiles(tester);
-    expect(find.text('The file is over 64 MiB.'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Some files were not attached'), findsOneWidget);
+    expect(find.text('big.bin: The file is over 64 MiB.'), findsOneWidget);
     expect(find.byType(InputChip), findsNothing);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('Some files were not attached'), findsNothing);
   });
 
   testWidgets('other_refusal_shows_fixed_text', (tester) async {
@@ -413,23 +418,82 @@ void main() {
     expect(composerText(tester).text, 'hello');
   });
 
-  testWidgets('at_most_eight_staged', (tester) async {
+  testWidgets('every_failed_file_is_listed_in_one_dialog', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()
       ..nextAttachments = [
-        for (var i = 0; i < 6; i++)
+        StagedFile(
+          name: 'huge.bin',
+          path: '',
+          mime: '',
+          error: 'Not enough free storage.',
+        ),
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+        StagedFile(
+          name: '',
+          path: '',
+          mime: '',
+          error: 'This file cannot be attached.',
+        ),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
+    await pickFiles(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Some files were not attached'), findsOneWidget);
+    expect(find.text('huge.bin: Not enough free storage.'), findsOneWidget);
+    expect(find.text('A file: This file cannot be attached.'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
+    expect(gateway.calls, [
+      'importAttachment(attachments, 2, a.txt, /stage/att1)',
+    ]);
+  });
+
+  testWidgets('any_number_of_files_is_staged_and_sent', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        for (var i = 0; i < 100; i++)
           StagedFile(name: 'f$i.txt', path: '/stage/a$i', mime: 'text/plain'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
     show(gateway, '2');
     await pickFiles(tester);
-    await pickFiles(tester);
-    expect(find.byType(InputChip), findsNWidgets(8));
-    expect(
-      gateway.calls.where((c) => c.startsWith('importAttachment')).length,
-      8,
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsNWidgets(100));
+    // The chips scroll in their own box: the field and Send stay on screen.
+    final chips = find.ancestor(
+      of: find.byType(InputChip).first,
+      matching: find.byType(SingleChildScrollView),
     );
-    expect(find.text('At most 8 attachments per message.'), findsOneWidget);
+    final screen =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(tester.getSize(chips.first).height, lessThanOrEqualTo(screen / 4));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    final submit = gateway.calls.singleWhere((c) => c.startsWith('submit('));
+    expect('/inbox/attachments/2/s/'.allMatches(submit), hasLength(100));
+  });
+
+  testWidgets('send_waits_while_files_are_added', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..holdAttachments = Completer<void>()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
+    await tester.enterText(find.byType(TextField), 'look');
+    await pickFiles(tester);
+    final send = find.widgetWithIcon(IconButton, Icons.send);
+    expect(find.text('Adding files…'), findsOneWidget);
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
+    host.holdAttachments!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Adding files…'), findsNothing);
+    expect(tester.widget<IconButton>(send).onPressed, isNotNull);
   });
 
   // Task 0: attachments belong to the conversation they were imported for.

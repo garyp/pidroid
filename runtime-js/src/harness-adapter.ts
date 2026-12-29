@@ -55,7 +55,7 @@ import { conversationEnv, conversationFolder, isConversationFolder, localDate } 
 import { DEFAULT_CWD, VfsExecutionEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
 import { createImageBudget } from "./image-budget.ts";
-import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./core/attachments/index.ts";
+import { Attachments, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./core/attachments/index.ts";
 import attachmentsPkg from "./core/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./core/approvals/index.ts";
@@ -1158,7 +1158,6 @@ async function admitNow(
   if (typeof text !== "string") throw new Error("invalid: text must be a string");
   const paths = attachments ?? [];
   if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) throw new Error("invalid: attachments must be paths");
-  if (paths.length > MAX_ATTACHMENTS) throw new Error(`LimitExceeded: at most ${MAX_ATTACHMENTS} attachments`);
   if (skill != null && (typeof skill !== "string" || skill === "")) throw new Error("invalid: skill must be a name");
   if (template != null && (typeof template !== "string" || template === "")) {
     throw new Error("invalid: template must be a name");

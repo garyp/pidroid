@@ -60,8 +60,9 @@ abstract interface class Host {
   Future<bool> takeWhatsNew();
 
   /// Shows the photo picker ([media]) or the document picker and stages what the user picked
-  /// (at most 8 files) in the host's staging directory; empty when the user backed out. Each
-  /// file still needs `Gateway.importAttachment('attachments', conversationId, …)`. Throws [HostError].
+  /// into the host's staging directory (one entry per file, failures with their reason); empty
+  /// when the user backed out. Each file still needs
+  /// `Gateway.importAttachment('attachments', conversationId, …)`. Throws [HostError].
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media});
 
   /// Shows the system save picker for a [mime] file (only `text/markdown`) suggesting
