@@ -1,6 +1,6 @@
 ---
 id: pid-vzsn
-status: open
+status: in_progress
 deps: [pid-vx0r]
 links: []
 created: 2026-12-29T13:46:06Z
