@@ -16,3 +16,25 @@ isomorphic-git's statusMatrix on a repository with 9,900 files in one folder end
 
 statusMatrix, checkout and pull on 9,999 files in one folder finish, or are refused with a plain message, without restarting the runtime.
 
+
+## Notes
+
+**2026-12-29T00:05:23Z**
+
+2026-12-29, PR #366: `checkTree` refuses a commit with more than 3,000 files and folders directly in one folder (`MAX_FOLDER_ENTRIES` in iso.ts) for statusMatrix, checkout, pull, merge, fastForward, cherryPick, abortMerge, stash and listFiles with a ref. This stays open for 2.6.0: handle such folders, and close the gaps below.
+
+The reviewer's results, all files in one folder (desktop, debug build; 2 s is the default CPU slice, 0.5 s a slow phone's):
+
+| Files | Command | 2 s | 0.5 s |
+|---|---|---|---|
+| 9,900 | statusMatrix, pull | HeapExhausted | not run |
+| 9,900 | checkout back to a small branch, abortMerge | CpuBudgetExceeded | not run |
+| 9,900 | merge, checkout of it | works | not run |
+| 6,000 | pull | works, 200 MiB | CpuBudgetExceeded |
+| 5,000 | pull | works with paths of 135 bytes, 185 MiB | CpuBudgetExceeded |
+| 4,000 | abortMerge | not run | CpuBudgetExceeded |
+| 3,000 | statusMatrix, pull, abortMerge | not run | works, 120 MiB |
+
+What can still get past the check:
+- Files that are staged but not committed: `HEAD` stands for the index and the work tree, so a wide folder that only the index has is not seen.
+- Several folders at the limit side by side: with 9,000 files in three folders of 3,000, pull ends in CpuBudgetExceeded at 0.5 s, and works at 2 s (244 MiB). At 0.5 s, pull and statusMatrix work with two folders of 3,000 (201 MiB) and with nine of 1,000 (160 MiB).

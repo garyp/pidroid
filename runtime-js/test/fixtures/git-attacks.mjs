@@ -44,8 +44,8 @@ const PACKS = {
   /** 9,000 files with paths of 3,800 bytes, which storage takes. */
   "long-paths": put => {
     const blob = put("blob", Buffer.from("x\n"));
-    const files = Array.from({ length: 9000 }, (_, i) => entry("100644", String(i).padStart(5, "0"), blob));
-    return nested(put, put("tree", Buffer.concat(files)), 15);
+    const files = put("tree", Buffer.concat(Array.from({ length: 1000 }, (_, i) => entry("100644", String(i).padStart(5, "0"), blob))));
+    return nested(put, put("tree", Buffer.concat(Array.from({ length: 9 }, (_, i) => entry("40000", String(i), files)))), 15);
   },
   /** A delta of 1 KB that makes 3 GB, and one on that. */
   "large-delta": (put, w) => {

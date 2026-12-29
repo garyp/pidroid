@@ -398,18 +398,19 @@ async function treeOf(fs: IsoBase["fs"], dir: string, ref: string): Promise<stri
 }
 
 /**
- * What the commands that load every file of a commit take it from, for `checkTree`: refs, or ids. What `checkout` writes
- * is looked at more closely, and what a merge or pull finds only as it runs is checked then.
+ * What the commands that load every file of a commit take it from, for `checkTree`: refs, or ids. `HEAD` stands for the
+ * index and the work tree. What `checkout` writes is looked at more closely, and what a merge or pull finds only as it
+ * runs is checked then.
  */
 async function loadedRefs({ objects }: IsoBase["fs"], op: string, options: Record<string, any>): Promise<string[]> {
   const head = "HEAD";
   switch (op) {
     case "statusMatrix":
-      return [options.ref ?? head];
+      return [options.ref ?? head, head];
     case "listFiles":
       return options.ref ? [options.ref] : [];
     case "abortMerge":
-      return [options.commit ?? head];
+      return [options.commit ?? head, head];
     case "stash":
       return [head];
     case "pull":
@@ -450,7 +451,7 @@ const tool = defineTool({
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
     "refuses a folder that already has files, and defaults to one branch and depth 1. In a repository of more than 10,000 " +
-    "files only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +
+    "files, or more than 3,000 in one folder, only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +
@@ -549,7 +550,7 @@ const tool = defineTool({
         if (await isUnfinished(env, context, gitdir)) return failure(`The clone in ${dir} did not finish. Clone it again.`);
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
-      if (needsIndexFirst(op, options)) await checkIndex(env, context, gitdir);
+      const indexed = needsIndexFirst(op, options) && (await checkIndex(env, context, gitdir));
       const filepaths = options.filepaths && list(options.filepaths).map(String);
       if (op === "checkout" && !options.noCheckout && !options.restoreFromIndex) {
         const ref = String(options.ref || "HEAD");
@@ -563,9 +564,11 @@ const tool = defineTool({
       const checked = new Set<string | undefined>([undefined]);
       const check = async (tree: string | undefined): Promise<void> => {
         if (checked.has(tree)) return;
-        await checkTree(objects, tree as string, pace, op === "statusMatrix" ? filepaths : undefined);
+        await checkTree(objects, tree as string, pace, op === "statusMatrix" || op === "checkout" ? filepaths : undefined);
         checked.add(tree);
       };
+      // It goes through the files of the index too, to delete those that the new commit lacks.
+      if (op === "checkout" && indexed) await check(await treeOf(fs, dir, "HEAD"));
       for (const ref of await loadedRefs(fs, op, options)) if (typeof ref === "string") await check(await treeOf(fs, dir, ref));
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");

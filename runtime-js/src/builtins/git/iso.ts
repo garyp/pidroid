@@ -17,8 +17,15 @@ export const MAX_INDEX_FILES = 10_000;
  * grows with its paths too: 10,000 files with paths of 250 bytes stop the runtime, and of 160 do not.
  */
 export const MAX_INDEX_BYTES = 2_500_000;
+/**
+ * The most files and folders directly in one folder of such a commit. isomorphic-git works on all of them in one go:
+ * with a slow phone's CPU slice, 4,000 stop the runtime.
+ */
+export const MAX_FOLDER_ENTRIES = 3_000;
 export const TOO_MANY_FILES =
   "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
+export const FOLDER_TOO_LARGE =
+  "This repository has a folder with more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.";
 export const PATHS_TOO_LONG =
   "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work.";
 /** The most bytes a server sends before a pack. A fetch from a very large repository has about 50 for each shallow commit. */
@@ -230,15 +237,19 @@ export class Writes {
   }
 }
 
-/** Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES` or is very large. Only its header is read. */
-export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: string): Promise<void> {
+/**
+ * Refuses the index of `gitdir` when it lists more than `MAX_INDEX_FILES` or is very large. Only its header is read.
+ * `false` when there is no index.
+ */
+export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: string): Promise<boolean> {
   const opened = await env.openBinaryReader(`${gitdir}/index`, undefined, context);
-  if (!opened.ok && opened.error.code === "not_found") return;
+  if (!opened.ok && opened.error.code === "not_found") return false;
   const reader = must(opened);
   try {
     const b = must(await reader.read(0, 12, context));
     if (b.length === 12 && new DataView(b.buffer, b.byteOffset, 12).getUint32(8) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
     if (must(await reader.info(context)).size > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
+    return true;
   } finally {
     await reader.close(context);
   }

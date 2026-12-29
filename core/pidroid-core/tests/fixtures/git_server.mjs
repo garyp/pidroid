@@ -6,7 +6,7 @@
 // and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest`, a
 // repository `largest` is served too, whose pack has as many objects as PiDroid takes, and with `hostile` a repository
 // `hostile`, whose small pack makes many large objects. With `files=N`, `demo` has a branch `many` of N small files, 20
-// to a folder; with `film`, a branch `film` with one file of 300 MB that does not compress. With `attack=KIND`, a
+// to a folder, or M with `per=M`; with `film`, a branch `film` with one file of 300 MB that does not compress. With `attack=KIND`, a
 // repository `attack` is served as the hostile server KIND of `git-attacks.mjs` does it.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -94,8 +94,9 @@ function addBranch(bare, name, files) {
 }
 
 function* manyFiles(count) {
+  const per = Number(option("per") ?? 20);
   for (let i = 0; i < count; i++) {
-    const d = Math.floor(i / 20);
+    const d = Math.floor(i / per);
     yield [`src/d${Math.floor(d / 40)}/e${d % 40}/file${i}.txt`, `file ${i} ${crypto.createHash("sha256").update(String(i)).digest("hex").slice(0, 40)}\n`];
   }
 }

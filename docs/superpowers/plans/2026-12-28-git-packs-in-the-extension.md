@@ -252,6 +252,11 @@ commit before the branch moves. An index, or a tree that would make one, over 2.
 isomorphic-git's work grows with the paths: "The paths of this repository's files are too long for PiDroid to run git
 status, checkout, switch or pull. Clone, add, commit and push still work."
 
+A tree with more than `MAX_FOLDER_ENTRIES` = 3,000 files and folders directly in one folder is refused too, as
+isomorphic-git works on a whole folder in one go (pid-nz33): "This repository has a folder with more than 3,000 files.
+PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work." `HEAD`
+stands for the index and the work tree in this check, so files that are staged but not committed can get past it.
+
 `pull` checks the present index and commit before it fetches. A refused command changes nothing in the work tree, the
 index or the branches; a refused `pull` keeps what it fetched. While file writes that hold more than 8 MiB are
 waiting, `objects.read` and file reads wait too, so a checkout of many files does not hold them all.

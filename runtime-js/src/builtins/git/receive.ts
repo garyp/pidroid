@@ -25,7 +25,8 @@ export const MAX_PACK_OBJECTS = 1_500_000;
 const MAX_DEPTH = 4096;
 /**
  * What the temporary files of objects made from deltas take at once. A delta of a few bytes can make gigabytes, so
- * without a limit a small pack could fill the phone. A whole object is as large as the server sent it, and has none.
+ * without a limit a small pack could fill the phone. A whole object has no limit, though it is sent compressed and so
+ * can be far larger than what the server sends.
  */
 const MAX_TEMPORARY = 4 * 2 ** 30;
 /** How old a temporary file is when no receive can still be writing it. */

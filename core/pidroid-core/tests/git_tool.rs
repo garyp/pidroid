@@ -870,6 +870,58 @@ async fn whole_tree_commands_on_the_most_files_they_take() {
     rig.close().await;
 }
 
+/// The same with as many files in one folder as they take, and with one more. All else works above that too.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_on_the_widest_folder_they_take() {
+    let refused = "This repository has a folder with more than 3,000 files.";
+    let url = format!("{REMOTE}/demo.git");
+    let file = "src/d0/e0/file1.txt";
+    let pull = json!({"op": "pull", "args": {"url": url, "ref": "many"}});
+    let small = json!({"op": "checkout", "args": {"ref": "main"}});
+    let whole_tree = [
+        json!({"op": "statusMatrix"}),
+        pull,
+        json!({"op": "abortMerge"}),
+        small.clone(),
+    ];
+    let mut calls = vec![
+        clone_of("many"),
+        json!({"op": "fetch", "args": {"url": url, "ref": "main", "singleBranch": true}}),
+        json!({"op": "branch", "args": {"ref": "main", "object": "refs/remotes/origin/main"}}),
+        json!({"op": "add", "args": {"filepath": file}}),
+        json!({"op": "commit", "args": {"message": "one"}}),
+        push("many"),
+    ];
+    let changes = calls.len();
+    calls.extend(whole_tree);
+    calls.push(json!({"op": "checkout", "args": {"ref": "many"}}));
+    calls.push(small);
+    for files in [3000, 3001] {
+        let server = GitServer::with_args(&[&format!("files={files}"), &format!("per={files}")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        for (i, call) in calls.iter().enumerate() {
+            let op = call["op"].as_str().unwrap();
+            if i == 3 {
+                std::fs::write(repo.join(file), "changed").unwrap();
+            }
+            if i < changes || files == 3000 {
+                rig.ok(&format!("{op} with {files} files in one folder"))
+                    .await;
+            } else {
+                let (text, _) = rig.next().await;
+                assert!(text.contains(refused), "{call}: {text}");
+            }
+            if i + 1 == changes {
+                assert_pushed(&server, &repo, "many");
+            }
+        }
+        assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+        rig.close().await;
+    }
+}
+
 fn push(branch: &str) -> Value {
     json!({"op": "push", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
 }

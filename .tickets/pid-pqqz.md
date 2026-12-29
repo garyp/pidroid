@@ -25,3 +25,7 @@ Product manager, 2026-12-28: P2. add, commit and push at any file count move int
 **2026-12-28T20:55:51Z**
 
 2026-12-28: moves to 2.6.0. add, commit, status of one file and push work at any file count (98,000 files on an emulator). With 9,999 files and a 0.5 s CPU slice on a desktop, and 9,990 files on an emulator, statusMatrix, checkout, merge, pull and resetIndex all work, so the limit stays 10,000.
+
+**2026-12-29T00:05:23Z**
+
+2026-12-29, from the review of PR #366: abortMerge on 9,900 files at 20 to a folder works but takes 113 s (desktop, debug build). With 3,000 files in one folder it takes 35 s at a 0.5 s CPU slice. Make it faster with the rest of this.
