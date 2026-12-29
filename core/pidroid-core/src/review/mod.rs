@@ -4,6 +4,7 @@
 //! knows no kind: each kind keeps its snapshots and says how to prepare, describe and apply one (the extension kind is
 //! `crate::ext::review`).
 
+pub(crate) mod diff;
 mod store;
 
 use std::future::Future;

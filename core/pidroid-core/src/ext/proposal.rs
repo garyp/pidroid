@@ -40,7 +40,7 @@ pub const MAX_DIFF_LINES: usize = 3_000;
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
 /// How long one file's diff may search for the smallest edit before it settles for a larger one
 /// (`similar`'s deadline): the input is the agent's.
-const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
