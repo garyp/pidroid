@@ -1,8 +1,8 @@
 ---
 id: pid-018t
-status: in_progress
+status: closed
 deps: []
-links: [pid-hyyl]
+links: [pid-hyyl, pid-urck]
 created: 2026-12-27T03:43:35Z
 type: bug
 priority: 2
@@ -34,3 +34,7 @@ Cause found by strace: rquickjs-core 0.15.0 src/value/promise.rs:74 println!s 'p
 **2026-12-29T16:43:16Z**
 
 2026-12-29: ext_propose::shipped_example_installs_and_shares failed in the 2.5.0 release's full suite and in 2 of 5 reruns alone, and cost release time. Raised to P2 and tagged for 2.6.0.
+
+**2026-12-29T20:06:17Z**
+
+Cause: RuntimeHandle::shutdown poisons the engine before stopping it, so a job's cancelled timers still waiting to settle are resolved under an interrupt handler that says stop. QuickJS polls that handler once every 10,000 calls or jumps, so now and then a resolve throws 'interrupted', and rquickjs-core 0.15.0 (the latest release; its master does the same) prints it with println!. In the desktop child stdout was the frame pipe: the core read a bad frame and killed the child ('the sandbox stopped unexpectedly'; also a missing proposal card, since propose_extension failed). Fixed in pidroid-runtime: frames go on a duplicate of stdout and fd 1 is pointed at stderr. The phone's frames go over their own pipes, not fd 1 (not tested on a device). The 30 s 'timed out' failures seen only under heavy oversubscription are pid-urck.

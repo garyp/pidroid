@@ -846,14 +846,17 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
         }
         // Leaves a grandchild holding its output (in its process group), then stays silent:
         // only a kill of the whole group ends that output.
-        "fork-hold"
-            if std::process::Command::new("/bin/sleep")
-                .arg("1000")
-                .stdin(std::process::Stdio::null())
-                .spawn()
-                .is_err() =>
-        {
-            exit_now();
+        "fork-hold" => {
+            let held = output.try_clone().and_then(|output| {
+                std::process::Command::new("/bin/sleep")
+                    .arg("1000")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(output)
+                    .spawn()
+            });
+            if held.is_err() {
+                exit_now();
+            }
         }
         _ => {}
     }
