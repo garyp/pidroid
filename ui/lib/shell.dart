@@ -94,9 +94,11 @@ const bugReportMime = 'application/zip';
 const bugReportNote =
     'This file contains the full conversation as raw data, including anything tools '
     'returned. It also says what the assistant was running when it ran out of '
-    'memory or time (counts and built-in tool names, no content). Saved keys and '
-    'sign-ins are blanked out, but keys that were changed or removed, or text you '
-    'pasted yourself, may still appear. Share it only with people you trust.';
+    'memory or time (counts and built-in tool names, no content), how the app\'s '
+    'processes have run (restarts, timings, memory) and your phone\'s model, system '
+    'version and memory. Saved keys and sign-ins are blanked out, but keys that were '
+    'changed or removed, or text you pasted yourself, may still appear. Share it '
+    'only with people you trust.';
 
 /// Now in the phone's local time as `yyyy-mm-dd hh:mm` (a Markdown export's time).
 String exportedAt([DateTime? at]) {
