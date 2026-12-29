@@ -17,6 +17,7 @@ import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, declareToolTraits, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { ownerOf, stampTool, toolOwners } from "./core/install.ts";
 import { collectComputed, computedDeclaration } from "./computed-permissions.ts";
+import { notePreparer, watchHook } from "./asked-by.ts";
 import { outsideRun, wrappedExecute } from "./wrapped-execute.ts";
 import { hostCall } from "./host.ts";
 import { checkCommands, clearExtensionUi, OLD_STYLE_MARK, oldStyleUse, sealUi, setExtensionUi, type CommandSpec } from "./pidroid/ui.ts";
@@ -230,6 +231,7 @@ function foreignWrap(ext: string, w: ToolWrap): Wrap {
     const made = apply({ ...base, execute: outsideRun });
     const { description, parameters, prepareArguments, subject } = made;
     const around = made.execute !== outsideRun && ownerOf(base.name) !== undefined;
+    notePreparer(ext, base.prepareArguments, prepareArguments);
     return {
       ...base,
       description,
@@ -313,7 +315,7 @@ export async function installExtension(
     name,
     tools: found.flatMap(e => e.tools ?? []).map(readOnce),
     sections: found.flatMap(e => e.sections ?? []),
-    hooks: found.flatMap(e => e.hooks ?? []),
+    hooks: found.flatMap(e => e.hooks ?? []).map(h => watchHook(name, { task: h.task, handlers: readOnce(h.handlers) })),
     wraps: found.flatMap(e => e.wraps ?? []).map(readOnce),
     tasks: found.flatMap(e => e.tasks ?? []),
   };

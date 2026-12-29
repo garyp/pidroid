@@ -205,7 +205,7 @@ test("install_extension_stamps_results", async () => {
   const tool = registry.snapshot().extension("stamped").tools[0];
   // `stampTool` binds the unbound run through the gate (`ensureBound`).
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
-  const result = await tool.execute({}, { details: () => {}, snapshot: async () => undefined }, {});
+  const result = await tool.execute({}, { details: () => {}, memo: async () => undefined, snapshot: async () => undefined }, {});
   useHost({});
   assert.deepEqual(result.details, { _pidroid: { ext: "stamped", ver: "3.1.0" } });
 });
@@ -257,7 +257,7 @@ function runPlain(registry, args = { a: 1, b: 2 }, api = {}) {
   const context = m.withCancel(m.BACKGROUND_CONTEXT).context;
   m.bindCall(context, "k");
   m.holdLease("7", "k");
-  const full = { taskId: 7, conversationId: 1, details: async () => {}, output: () => {}, diagnostic: () => {}, snapshot: async () => undefined, env: { cwd: "/workspace", call: "k" }, ...api };
+  const full = { taskId: 7, conversationId: 1, details: async () => {}, output: () => {}, diagnostic: () => {}, memo: async () => undefined, snapshot: async () => undefined, env: { cwd: "/workspace", call: "k" }, ...api };
   return resolved(registry, "plain").execute(args, full, context);
 }
 
@@ -489,7 +489,7 @@ test("a wrap of the extension's own tool may call it with other arguments, any n
   });
   const tool = resolved(registry, "each");
   assert.equal(tool.description, "own");
-  await tool.execute({ items: ["a", "b"] }, { taskId: 1, details: () => {}, snapshot: async () => undefined }, {});
+  await tool.execute({ items: ["a", "b"] }, { taskId: 1, details: () => {}, memo: async () => undefined, snapshot: async () => undefined }, {});
   useHost({});
   assert.deepEqual(got, [{ item: "a", limit: 10 }, { item: "b", limit: 10 }]);
   assert.equal(checked.length, 1);
@@ -577,7 +577,7 @@ async function assertGreets(tool) {
 
 /** Runs `tool` as the Harness does, unstamped results aside. */
 async function output(tool) {
-  const api = { taskId: 1, conversationId: 1, snapshot: async () => undefined, details: async () => {} };
+  const api = { taskId: 1, conversationId: 1, memo: async () => undefined, snapshot: async () => undefined, details: async () => {} };
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
   const result = await tool.execute({}, api, m.BACKGROUND_CONTEXT);
   useHost({});

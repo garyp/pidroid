@@ -68,7 +68,9 @@ disabled while the field is blank.
 
 ## Limits
 
-- The header's asker is an integrity aid, not a boundary (owner decision 13): an installed extension's tool can call
-  `ask_user` as a nested call, and the question then reads "Assistant asks", as when the extension asks the model to ask.
+- The header's asker is an integrity aid, not a boundary (owner decision 13). It names the installed extensions whose
+  code ran `ask_user` through `executeTool`, directly or further up, or changed the arguments of a call on that way
+  (`runtime-js/src/asked-by.ts`). It does not name one that only asks the model to ask, in a prompt section or a tool
+  description: that question reads "Assistant asks".
 - A question's extension turned off or replaced cancels its dialog. A dialog a restore dropped is reported to the model
   as dismissed at the next start.

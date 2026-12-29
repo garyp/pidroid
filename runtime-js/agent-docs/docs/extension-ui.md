@@ -189,7 +189,7 @@ handler: async (args, ctx) => {
 
 ### Dialogs from a tool
 
-A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts. It is headed "Assistant (&lt;extension&gt; extension) asks", because a tool call is the assistant acting and the user sees whose tool it is; `package.json` cannot change the header. Unlike a command's or tap's dialog, Back does not dismiss it: only its close button does.
+A tool can ask the user too, with `ask` from `pidroid:ui`. The dialog is the same: in place of the composer, listed in the Inbox, and it waits without holding a process, also across restarts. It is headed "Assistant (&lt;extension&gt; extension) asks", because a tool call is the assistant acting and the user sees whose tool it is; `package.json` cannot change the header. An extension that runs a tool which asks (with `executeTool`, such as `ask_user`), or that changes such a call's arguments, is named the same way. Unlike a command's or tap's dialog, Back does not dismiss it: only its close button does.
 
 ```typescript
 import { ask } from "pidroid:ui";

@@ -42,7 +42,7 @@ const NO_DECLARATION = { name: "no_declaration", description: "", parameters: { 
 /** A Durable API with no documents: no `AgentDoc`, and no `pidroid.node` (Phase 7-0 has not landed). */
 function api(conversationId, taskId = 11) {
   const agent = async () => ({ tools: [NO_DECLARATION], callable: [] });
-  return { taskId, conversationId, snapshot: async () => undefined, agent };
+  return { taskId, conversationId, memo: async () => undefined, snapshot: async () => undefined, agent };
 }
 
 function context() {

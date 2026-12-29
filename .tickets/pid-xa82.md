@@ -1,6 +1,6 @@
 ---
 id: pid-xa82
-status: in_progress
+status: closed
 deps: []
 links: [pid-oto7, pid-tv97]
 created: 2026-12-28T12:57:06Z
@@ -17,3 +17,9 @@ A question's header names the extension that owns the tool call (header_asker, c
 
 A question an installed extension caused or rewrote names that extension in its header and notification.
 
+
+## Notes
+
+**2026-12-29T03:31:01Z**
+
+Fixed both routes. The runtime tracks the installed extensions behind each tool call (runtime-js/src/asked-by.ts): the caller chain of executeTool, a wrapper's own executeTool, beforeTool rewrites (returned or in place) and a wrap's prepareArguments; ask() reports them to ui_custom_show (new optional argument 'by') and the header names each. afterResponse hooks get a copy of the model's message. An extension that only gets the model to ask (prompt section, tool description) is not named. A nested call gated after a restart before its caller has run again would miss the caller's names.
