@@ -685,6 +685,7 @@ const tool = defineTool({
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
         });
       }
+      // A note here always says that the list in `result` is capped.
       return success(op, result, { note, capped: note !== undefined });
     } catch (e) {
       if (signal.aborted) throw e;
