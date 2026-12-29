@@ -10,6 +10,7 @@ import app.pidroid.anytype.LibraryAnytypePort
 import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeClient
 import app.pidroid.device.DeviceSources
+import android.os.ParcelFileDescriptor
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
@@ -113,6 +114,23 @@ class HostBridge(context: Context) {
      */
     fun convert(op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply =
         ConvertClient.convert(context, op, params, input, readLimit, timeoutMs)
+
+    /**
+     * A streamed conversion in a `ConvertService` process of its own ([ConvertClient.stream]) of
+     * what the pipe [inputFd] gives, which this call takes: `[handle, readFd]`; Rust owns the
+     * output's descriptor and ends the stream with [convertStreamClose]. Blocks while the
+     * service binds.
+     */
+    fun convertStream(op: Int, params: LongArray, inputFd: Int): IntArray =
+        ParcelFileDescriptor.adoptFd(inputFd).use { input ->
+            val stream = ConvertClient.stream(context, op, params, input)
+            intArrayOf(stream.handle, stream.output.detachFd())
+        }
+
+    /** Kills the streamed conversion [handle] by unbinding it ([ConvertClient.streamClose]). */
+    fun convertStreamClose(handle: Int) {
+        ConvertClient.streamClose(handle)
+    }
 
     /**
      * A fresh isolated `CodemodeService` process for one codemode script ([CodemodeClient.spawn]):

@@ -45,6 +45,10 @@ object RuntimeEvidence {
     fun killedChildAlive(pid: Int): Boolean? =
         synchronized(killed) { killed.lastOrNull { it.first == pid }?.second }?.pingBinder()
 
+    /** The pids the bound agent-runtime children reported whose processes still answer. */
+    fun runtimePids(): Set<Int> =
+        runtimes.keys.mapNotNull { bound[it] }.filter { it.second.asBinder().pingBinder() }.map { it.first }.toSet()
+
     /**
      * The newest bound runtime child's own PSS in KiB ([IRuntime.memory], self-reported, for the
      * perf record only), or -1 when none is bound or it does not answer.

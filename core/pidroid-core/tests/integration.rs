@@ -45,6 +45,8 @@ mod backup;
 mod broker;
 mod bundle_op;
 #[cfg(feature = "test-hooks")]
+mod bundle_probe;
+#[cfg(feature = "test-hooks")]
 mod bytes;
 #[cfg(feature = "test-hooks")]
 mod calendar_source;

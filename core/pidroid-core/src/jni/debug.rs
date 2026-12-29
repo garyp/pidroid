@@ -3,11 +3,13 @@
 //! Later tasks add their ops to [`call`]. `startMockProvider()` starts the debug mock model server
 //! (`test_support::mock_provider`, spec C25) the debug APK's turns go to.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ::jni::objects::{JObject, JString};
 use ::jni::EnvUnowned;
+use pidroid_convert_wire::{BUNDLE_DEADLINE, UNCAPPED};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use test_support::mock_provider::{McpOAuthArm, MockProvider, OAuthArm, MOCK_PORT};
@@ -20,7 +22,10 @@ use crate::broker::capability::Mode;
 use crate::broker::path::{self, Match, Verb};
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, JobScope, SystemClock};
 use crate::conformance;
-use crate::convert::{ConvertError, ImageLimits};
+use crate::convert::{
+    ConvertError, Converter, ImageLimits, Op, BUNDLE_MAX_OUTPUT_BYTES,
+};
+use crate::convert_probe::{self, write_probe_tar};
 use crate::disk_space::DiskSpace;
 use crate::html_text::CONVERT_TIMEOUT;
 use crate::jsbuild::packages::{download, tarball_url, LockEntry};
@@ -497,6 +502,97 @@ fn package_fetch(core: &Core, a: PackageArgs) -> Result<Value, String> {
     out
 }
 
+/// `convertStreamBundle {}`: a small tree bundled through the isolated service both ways, held
+/// whole and streamed: `{same, bytes}`.
+fn convert_stream_bundle(core: &Core) -> Result<Value, String> {
+    let config = json!({
+        "shims": {}, "inject": [],
+        "pidroidModules": {"surface": ["ext"], "device": ["ext"], "html": ["ext"]},
+        "publicBuiltins": [], "virtualSpecs": [], "stampedPackages": [],
+        "banned": [], "required": [], "noSideEffects": [], "browserBuilds": [],
+        "preludeMarker": "(function (bridge,"
+    });
+    let mut tree = pidroid_bundle::Tree::default();
+    tree.files.insert(
+        "build-config.json".into(),
+        config.to_string().into_bytes(),
+    );
+    tree.files.insert(
+        "src/entry.ts".into(),
+        b"export const x: number = 1;\n".to_vec(),
+    );
+    let tar = tree.to_tar();
+    let op = Op::Bundle {
+        max_out: BUNDLE_MAX_OUTPUT_BYTES,
+    };
+    let whole = core
+        .bridge
+        .run(op, &tar, BUNDLE_MAX_OUTPUT_BYTES + 2, BUNDLE_DEADLINE)
+        .map_err(|e| e.to_string())?;
+    let mut streamed = Vec::new();
+    core.bridge
+        .open(op, Box::new(std::io::Cursor::new(tar)), BUNDLE_DEADLINE)
+        .map_err(|e| e.to_string())?
+        .read_to_end(&mut streamed)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({ "same": whole == streamed, "bytes": streamed.len() }))
+}
+
+/// The base tree, as the agent's start installed it.
+fn base_tree(core: &Core) -> Result<pidroid_bundle::Tree, String> {
+    crate::jsbuild::install_base_unseeded(&core.app.cfg.agent.data_dir)
+        .and_then(|base| base.load_tree_verified())
+        .map_err(|e| format!("the base tree: {e}"))
+}
+
+/// A folder of the probes', in the cache directory, emptied first.
+fn probe_dir() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("selftest-probe");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// `convertStreamKill {}`: starts a streamed bundle that takes seconds and closes it while it
+/// runs: `{closedAfterMs}`. The self-test then checks that the process died.
+fn convert_stream_kill(core: &Core) -> Result<Value, String> {
+    let dir = probe_dir()?;
+    let tar = dir.join("kill.tar");
+    write_probe_tar(&base_tree(core)?, 16, 160, &tar).map_err(|e| e.to_string())?;
+    let input = std::fs::File::open(&tar).map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let op = Op::Bundle { max_out: UNCAPPED };
+    let stream = core
+        .bridge
+        .open(op, Box::new(input), BUNDLE_DEADLINE)
+        .map_err(|e| e.to_string())?;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    drop(stream);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(json!({ "closedAfterMs": started.elapsed().as_millis() as u64 }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BundleProbeArgs {
+    /// The size of the generated modules, and into how many files.
+    megabytes: usize,
+    files: usize,
+    mode: convert_probe::Mode,
+}
+
+/// `packageBundleProbe {megabytes, files, mode}`: [`convert_probe::bundle_probe`] of the base
+/// tree and the generated modules through the isolated converter.
+fn package_bundle_probe(core: &Core, a: BundleProbeArgs) -> Result<Value, String> {
+    let dir = probe_dir()?;
+    let tar = dir.join("probe.tar");
+    // The base tree is let go before the measurement starts.
+    write_probe_tar(&base_tree(core)?, a.megabytes, a.files, &tar).map_err(|e| e.to_string())?;
+    let report = convert_probe::bundle_probe(core.bridge.as_ref(), &tar, &dir, a.mode);
+    let _ = std::fs::remove_dir_all(&dir);
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
@@ -552,6 +648,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
             })
         }),
         "packageFetch" => package_fetch(core()?, parse(op, args)?),
+        "packageBundleProbe" => package_bundle_probe(core()?, parse(op, args)?),
+        "convertStreamBundle" => convert_stream_bundle(core()?),
+        "convertStreamKill" => convert_stream_kill(core()?),
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
         "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),

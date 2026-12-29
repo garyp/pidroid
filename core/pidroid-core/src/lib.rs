@@ -42,6 +42,8 @@ frb_hidden! {
     pub mod datadir;
     pub mod device;
     pub mod convert;
+#[cfg(feature = "test-hooks")]
+pub mod convert_probe;
     pub mod diag;
     pub mod disk_space;
     pub mod egress;

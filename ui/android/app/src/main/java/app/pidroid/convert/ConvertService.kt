@@ -50,6 +50,27 @@ class ConvertService : Service() {
             Thread(null, { run(op, params, input, size, write, timeoutMs) }, "convert", CONVERT_STACK_BYTES).start()
             return read
         }
+
+        override fun stream(op: Int, params: LongArray, input: ParcelFileDescriptor): ParcelFileDescriptor {
+            val (read, write) = ParcelFileDescriptor.createPipe()
+            // Rust owns both from here.
+            val inFd = input.detachFd()
+            val outFd = write.detachFd()
+            Thread(null, { runStream(op, params, inFd, outFd) }, "convert-stream", CONVERT_STACK_BYTES).start()
+            return read
+        }
+    }
+
+    /** Runs [op] from [inFd] to [outFd] ([IConvert.stream]); both are closed by the converter. */
+    private fun runStream(op: Int, params: LongArray, inFd: Int, outFd: Int) {
+        val started = SystemClock.uptimeMillis()
+        try {
+            ConvertNative.stream(op, params, inFd, outFd)
+            Log.i(TAG, "op $op streamed in ${SystemClock.uptimeMillis() - started} ms; ${peakRss()}")
+        } catch (e: RuntimeException) {
+            // The output ends without its status byte, which the reader takes as a failure.
+            Log.w(TAG, "streamed op $op failed: ${e.message}")
+        }
     }
 
     /** Runs [op] on [size] bytes of [input] into [out] ([IConvert.convert]), under a watchdog. */
@@ -97,7 +118,10 @@ class ConvertService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder = binder
+    override fun onBind(intent: Intent): IBinder {
+        DebugHooks.convertServiceBound(intent)
+        return binder
+    }
 
     /** This process's peak resident set (`VmHWM` in /proc/self/status). */
     private fun peakRss(): String = try {
