@@ -172,6 +172,9 @@ UiSurfaceInput pinInput(
   conversationId: conversationId,
 );
 
+/// Under a surface that takes no input ([InlineSurface.inert]).
+const inertSurfaceLine = 'Jump to latest to use this.';
+
 /// One surface from one call's messages, in an AgentContentFrame, with a Pin button outside the frame.
 ///
 /// The button is PiDroid chrome under the frame: it pins the surface as it is now, then
@@ -186,7 +189,12 @@ class InlineSurface extends StatefulWidget {
     required this.conversationId,
     required this.gateway,
     required this.renderId,
+    this.inert = false,
   });
+
+  /// The conversation is shown at an earlier part, after which the surface may have been
+  /// changed or removed: it takes no input, and sends nothing.
+  final bool inert;
 
   final String surfaceId;
 
@@ -274,13 +282,13 @@ class _InlineSurfaceState extends State<InlineSurface>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return SurfaceView(
+    final surface = SurfaceView(
       messages: messagesFor(widget.messages, widget.surfaceId),
       surfaceKey: widget.surfaceId,
       conversationId: widget.conversationId.isEmpty
           ? null
           : widget.conversationId,
-      forwardErrors: true,
+      forwardErrors: !widget.inert,
       renderId: widget.renderId,
       footer: (model) => Align(
         alignment: AlignmentDirectional.centerStart,
@@ -296,6 +304,17 @@ class _InlineSurfaceState extends State<InlineSurface>
                 label: const Text('Pin to Home'),
               ),
       ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IgnorePointer(
+          ignoring: widget.inert,
+          child: ExcludeFocus(excluding: widget.inert, child: surface),
+        ),
+        if (widget.inert)
+          Text(inertSurfaceLine, style: Theme.of(context).textTheme.bodySmall),
+      ],
     );
   }
 }

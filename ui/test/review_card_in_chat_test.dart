@@ -53,10 +53,15 @@ void push(FakeGateway gateway, List<UiReview> reviews) =>
 ScrollPosition feed(WidgetTester tester) =>
     tester.state<ScrollableState>(find.byType(Scrollable).first).position;
 
+/// The feed is at its newest end: the offset is below zero once rows arrive under the row the
+/// feed is centred on.
+void expectAtNewest(WidgetTester tester) =>
+    expect(feed(tester).pixels, feed(tester).minScrollExtent);
+
 /// Where the card's title is below the top of the feed.
 double titleTop(WidgetTester tester) =>
     tester.getTopLeft(find.text(title)).dy -
-    tester.getTopLeft(find.byType(ListView)).dy;
+    tester.getTopLeft(find.byType(CustomScrollView)).dy;
 
 void expectHeadline(WidgetTester tester) {
   expect(find.text(title), findsOneWidget);
@@ -71,11 +76,15 @@ Future<FakeGateway> pumpHistory(WidgetTester tester) async {
 
 /// Drags the feed to its newest end, where the buttons are.
 Future<void> scrollToEnd(WidgetTester tester) async {
-  for (var i = 0; i < 40 && feed(tester).pixels > 0; i++) {
-    await tester.drag(find.byType(ListView), const Offset(0, -300));
+  for (
+    var i = 0;
+    i < 40 && feed(tester).pixels > feed(tester).minScrollExtent;
+    i++
+  ) {
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -300));
     await tester.pumpAndSettle();
   }
-  expect(feed(tester).pixels, 0);
+  expectAtNewest(tester);
 }
 
 void main() {
@@ -114,7 +123,7 @@ void main() {
       conversation([...history, assistantItem('a1', reply)]),
     );
     await tester.pumpAndSettle();
-    expect(feed(tester).pixels, 0);
+    expectAtNewest(tester);
   });
 
   testWidgets('a_card_answered_on_it_leaves_the_feed_following', (
@@ -130,18 +139,18 @@ void main() {
     // Down to the buttons, short of the newest end.
     final past =
         tester.getBottomLeft(find.byType(ReviewCard)).dy -
-        tester.getBottomLeft(find.byType(ListView)).dy;
-    await tester.drag(find.byType(ListView), Offset(0, -past - 40));
+        tester.getBottomLeft(find.byType(CustomScrollView)).dy;
+    await tester.drag(find.byType(CustomScrollView), Offset(0, -past - 40));
     await tester.pumpAndSettle();
     await tester.pump(Arming.delay);
-    expect(feed(tester).pixels, greaterThan(0));
+    expect(feed(tester).pixels, greaterThan(feed(tester).minScrollExtent));
     await tester.tap(find.text('Dismiss'));
     await tester.pump();
     expect(gateway.calls, contains(startsWith('answerReview')));
     push(gateway, const []);
     await tester.pumpAndSettle();
     expect(find.byType(ReviewCard), findsNothing);
-    expect(feed(tester).pixels, 0);
+    expectAtNewest(tester);
   });
 
   testWidgets('a_card_answered_elsewhere_or_applying_releases_the_feed', (
@@ -158,12 +167,12 @@ void main() {
       expectHeadline(tester);
       push(gateway, answered);
       await tester.pumpAndSettle();
-      expect(feed(tester).pixels, 0);
+      expectAtNewest(tester);
       gateway.conversationController.add(
         conversation([...history, assistantItem('a1', reply)]),
       );
       await tester.pumpAndSettle();
-      expect(feed(tester).pixels, 0);
+      expectAtNewest(tester);
     }
   });
 
@@ -175,14 +184,14 @@ void main() {
     push(gateway, [shortReview()]);
     await tester.pumpAndSettle();
     expect(find.byType(ReviewCard), findsOneWidget);
-    expect(feed(tester).pixels, 0);
+    expectAtNewest(tester);
   });
 
   testWidgets('a_tall_card_does_not_take_a_feed_the_user_scrolled', (
     tester,
   ) async {
     final gateway = await pumpHistory(tester);
-    await tester.drag(find.byType(ListView), const Offset(0, 200));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 200));
     await tester.pumpAndSettle();
     final at = feed(tester).pixels;
     expect(at, greaterThan(0));

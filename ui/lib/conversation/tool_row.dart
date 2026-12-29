@@ -170,7 +170,9 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
             m[1]!,
       },
     );
-    final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
+    // A running call has both: its stored arguments' cuts and its live output's.
+    final stored = item?.truncatedBytes ?? 0;
+    final truncated = slot == null ? stored : slot.truncatedBytes + stored;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
     final result = _splitNotice(name, output);
     final calls = hasComponents
@@ -274,7 +276,7 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
                             ),
                           ),
                         // A live call's output is not stored text yet.
-                        if (truncated > 0 && slot == null && item != null)
+                        if (stored > 0 && item != null)
                           if (widget.gateway case final gateway?)
                             ShowAllButton(gateway: gateway, itemKey: item.key),
                         if (shown.isNotEmpty)
