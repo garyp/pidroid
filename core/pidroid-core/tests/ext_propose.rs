@@ -1576,23 +1576,36 @@ async fn deleting_the_extension_withdraws_its_update() {
     );
 }
 
+/// What the card says of an extension that is turned off.
+fn off_line(p: &Proposal) -> Option<String> {
+    let section = p.ui.sections.iter().find(|s| s.key == "off")?;
+    Some(section.lines[0].text.clone())
+}
+
 #[tokio::test]
 async fn turning_the_extension_off_keeps_the_card() {
     let dir = tempfile::tempdir().unwrap();
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let (app, update) = update_waiting(dir.path(), &server).await;
     assert_eq!(changes(&update)[0].2, "same");
+    assert_eq!(off_line(&update), None);
     within("off", app.set_extension_active("greeter".into(), None))
         .await
         .unwrap();
     // Built again: with the extension off, turning it on grants all of it.
     inbox_until(&app, "the rebuilt card", |i| {
-        i.reviews.len() == 1 && i.reviews[0].sections[0].lines[0].text.starts_with('+')
+        i.reviews.len() == 1 && i.reviews[0].sections[0].key == "off"
     })
     .await;
     let rebuilt = proposals(&app, 1).await.remove(0);
     assert_eq!(rebuilt.id, update.id);
     assert_eq!(rebuilt.previous, None);
+    // The user has it: still an update, and the card says it is off.
+    assert_eq!(rebuilt.ui.title, "Update greeter 1.0.0 → 1.0.1?");
+    assert_eq!(
+        off_line(&rebuilt).as_deref(),
+        Some("greeter is turned off. Installing this update turns it on.")
+    );
     assert!(
         rebuilt
             .diff
@@ -1928,6 +1941,39 @@ async fn a_2_5_0_update_of_a_version_that_fails_its_retest_stays() {
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.1")
     );
+}
+
+/// A card that cannot be installed does not say installing turns the extension on.
+#[tokio::test]
+async fn a_blocked_update_of_an_off_extension_only_says_it_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let (app, update) = update_waiting(dir.path(), &server).await;
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    as_2_5_0(dir.path());
+    let staged = dir.path().join("ext-staging").join(&update.id);
+    std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
+    let digest: String = read_draft(&staged)
+        .unwrap()
+        .digest()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    policy_sql(
+        dir.path(),
+        &format!("UPDATE ext_proposals SET digest = '{digest}';"),
+    );
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    inbox_until(&app, "the blocked card", |i| {
+        i.reviews.iter().any(|r| r.blocked)
+    })
+    .await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.ui.title, "Update greeter 1.0.0 → 1.0.1?");
+    assert_eq!(off_line(&card).as_deref(), Some("greeter is turned off."));
 }
 
 /// An update from 2.5.0 whose own tests fail on this build is told as an update.

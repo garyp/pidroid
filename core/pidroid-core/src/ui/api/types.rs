@@ -952,7 +952,7 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
+    /// Names the section for tests: `off`, `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
     pub key: String,
     pub title: Option<String>,
     pub lines: Vec<UiReviewLine>,

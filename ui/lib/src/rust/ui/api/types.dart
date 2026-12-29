@@ -3116,7 +3116,7 @@ class UiReviewLine {
 
 /// A titled group of lines on a review card.
 class UiReviewSection {
-  /// Names the section for tests: `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
+  /// Names the section for tests: `off`, `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
   final String key;
   final String? title;
   final List<UiReviewLine> lines;

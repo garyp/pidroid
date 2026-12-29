@@ -63,7 +63,8 @@ pub(crate) fn extension_card(
     card: ProposalCard,
     secrets: Vec<Vec<String>>,
 ) -> UiReview {
-    let title = match &card.previous {
+    // With the name turned off, the version it has is the diff's base alone.
+    let title = match card.previous.as_ref().or(card.diff_base.as_ref()) {
         Some(previous) => format!("Update {} {previous} → {}?", card.name, card.version),
         None => format!("Install {} {}?", card.name, card.version),
     };
@@ -83,7 +84,21 @@ pub(crate) fn extension_card(
             })
             .collect()
     };
-    let mut sections = vec![section("capabilities", Some("Capabilities"), capabilities)];
+    let mut sections = vec![];
+    if card.diff_base.is_some() {
+        let turns_on = if review.blocked {
+            ""
+        } else {
+            " Installing this update turns it on."
+        };
+        let text = format!("{} is turned off.{turns_on}", card.name);
+        let strong = UiReviewLine {
+            strong: true,
+            ..line(text)
+        };
+        sections.push(section("off", None, vec![strong]));
+    }
+    sections.push(section("capabilities", Some("Capabilities"), capabilities));
     if !card.providers.is_empty() {
         let lines = entries(card.providers.iter().map(|p| p.lines.as_slice()));
         sections.push(section("providers", Some("Model providers"), lines));
