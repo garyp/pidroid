@@ -16,3 +16,9 @@ Seen once on 2026-12-28 on the branch of PR 351 (07aebe5b), with the backup, mod
 
 The cause is known and the test, or the code, is fixed.
 
+
+## Notes
+
+**2026-12-29T22:37:21Z**
+
+Seen again 2026-12-29 (pid-fixt part 3 branch), in a run of 712 core tests while the Flutter tests ran beside them: 'the run's message did not finish within 120 s' (tests/common/mod.rs, within). Passed alone right after, and in a run of 84 tests with all of ui_runs.
