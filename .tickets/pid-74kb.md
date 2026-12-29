@@ -2,7 +2,7 @@
 id: pid-74kb
 status: closed
 deps: []
-links: []
+links: [pid-a3mv]
 created: 2026-12-28T11:57:02Z
 type: chore
 priority: 3

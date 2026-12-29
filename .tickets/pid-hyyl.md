@@ -2,7 +2,7 @@
 id: pid-hyyl
 status: open
 deps: []
-links: [pid-xx73, pid-018t]
+links: [pid-xx73, pid-018t, pid-w425, pid-3zgj]
 created: 2026-12-29T16:43:16Z
 type: chore
 priority: 1
@@ -45,3 +45,12 @@ source_install::a_failed_start_on_low_storage_is_not_counted 173 (4.9%), provide
 **Test groups**, share of the run's 4 x 3,556 slot-seconds (a test that runs alone counts 4 times), about the wall-clock share: git_tool 11.5% (~409 s), source_install 5.9% (~209 s), ext_loader 4.4% (~156 s), jsbuild lib tests 3.5%, ui_runs 3.5%, export 2.7%, signin_mcp_app 2.5%, conversation_grants 2.5%. By binary, pidroid-core's integration binary (2,280 tests) is 86% and pidroid-core's unit tests (653) 7%. With 3.45 tests running on average, no single test sets the length of the run: the total test time over the cores does.
 
 **Sessions.** The checklist asks for two cloud sessions at once, but this round ran sequentially in one (coordinator's account). No second session was requested; there was no technical decision behind it beyond the agent working in one container with limited disk (the testers deleted build outputs to fit). The log does not show this.
+
+**2026-12-29T17:27:28Z**
+
+2.5.0 retrospective, what would save most (estimates from the timing note above and the released-commit log times: core 13:30-14:53, UI/Android 15:00-15:22, self-tests 15:30-15:39, journeys 15:39-16:03 and a shard rerun 16:07-16:24, upgrade 16:24-16:39 UTC; 3h09 in all).
+1. Do not repeat the round (above).
+2. Two sessions, no code change: suite in one (about 1h50), self-tests, journeys and upgrade in the other (about 1h05 plus its own build). A round then takes about 1h50 and a bit. The checklist already says so, but a thread cannot open a second session itself: the step should say to ask the coordinator for a second thread.
+3. Then split the core suite over two sessions with scripts/test.sh --partition K/N: its 83 min becomes roughly 45 to 50 (each part pays the 13 min of builds again), so with three sessions the longest leg is the journeys and upgrade leg, about 1h10. It costs one more cold build and its credits.
+Speeding single tests saves less: see pid-3zgj for per-test start-up.
+Also: between the tested commit 8aef375e and the released 33b7328b two agent-docs files under runtime-js/ changed, which ship in the app, besides docs, tickets, two test files and versionName. A rule that skips reruns must count them.
