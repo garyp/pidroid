@@ -30,6 +30,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show HitTestResult;
@@ -4067,6 +4068,72 @@ describe("$name", () => {
     if (File('$_testdocs/meadow/new.txt').existsSync()) {
       throw StateError('the denied write happened');
     }
+    // A file larger than the app holds in memory goes from the picked folder into a repository
+    // there and back out of it in pieces.
+    const large = '/shared/testdocs/large';
+    final repo = Directory('$_testdocs/large')..createSync();
+    final block = Uint8List(1 << 20);
+    final random = math.Random(1);
+    for (var i = 0; i < block.length; i++) {
+      block[i] = random.nextInt(256);
+    }
+    void fill(String name) {
+      final file = File('${repo.path}/$name').openSync(mode: FileMode.write);
+      for (var i = 0; i < 100; i++) {
+        block[0] = i;
+        block[1] = name.length;
+        file.writeFromSync(block);
+      }
+      file.closeSync();
+    }
+
+    Future<void> git(String op, Map<String, Object?> args) async =>
+        callAllowing(tester, 'git', {'op': op, 'dir': large, 'args': args});
+    int stored() =>
+        Directory('${repo.path}/.git/objects')
+            .listSync(recursive: true)
+            .whereType<File>()
+            .fold(0, (sum, f) => sum + f.lengthSync());
+    fill('one.bin');
+    before = await callTool(tester, 'tool_search', {'query': 'isomorphic-git'});
+    await answerWithoutCard(tester, before, '- git:');
+    await git('init', {'defaultBranch': 'main'});
+    await git('add', {'filepath': 'one.bin'});
+    await git('status', {'filepath': 'one.bin'});
+    if (!toolOutput('git').contains('added')) {
+      throw StateError('not added: ${toolOutput('git')}');
+    }
+    final before100 = stored();
+    if (before100 < 100 << 20) throw StateError('stored $before100 bytes');
+    // With storage full, the call says so and the repository stays as it was.
+    fill('second.bin');
+    final df = Process.runSync('df', ['-k', _filesDir]).stdout as String;
+    final free = int.parse(
+      df.trim().split('\n').last.trim().split(RegExp(r'\s+'))[3],
+    );
+    final filler = File('$_filesDir/filler');
+    final filled = Process.runSync('fallocate', [
+      '-l',
+      '${(free - 180 * 1024) * 1024}',
+      filler.path,
+    ]);
+    try {
+      if (filled.exitCode != 0) throw StateError('fallocate: ${filled.stderr}');
+      await git('add', {'filepath': 'second.bin'});
+      final said = toolOutput('git');
+      if (!said.contains("your phone's storage is full")) {
+        throw StateError('storage was not full: $said');
+      }
+    } finally {
+      filler.deleteSync();
+    }
+    if (stored() != before100) throw StateError('left ${stored()} bytes');
+    await git('status', {'filepath': 'one.bin'});
+    if (!toolOutput('git').contains('added')) {
+      throw StateError('the index changed: ${toolOutput('git')}');
+    }
+    repo.deleteSync(recursive: true);
+
     // `delete` here: a denied one leaves the file, a folder (even an empty one) goes only with
     // `recursive`, and `move` is refused without a card.
     const notes = '/shared/testdocs/meadow/notes.txt';
