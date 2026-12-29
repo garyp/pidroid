@@ -1,0 +1,27 @@
+---
+id: pid-ye08
+status: open
+deps: [pid-9r3c]
+links: [pid-9r3c]
+created: 2026-12-29T13:23:05Z
+type: feature
+priority: 3
+tags: [release-2-6, ui, core, ux, design, owner-observations]
+---
+# Create a pull request for a change to PiDroid's own code from Settings
+
+Owner, 2026-12-29: "In addition, there's no obvious way to create a pull request. I'm sure I can tell the agent to create a pull request out of this change that it just proposed, but it seems like it would be helpful to not automatically, but to give the user like a button to create a pull request either from the approval card, or maybe what makes more sense is in the settings screen. So once you're running a certain change, there's also the option to create a pull request for that change so that it's easy to get it into the upstream source code."
+
+Product requirements (product manager, 2026-12-29):
+1. The button sits on the details screen of a change or version in Settings, PiDroid's own code (linked ticket), not on the approval card: the card is for deciding whether to run a change, and a change is offered upstream once it runs. Never automatic.
+2. Tapping it opens a form the app draws. It shows the repository the pull request goes to, the branch name, the title and the description (filled in from the change's summary, all editable), the changes included, and the full diff one tap away. One plain line says that this is sent to GitHub and, for a public repository, that anyone can read it.
+3. Nothing leaves the phone until the user taps Create pull request on that form. The user started it on a trusted screen, so that tap is the approval; no second card.
+4. After it is created, the change's row shows the pull request's link and, when online, whether it is open, merged or closed. Failures show without a tap, with the reason and Retry.
+5. Without a GitHub sign-in the button is still there. Tapping it says what is needed and opens the place to add it. Self-modification itself never needs it (owner decision 34): the same screen offers 'Share as a patch file' through Android's share sheet, which needs no account.
+6. Asking the assistant to open a pull request keeps working as today.
+7. For the architect: GitHub code stays in the github extension, and the core gains no GitHub-specific code (owner decision 35). How a core Settings screen starts this through the extension's official API, perhaps the same app-drawn form path as pid-oe8z, is the design's main question.
+
+## Acceptance Criteria
+
+On an emulator against the mock GitHub server: the form shows what will be sent and can be edited, nothing is sent before the tap, the pull request is created and its link shows on the change; without a sign-in the button explains and the patch file can be shared. One quick check against real GitHub. Design checked by the architect first.
+
