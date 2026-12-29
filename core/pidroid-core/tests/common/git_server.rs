@@ -5,10 +5,11 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::Value;
 
-/// The Node fixture server, killed when dropped.
+/// The Node fixture server, ended when dropped.
 pub struct GitServer {
     child: Child,
-    stdin: ChildStdin,
+    /// `None` once it is told to end.
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     pub url: String,
 }
@@ -23,13 +24,19 @@ impl GitServer {
         GitServer::with_args(&["large"])
     }
 
+    /// A server that also has a repository `largest`, whose pack has the most objects PiDroid takes.
+    pub fn start_largest() -> GitServer {
+        GitServer::with_args(&["largest"])
+    }
+
     /// A server whose repository also holds a small-on-the-wire object too large for the
     /// runtime: `"bomb"` a plain one, `"delta-bomb"` one sent as a delta.
     pub fn start_with(bomb: &str) -> GitServer {
         GitServer::with_args(&[bomb])
     }
 
-    fn with_args(args: &[&str]) -> GitServer {
+    /// A server with the fixture's arguments `args` (see `tests/fixtures/git_server.mjs`).
+    pub fn with_args(args: &[&str]) -> GitServer {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/git_server.mjs");
         let mut child = Command::new("node")
             .arg(script)
@@ -38,7 +45,7 @@ impl GitServer {
             .stdout(Stdio::piped())
             .spawn()
             .expect("node starts the git fixture server");
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         let read = stdout.read_line(&mut line).unwrap();
@@ -60,16 +67,16 @@ impl GitServer {
 
     /// A new commit on `main` that changes the body of the skill `skills/trip-notes` to `body`.
     pub fn commit_skill(&mut self, body: &str) {
-        writeln!(self.stdin, "commit {body}").unwrap();
-        self.stdin.flush().unwrap();
+        writeln!(self.stdin.as_mut().unwrap(), "commit {body}").unwrap();
+        self.stdin.as_mut().unwrap().flush().unwrap();
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
     }
 
     /// The `authorization` header of every request the server has received so far, in order (`None` when absent).
     pub fn authorizations(&mut self) -> Vec<Option<String>> {
-        writeln!(self.stdin, "requests").unwrap();
-        self.stdin.flush().unwrap();
+        writeln!(self.stdin.as_mut().unwrap(), "requests").unwrap();
+        self.stdin.as_mut().unwrap().flush().unwrap();
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
         serde_json::from_str::<Vec<Value>>(&line)
@@ -82,7 +89,14 @@ impl GitServer {
 
 impl Drop for GitServer {
     fn drop(&mut self) {
-        // The fixture removes its repositories when it exits; killing it leaves a temp folder at worst.
+        // The fixture removes its repositories, which may be large, when its input ends.
+        self.stdin = None;
+        for _ in 0..500 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

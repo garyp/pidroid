@@ -122,6 +122,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`); `toolResult` and `errorResult` make a tool's result of an op's value or `DeviceError` |
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
+| `pidroid:bytes` | `Inflater`: inflates a stream in pieces and says how much input it took; `Hasher`: SHA-1 and SHA-256 in pieces; `crc32(data, start?, end?, seed?)` |
 | `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. Types `ListedConversation` (what `list` gives) and `Said` (what `said` gives). A tool that searches asks for [its own permission](#your-own-permissions), since what it finds reaches the model |
@@ -222,6 +223,8 @@ try {
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
+A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. Match that ending to tell a full disk from other failures.
+
 Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
 
 ```typescript
@@ -233,6 +236,36 @@ const env = api.env as SearchEnv;
 - `grepFile(path, { pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes? }, context)` searches one file and resolves with a `Result<GrepFileResult, FileError>`. The value is `{ skipped: "large" }` for a file over 1 MiB, `{ skipped: "binary" }` for a binary one (a NUL byte in its first 8 KiB), and otherwise `{ lines: { line, text, match, cut }[], matches, more, bytesCut }`. `pattern` is a Rust `regex` (no look-around or backreferences), or plain text with `literal`. Each line is cut to 500 characters before the pattern runs on it (`cut: true`). `maxMatches` is 1 to 1,000 (`more` says another match follows), `context` at most 100 lines on each side, and `maxBytes` at most 64 KiB of line text, the default (`bytesCut` says lines were left out; they are still counted).
 - `globMatch(glob, paths, context)` resolves with a `Result<boolean[], FileError>`: which of at most 50,000 relative, `/`-separated `paths` match `glob` (at most 1,024 bytes). A glob without `/` matches the file name at any depth. It reads no file.
 - `listFiles(path, options, context)` is Durable's, with `glob` as one more option: only entries whose path relative to `path` matches it are returned. The listing's bounds (by default 50,000 entries, 4 MiB of paths or 10 seconds; `truncated` says one ended it) count every entry walked, matching or not. It is `not_supported` on `/` and under `/shared`: walk those with `listDir`.
+
+`pidroid:bytes`:
+
+```typescript
+import { crc32, Hasher, Inflater } from "pidroid:bytes";
+
+// `file` holds a gzip member of a 10-byte header, a raw deflate stream, and the CRC-32 of what it inflates to.
+const z = new Inflater("deflate-raw"); // or "deflate", the default: a zlib stream
+const sha = new Hasher("SHA-256");
+let at = 10;
+let crc = 0;
+while (!z.done) {
+  const piece = z.push(file, at); // at most 1 MiB; push(input, start?, end?, max?) for another size
+  if (piece.length === 0 && z.used === 0 && !z.done) throw new Error("The file is cut off.");
+  at += z.used;
+  crc = crc32(piece, 0, piece.length, crc);
+  sha.update(piece);
+  await new Promise(done => setTimeout(done, 0)); // lets other work run between pieces
+}
+z.close();
+if (crc !== new DataView(file.buffer, file.byteOffset + at).getUint32(0, true)) throw new Error("The file is damaged.");
+const digest = sha.finish(); // Uint8Array
+```
+
+The Web APIs do the rest: use `DecompressionStream` for a whole stream and `crypto.subtle.digest` for bytes you hold at once. These calls are synchronous and use the runtime's CPU time, so pause between them in a long loop, as above.
+
+- `push` inflates `input[start, end)` until `max` bytes are made (1 MiB unless given, at most 4 MiB), the input runs out or the stream ends. `used` is the input it took and `done` says whether the stream ended, its checksum included, so the bytes after a stream are at `start + used`. When it returns no bytes, took none and is not `done`, it needs more input. A stream that is cut off is only that: `push` does not throw for it.
+- A corrupt stream throws a `TypeError` that starts with `inflate:`, on every `push` until `reset()`, which makes the inflater ready for a new stream. After the end, `push` returns no bytes.
+- An extension can have 64 inflaters open, and all extensions together 256; past that the constructor throws a `RangeError`. `close()` gives one back at once, and so does dropping it. A `push` or `reset` after `close`, and an `update` or `finish` after `finish`, throw `TypeError: closed`.
+- A range outside the array, a `max` of 0 or a fraction throws `RangeError: bad range`. Anything but a `Uint8Array` (a string too, for `update`, which counts as its UTF-8) throws a `TypeError`.
 
 `pidroid:time`:
 
@@ -932,7 +965,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:extension`, `pidroid:permissions` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema`, `toolSchema` and `listPointer`, and `DeviceError`, `toolResult` and `errorResult` are the real ones. The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:extension`, `pidroid:permissions`, `pidroid:bytes` and `pidroid:files` are the real modules (`envFs` works over whatever environment the test gives it). The other `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). `now`, `local` and `resolve` of `pidroid:time` are spies resolving Monday 2027-01-04, 09:00 UTC (`now` with `date` and `weekday`), and `imageProcessor.prepare` gives the image back as it is, in base64. A device op keeps its real `request`, `schema`, `toolSchema` and `listPointer`, and `DeviceError`, `toolResult` and `errorResult` are the real ones. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

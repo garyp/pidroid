@@ -1,6 +1,6 @@
 ---
 name: PiDroid patches and aliases parts of isomorphic-git
-description: Updating isomorphic-git or pako: build-config.json patches its applyDelta and aliases its pako import to a size cap
+description: Updating isomorphic-git or pako: build-config.json patches its object reads and index loops, and aliases its pako to a size cap; Node tests need agent true to see patches
 last-checked: 2026-12-28
 ---
 
@@ -8,3 +8,18 @@ last-checked: 2026-12-28
   and its `patches` make `applyDelta` check the same cap. The build fails when a patched text is gone.
 - On an update, check that isomorphic-git still reads through `pako` only (its `DecompressionStream` path is dead in
   1.46.0, pid-ep7e). The patches can go once upstream offers a size limit.
+- The git extension reads objects itself: the patches at the top of `_readObject`, `hasObject` and `_expandOid` ask
+  `objects` on the tool's `fs` (`src/builtins/git/iso.ts`), not `cache`, because several commands start an empty `cache`.
+  On an update, look for new ways to a pack (`readPackIndex`, `loadPackIndex` callers) and new index loops;
+  `no_command_reads_a_pack_whole` and `each_patched_text_occurs_once` in `test/git-objects.test.mjs` cover the known ones.
+- Two more patches pause in the loops of `GitIndex.fromBuffer` and `toObject`, which have no I/O.
+- `_push` and `_pack` ask the same hook for `newObjects` and `pack` (`src/builtins/git/trees.ts`, `pack-write.ts`), which
+  only `push` and `packObjects` get. `test/git-push.test.mjs` counts what a push sends.
+- `mergeTree` tells the hook's `merging` which three commits it is about to walk, so that trees that are too large are
+  refused first. Only `merge`, `pull`, `fastForward` and `cherryPick` get it.
+- isomorphic-git's memory and CPU on an index grow with the length of the paths and the files in one folder, not only
+  with the number of files: measure a new limit with paths of 150 bytes too.
+- isomorphic-git holds a lock on a ref while it writes it, so an `fs.writeFile` of ours that resolves that ref waits for
+  itself forever.
+- `bundleNode` applies patches only with `agent: true` (add `nodeExternal: true` for `NodeExecutionEnv`). A plain bundle
+  runs unpatched isomorphic-git and passes most tests anyway.

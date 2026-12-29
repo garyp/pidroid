@@ -1,7 +1,9 @@
 // The `git` built-in: one tool that runs isomorphic-git (https://isomorphic-git.org/docs/en/alphabetic) on a directory
-// of the conversation's file system. `fs.ts` gives isomorphic-git its `fs` over the call's `ExecutionEnv`, `http.ts` its
-// `http` over the global `fetch` (so the normal `net` grants and cards apply, and the GitHub token is only ever the
-// placeholder egress swaps).
+// of the conversation's file system. `pidroid:files` gives isomorphic-git its `fs` over the call's `ExecutionEnv`, `http.ts`
+// its `http` over the global `fetch` (so the normal `net` grants and cards apply, and the GitHub token is only ever the
+// placeholder egress swaps). What isomorphic-git does only for a repository that fits in memory, this folder does itself:
+// it reads packs (`objects.ts`) and stores fetched ones (`receive.ts`), checks a clone out (`checkout.ts`), keeps the
+// index (`git-index.ts`, `add.ts`) and makes what a push sends (`trees.ts`, `pack-write.ts`).
 //
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
 // a push may do. Approvals govern the rest: a call declares `read` and `write` on the files in the directory and the page requests it
@@ -16,9 +18,19 @@ import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
-import { envFs, resolvePath } from "pidroid:files";
-import { addKeepingSymlinks, undoableFetch } from "./fs.ts";
+import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
+import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
+import { checkoutNew } from "./checkout.ts";
+import { must, Pages, TooLarge } from "./files.ts";
+import { emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
+import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
+import type { Repo } from "./loose.ts";
+import { ObjectStore, ObjectTooLarge } from "./objects.ts";
+import { pack } from "./pack-write.ts";
+import { largeJob, Pace, repoTurns } from "./pace.ts";
+import { receivePack, type Base, type Progress } from "./receive.ts";
+import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -53,8 +65,9 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-/** The commands that fetch into the repository, whose fetch is undone if it fails ([`undoableFetch`]). */
-const UNDONE = new Set(["fetch", "pull", "fastForward"]);
+/** The commits `log` gives when no `depth` is asked for, and the most it gives. */
+const LOG_COMMITS = 1000;
+const LOG_MAX = 10_000;
 
 /** The longest ref a force push or remote delete names. */
 const MAX_REF_CHARS = 300;
@@ -203,13 +216,15 @@ export const permissions: Declarations = {
   },
 };
 
-/** `bytes` as `{ text }` when it is valid UTF-8, else `{ base64 }`. */
+/** `bytes` as `{ text }` when it is valid UTF-8, else `{ base64 }`; only the start of what is too long to show. */
 function bytesJson(bytes: Uint8Array): { text: string } | { base64: string } {
+  const shown = bytes.subarray(0, MAX_OUTPUT_BYTES);
   try {
-    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+    // A character cut in two at the end is left out.
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(shown, { stream: shown.length < bytes.length }) };
   } catch {
     let binary = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    for (let i = 0; i < shown.length; i += 0x8000) binary += String.fromCharCode(...shown.subarray(i, i + 0x8000));
     return { base64: btoa(binary) };
   }
 }
@@ -222,41 +237,205 @@ function jsonSafe(value: unknown): unknown {
   return value === undefined ? null : value;
 }
 
-/** The text of `value` as JSON, cut with a note past `MAX_OUTPUT_BYTES`. */
-function render(value: unknown): { text: string; truncated: boolean } {
-  const text = JSON.stringify(jsonSafe(value)) ?? "null";
+/** The size of the longest `Uint8Array` in `value`, itself or one level down (`readBlob`'s `blob`). */
+function longestBytes(value: unknown): number {
+  if (value instanceof Uint8Array) return value.length;
+  return isObject(value) ? Math.max(0, ...Object.values(value).map(v => (v instanceof Uint8Array ? v.length : 0))) : 0;
+}
+
+/** `value` as JSON, and its text cut with a note past `MAX_OUTPUT_BYTES`. `json` is absent when it was cut. */
+function render(value: unknown): { text: string; json?: unknown } {
+  const json = jsonSafe(value);
+  const text = JSON.stringify(json) ?? "null";
   const bytes = new TextEncoder().encode(text);
-  if (bytes.length <= MAX_OUTPUT_BYTES) return { text, truncated: false };
-  const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/�$/, "");
-  return { text: `${head}\n[truncated: the result is ${bytes.length} bytes; only the first ${MAX_OUTPUT_BYTES} are shown]`, truncated: true };
+  const file = longestBytes(value);
+  if (bytes.length <= MAX_OUTPUT_BYTES && file <= MAX_OUTPUT_BYTES) return { text, json };
+  const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/\ufffd$/, "");
+  const whole = file > MAX_OUTPUT_BYTES ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
+  return { text: `${head}\n[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown]` };
 }
 
 /** The longest isomorphic-git runs between pauses ([`progressTo`]). */
 const PAUSE_EVERY_MS = 100;
-/** The progress phases of indexing a pack, which isomorphic-git does itself and waits for the callback of. */
-const INDEXING = new Set(["Receiving objects", "Resolving deltas"]);
+/** How often progress is told, but for a new phase. */
+const REPORT_EVERY_MS = 200;
+
+/** The phases of git and its server that the call's row words differently. */
+const PLAIN_PHASES = new Map([
+  ["Enumerating objects", "Preparing"],
+  ["Counting objects", "Preparing"],
+  ["Compressing objects", "Preparing"],
+  ["Receiving objects", "Receiving"],
+  ["Resolving deltas", "Unpacking"],
+  ["Writing the index", "Saving"],
+  ["Analyzing workdir", "Finding files"],
+  ["Updating workdir", "Writing files"],
+]);
+
+/** Progress as it follows the folder on the call's row: "· Receiving 45%". */
+function said(phase: string, loaded: number, total: number | undefined): string {
+  const words = `· ${PLAIN_PHASES.get(phase) ?? phase}`;
+  return total ? `${words} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : words;
+}
 
 /**
- * A progress callback that reports to the tool call's details, at most about every 200 ms, and lets the runtime
- * pause. isomorphic-git indexes a fetched pack in pure JavaScript with no I/O, and the runtime stops JavaScript that
- * runs for more than a couple of seconds of CPU without returning to it. isomorphic-git awaits this callback between
- * steps of that work, so returning a timer's promise there keeps each run short. A cancelled call stops indexing there too. Nothing is thrown
- * for other phases: they include the server's messages, whose callbacks isomorphic-git does not wait for.
+ * Progress for the tool call's details: `tell` for the tool's own work, `onProgress` for isomorphic-git's. isomorphic-git
+ * awaits its callback between steps of a checkout, so a timer's promise there now and then lets the runtime do other
+ * work, which stops JavaScript that runs for more than a couple of seconds of CPU without returning to it.
  */
-function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>, signal: AbortSignal) {
+function progressTo(report: (value: { phase: string; loaded: number; total?: number; progress: string }) => Promise<void>) {
   let last = 0;
   let paused = 0;
-  return (e: { phase: string; loaded: number; total?: number }): Promise<void> | undefined => {
-    if (INDEXING.has(e.phase)) signal.throwIfAborted();
-    const now = Date.now();
-    if (now - last >= 200) {
-      last = now;
-      report({ phase: e.phase, loaded: e.loaded, ...(e.total === undefined ? {} : { total: e.total }) }).catch(() => {});
-    }
-    if (now - paused < PAUSE_EVERY_MS) return undefined;
-    paused = now;
+  let phase = "";
+  const tell: Progress = (now, loaded, total) => {
+    const time = Date.now();
+    if (now === phase && time - last < REPORT_EVERY_MS) return;
+    phase = now;
+    last = time;
+    report({ phase, loaded, ...(total === undefined ? {} : { total }), progress: said(phase, loaded, total) }).catch(() => {});
+  };
+  const onProgress = (e: { phase: string; loaded: number; total?: number }): Promise<void> | undefined => {
+    tell(e.phase, e.loaded, e.total);
+    const time = Date.now();
+    if (time - paused < PAUSE_EVERY_MS) return undefined;
+    paused = time;
     return new Promise(resolve => setTimeout(resolve, 0));
   };
+  return { tell, onProgress };
+}
+
+/**
+ * The git folder of the work tree `dir`: `.git`, or the folder a `.git` file names in a submodule or a linked work tree
+ * (https://git-scm.com/docs/gitrepository-layout).
+ */
+async function gitFolder(env: ExecutionEnv, context: Context, dir: string): Promise<string> {
+  const path = `${dir}/.git`;
+  const info = await env.fileInfo(path, context);
+  if (!info.ok || info.value.kind !== "file") return path;
+  const named = /^gitdir: (.*?)\s*$/.exec(must(await env.readTextFile(path, context)))?.[1];
+  return named === undefined ? path : resolvePath(named, dir);
+}
+
+/** The file in the git folder that is there until the clone is complete. */
+const UNFINISHED = "pidroid-clone";
+
+/** Whether `gitdir` is of a clone that did not finish. */
+async function isUnfinished(env: ExecutionEnv, context: Context, gitdir: string): Promise<boolean> {
+  return must(await env.exists(`${gitdir}/${UNFINISHED}`, context));
+}
+
+/**
+ * Runs `clone` in the folder `dir`, which is new, empty or has a clone that did not finish. When it fails or is stopped,
+ * what it made is removed: the folder if it was new, else what is in it.
+ */
+async function intoNewFolder<T>(env: ExecutionEnv, context: Context, dir: string, clone: () => Promise<T>): Promise<T> {
+  const mark = `${dir}/.git/${UNFINISHED}`;
+  const existing = must(await env.exists(dir, context));
+  if (existing) {
+    if (must(await env.fileInfo(dir, context)).kind !== "directory") throw new Refused(`${dir} exists and is not a folder; clone into an empty or new folder.`);
+    if (must(await env.listDir(dir, context)).length > 0) {
+      if (!must(await env.exists(mark, context))) throw new Refused(`${dir} already has files; clone into an empty or new folder.`);
+      must(await emptyDir(env, dir, context));
+    }
+  }
+  try {
+    // Made here with its missing parents, which isomorphic-git would make one by one outside the folder the call asked
+    // for.
+    must(await env.createDir(dir, { recursive: true }, context));
+    must(await env.writeFile(mark, "", context));
+    const result = await clone();
+    must(await env.remove(mark, { force: true }, context));
+    return result;
+  } catch (e) {
+    const cleanup = withoutAbortSignal(context);
+    const cleaned = existing ? await emptyDir(env, dir, cleanup) : await env.remove(dir, { recursive: true, force: true }, cleanup);
+    if (!cleaned.ok) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
+    }
+    throw e;
+  }
+}
+
+/** The commands that write the files of a commit into the work tree. */
+const WRITES_FILES = new Set(["checkout", "merge", "pull", "fastForward", "cherryPick", "stash"]);
+
+/** The commands that move the branch to a commit whose files they load. */
+const MOVES_BRANCH = new Set(["merge", "pull", "fastForward", "cherryPick"]);
+
+/** `e` with the path of the file it is about, looked for in the commits that a command with `options` may write. */
+async function named(e: ObjectTooLarge, fs: { promises: NodeFsPromises; objects: ObjectStore }, dir: string, options: Record<string, any>, pace: Pace): Promise<Error> {
+  const roots: string[] = [];
+  const branch = options.ref ?? (await git.currentBranch({ fs, dir }).catch(() => undefined));
+  for (const ref of ["HEAD", "FETCH_HEAD", options.ours, options.oid, options.theirs, branch && `refs/remotes/${options.remote ?? "origin"}/${branch}`, options.ref]) {
+    if (typeof ref !== "string") continue;
+    try {
+      const oid = await git.expandOid({ fs, dir, oid: ref }).catch(() => git.resolveRef({ fs, dir, ref }));
+      roots.push((await git.readCommit({ fs, dir, oid })).commit.tree);
+    } catch {
+      // Not every one of them exists.
+    }
+  }
+  const path = await pathOf(fs.objects, roots, e.oid, pace);
+  return path === undefined ? e : tooLargeToWrite(path);
+}
+
+/** The commits in the git folder whose parents were left out of a fetch. */
+async function shallowCommits(env: ExecutionEnv, context: Context, gitdir: string): Promise<Set<string>> {
+  const text = await env.readTextFile(`${gitdir}/shallow`, context);
+  if (!text.ok && text.error.code === "not_found") return new Set();
+  return new Set(must(text).split("\n").filter(line => line !== ""));
+}
+
+/** The tree of the commit that `ref` names; `undefined` when there is none. */
+async function treeOf(fs: IsoBase["fs"], dir: string, ref: string): Promise<string | undefined> {
+  try {
+    return await treeAt(fs.objects, await git.resolveRef({ fs, dir, ref }));
+  } catch (e) {
+    if (e instanceof git.Errors.NotFoundError) return undefined;
+    throw e;
+  }
+}
+
+/**
+ * What the commands that load every file of a commit take it from, for `checkTree`: refs, or ids. `HEAD` stands for the
+ * index and the work tree. What `checkout` writes is looked at more closely, and what a merge or pull finds only as it
+ * runs is checked then.
+ */
+async function loadedRefs({ objects }: IsoBase["fs"], op: string, options: Record<string, any>): Promise<string[]> {
+  const head = "HEAD";
+  switch (op) {
+    case "statusMatrix":
+      return [options.ref ?? head, head];
+    case "listFiles":
+      return options.ref ? [options.ref] : [];
+    case "abortMerge":
+      return [options.commit ?? head, head];
+    case "stash":
+      return [head];
+    case "pull":
+    case "fastForward":
+      return [options.ref || head];
+    case "merge":
+      return [options.ours ?? head, options.theirs];
+    case "cherryPick": {
+      const parent = await parentOf(objects, options.oid).catch(() => undefined);
+      return parent === undefined ? [head, options.oid] : [head, options.oid, parent];
+    }
+    default:
+      return [];
+  }
+}
+
+/** The bytes of the file at `path`, in pieces. */
+async function* fileBytes(env: ExecutionEnv, context: Context, path: string): AsyncGenerator<Uint8Array> {
+  const piece = 256 << 10;
+  const pages = await Pages.open(env, path, context, piece, 1);
+  try {
+    for (let at = 0; at < pages.size; at += piece) yield await pages.read(at, at + piece);
+  } finally {
+    await pages.close();
+  }
 }
 
 const tool = defineTool({
@@ -269,8 +448,10 @@ const tool = defineTool({
     "push, log, listBranches, resolveRef, readBlob, init, tag. `args` are that command's options as JSON, for example " +
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
-    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `clone` needs `url`, " +
-    "refuses a folder that already has files, and defaults to one branch and depth 1. Commits are by " +
+    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `log` gives the newest 1,000 " +
+    "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. In a repository of more than 10,000 " +
+    "files, or more than 3,000 in one folder, only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +
@@ -301,6 +482,8 @@ const tool = defineTool({
     if (env === undefined) return failure("No execution environment is configured.");
     const signal = context.abortSignal ?? new AbortController().signal;
     let pushesToGitHub = false;
+    let store: ObjectStore | undefined;
+    let ended = (): void => {};
     try {
       // The same folder the approval declaration names.
       const abs = await env.absolutePath(input.dir, context);
@@ -318,73 +501,210 @@ const tool = defineTool({
           throw new Refused(`The remote has no ${named}; the name matches ${remoteRef.ref}, so nothing was pushed.`);
         };
       }
-      const fs = envFs(env, context);
-      const http = fetchHttp(signal);
-      const report = progressTo(v => api.details(v, context), signal);
+      const { tell, onProgress } = progressTo(v => api.details(v, context));
+      const gitdir = await gitFolder(env, context, dir);
+      const pace = new Pace(signal);
+      const writes = new Writes();
+      const objects = (store = await ObjectStore.open(env, context, gitdir, pace, () => writes.room()));
+      const fs = { promises: guardedFs(envFs(env, context).promises, env, context, gitdir, writes), objects };
+      const stored: Base = async (oid, start) => {
+        if (!(await objects.has(oid))) return false;
+        await objects.stream(oid, start);
+        return true;
+      };
+      const receive = (pack: AsyncIterator<Uint8Array>) => receivePack(env, context, gitdir, pack, stored, pace, tell);
+      const http = uploadPackHttp(fetchHttp(signal), receive, tell, signal);
       // An empty `corsProxy` also stops isomorphic-git reading `http.corsProxy` from the repository's config, which would
       // send the requests to a host no card names.
-      const base = { fs, http, dir, cache: {}, onProgress: report, corsProxy: "" };
+      const base = { fs, http, dir, cache: {}, onProgress, corsProxy: "" };
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
+      const waiting = () => tell("Waiting for another git download", 0);
       if (op === "clone") {
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
         options.depth ??= 1;
-        const existing = await env.exists(dir, context);
-        if (!existing.ok) return failure(existing.error.message);
-        if (existing.value) {
-          const info = await env.fileInfo(dir, context);
-          if (!info.ok) return failure(info.error.message);
-          if (info.value.kind !== "directory") return failure(`${dir} exists and is not a folder; clone into an empty or new folder.`);
-          const entries = await env.listDir(dir, context);
-          if (!entries.ok) return failure(entries.error.message);
-          if (entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
-        }
-        // Made here with its missing parents, which isomorphic-git would make one by one outside the folder the
-        // call asked for.
-        const made = await env.createDir(dir, { recursive: true }, context);
-        if (!made.ok) return failure(made.error.message);
-        try {
-          await git.clone({ ...base, ...options } as any);
-        } catch (e) {
-          // Only what the clone made is removed: the folder if it was new, else the contents of the empty folder.
-          const cleanup = withoutAbortSignal(context);
-          const cleaned = existing.value ? await emptyDir(env, dir, cleanup) : await env.remove(dir, { recursive: true, force: true }, cleanup);
-          if (!cleaned.ok) {
-            const why = e instanceof Error ? e.message : String(e);
-            throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
-          }
-          throw e;
-        }
-        const out = render(null);
-        return { output: [{ type: "text", text: out.text }] };
+        const clone = async (): Promise<unknown> => {
+          tell("Connecting", 0);
+          await git.clone({ ...base, ...options, noCheckout: true } as any);
+          if (options.noCheckout) return null;
+          const head = await git.resolveRef({ fs, dir, ref: "HEAD" }).catch(e => {
+            // The remote has no commit yet.
+            if (e instanceof git.Errors.NotFoundError) return undefined;
+            throw e;
+          });
+          if (head === undefined) return null;
+          const { commit } = await git.readCommit({ fs, dir, oid: head });
+          const { skipped, count } = await largeJob(signal, () => checkoutNew(env, context, objects, dir, commit.tree, pace, tell), waiting);
+          if (count === 0) return null;
+          return count > skipped.length ? { skipped, count } : { skipped };
+        };
+        const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
+        const out = render(result);
+        return { output: [{ type: "text", text: out.text }], ...(result === null ? {} : { details: out.json as any }) };
+      }
+      if (await isUnfinished(env, context, gitdir)) {
+        // One that is still under way ends first.
+        await repoTurns.run(gitdir, signal, async () => {});
+        if (await isUnfinished(env, context, gitdir)) return failure(`The clone in ${dir} did not finish. Clone it again.`);
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
-      const run = async () => {
-        if (op === "add") return addKeepingSymlinks(git as any, { ...base, ...options });
-        if (!UNDONE.has(op)) return (git as any)[op]({ ...base, ...options });
-        const fetched = undoableFetch(fs.promises, `${dir}/.git`);
-        try {
-          return await (git as any)[op]({ ...base, ...options, fs: { promises: fetched.promises } });
-        } catch (e) {
-          await fetched.undo(envFs(env, withoutAbortSignal(context)).promises).catch(failed => {
-            const why = e instanceof Error ? e.message : String(e);
-            throw new Refused(`${why} What the fetch had written could not be undone: ${failed instanceof Error ? failed.message : failed}`);
-          });
-          throw e;
+      const indexed = needsIndexFirst(op, options) && (await checkIndex(env, context, gitdir));
+      const filepaths = options.filepaths && list(options.filepaths).map(String);
+      if (op === "checkout" && !options.noCheckout && !options.restoreFromIndex) {
+        const ref = String(options.ref || "HEAD");
+        const next = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`));
+        if (next !== undefined) {
+          await checkTree(objects, next, pace, filepaths);
+          if (options.ref && options.filepaths === undefined) await checkFiles(objects, next, await treeOf(fs, dir, "HEAD"), pace);
         }
+      }
+      /** The trees that are not too large. */
+      const checked = new Set<string | undefined>([undefined]);
+      const check = async (tree: string | undefined): Promise<void> => {
+        if (checked.has(tree)) return;
+        await checkTree(objects, tree as string, pace, op === "statusMatrix" || op === "checkout" ? filepaths : undefined);
+        checked.add(tree);
       };
-      const result = await run();
+      // It goes through the files of the index too, to delete those that the new commit lacks.
+      if (op === "checkout" && indexed) await check(await treeOf(fs, dir, "HEAD"));
+      for (const ref of await loadedRefs(fs, op, options)) if (typeof ref === "string") await check(await treeOf(fs, dir, ref));
+      if (op === "indexPack") {
+        if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
+        const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
+        const made = await largeJob(signal, () => receive(pack).finally(() => pack.return(undefined)), waiting);
+        const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
+        return { output: [{ type: "text", text: JSON.stringify(result) }], details: result };
+      }
+      let note: string | undefined;
+      let result: unknown;
+      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
+      const own = OWN.get(op);
+      if (own !== undefined) result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
+      else if (op === "log") {
+        const most = typeof options.depth === "number" && options.depth > 0 ? Math.min(options.depth, LOG_MAX) : LOG_COMMITS;
+        const commits = await git.log({ ...base, ...options, depth: most + 1 } as any);
+        if (commits.length > most && most !== options.depth) {
+          note = most < LOG_MAX ? "Only the newest 1,000 commits are shown. Pass `depth` for more." : "Only the newest 10,000 commits are shown.";
+        }
+        result = commits.slice(0, most);
+      } else {
+        let given: unknown = fs;
+        const reads = {
+          read: (oid: string) => objects.read(oid),
+          has: (oid: string) => objects.has(oid),
+          expand: (prefix: string) => objects.expand(prefix),
+        };
+        if (op === "push" || op === "packObjects") {
+          /** Waits for the turn of a large job, and keeps it until this call ends. */
+          const enlarge = () => new Promise<void>((go, fail) => {
+            const end = new Promise<void>(resolve => (ended = resolve));
+            largeJob(signal, () => (go(), end), waiting).catch(fail);
+          });
+          const tooLarge = op === "push" ? PUSH_TOO_LARGE : "These objects take more than 32 MB. Pack fewer at a time.";
+          given = {
+            ...fs,
+            objects: {
+              ...reads,
+              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace),
+              pack: (oids: string[]) => pack(objects, oids, pace, enlarge, tooLarge, tell),
+            },
+          };
+        } else if (MOVES_BRANCH.has(op)) {
+          // The branch moves before the files are written, so they are checked first. The ref is locked by then, so `HEAD`
+          // is read here.
+          const head = await treeOf(fs, dir, "HEAD");
+          const { writeFile } = fs.promises;
+          const branches = `${gitdir}/refs/heads/`;
+          const promises: NodeFsPromises = {
+            ...fs.promises,
+            async writeFile(path, data, ...rest) {
+              const oid = path.startsWith(branches) ? (typeof data === "string" ? data : new TextDecoder().decode(data)).trim() : "";
+              const tree = /^[0-9a-f]{40}$/.test(oid) ? await treeAt(objects, oid) : undefined;
+              await check(tree);
+              // A merge leaves the files as they are.
+              if (tree !== undefined && op !== "merge") await checkFiles(objects, tree, head, pace);
+              return writeFile(path, data, ...rest);
+            },
+          };
+          given = {
+            promises,
+            objects: {
+              ...reads,
+              /** Is told what is about to be merged. */
+              async merging(...oids: string[]) {
+                for (const oid of oids) await check(await treeAt(objects, oid));
+              },
+            },
+          };
+        }
+        const run = () => (git as any)[op]({ ...base, ...options, fs: given });
+        result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
+          // Several files at once fail in one error of isomorphic-git's.
+          const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
+          throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
+        });
+      }
       const out = render(result);
-      return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(result) as any }) };
+      return {
+        // First, so that it stays when the text is cut.
+        output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note}\n` }]), { type: "text", text: out.text }],
+        ...(out.json === undefined ? {} : { details: out.json as any }),
+      };
     } catch (e) {
       if (signal.aborted) throw e;
       const why = e instanceof Error ? e.message : String(e);
       return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
+    } finally {
+      ended();
+      await store?.close().catch(() => {});
     }
   },
 });
+
+/** What isomorphic-git's commands are given. */
+interface IsoBase {
+  fs: { promises: NodeFsPromises; objects: ObjectStore };
+  [option: string]: unknown;
+}
+
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
+
+/** The commands on an index of any size, in place of isomorphic-git's or around it. Each runs in a turn on the repository. */
+const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress) => Promise<unknown>>([
+  ["add", async (repo, base, options, report) => {
+    const autocrlf = await git.getConfig({ fs: base.fs, dir: repo.dir, path: "core.autocrlf" });
+    if (autocrlf !== undefined && String(autocrlf) !== "false") return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
+    await addPaths(repo, base.fs.promises, list(options.filepath), { force: options.force === true }, report);
+  }],
+  ["remove", async ({ env, context, dir, gitdir, pace }, _base, options) => {
+    const paths = list(options.filepath).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+    await updateIndex(env, context, gitdir, pace, new Entries(), { files: paths, folders: paths });
+  }],
+  ["status", async (repo, base, options) => {
+    const { dir, gitdir } = repo;
+    const filepath = pathInTree(dir, options.filepath);
+    if (!filepath) throw new Error("status needs args.filepath, a file in the repository.");
+    const index = await onlyPath(repo, filepath);
+    return git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+  }],
+  ["commit", async (repo, base, options) => {
+    await checkMerged(repo);
+    const fs = { ...base.fs, promises: withIndex(base.fs.promises, repo.gitdir, emptyIndex()) };
+    let { tree } = options;
+    if (tree === undefined) {
+      const head = await git.resolveRef({ fs, dir: repo.dir, ref: "HEAD" }).then(oid => git.readCommit({ fs, dir: repo.dir, oid })).catch(() => undefined);
+      tree = await treeOfIndex(repo, head?.commit.tree, options.dryRun === true);
+    }
+    return git.commit({ ...base, ...options, fs, tree } as any);
+  }],
+]);
+
+/** isomorphic-git's commands that load the index. They take turns with the ones above. */
+const LOADS_INDEX = new Set([
+  "abortMerge", "checkout", "cherryPick", "fastForward", "listFiles", "merge", "pull", "resetIndex", "stash", "statusMatrix", "updateIndex",
+]);
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =
@@ -392,7 +712,7 @@ const NEEDS_TOKEN =
   "(save it again if it was saved in an earlier version of PiDroid), then try again.";
 
 /** The address `options` pushes to or fetches from: `options.url`, else the configured remote's. */
-async function remoteUrl(fs: ReturnType<typeof envFs>, dir: string, options: Record<string, any>): Promise<string | undefined> {
+async function remoteUrl(fs: { promises: NodeFsPromises }, dir: string, options: Record<string, any>): Promise<string | undefined> {
   if (typeof options.url === "string") return options.url;
   const remote: string = options.remote ?? "origin";
   return (await git.getConfig({ fs, dir, path: `remote.${remote}.url` })) ?? undefined;

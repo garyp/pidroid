@@ -14,6 +14,7 @@ import { bind as bindSecrets } from "./pidroid/secrets.ts";
 import { bind as bindModel } from "./pidroid/model.ts";
 import { bind as bindPermissions } from "./pidroid/permissions.ts";
 import { bind as bindFiles } from "./pidroid/files.ts";
+import { bind as bindBytes } from "./pidroid/bytes.ts";
 import { bind as bindTime } from "./pidroid/time.ts";
 import { bind as bindImages } from "./pidroid/images.ts";
 import { bind as bindExtension } from "./pidroid/extension.ts";
@@ -117,7 +118,7 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs). An installed extension's `ui` instance also belongs to its `version`.
  */
-export function pidroidBind(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "time" | "images", ext: string, version?: string): object {
+export function pidroidBind(module: "extension" | "surface" | "device" | "html" | "model" | "ui" | "permissions" | "conversations" | "secrets" | "files" | "bytes" | "time" | "images", ext: string, version?: string): object {
   switch (module) {
     case "extension":
       return bindExtension(ext);
@@ -139,6 +140,8 @@ export function pidroidBind(module: "extension" | "surface" | "device" | "html" 
       return bindPermissions(ext);
     case "files":
       return bindFiles(ext);
+    case "bytes":
+      return bindBytes(ext);
     case "time":
       return bindTime(ext);
     case "images":

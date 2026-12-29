@@ -8,16 +8,18 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
+import { installNativeBytes } from "./native-bytes.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { vfsHostOver } from "./fixtures/fake-vfs-host.mjs";
 
 installFakeHost();
+installNativeBytes();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-fs-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { addKeepingSymlinks } from "./src/builtins/git/fs.ts";',
+    'export { addKeepingSymlinks } from "./src/builtins/git/add.ts";',
     'export { bind as bindFiles } from "./src/pidroid/files.ts";',
     'export { envFs as coreEnvFs } from "./src/iso-fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',

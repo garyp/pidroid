@@ -51,6 +51,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     install_timers(ctx, &n)?;
     install_url(ctx, &n)?;
     super::webcrypto::install(ctx, &n)?;
+    super::bytes::install(ctx, &n)?;
     #[cfg(feature = "test-hooks")]
     ctx.globals().set(
         "__test_cpu_ms",
@@ -106,28 +107,45 @@ fn sha<'js>(
 /// The most output one `zFeed` or `zEnd` call may produce. The codec writes into Rust memory that
 /// QuickJS's heap cap does not see, and deflate expands about 1000:1, so the output is bounded here.
 const ZLIB_CALL_OUTPUT_MAX: usize = 16 * 1024 * 1024;
-/// The most output one stream may produce over its life.
+/// The most output one decompressor may produce over its life. A compressor has no such limit: its
+/// output is about as long as the input its caller already had.
 const ZLIB_STREAM_OUTPUT_MAX: usize = 64 * 1024 * 1024;
 /// The most streams one runtime may have open at once.
 const ZLIB_LIVE_MAX: usize = 64;
 
-/// The output of a codec: a buffer that refuses to grow past the per-call or per-stream limit, so a
-/// decoder stops expanding instead of allocating.
-#[derive(Default)]
+/// The output of a codec: a buffer that refuses to grow past the per-call limit or, for a decoder,
+/// past what the stream may still produce, so a decoder stops expanding instead of allocating.
 struct BoundedSink {
     buf: Vec<u8>,
-    total: usize,
+    left: Option<usize>,
+}
+
+impl BoundedSink {
+    fn encoder() -> Self {
+        Self {
+            buf: Vec::new(),
+            left: None,
+        }
+    }
+    fn decoder() -> Self {
+        Self {
+            buf: Vec::new(),
+            left: Some(ZLIB_STREAM_OUTPUT_MAX),
+        }
+    }
 }
 
 impl std::io::Write for BoundedSink {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         if self.buf.len() + data.len() > ZLIB_CALL_OUTPUT_MAX
-            || self.total + data.len() > ZLIB_STREAM_OUTPUT_MAX
+            || self.left.is_some_and(|left| data.len() > left)
         {
             return Err(std::io::Error::other("output exceeds the size limit"));
         }
         self.buf.extend_from_slice(data);
-        self.total += data.len();
+        if let Some(left) = &mut self.left {
+            *left -= data.len();
+        }
         Ok(data.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -190,20 +208,20 @@ fn install_zlib<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
             move |ctx: Ctx<'js>, format: String, compress: bool| -> rquickjs::Result<u64> {
                 let codec: Box<dyn Codec> = match (format.as_str(), compress) {
                     ("deflate", true) => Box::new(ZlibEncoder::new(
-                        BoundedSink::default(),
+                        BoundedSink::encoder(),
                         Compression::default(),
                     )),
                     ("deflate-raw", true) => Box::new(DeflateEncoder::new(
-                        BoundedSink::default(),
+                        BoundedSink::encoder(),
                         Compression::default(),
                     )),
                     ("gzip", true) => Box::new(GzEncoder::new(
-                        BoundedSink::default(),
+                        BoundedSink::encoder(),
                         Compression::default(),
                     )),
-                    ("deflate", false) => Box::new(ZlibDecoder::new(BoundedSink::default())),
-                    ("deflate-raw", false) => Box::new(DeflateDecoder::new(BoundedSink::default())),
-                    ("gzip", false) => Box::new(GzDecoder::new(BoundedSink::default())),
+                    ("deflate", false) => Box::new(ZlibDecoder::new(BoundedSink::decoder())),
+                    ("deflate-raw", false) => Box::new(DeflateDecoder::new(BoundedSink::decoder())),
+                    ("gzip", false) => Box::new(GzDecoder::new(BoundedSink::decoder())),
                     _ => {
                         return Err(Exception::throw_type(
                             &ctx,

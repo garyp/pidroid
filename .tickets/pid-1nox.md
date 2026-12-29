@@ -1,6 +1,6 @@
 ---
 id: pid-1nox
-status: in_progress
+status: closed
 deps: []
 links: [pid-5sk5]
 created: 2026-12-27T21:33:12Z
@@ -16,3 +16,9 @@ isomorphic-git yields (onProgress) only when its integer percentage changes, so 
 
 A repository of many large compressible objects is fetched or refused without restarting the runtime.
 
+
+## Notes
+
+**2026-12-28T20:55:51Z**
+
+Fixed by pid-5sk5: every loop pauses. The hostile delta pack clones with a 0.5 s CPU slice (desktop) and on an emulator without a restart.

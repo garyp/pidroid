@@ -606,11 +606,32 @@ function liveArgs(args: unknown): { args: string; argsCut?: true } {
   return { args: best ?? previewArgs(whole), argsCut: true };
 }
 
+/** Most values of a running nested call's `details` its row carries, and the longest of them. */
+const MAX_LIVE_DETAILS = 8;
+const LIVE_DETAIL_CHARS = 120;
+
+/**
+ * What a running nested call's row says of its `details`: the top-level numbers and short strings, which are all that a
+ * tool view's `summary` can name. Nothing when there are none, or once the call is done.
+ */
+function liveDetails(n: NestedToolSlot): { details?: Record<string, string | number> } {
+  const { details } = n;
+  if (n.status === "done" || details === null || typeof details !== "object" || Array.isArray(details)) return {};
+  const shown: [string, string | number][] = [];
+  for (const [key, v] of Object.entries(details as Record<string, unknown>)) {
+    if (shown.length === MAX_LIVE_DETAILS) break;
+    if (key.startsWith("_") || key.length > LIVE_DETAIL_CHARS) continue;
+    if (typeof v === "number") shown.push([key, v]);
+    else if (typeof v === "string" && v.length <= LIVE_DETAIL_CHARS) shown.push([key, wellFormed(v) as string]);
+  }
+  return shown.length === 0 ? {} : { details: Object.fromEntries(shown) };
+}
+
 /**
  * Details for a running codemode slot, which reports none (upstream writes `details.calls` only with the result,
  * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON of at most 200 characters
  * with `argsCut` when shortened (`liveArgs`), `status`: `ok`/`error` once done, else the live status, `error`), each with its `taskId` so the chat can tell which
- * one an approval waits on; at most `MAX_SLOT_CALLS` of them within `MAX_UI_JSON` ({@link fitCalls}), and
+ * one an approval waits on, and what its tool reports while it runs (`liveDetails`); at most `MAX_SLOT_CALLS` of them within `MAX_UI_JSON` ({@link fitCalls}), and
  * `callSummary` counting all of them. `children`: the slot's own nested calls (not their descendants), in task order.
  */
 function codemodeDetails(children: readonly NestedToolSlot[]): unknown {
@@ -620,6 +641,7 @@ function codemodeDetails(children: readonly NestedToolSlot[]): unknown {
     status: n.status === "done" ? (n.summary?.isError ? "error" : "ok") : n.status,
     taskId: String(n.taskId),
     ...(n.summary?.error === undefined ? {} : { error: wellFormed(n.summary.error) }),
+    ...liveDetails(n),
   }));
   return fitCalls({ calls: rows, callSummary: callSummary(rows) }, MAX_UI_JSON, MAX_SLOT_CALLS).details;
 }

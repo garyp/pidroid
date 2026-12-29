@@ -41,6 +41,56 @@
       "file": "node_modules/isomorphic-git/index.js",
       "find": "o.oid = await shasum(GitObject.wrap({ type, object }));\n        } catch (err) {",
       "replace": "o.oid = await shasum(GitObject.wrap({ type, object }));\n        } catch (err) {\n          if (err.name === 'ObjectTooLargeError') throw err"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "}) {\n  if (!['deflated', 'wrapped', 'content'].includes(format)) {",
+      "replace": "}) {\n  if (fs._original_unwrapped_fs?.objects) return fs._original_unwrapped_fs.objects.read(oid)\n  if (!['deflated', 'wrapped', 'content'].includes(format)) {"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "}) {\n  // Curry the current read method so that the packfile un-deltification\n  // process can acquire external ref-deltas.\n  const getExternalRefDelta = oid => _readObject({ fs, cache, gitdir, oid });\n\n  // Look for it in the loose object directory.\n  let result = await hasObjectLoose({ fs, gitdir, oid });",
+      "replace": "}) {\n  if (fs._original_unwrapped_fs?.objects) return fs._original_unwrapped_fs.objects.has(oid)\n  // Curry the current read method so that the packfile un-deltification\n  // process can acquire external ref-deltas.\n  const getExternalRefDelta = oid => _readObject({ fs, cache, gitdir, oid });\n\n  // Look for it in the loose object directory.\n  let result = await hasObjectLoose({ fs, gitdir, oid });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "async function _expandOid({ fs, cache, gitdir, oid: short }) {",
+      "replace": "async function _expandOid({ fs, cache, gitdir, oid: short }) {\n  if (fs._original_unwrapped_fs?.objects) return fs._original_unwrapped_fs.objects.expand(short)"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });",
+      "replace": "await fs._original_unwrapped_fs?.objects?.merging?.(ourOid, baseOid, theirOid);\n  const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "while (!reader.eof() && i < numEntries) {",
+      "replace": "while (!reader.eof() && i < numEntries) {\n      if ((i & 1023) === 1023) await new Promise(resolve => setTimeout(resolve, 0));"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "let entryBuffers = [];\n    for (const entry of this.entries) {",
+      "replace": "let entryBuffers = [];\n    for (const entry of this.entries) {\n      if ((entryBuffers.length & 1023) === 1023) await new Promise(resolve => setTimeout(resolve, 0));"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "skipObjects = await listObjects({ fs, cache, gitdir, oids: mergebase });",
+      "replace": "if (!fs._original_unwrapped_fs?.objects?.newObjects) skipObjects = await listObjects({ fs, cache, gitdir, oids: mergebase });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "objects = await listObjects({ fs, cache, gitdir, oids: commits });",
+      "replace": "objects = fs._original_unwrapped_fs?.objects?.newObjects\n        ? await fs._original_unwrapped_fs.objects.newObjects(commits, finish)\n        : await listObjects({ fs, cache, gitdir, oids: commits });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "for (const oid of await listObjects({ fs, cache, gitdir, oids })) {",
+      "replace": "for (const oid of fs._original_unwrapped_fs?.objects?.newObjects ? [] : await listObjects({ fs, cache, gitdir, oids })) {"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "async function _pack({\n  fs,\n  cache,\n  dir,\n  gitdir = join(dir, '.git'),\n  oids,\n}) {",
+      "replace": "async function _pack({\n  fs,\n  cache,\n  dir,\n  gitdir = join(dir, '.git'),\n  oids,\n}) {\n  if (fs._original_unwrapped_fs?.objects?.pack) return fs._original_unwrapped_fs.objects.pack(oids)"
     }
   ],
   "inject": [
@@ -119,6 +169,12 @@
       "ext",
       "resolvePath",
       "envFs"
+    ],
+    "bytes": [
+      "ext",
+      "Inflater",
+      "Hasher",
+      "crc32"
     ],
     "time": [
       "ext",

@@ -89,6 +89,9 @@ pub enum WatchBackend {
 /// The shared cap of VFS handles: binary readers and watches together.
 pub const MAX_VFS_HANDLES: usize = 256;
 
+/// How the message of a write that found storage full ends.
+const STORAGE_FULL: &str = "your phone's storage is full";
+
 /// A failed VFS call: `code` is a Durable `FileErrorCode`.
 #[derive(Debug, Clone)]
 pub struct FsError {
@@ -124,10 +127,19 @@ impl FsError {
         Self::new("not_supported", message)
     }
 
+    /// `what` could not be written because storage is full. Durable has no code for it, so an
+    /// extension recognises it by the message's ending: `extensions.md` documents that text.
+    pub(crate) fn storage_full(what: &str) -> Self {
+        Self::new("unknown", format!("{what}: {STORAGE_FULL}"))
+    }
+
     /// Maps a host OS error on `what` (a VFS path) to `not_found`, `is_directory`,
     /// `not_directory` or `unknown`.
     pub(crate) fn io(what: &str, e: &std::io::Error) -> Self {
         use std::io::ErrorKind as K;
+        if e.kind() == K::StorageFull {
+            return Self::storage_full(what);
+        }
         let code = match e.kind() {
             K::NotFound => "not_found",
             K::IsADirectory => "is_directory",
@@ -730,4 +742,37 @@ pub(crate) fn vfs_name(vfs: &str) -> &str {
 /// `true` if `p` is a path to a directory on disk (not followed).
 pub(crate) fn is_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_says_storage_is_full() {
+        let e = FsError::io(
+            "/files/a",
+            &std::io::Error::from(std::io::ErrorKind::StorageFull),
+        );
+        assert_eq!(e.code, "unknown");
+        assert_eq!(e.message, "/files/a: your phone's storage is full");
+        let os = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        assert_eq!(FsError::io("/files/a", &os).message, e.message);
+        // The text is public API: extensions match it.
+        let docs = include_str!("../../../../runtime-js/agent-docs/docs/extensions.md");
+        assert!(docs.contains(&format!("the message ends with `{STORAGE_FULL}`")));
+    }
+
+    #[test]
+    fn a_full_shared_folder_says_so_too() {
+        let said =
+            |m: &str| shared::storage_full("/shared/t/a", FsError::new("unknown", m)).message;
+        assert_eq!(
+            said(
+                "/shared/t/a: java.io.IOException: write failed: ENOSPC (No space left on device)"
+            ),
+            "/shared/t/a: your phone's storage is full"
+        );
+        assert_eq!(said("/shared/t/a: not deleted"), "/shared/t/a: not deleted");
+    }
 }

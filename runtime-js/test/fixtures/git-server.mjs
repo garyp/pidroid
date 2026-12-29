@@ -21,9 +21,10 @@ function git(cwd, ...args) {
  * may add more files to each repository's working tree before the seed commit.
  * `finish(dir)`, if given, may then change each bare repository. With `from`, a git directory or work
  * tree, each repository is a copy of its checked-out branch instead, with `main` at that repository's `HEAD`.
+ * `answer(req, res)`, if given, gets each request first, and handles it when it gives `true`.
  * Returns `{ url, requests, refs(repo), close() }`; `requests` records `{ method, url, headers }` for every request.
  */
-export async function startGitServer({ repos, seed, from, finish }) {
+export async function startGitServer({ repos, seed, from, finish, answer }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "git-server-"));
   for (const name of repos) {
     const bare = path.join(root, `${name}.git`);
@@ -50,6 +51,7 @@ export async function startGitServer({ repos, seed, from, finish }) {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
+    if (answer?.(req, res)) return;
     const u = new URL(req.url, "http://localhost");
     const env = {
       PATH: process.env.PATH,

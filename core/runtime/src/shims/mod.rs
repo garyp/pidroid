@@ -12,6 +12,7 @@
 //! which `globals.js` captures from `globalThis.__host` (installed before the shims). Without
 //! them `fetch` rejects with a `TypeError`. All egress policy lives in Rust.
 
+mod bytes;
 mod natives;
 mod webcrypto;
 

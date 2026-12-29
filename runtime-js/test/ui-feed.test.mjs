@@ -629,6 +629,13 @@ test("codemode_slot_details_synthesized_from_nested", () => {
   assert.equal(fetch.details, undefined);
 });
 
+test("codemode_slot_carries_what_a_running_call_reports", () => {
+  const details = { progress: "Receiving objects 45%", loaded: 45, _pidroid: { ext: "git" }, long: "x".repeat(200), list: [1], lone: "\uD83D" };
+  const nestedTools = [{ ...nested(11, 10, "running"), details }, { ...nested(12, 10, "done"), details }, { ...nested(13, 10, "running"), details: [1] }];
+  const { calls } = shapeLive({ run, tools: [top("running")], nestedTools }).slots[0].details;
+  assert.deepEqual(calls.map(c => c.details), [{ progress: "Receiving objects 45%", loaded: 45, lone: "\uFFFD" }, undefined, undefined]);
+});
+
 // Task 8 review Minor 1: a cut at 197 units that would end on the high half of an emoji backs off one unit, so the
 // details hold no lone surrogate (which `Cut.json` would drop with the whole details).
 test("codemode_args_cut_keeps_surrogate_pairs", () => {

@@ -79,6 +79,15 @@ declare module "pidroid:time" {
   export const resolve: Time["resolve"];
   export type LocalTime = import("./time.ts").LocalTime;
 }
+declare module "pidroid:bytes" {
+  type Bytes = ReturnType<typeof import("./bytes.ts").bind>;
+  export const ext: Bytes["ext"];
+  export const Inflater: Bytes["Inflater"];
+  export type Inflater = import("./bytes.ts").Inflater;
+  export const Hasher: Bytes["Hasher"];
+  export type Hasher = import("./bytes.ts").Hasher;
+  export const crc32: Bytes["crc32"];
+}
 declare module "pidroid:images" {
   type Images = ReturnType<typeof import("./images.ts").bind>;
   export const ext: Images["ext"];

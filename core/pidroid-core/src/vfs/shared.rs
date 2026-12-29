@@ -272,6 +272,15 @@ pub(super) fn is_too_large(e: &FsError) -> bool {
     e.message.starts_with("LimitExceeded") && e.message.contains(" is larger than ")
 }
 
+/// `e`, or [`FsError::storage_full`] when it is Android's account of a full disk: a provider's
+/// failure arrives as the text of its exception.
+pub(super) fn storage_full(vfs: &str, e: FsError) -> FsError {
+    if e.message.contains("ENOSPC") {
+        return FsError::storage_full(vfs);
+    }
+    e
+}
+
 /// `vfs_write` (not yet authorized): create or replace; `append` is `not_supported`.
 pub(super) fn write(
     vfs: &Vfs,
@@ -292,7 +301,8 @@ pub(super) fn write(
     let SharedAt::In { tree, rel } = at else {
         unreachable!("refused above")
     };
-    p.write(tree, &segs(rel), data)?;
+    p.write(tree, &segs(rel), data)
+        .map_err(|e| storage_full(&r.vfs, e))?;
     Ok(json!({}))
 }
 
@@ -319,7 +329,7 @@ pub(super) fn mkdir(
     };
     let rel = segs(rel);
     if !recursive {
-        p.mkdir(tree, &rel)?;
+        p.mkdir(tree, &rel).map_err(|e| storage_full(&r.vfs, e))?;
         return Ok(json!({}));
     }
     for i in 1..=rel.len() {
@@ -332,7 +342,9 @@ pub(super) fn mkdir(
                     format!("/shared/{tree}/{}: not a directory", prefix.join("/")),
                 ))
             }
-            Err(e) if e.code == "not_found" => p.mkdir(tree, prefix)?,
+            Err(e) if e.code == "not_found" => {
+                p.mkdir(tree, prefix).map_err(|e| storage_full(&r.vfs, e))?
+            }
             Err(e) => return Err(e),
         }
     }

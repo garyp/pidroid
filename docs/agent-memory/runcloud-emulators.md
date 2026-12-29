@@ -34,6 +34,10 @@ bug without other evidence. Details and traces: ticket pid-2vpx (2026-12-26).
 "PiDroid dev" in the app drawer. To take the network away, swipe down twice from the top and tap Airplane mode in Quick
 Settings; the session keeps working, since run.cloud's control does not use the emulator's network (2026-12-28).
 
+The accessibility tree sometimes holds only one `content` node, for minutes at a time, while the app works normally.
+Read it again a few times, then fall back to a screenshot and taps by coordinates. On Settings → Secrets it is always
+so (2026-12-28).
+
 To update an app in place (an upgrade check), keep the session and call the run.cloud MCP `install_app` with the new
 APK's asset id, both APKs signed with one throwaway key, then terminate and launch (2026-12-28). It is quicker than
 saving and restoring a state, and `android delete --save-state --wait` can end without giving a state id.

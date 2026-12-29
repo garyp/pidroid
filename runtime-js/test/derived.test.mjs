@@ -68,6 +68,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     device: ["ext", "share", "notify", "NotificationTapped", "open", "calendar", "DeviceError", "toolResult", "errorResult"],
     html: ["ext", "toText"],
     files: ["ext", "resolvePath", "envFs"],
+    bytes: ["ext", "Inflater", "Hasher", "crc32"],
     time: ["ext", "now", "local", "resolve"],
     images: ["ext", "MAX_IMAGE_BYTES", "imageProcessor"],
     conversations: ["ext", "list", "isSpoken", "said", "search"],

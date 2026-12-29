@@ -7,13 +7,16 @@ use crate::common;
 use common::git_server::GitServer;
 use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::path::{self, Verb};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
 
@@ -425,6 +428,627 @@ async fn a_clone_whose_indexing_outlasts_the_cpu_slice_completes() {
 
     let cloned = step(&agent, 0).await;
     assert!(cloned.contains("Script completed"), "clone: {cloned}");
+}
+
+/// The largest pack PiDroid takes leaves room in the runtime's default heap for everything else it holds, and a second
+/// clone waits for the first. A runtime that ran out of memory would be restarted, and the script with it lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_pack_leaves_the_heap_room() {
+    let server = GitServer::start_largest();
+    let dir = tempfile::tempdir().unwrap();
+    let clone = |name: &str| {
+        json!({"op": "clone", "dir": format!("/files/repos/{name}"),
+            "args": {"url": format!("{REMOTE}/{name}.git"), "noCheckout": true}})
+    };
+    let code = format!(
+        "const done = [];
+        const clone = async (name, call) => done.push([name, await tools.git(call)]);
+        await Promise.all([clone('largest', {}), clone('demo', {})]);
+        text(JSON.stringify(done));",
+        clone("largest"),
+        clone("demo")
+    );
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            script(&tool_calls_sse(&[("codemode", json!({"code": code}))])),
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites
+        .push((REMOTE.into(), server.url.clone()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+    grant(&agent, Verb::Write, "/files");
+    grant(&agent, Verb::Read, "/files");
+
+    let cloned = step(&agent, 0).await;
+    assert!(cloned.contains("Script completed"), "{cloned}");
+    let (first, second) = (cloned.find("[\"largest"), cloned.find("[\"demo"));
+    assert!(first.is_some() && first < second, "{cloned}");
+    let packs = dir.path().join("vfs/files/repos/largest/.git/objects/pack");
+    let mut names: Vec<_> = std::fs::read_dir(&packs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // A version 2 index: 28 bytes an object, a table of 1,024, and 48 more.
+    let index = std::fs::metadata(&names[0]).unwrap().len();
+    assert_eq!(index, 1_500_000 * 28 + 1024 + 48);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// An agent in a runtime process of its own whose model makes one `git` call a turn, each allowed, in `/files/repos/r`.
+/// Its heap is the default one.
+struct Rig {
+    agent: Arc<Agent>,
+    /// The process of the runtime. Another one means that it was restarted.
+    pid: u32,
+    conversation: String,
+    turn: usize,
+    _model: ScriptedServer,
+}
+
+const REPO: &str = "/files/repos/r";
+
+impl Rig {
+    async fn start(data: &Path, server: &GitServer, calls: &[Value], slice: Duration) -> Rig {
+        let mut scripts = vec![
+            script(&tool_call_sse(
+                "tool_search",
+                &json!({"query": "isomorphic-git"}),
+            )),
+            script(HELLO),
+        ];
+        for call in calls {
+            let mut call = call.clone();
+            call["dir"] = REPO.into();
+            scripts.push(script(&tool_call_sse("git", &call)));
+            scripts.push(script(HELLO));
+        }
+        // For what another conversation asks meanwhile.
+        scripts.extend((0..4).map(|_| script(HELLO)));
+        let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+        let mut cfg = test_config(data, &model.origin());
+        cfg.origin_rewrites
+            .push((REMOTE.into(), server.url.clone()));
+        cfg.limits.cpu_slice = slice;
+        let factory = Arc::new(RemoteFactory::new(Arc::new(
+            DesktopSpawner::beside_current_exe(),
+        )));
+        cfg.runtime_factory = factory.clone();
+        let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+        common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+        grant(&agent, Verb::Write, "/files");
+        grant(&agent, Verb::Read, "/files");
+        let conversation = within("create", agent.create_conversation(None))
+            .await
+            .unwrap();
+        within("select", agent.select_conversation(&conversation))
+            .await
+            .unwrap();
+        let mut rig = Rig {
+            agent,
+            pid: factory.last_pid().unwrap(),
+            conversation,
+            turn: 0,
+            _model: model,
+        };
+        rig.next().await;
+        rig
+    }
+
+    /// Makes the model's next call, and gives its result and how long it took.
+    async fn next(&mut self) -> (String, Duration) {
+        self.turn += 1;
+        let before = tool_results(&self.agent).await.len();
+        let started = Instant::now();
+        let request = format!("t{}", self.turn);
+        let turn = self.agent.submit("go", &request, Some(&self.conversation));
+        let outcome = tokio::time::timeout(Duration::from_secs(900), turn)
+            .await
+            .expect("a turn ends");
+        assert!(
+            matches!(outcome, Ok(SubmitOutcome::Answered)),
+            "{outcome:?}"
+        );
+        let took = started.elapsed();
+        self.assert_not_restarted();
+        let results = tool_results(&self.agent).await;
+        assert!(results.len() > before, "no result");
+        (results.last().unwrap().clone(), took)
+    }
+
+    /// [`Rig::next`] of a call that has to succeed.
+    async fn ok(&mut self, what: &str) -> Duration {
+        let (text, took) = self.next().await;
+        let good = if what.starts_with("push") {
+            text.contains(r#""ok":true"#)
+        } else {
+            !text.contains("rror") && !text.contains("PiDroid c")
+        };
+        assert!(good, "{what}: {text}");
+        println!("{what}: {took:.1?}, peak {} MiB", self.peak() >> 20);
+        took
+    }
+
+    async fn close(self) {
+        let Ok(agent) = Arc::try_unwrap(self.agent) else {
+            panic!("the agent is still in use");
+        };
+        within("close", agent.close()).await.unwrap();
+    }
+
+    fn assert_not_restarted(&self) {
+        assert!(
+            Path::new(&format!("/proc/{}", self.pid)).exists(),
+            "the runtime was restarted"
+        );
+    }
+
+    /// The most memory the runtime's process has had, in bytes.
+    fn peak(&self) -> u64 {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid)).unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+        let kib: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        kib << 10
+    }
+}
+
+fn clone_of(branch: &str) -> Value {
+    json!({"op": "clone", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
+}
+
+const SLICE: Duration = Duration::from_secs(2);
+/// A quarter of the default CPU slice, as a slow phone has.
+const SHORT_SLICE: Duration = Duration::from_millis(500);
+
+/// What real git says of the work tree at `dir`.
+fn real_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "safe.directory=*", "-c", "core.fileMode=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+async fn clones_many(files: usize) {
+    let server = GitServer::with_args(&[&format!("files={files}")]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::start(dir.path(), &server, &[clone_of("many")], SLICE).await;
+    rig.ok(&format!("clone of {files} files")).await;
+    assert!(rig.peak() < 200 << 20, "{} MiB", rig.peak() >> 20);
+    let repo = dir.path().join("vfs/files/repos/r");
+    assert_eq!(real_git(&repo, &["ls-files"]).lines().count(), files);
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_100_000_files() {
+    clones_many(100_000).await;
+}
+
+/// Takes minutes: for a release.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn clones_500_000_files() {
+    clones_many(500_000).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_a_file_of_300_mb() {
+    let server = GitServer::with_args(&["film"]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = Rig::start(dir.path(), &server, &[clone_of("film")], SLICE).await;
+    rig.ok("clone of a 300 MB file").await;
+    assert!(rig.peak() < 150 << 20, "{} MiB", rig.peak() >> 20);
+    let repo = dir.path().join("vfs/files/repos/r");
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    assert_eq!(
+        std::fs::metadata(repo.join("film.bin")).unwrap().len(),
+        300_000_000
+    );
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_with_a_quarter_of_the_cpu_slice() {
+    let hostile = json!({"op": "clone", "args": {"url": format!("{REMOTE}/hostile.git")}});
+    for (args, call) in [("files=20000", clone_of("many")), ("hostile", hostile)] {
+        let server = GitServer::with_args(&[args]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, &[call], SHORT_SLICE).await;
+        rig.ok(args).await;
+        rig.close().await;
+    }
+}
+
+/// What a hostile server sends is refused with a plain message, before it fills the heap or the storage: the runtime
+/// goes on, and nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn hostile_repositories_are_refused() {
+    let url = format!("{REMOTE}/attack.git");
+    let clone = json!({"op": "clone", "args": {"url": url}});
+    for (kind, want) in [
+        ("deep", "a path longer than 4,096 bytes"),
+        ("long-index", "a path longer than 4,096 bytes"),
+        ("endless-lines", "more than 8 MB before the files"),
+        ("large-delta", "over 2 GB"),
+    ] {
+        let server = GitServer::with_args(&[&format!("attack={kind}")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, std::slice::from_ref(&clone), SLICE).await;
+        let (text, took) = rig.next().await;
+        println!("{kind}: {took:.1?}, peak {} MiB", rig.peak() >> 20);
+        assert!(text.contains(want), "{kind}: {text}");
+        assert!(!dir.path().join("vfs/files/repos/r").exists(), "{kind}");
+        rig.close().await;
+    }
+}
+
+/// The commands that load every file of a commit refuse one with too many, whatever the index has.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_refuse_a_large_commit() {
+    let many =
+        |op: &str| json!({"op": op, "args": {"url": format!("{REMOTE}/demo.git"), "ref": "many"}});
+    let mut fetch = many("fetch");
+    fetch["args"]["singleBranch"] = true.into();
+    let mut bare = many("clone");
+    bare["args"]["noCheckout"] = true.into();
+    let refused = "This repository has more than 10,000 files.";
+    let server = GitServer::with_args(&["files=20000"]);
+    let from_small = [
+        clone_of("main"),
+        fetch,
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+    ];
+    let from_none = [
+        bare,
+        json!({"op": "statusMatrix"}),
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+        many("pull"),
+        json!({"op": "stash", "args": {"op": "push"}}),
+    ];
+    for (calls, good) in [(&from_small[..], 2), (&from_none[..], 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, calls, SHORT_SLICE).await;
+        for (i, call) in calls.iter().enumerate() {
+            if i < good {
+                rig.ok("clone or fetch").await;
+            } else {
+                let (text, _) = rig.next().await;
+                assert!(text.contains(refused), "{call}: {text}");
+            }
+        }
+        rig.close().await;
+    }
+}
+
+/// Paths that storage takes, but which are too long for the commands that hold every file of a commit in memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_refuse_very_long_paths() {
+    let server = GitServer::with_args(&["attack=long-paths"]);
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{REMOTE}/attack.git");
+    let calls = [
+        json!({"op": "clone", "args": {"url": url, "noCheckout": true}}),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "checkout", "args": {"ref": "main", "force": true}}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
+    rig.ok("clone").await;
+    for call in &calls[1..] {
+        let (text, _) = rig.next().await;
+        assert!(
+            text.contains("paths of this repository's files are too long"),
+            "{call}: {text}"
+        );
+    }
+    rig.close().await;
+}
+
+/// The path of the file number `i` of the fixture's branch `many`.
+fn many_path(i: usize) -> String {
+    let d = i / 20;
+    format!("src/d{}/e{}/file{i}.txt", d / 40, d % 40)
+}
+
+/// Clones, and then changes, adds, commits, removes and pushes a few files among `files`, with a slow phone's CPU slice.
+async fn a_few_files_among(files: usize) {
+    let server = GitServer::with_args(&[&format!("files={files}")]);
+    let dir = tempfile::tempdir().unwrap();
+    let three = [many_path(1), many_path(files / 2), many_path(files - 1)];
+    let calls = [
+        clone_of("many"),
+        json!({"op": "status", "args": {"filepath": three[0]}}),
+        json!({"op": "add", "args": {"filepath": three}}),
+        json!({"op": "commit", "args": {"message": "three"}}),
+        json!({"op": "remove", "args": {"filepath": three[0]}}),
+        json!({"op": "commit", "args": {"message": "removed"}}),
+        json!({"op": "add", "args": {"filepath": "."}}),
+        json!({"op": "commit", "args": {"message": "all"}}),
+        push("many"),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    let change = |text: &str| {
+        for file in &three {
+            std::fs::write(repo.join(file), text).unwrap();
+        }
+    };
+    rig.ok(&format!("clone of {files} files")).await;
+    change("changed");
+    for what in [
+        "status",
+        "add of three",
+        "commit of three",
+        "remove",
+        "commit",
+    ] {
+        let took = rig.ok(what).await;
+        assert!(
+            files > 100_000 || took < Duration::from_secs(10),
+            "{what}: {took:?}"
+        );
+    }
+    change("again");
+    rig.ok("add .").await;
+    rig.ok("commit").await;
+    let took = rig.ok("push").await;
+    assert!(
+        files > 100_000 || took < Duration::from_secs(10),
+        "{took:?}"
+    );
+    assert_pushed(&server, &repo, "many");
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    let changed = real_git(&repo, &["diff", "--name-only", "HEAD~3", "HEAD"]);
+    assert_eq!(changed.lines().count(), 3, "{changed}");
+    assert_eq!(real_git(&repo, &["ls-files"]).lines().count(), files);
+    real_git(&repo, &["fsck", "--strict"]);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_few_files_in_a_huge_repository() {
+    a_few_files_among(100_000).await;
+}
+
+/// Takes minutes: for a release.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_few_files_among_500_000() {
+    a_few_files_among(500_000).await;
+}
+
+/// The commands that load the whole index, on as many files as they take and with a slow phone's CPU slice.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_on_the_most_files_they_take() {
+    let server = GitServer::with_args(&["files=9999"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = many_path(5000);
+    let mut to_many = push("other");
+    to_many["args"]["remoteRef"] = "refs/heads/many".into();
+    let calls = [
+        clone_of("many"),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "branch", "args": {"ref": "other", "checkout": true}}),
+        json!({"op": "add", "args": {"filepath": file}}),
+        json!({"op": "commit", "args": {"message": "other"}}),
+        to_many,
+        json!({"op": "checkout", "args": {"ref": "many"}}),
+        json!({"op": "pull", "args": {"url": format!("{REMOTE}/demo.git"), "ref": "many"}}),
+        json!({"op": "resetIndex", "args": {"filepath": file}}),
+        json!({"op": "statusMatrix"}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    rig.ok("clone of 9,999 files").await;
+    rig.ok("statusMatrix").await;
+    rig.ok("branch").await;
+    std::fs::write(repo.join(&file), "changed").unwrap();
+    rig.ok("add").await;
+    rig.ok("commit").await;
+    rig.ok("push").await;
+    rig.ok("checkout").await;
+    assert_ne!(std::fs::read(repo.join(&file)).unwrap(), b"changed");
+    rig.ok("pull").await;
+    assert_eq!(std::fs::read(repo.join(&file)).unwrap(), b"changed");
+    rig.ok("resetIndex").await;
+    rig.ok("statusMatrix").await;
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    rig.close().await;
+}
+
+/// The same with as many files in one folder as they take, and with one more. All else works above that too.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_tree_commands_on_the_widest_folder_they_take() {
+    let refused = "The folder src/d0/e0 has more than 3,000 files.";
+    let url = format!("{REMOTE}/demo.git");
+    let file = "src/d0/e0/file1.txt";
+    let pull = json!({"op": "pull", "args": {"url": url, "ref": "many"}});
+    let small = json!({"op": "checkout", "args": {"ref": "main"}});
+    let whole_tree = [
+        json!({"op": "statusMatrix"}),
+        pull,
+        json!({"op": "abortMerge"}),
+        small.clone(),
+    ];
+    let mut calls = vec![
+        clone_of("many"),
+        json!({"op": "fetch", "args": {"url": url, "ref": "main", "singleBranch": true}}),
+        json!({"op": "branch", "args": {"ref": "main", "object": "refs/remotes/origin/main"}}),
+        json!({"op": "add", "args": {"filepath": file}}),
+        json!({"op": "commit", "args": {"message": "one"}}),
+        push("many"),
+    ];
+    let changes = calls.len();
+    calls.extend(whole_tree);
+    calls.push(json!({"op": "checkout", "args": {"ref": "many"}}));
+    calls.push(small);
+    for files in [3000, 3001] {
+        let server = GitServer::with_args(&[&format!("files={files}"), &format!("per={files}")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        for (i, call) in calls.iter().enumerate() {
+            let op = call["op"].as_str().unwrap();
+            if i == 3 {
+                std::fs::write(repo.join(file), "changed").unwrap();
+            }
+            if i < changes || files == 3000 {
+                rig.ok(&format!("{op} with {files} files in one folder"))
+                    .await;
+            } else {
+                let (text, _) = rig.next().await;
+                assert!(text.contains(refused), "{call}: {text}");
+            }
+            if i + 1 == changes {
+                assert_pushed(&server, &repo, "many");
+            }
+        }
+        assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+        rig.close().await;
+    }
+}
+
+fn push(branch: &str) -> Value {
+    json!({"op": "push", "args": {"url": format!("{REMOTE}/demo.git"), "ref": branch}})
+}
+
+/// The server's `branch` is at the commit checked out in `repo`.
+fn assert_pushed(server: &GitServer, repo: &Path, branch: &str) {
+    let url = format!("{}/demo.git", server.url);
+    let theirs = real_git(repo, &["ls-remote", &url, &format!("refs/heads/{branch}")]);
+    let ours = real_git(repo, &["rev-parse", "HEAD"]);
+    assert_eq!(theirs.split_whitespace().next(), Some(ours.trim()));
+}
+
+/// A file that does not compress. `a_few_files_in_a_huge_repository` pushes a small commit among many files.
+#[tokio::test(flavor = "multi_thread")]
+async fn pushes_with_a_quarter_of_the_cpu_slice() {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        clone_of("main"),
+        json!({"op": "add", "args": {"filepath": "random.bin"}}),
+        json!({"op": "commit", "args": {"message": "random"}}),
+        push("main"),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    rig.ok("clone").await;
+    let mut bytes = vec![0; 20_000_000];
+    getrandom::fill(&mut bytes).unwrap();
+    std::fs::write(repo.join("random.bin"), bytes).unwrap();
+    rig.ok("add of 20 MB").await;
+    rig.ok("commit").await;
+    rig.ok("push of 20 MB").await;
+    assert_pushed(&server, &repo, "main");
+    rig.close().await;
+}
+
+/// A file system of its own, unmounted when dropped.
+struct Tmpfs(PathBuf);
+
+impl Tmpfs {
+    /// `None` where one cannot be mounted.
+    fn new(size: &str) -> Option<Tmpfs> {
+        let at = tempfile::tempdir().unwrap().keep();
+        let mounted = Command::new("mount")
+            .args(["-t", "tmpfs", "-o", &format!("size={size}"), "tmpfs"])
+            .arg(&at)
+            .status()
+            .is_ok_and(|s| s.success());
+        mounted.then_some(Tmpfs(at))
+    }
+}
+
+impl Drop for Tmpfs {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg("-l").arg(&self.0).status();
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Storage fills during a clone while another conversation works: the clone's folder goes, and the other conversation
+/// is answered and saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_leaves_nothing() {
+    let Some(disk) = Tmpfs::new("160m") else {
+        eprintln!("skipped: a tmpfs cannot be mounted here");
+        return;
+    };
+    let server = GitServer::with_args(&["film"]);
+    let mut rig = Rig::start(&disk.0, &server, &[clone_of("film")], SLICE).await;
+    let other = within("create", rig.agent.create_conversation(None))
+        .await
+        .unwrap();
+    let repo = disk.0.join("vfs/files/repos/r");
+    let agent = rig.agent.clone();
+    let meanwhile = async {
+        while !repo.join(".git/objects/pack").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        agent.submit("hello", "other", Some(&other)).await
+    };
+    let ((text, _), answered) = tokio::join!(rig.next(), meanwhile);
+    assert!(text.contains("Your phone's storage is full. "), "{text}");
+    assert!(text.contains(" had arrived."), "{text}");
+    assert!(
+        matches!(answered, Ok(SubmitOutcome::Answered)),
+        "{answered:?}"
+    );
+    assert!(!repo.exists());
+    within("select", agent.select_conversation(&other))
+        .await
+        .unwrap();
+    drop(agent);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_a_clone_in_each_phase() {
+    let server = GitServer::with_args(&["files=60000"]);
+    // What is there once a phase has started: receiving, checking out, and writing the index.
+    for started in [".git/objects/pack", "src/d1", ".git/index.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::start(dir.path(), &server, &[clone_of("many")], SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        let turn = {
+            let (agent, id) = (rig.agent.clone(), rig.conversation.clone());
+            tokio::spawn(async move { agent.submit("go", "stopped", Some(&id)).await })
+        };
+        within(started, async {
+            while !repo.join(started).exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        let at = Instant::now();
+        within("stop", rig.agent.stop_turn(&rig.conversation))
+            .await
+            .unwrap();
+        let _ = within("the turn", turn).await.unwrap();
+        assert!(
+            at.elapsed() < Duration::from_secs(2),
+            "{started}: {:?}",
+            at.elapsed()
+        );
+        rig.assert_not_restarted();
+        assert!(!repo.exists(), "{started}");
+        rig.close().await;
+    }
 }
 
 /// The binding of the `github-token` secret, as the `git` built-in declares it.

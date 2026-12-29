@@ -44,6 +44,7 @@ filter = '''
       | test(=web_fetch::hostile_html_bounded) | test(=web_fetch::binary_not_shown) | test(=web_fetch::html_converted_in_rust)
       | test(=web_fetch::redirect_loop_stops_at_limit) | test(=web_fetch::same_origin_redirect_inside_private_origin_no_card)
   | test(=attachments::hostile_images_bounded)
+  | test(=git_tool::stop_ends_a_clone_in_each_phase)
 '''
 test-group = "timing"
 
@@ -59,6 +60,7 @@ filter = '''
   | test(=ext_tests::hanging_tests_fail_within_the_cap) | test(=ext_tests::slow_transpile_is_converter_failed)
       | test(=ext_tests::one_run_at_a_time)
   | test(=attachments::hostile_images_bounded)
+  | test(=git_tool::stop_ends_a_clone_in_each_phase)
   | test(=app::tick_reapplies_while_active)
   | test(=adversarial_spend::async_runaway_ui_answers_while_start_stalls)
       | test(=adversarial_spend::async_runaway_ui_answers_while_a_turn_waits)
@@ -71,6 +73,15 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'test(=runtime_remote::turn_times_cross_check)'
 slow-timeout = { period = "120s", terminate-after = 10 }
+threads-required = "num-cpus"
+
+# A clone of 100,000 files or more takes minutes in a debug build, and has all the CPUs so that it takes no longer.
+[[profile.default.overrides]]
+filter = '''
+  test(=git_tool::clones_100_000_files) | test(=git_tool::clones_500_000_files)
+  | test(=git_tool::a_few_files_in_a_huge_repository) | test(=git_tool::a_few_files_among_500_000)
+'''
+slow-timeout = { period = "120s", terminate-after = 15 }
 threads-required = "num-cpus"
 
 # The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests, the

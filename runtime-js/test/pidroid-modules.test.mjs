@@ -1,4 +1,6 @@
 // The `pidroid:*` module plumbing (build-plugin.mjs) and the built-in version stamp (src/core/install.ts).
+import zlib from "node:zlib";
+import { installNativeBytes } from "./native-bytes.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -393,6 +395,29 @@ test("time_and_images_mocks_are_spies", async () => {
   const limits = { maxWidth: 10, maxHeight: 10, maxBytes: 100 };
   assert.deepEqual(await images.imageProcessor.prepare(new Uint8Array([1]), "image/jpeg", limits), { data: "AQ==", mimeType: "image/jpeg" });
   assert.equal(images.imageProcessor.prepare.mock.calls.length, 1);
+});
+
+test("bytes_module_and_its_mock_are_the_real_one", async () => {
+  installFakeHost();
+  installNativeBytes();
+  const { bindBytes, pidroidMock } = await bundleAndImport(
+    'export { bind as bindBytes } from "./src/pidroid/bytes.ts";\nexport { pidroidMock } from "./src/ext-test.ts";\n',
+    "bytes.ts",
+  );
+  const streams = Buffer.concat([zlib.deflateSync("one"), zlib.deflateSync("two")]);
+  for (const bytes of [bindBytes("x"), pidroidMock("bytes", "x")]) {
+    assert.deepEqual(Object.keys(bytes), ["ext", "Inflater", "Hasher", "crc32"]);
+    const z = new bytes.Inflater();
+    assert.equal(Buffer.from(z.push(streams)).toString(), "one");
+    assert.ok(z.done);
+    const { used } = z;
+    z.reset();
+    assert.equal(Buffer.from(z.push(streams, used)).toString(), "two");
+    z.close();
+    assert.throws(() => z.push(streams), { name: "TypeError", message: "closed" });
+    assert.equal(Buffer.from(new bytes.Hasher("SHA-1").update("a").update(Buffer.from("bc")).finish()).toString("hex"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    assert.equal(bytes.crc32(Buffer.from("123456789")), 0xcbf43926);
+  }
 });
 
 test("stamp_unbound_run_ends_when_its_gate_fails", async () => {

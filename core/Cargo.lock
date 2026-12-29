@@ -4835,6 +4835,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
+ "crc32fast",
  "flate2",
  "form_urlencoded",
  "futures",

@@ -17,3 +17,9 @@ git needs isomorphic-git, which PiDroid patches to cap object sizes; a standalon
 
 git ships as a standalone extension with the size cap kept.
 
+
+## Notes
+
+**2026-12-28T16:04:22Z**
+
+Design review of pid-5sk5, 2026-12-28: that work takes the isomorphic-git patches from three places to about ten (runtime-js/build-config.json), and patches are for PiDroid's own build only. So a standalone git extension needs to carry its own patched copy of isomorphic-git, unless upstream takes the hooks.
