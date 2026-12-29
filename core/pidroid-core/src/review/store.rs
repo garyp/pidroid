@@ -1,35 +1,23 @@
 //! The `reviews` table: one row for each thing the user is asked to review (reviewed-change design, section 4.1). Only
 //! this module writes SQL for it. Every function takes the caller's transaction, so a kind can end a review in the same
-//! commit as what the review changes.
+//! commit as what the review changes. Whether a review waits or is being applied is its row in [`crate::asks`], which
+//! these functions keep in step.
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
+use crate::asks;
+use crate::jsbuild::overlay::hex_sha256;
 use crate::policy::PolicyError;
 
-/// A review's stored state.
+/// How far a review is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Rust is snapshotting and the kind is checking: no card shows.
     Preparing,
-    /// The card is shown.
+    /// The card is shown, or has still to be built from the staged files (then there is no ask yet).
     Waiting,
     /// The user answered yes and the kind is doing its work.
     Applying,
-}
-
-impl State {
-    fn parse(s: &str) -> Result<Self, PolicyError> {
-        Ok(match s {
-            "preparing" => State::Preparing,
-            "waiting" => State::Waiting,
-            "applying" => State::Applying,
-            other => {
-                return Err(PolicyError::Corrupt(format!(
-                    "review state {other:?} is not one"
-                )))
-            }
-        })
-    }
 }
 
 /// Where a review was proposed: the card also shows there, and the conversation is told when it is declined.
@@ -72,6 +60,17 @@ pub struct Review {
     pub created_ms: i64,
 }
 
+impl Review {
+    /// What an answer to the card names it by, so that it is an answer to what the user saw: the SHA-256 of
+    /// `card_json`, hex. Empty without a card.
+    pub fn card_digest(&self) -> String {
+        self.card_json
+            .as_deref()
+            .map(|card| hex_sha256(card.as_bytes()))
+            .unwrap_or_default()
+    }
+}
+
 /// What [`begin`] stores.
 pub struct New<'a> {
     pub id: &'a str,
@@ -87,8 +86,8 @@ pub struct New<'a> {
 /// Adds a review being prepared. It leaves the item's waiting review alone until it is [`ready`].
 pub fn begin(tx: &Transaction<'_>, new: &New<'_>) -> Result<(), PolicyError> {
     tx.execute(
-        "INSERT INTO reviews(id, kind, item, state, version, digest, stamp, conversation, call_id, created_ms) \
-         VALUES (?1, ?2, ?3, 'preparing', ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO reviews(id, kind, item, preparing, version, digest, stamp, conversation, call_id, created_ms) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             new.id,
             new.kind,
@@ -119,44 +118,70 @@ pub fn ready(
     if review.state == State::Applying {
         return Ok(vec![]);
     }
-    let others = tx
-        .prepare("SELECT id FROM reviews WHERE kind = ?1 AND item = ?2 AND state = 'waiting' AND id <> ?3")?
-        .query_map(params![review.kind, review.item, id], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let others = others_waiting(tx, &review)?;
     for old in &others {
         delete(tx, old)?;
     }
     tx.execute(
-        "UPDATE reviews SET state = 'waiting', card_json = ?2, base = ?3, stamp = ?4, reason = NULL, retry = 0, \
+        "UPDATE reviews SET preparing = 0, card_json = ?2, base = ?3, stamp = ?4, reason = NULL, retry = 0, \
          blocked = 0, replaced = replaced OR ?5 WHERE id = ?1",
         params![id, card_json, base, stamp, !others.is_empty()],
+    )?;
+    asks::asked(
+        tx,
+        asks::New {
+            kind: asks::Kind::Review,
+            id,
+            task: None,
+            conversation: review.origin.conversation.as_deref(),
+            created_ms: Some(review.created_ms),
+            surface: None,
+        },
     )?;
     Ok(others)
 }
 
+/// The ids of the other reviews of `review`'s item that wait.
+fn others_waiting(tx: &Transaction<'_>, review: &Review) -> Result<Vec<String>, PolicyError> {
+    Ok(all(tx)?
+        .into_iter()
+        .filter(|r| {
+            r.state == State::Waiting
+                && r.id != review.id
+                && (&r.kind, &r.item) == (&review.kind, &review.item)
+        })
+        .map(|r| r.id)
+        .collect())
+}
+
+/// Whether review `id` waits.
+fn waits(tx: &Transaction<'_>, id: &str) -> Result<bool, PolicyError> {
+    Ok(get(tx, id)?.is_some_and(|r| r.state == State::Waiting))
+}
+
 pub fn get(tx: &Transaction<'_>, id: &str) -> Result<Option<Review>, PolicyError> {
-    let row = tx
+    Ok(tx
         .query_row(
-            &format!("SELECT {COLUMNS} FROM reviews WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM {FROM} WHERE reviews.id = ?1"),
             [id],
             read_row,
         )
-        .optional()?;
-    row.map(to_review).transpose()
+        .optional()?)
 }
 
 /// Every review, oldest first.
 pub fn all(tx: &Transaction<'_>) -> Result<Vec<Review>, PolicyError> {
-    let rows = tx
+    Ok(tx
         .prepare(&format!(
-            "SELECT {COLUMNS} FROM reviews ORDER BY created_ms, id"
+            "SELECT {COLUMNS} FROM {FROM} ORDER BY reviews.created_ms, reviews.id"
         ))?
         .query_map([], read_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter().map(to_review).collect()
+        .collect::<rusqlite::Result<_>>()?)
 }
 
+/// Ends review `id`, whatever its state.
 pub fn delete(tx: &Transaction<'_>, id: &str) -> Result<(), PolicyError> {
+    asks::ended(tx, asks::Kind::Review, id)?;
     tx.execute("DELETE FROM reviews WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -168,28 +193,57 @@ pub fn recard(
     card_json: &str,
     base: &str,
 ) -> Result<(), PolicyError> {
-    tx.execute(
-        "UPDATE reviews SET card_json = ?2, base = ?3 WHERE id = ?1 AND state = 'waiting'",
-        params![id, card_json, base],
-    )?;
+    if waits(tx, id)? {
+        tx.execute(
+            "UPDATE reviews SET card_json = ?2, base = ?3 WHERE id = ?1",
+            params![id, card_json, base],
+        )?;
+    }
     Ok(())
 }
 
-/// Moves a waiting review that can be applied to applying. `false`: it is not one (answered, replaced or withdrawn).
-pub fn start_apply(tx: &Transaction<'_>, id: &str) -> Result<bool, PolicyError> {
-    let n = tx.execute(
-        "UPDATE reviews SET state = 'applying', reason = NULL, attempts = attempts + 1 WHERE id = ?1 AND state = 'waiting' AND blocked = 0",
+/// What a yes on a review came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// It is applying.
+    Started,
+    /// It cannot be applied: it was answered, replaced or withdrawn, or is blocked.
+    Gone,
+    /// Its card is not the one the user answered.
+    Changed,
+}
+
+/// Moves a waiting review that can be applied to applying, if its card is still the one with `card_digest`
+/// ([`Review::card_digest`]).
+pub fn start_apply(
+    tx: &Transaction<'_>,
+    id: &str,
+    card_digest: &str,
+) -> Result<Start, PolicyError> {
+    let Some(review) = get(tx, id)?.filter(|r| r.state == State::Waiting && !r.blocked) else {
+        return Ok(Start::Gone);
+    };
+    if review.card_json.is_none() || review.card_digest() != card_digest {
+        return Ok(Start::Changed);
+    }
+    if asks::answered(tx, asks::Kind::Review, id, None)?.is_err() {
+        return Ok(Start::Gone);
+    }
+    tx.execute(
+        "UPDATE reviews SET reason = NULL, attempts = attempts + 1 WHERE id = ?1",
         [id],
     )?;
-    Ok(n == 1)
+    Ok(Start::Started)
 }
 
 /// Marks waiting review `id` as one that cannot be applied, with why.
 pub fn block(tx: &Transaction<'_>, id: &str, reason: &str) -> Result<(), PolicyError> {
-    tx.execute(
-        "UPDATE reviews SET reason = ?2, retry = 0, blocked = 1 WHERE id = ?1 AND state = 'waiting'",
-        params![id, reason],
-    )?;
+    if waits(tx, id)? {
+        tx.execute(
+            "UPDATE reviews SET reason = ?2, retry = 0, blocked = 1 WHERE id = ?1",
+            params![id, reason],
+        )?;
+    }
     Ok(())
 }
 
@@ -202,17 +256,20 @@ pub fn fail(
     retry: bool,
     blocked: bool,
 ) -> Result<bool, PolicyError> {
-    let newer = tx.execute(
-        "UPDATE reviews SET replaced = 1 WHERE state = 'waiting' AND id <> ?1 \
-         AND (kind, item) = (SELECT kind, item FROM reviews WHERE id = ?1)",
-        [id],
-    )?;
-    if newer > 0 {
+    let Some(review) = get(tx, id)? else {
+        return Ok(true);
+    };
+    let newer = others_waiting(tx, &review)?;
+    if !newer.is_empty() {
+        for id in newer {
+            tx.execute("UPDATE reviews SET replaced = 1 WHERE id = ?1", [id])?;
+        }
         delete(tx, id)?;
         return Ok(false);
     }
+    asks::reopened(tx, asks::Kind::Review, id)?;
     tx.execute(
-        "UPDATE reviews SET state = 'waiting', reason = ?2, retry = ?3, blocked = ?4 WHERE id = ?1",
+        "UPDATE reviews SET reason = ?2, retry = ?3, blocked = ?4 WHERE id = ?1",
         params![id, reason, retry, blocked],
     )?;
     Ok(true)
@@ -258,41 +315,39 @@ pub fn drop_note(tx: &Transaction<'_>, id: &str) -> Result<(), PolicyError> {
 }
 
 const COLUMNS: &str =
-    "id, kind, item, state, version, digest, card_json, base, stamp, reason, retry, blocked, replaced, conversation, \
-     call_id, created_ms, attempts";
+    "reviews.id, reviews.kind, item, preparing, version, digest, card_json, base, stamp, reason, retry, blocked, \
+     replaced, reviews.conversation, call_id, reviews.created_ms, attempts, ifnull(asks.state = 'answered', 0)";
 
-type Row = (Review, String);
+/// Every review with its ask, if it has one.
+const FROM: &str = "reviews LEFT JOIN asks ON asks.kind = 'review' AND asks.id = reviews.id";
 
-fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    Ok((
-        Review {
-            id: r.get(0)?,
-            kind: r.get(1)?,
-            item: r.get(2)?,
-            state: State::Preparing,
-            version: r.get(4)?,
-            digest: r.get(5)?,
-            card_json: r.get(6)?,
-            base: r.get(7)?,
-            stamp: r.get(8)?,
-            reason: r.get(9)?,
-            retry: r.get(10)?,
-            blocked: r.get(11)?,
-            replaced: r.get(12)?,
-            origin: Origin {
-                conversation: r.get(13)?,
-                call_id: r.get(14)?,
-            },
-            created_ms: r.get(15)?,
-            attempts: r.get(16)?,
+fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Review> {
+    let state = match (r.get(3)?, r.get(17)?) {
+        (true, _) => State::Preparing,
+        (false, true) => State::Applying,
+        (false, false) => State::Waiting,
+    };
+    Ok(Review {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        item: r.get(2)?,
+        state,
+        version: r.get(4)?,
+        digest: r.get(5)?,
+        card_json: r.get(6)?,
+        base: r.get(7)?,
+        stamp: r.get(8)?,
+        reason: r.get(9)?,
+        retry: r.get(10)?,
+        blocked: r.get(11)?,
+        replaced: r.get(12)?,
+        origin: Origin {
+            conversation: r.get(13)?,
+            call_id: r.get(14)?,
         },
-        r.get(3)?,
-    ))
-}
-
-fn to_review((mut review, state): Row) -> Result<Review, PolicyError> {
-    review.state = State::parse(&state)?;
-    Ok(review)
+        created_ms: r.get(15)?,
+        attempts: r.get(16)?,
+    })
 }
 
 #[cfg(test)]
@@ -356,13 +411,24 @@ mod tests {
     fn start_apply_takes_only_a_waiting_review_that_can_be_applied() {
         in_tx(|tx| {
             add(tx, "a", "x");
-            assert!(!start_apply(tx, "a").unwrap(), "preparing");
+            let start = |id: &str| start_apply(tx, id, &hex_sha256(b"{}")).unwrap();
+            assert_eq!(start("a"), Start::Gone, "preparing");
             ready(tx, "a", "{}", "", "s").unwrap();
-            assert!(start_apply(tx, "a").unwrap());
-            assert!(!start_apply(tx, "a").unwrap(), "applying");
-            assert!(!start_apply(tx, "gone").unwrap());
+            assert_eq!(
+                start_apply(tx, "a", &hex_sha256(b"[]")).unwrap(),
+                Start::Changed
+            );
+            assert_eq!(start_apply(tx, "a", "").unwrap(), Start::Changed);
+            assert_eq!(
+                row(tx, "a").state,
+                State::Waiting,
+                "a refused answer changes nothing"
+            );
+            assert_eq!(start("a"), Start::Started);
+            assert_eq!(start("a"), Start::Gone, "applying");
+            assert_eq!(start("gone"), Start::Gone);
             assert!(fail(tx, "a", "no", false, true).unwrap());
-            assert!(!start_apply(tx, "a").unwrap(), "blocked");
+            assert_eq!(start("a"), Start::Gone, "blocked");
         });
     }
 
@@ -371,7 +437,7 @@ mod tests {
         in_tx(|tx| {
             add(tx, "a", "x");
             ready(tx, "a", "{}", "", "s").unwrap();
-            start_apply(tx, "a").unwrap();
+            start_apply(tx, "a", &hex_sha256(b"{}")).unwrap();
             assert!(fail(tx, "a", "the disk is full", true, false).unwrap());
             let a = row(tx, "a");
             assert_eq!(
@@ -379,13 +445,38 @@ mod tests {
                 (State::Waiting, Some("the disk is full"), true, false)
             );
             // A second try clears the reason; a newer proposal arrives while it applies.
-            start_apply(tx, "a").unwrap();
+            start_apply(tx, "a", &hex_sha256(b"{}")).unwrap();
             assert_eq!(row(tx, "a").reason, None);
             add(tx, "b", "x");
             assert!(ready(tx, "b", "{}", "", "s").unwrap().is_empty());
             assert!(!fail(tx, "a", "no", true, false).unwrap());
             assert!(get(tx, "a").unwrap().is_none());
             assert!(row(tx, "b").replaced);
+        });
+    }
+
+    /// Something waits for the user exactly while a card can be answered.
+    #[test]
+    fn a_review_asks_from_its_card_to_its_end() {
+        in_tx(|tx| {
+            let ask = |id: &str| asks::state(tx, asks::Kind::Review, id).unwrap();
+            add(tx, "a", "x");
+            assert_eq!(ask("a"), None);
+            ready(tx, "a", "{}", "", "s").unwrap();
+            assert_eq!(ask("a"), Some(asks::State::Waiting));
+            start_apply(tx, "a", &row(tx, "a").card_digest()).unwrap();
+            assert_eq!(ask("a"), Some(asks::State::Answered));
+            fail(tx, "a", "no", true, false).unwrap();
+            assert_eq!(ask("a"), Some(asks::State::Waiting));
+            add(tx, "b", "x");
+            ready(tx, "b", "{}", "", "s").unwrap();
+            assert_eq!(
+                (ask("a"), ask("b")),
+                (None, Some(asks::State::Waiting)),
+                "replaced"
+            );
+            delete(tx, "b").unwrap();
+            assert_eq!(ask("b"), None);
         });
     }
 }

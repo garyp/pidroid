@@ -24,7 +24,7 @@ use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACK
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
-use crate::review::{self, Origin, Review, State};
+use crate::review::{self, Origin, Review, Start, State};
 
 /// The `kind` of an extension proposal's review.
 pub(crate) const REVIEW_KIND: &str = "extension";
@@ -862,12 +862,13 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// [`review::start_apply`]: only one answer of a waiting proposal gets through.
-    pub(crate) fn start_apply(&self, proposal: &str) -> Result<bool, ExtError> {
+    /// [`review::start_apply`]: only one answer of a waiting proposal gets through, and only to the card with
+    /// `card_digest`.
+    pub(crate) fn start_apply(&self, proposal: &str, card_digest: &str) -> Result<Start, ExtError> {
         let started = self
             .policy
-            .with_tx(|tx| review::start_apply(tx, proposal))?;
-        if started {
+            .with_tx(|tx| review::start_apply(tx, proposal, card_digest))?;
+        if started == Start::Started {
             self.changed();
         }
         Ok(started)

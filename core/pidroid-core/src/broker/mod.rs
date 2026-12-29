@@ -1185,14 +1185,10 @@ impl Broker {
         {
             return;
         }
-        let now = self.clock.now_ms() as i64;
-        let cancelled = self.policy.with_tx(|tx| {
-            Ok(tx.execute(
-                "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
-                 WHERE id = ?1 AND answer IS NULL",
-                rusqlite::params![id.0, now],
-            )?)
-        });
+        let now = self.clock.now_ms();
+        let cancelled = self
+            .policy
+            .with_tx(|tx| approvals::cancel_waiting(tx, approvals::Cancel::One(id), now));
         match cancelled {
             Ok(n) if n > 0 => self.changed(),
             Ok(_) => {}

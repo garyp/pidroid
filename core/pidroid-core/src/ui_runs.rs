@@ -24,12 +24,13 @@
 //! open what ran. A process that
 //! starts again can refuse a run before the UI watches, so such a message waits for a watcher.
 //!
-//! A run's dialog (`ctx.ui.custom` and the dialogs built on it) is stored in its row
-//! (`ui_custom_show`, [`RunRoutes::show_input`]) while the run sleeps on it, so it outlives
+//! A run's dialog (`ctx.ui.custom` and the dialogs built on it) is stored as an ask
+//! (`ui_custom_show`, [`RunRoutes::show_input`]; [`crate::asks`]) while the run sleeps on it, so it outlives
 //! the agent and the process. A conversation shows one at a time, the oldest request first
-//! ([`read_custom_input`]); the others queue behind it. Rust delivers an answer only to the
-//! dialog its conversation shows ([`RunRoutes::is_shown`]), then clears it. A run's row, and
-//! with it its dialog, goes when the run ends, and Rust aborts the runs of an extension that
+//! ([`read_custom_input`]); the others queue behind it. Rust takes an answer only to the
+//! dialog its conversation shows ([`RunRoutes::answer_input`]), stores it with the dialog, and ends the dialog once
+//! the runtime has the answer, so an answer survives the process too. A run's row, and
+//! its dialogs, go when the run ends, and Rust aborts the runs of an extension that
 //! is turned off or replaced, and a conversation's runs on Stop
 //! ([`crate::agent::Agent::stop_turn`]).
 //!
@@ -48,6 +49,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 
+use crate::asks::{self, Refusal};
 use crate::broker::Broker;
 use crate::ext::ExtTools;
 use crate::policy::{PolicyError, PolicyStore};
@@ -190,6 +192,17 @@ pub struct StoredRun {
     pub version: String,
     pub conversation: String,
     pub kind: CallKind,
+}
+
+/// A dialog the user answered, whose run has not been told.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AnsweredInput {
+    pub(crate) task_id: String,
+    pub(crate) n: u32,
+    pub(crate) ext: String,
+    pub(crate) version: String,
+    pub(crate) kind: CallKind,
+    pub(crate) answer: Value,
 }
 
 struct Pending {
@@ -406,91 +419,152 @@ impl RunRoutes {
             "data": data,
             "title": title,
             "asker": asker,
-            "atMs": now_ms,
         })
         .to_string();
-        let changed = self
+        let shown = self
             .policy
             .with_tx(|tx| {
-                // Shown again (its task ran again), a dialog keeps the time it was first shown.
-                let first: Option<String> = tx
+                let conversation: Option<String> = tx
                     .query_row(
-                        "SELECT input_json FROM ext_runs WHERE task_id = ?1 AND input_n = ?2",
-                        params![task_id, n],
+                        "SELECT conversation FROM ext_runs WHERE task_id = ?1",
+                        [task_id],
                         |r| r.get(0),
                     )
                     .optional()?;
-                let stored = match first
-                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                    .and_then(|v| v["atMs"].as_u64())
-                {
-                    Some(at) => {
-                        let mut again: Value = serde_json::from_str(&stored).unwrap_or_default();
-                        again["atMs"] = at.into();
-                        again.to_string()
-                    }
-                    None => stored.clone(),
+                let Some(conversation) = conversation else {
+                    return Ok(false);
                 };
-                Ok(tx.execute(
-                    "UPDATE ext_runs SET input_json = ?3, \
-                     input_seq = CASE WHEN input_n = ?2 THEN input_seq \
-                       ELSE (SELECT COALESCE(MAX(input_seq), 0) + 1 FROM ext_runs) END, \
-                     input_n = ?2 WHERE task_id = ?1",
-                    params![task_id, n, stored],
-                )?)
+                asks::asked(
+                    tx,
+                    asks::New {
+                        kind: asks::Kind::Dialog,
+                        id: &asks::dialog_id(task_id, n),
+                        task: Some(task_id),
+                        conversation: Some(&conversation),
+                        created_ms: Some(i64::try_from(now_ms).unwrap_or(i64::MAX)),
+                        surface: Some(&stored),
+                    },
+                )?;
+                Ok(true)
             })
             .map_err(|e| format!("SqlError: {e}"))?;
-        if changed == 0 {
+        if !shown {
             return Err("BadHandle: the call has no dialogs".into());
         }
         self.inputs_changed();
         Ok(())
     }
 
-    /// The number of the dialog task `task_id` waits on, if it waits on one.
-    pub(crate) fn pending_input(&self, task_id: &str) -> Result<Option<u32>, PolicyError> {
+    /// The numbers of the dialogs of task `task_id`, waiting or answered and not delivered.
+    pub(crate) fn open_inputs(&self, task_id: &str) -> Result<Vec<u32>, PolicyError> {
         self.policy.with_tx(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT input_n FROM ext_runs WHERE task_id = ?1",
-                    [task_id],
-                    |r| r.get::<_, Option<u32>>(0),
-                )
-                .optional()?
-                .flatten())
+            let mut stmt = tx.prepare_cached(
+                "SELECT id FROM asks WHERE task_id = ?1 AND kind = 'dialog' ORDER BY seq",
+            )?;
+            let ids = stmt
+                .query_map([task_id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(asks::parse_dialog_id(id)?.1))
+                .collect())
         })
     }
 
     /// Whether dialog `n` of task `task_id`'s run is the one its conversation shows.
     pub fn is_shown(&self, task_id: &str, n: u32) -> Result<bool, PolicyError> {
         self.policy.with_tx(|tx| {
-            let first: Option<(String, Option<u32>)> = tx
+            let first: Option<String> = tx
                 .query_row(
-                    "SELECT task_id, input_n FROM ext_runs WHERE input_n IS NOT NULL AND \
+                    "SELECT id FROM asks WHERE kind = 'dialog' AND state = 'waiting' AND \
                      conversation = (SELECT conversation FROM ext_runs WHERE task_id = ?1) \
-                     ORDER BY input_seq LIMIT 1",
+                     ORDER BY seq LIMIT 1",
                     [task_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| r.get(0),
                 )
                 .optional()?;
-            Ok(first.is_some_and(|(t, shown)| t == task_id && shown == Some(n)))
+            Ok(first.is_some_and(|id| id == asks::dialog_id(task_id, n)))
         })
     }
 
-    /// Clears dialog `n` of task `task_id`'s run (it was answered); a later dialog of the run
-    /// stays.
-    pub fn clear_input(&self, task_id: &str, n: u32) -> Result<(), PolicyError> {
-        let cleared = self.policy.with_tx(|tx| {
-            Ok(tx.execute(
-                "UPDATE ext_runs SET input_n = NULL, input_json = NULL, input_seq = NULL \
-                 WHERE task_id = ?1 AND input_n = ?2",
-                params![task_id, n],
-            )?)
+    /// Stores the user's `answer` (JSON, `null`: dismissed) to dialog `n` of task `task_id`'s run. Refused unless it
+    /// waits and is the one its conversation shows.
+    pub(crate) fn answer_input(
+        &self,
+        task_id: &str,
+        n: u32,
+        answer: &Value,
+    ) -> Result<Result<(), Refusal>, PolicyError> {
+        let answered = self.policy.with_tx(|tx| {
+            asks::answered(
+                tx,
+                asks::Kind::Dialog,
+                &asks::dialog_id(task_id, n),
+                Some(&answer.to_string()),
+            )
         })?;
-        if cleared > 0 {
+        if answered.is_ok() {
+            self.inputs_changed();
+        }
+        Ok(answered)
+    }
+
+    /// The answer to dialog `n` could not be delivered: it waits again, in its place.
+    pub(crate) fn reopen_input(&self, task_id: &str, n: u32) -> Result<(), PolicyError> {
+        self.change(|tx| asks::reopened(tx, asks::Kind::Dialog, &asks::dialog_id(task_id, n)))
+    }
+
+    /// Ends dialog `n` of task `task_id`'s run (the runtime has its answer); a later dialog of the run
+    /// stays.
+    pub(crate) fn end_input(&self, task_id: &str, n: u32) -> Result<(), PolicyError> {
+        self.change(|tx| asks::ended(tx, asks::Kind::Dialog, &asks::dialog_id(task_id, n)))
+    }
+
+    /// Runs `f` in a transaction, and tells the watchers when it changed something.
+    fn change(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<bool, PolicyError>,
+    ) -> Result<(), PolicyError> {
+        if self.policy.with_tx(f)? {
             self.inputs_changed();
         }
         Ok(())
+    }
+
+    /// The dialogs that were answered and whose run has not been told, oldest first.
+    pub(crate) fn undelivered_inputs(&self) -> Result<Vec<AnsweredInput>, PolicyError> {
+        let rows = self.policy.with_tx(|tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT a.id, r.ext, r.version, r.tool, ifnull(a.answer_json, 'null') FROM asks a \
+                 JOIN ext_runs r ON r.task_id = a.task_id \
+                 WHERE a.kind = 'dialog' AND a.state = 'answered' ORDER BY a.seq",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        rows.into_iter()
+            .map(|(id, ext, version, tool, answer)| {
+                let (task, n) = asks::parse_dialog_id(&id)
+                    .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
+                Ok(AnsweredInput {
+                    task_id: task.to_owned(),
+                    n,
+                    ext,
+                    version,
+                    kind: CallKind::of(&tool),
+                    answer: serde_json::from_str(&answer)
+                        .map_err(|e| PolicyError::Corrupt(format!("a stored answer: {e}")))?,
+                })
+            })
+            .collect()
     }
 
     /// Counts one notice of task `task_id`'s run: its record while it has sent fewer than
@@ -560,31 +634,33 @@ pub fn read_custom_input(
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(None);
     };
-    let row: Option<(String, String, u32, String, String)> = c
+    let row: Option<(String, String, String, String)> = c
         .query_row(
-            "SELECT task_id, ext, input_n, input_json, tool FROM ext_runs \
-             WHERE conversation = ?1 AND input_n IS NOT NULL ORDER BY input_seq LIMIT 1",
+            "SELECT a.id, r.ext, a.surface_json, r.tool FROM asks a \
+             JOIN ext_runs r ON r.task_id = a.task_id \
+             WHERE a.kind = 'dialog' AND a.state = 'waiting' AND a.conversation = ?1 ORDER BY a.seq LIMIT 1",
             [conversation],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    row.map(|(run_id, ext, n, stored, tool)| Ok(stored_input(run_id, ext, n, &stored, &tool)?.0))
+    row.map(|(id, ext, stored, tool)| stored_input(&id, ext, &stored, &tool))
         .transpose()
 }
 
-/// The dialog stored in a row, and when it was first shown.
+/// The dialog with ask id `id` that `stored` holds.
 fn stored_input(
-    run_id: String,
+    id: &str,
     ext: String,
-    n: u32,
     stored: &str,
     tool: &str,
-) -> Result<(UiCustomInput, u64), PolicyError> {
+) -> Result<UiCustomInput, PolicyError> {
+    let (run_id, n) = asks::parse_dialog_id(id)
+        .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
     let v: Value = serde_json::from_str(stored)
         .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-    let input = UiCustomInput {
-        run_id,
+    Ok(UiCustomInput {
+        run_id: run_id.to_owned(),
         asker: v["asker"]
             .as_str()
             .map_or_else(|| extension_asker(&ext), str::to_owned),
@@ -595,8 +671,7 @@ fn stored_input(
         components_json: text("components"),
         data_json: text("data"),
         title: v["title"].as_str().map(str::to_owned),
-    };
-    Ok((input, v["atMs"].as_u64().unwrap_or_default()))
+    })
 }
 
 /// The dialog each conversation shows now, newest first, read as [`read_custom_input`] reads.
@@ -605,31 +680,31 @@ pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> 
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(
-        "SELECT conversation, task_id, ext, input_n, input_json, tool FROM ext_runs \
-         WHERE input_n IS NOT NULL ORDER BY conversation, input_seq",
+        "SELECT a.conversation, a.id, r.ext, a.surface_json, r.tool, ifnull(a.created_ms, 0) FROM asks a \
+         JOIN ext_runs r ON r.task_id = a.task_id \
+         WHERE a.kind = 'dialog' AND a.state = 'waiting' ORDER BY a.conversation, a.seq",
     )?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get(1)?,
+                r.get::<_, String>(1)?,
                 r.get(2)?,
-                r.get(3)?,
+                r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
+                r.get::<_, i64>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out: Vec<UiQuestion> = Vec::new();
-    for (conversation_id, run_id, ext, n, stored, tool) in rows {
+    for (conversation_id, id, ext, stored, tool, at_ms) in rows {
         if out.iter().any(|q| q.conversation_id == conversation_id) {
             continue;
         }
-        let (input, at_ms) = stored_input(run_id, ext, n, &stored, &tool)?;
         out.push(UiQuestion {
             conversation_id,
-            at_ms,
-            input,
+            at_ms: u64::try_from(at_ms).unwrap_or_default(),
+            input: stored_input(&id, ext, &stored, &tool)?,
         });
     }
     out.sort_by_key(|q| std::cmp::Reverse(q.at_ms));
@@ -643,15 +718,16 @@ pub fn read_waiting_conversations(policy_db: &Path) -> Result<HashSet<String>, P
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(HashSet::new());
     };
-    let mut stmt =
-        c.prepare("SELECT DISTINCT conversation FROM ext_runs WHERE input_n IS NOT NULL")?;
+    let mut stmt = c.prepare(
+        "SELECT DISTINCT conversation FROM asks WHERE kind = 'dialog' AND state = 'waiting'",
+    )?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 
 /// A read-only connection to the policy database at `policy_db`; `None` when it is missing, not
-/// created yet, or still at 2.0.0's version (which had no extension runs; the store migrates it
-/// when it opens), `Corrupt` when it is another schema version.
+/// created yet, or still at a release's version (the store migrates it when it opens, before the agent runs),
+/// `Corrupt` when it is another schema version.
 fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, PolicyError> {
     if !policy_db.exists() {
         return Ok(None);
@@ -663,11 +739,13 @@ fn open_read_only(policy_db: &Path) -> Result<Option<rusqlite::Connection>, Poli
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
-        0 | crate::policy::RELEASE_2_0_0 => Ok(None),
-        // 2.1.0's has the runs as this build reads them.
-        v if v == crate::policy::RELEASE_2_1_0 || v == crate::policy::schema_version() => {
-            Ok(Some(c))
-        }
+        0
+        | crate::policy::RELEASE_2_0_0
+        | crate::policy::RELEASE_2_1_0
+        | crate::policy::RELEASE_2_3_0
+        | crate::policy::RELEASE_2_4_0
+        | crate::policy::RELEASE_2_5_0 => Ok(None),
+        crate::policy::SCHEMA_VERSION => Ok(Some(c)),
         v => Err(PolicyError::Corrupt(format!(
             "policy.db is version {v}, not {}",
             crate::policy::schema_version()
@@ -1299,8 +1377,8 @@ pub fn read_asking_tasks(policy_db: &Path, conversation: &str) -> Result<Vec<Str
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(
-        "SELECT task_id, tool FROM ext_runs WHERE conversation = ?1 AND input_n IS NOT NULL \
-         ORDER BY input_seq",
+        "SELECT a.task_id, r.tool FROM asks a JOIN ext_runs r ON r.task_id = a.task_id \
+         WHERE a.kind = 'dialog' AND a.state = 'waiting' AND a.conversation = ?1 ORDER BY a.seq",
     )?;
     let rows = stmt
         .query_map([conversation], |r| {
@@ -1337,7 +1415,7 @@ mod tests {
     #[test]
     fn a_stored_dialog_without_an_asker_names_the_extension_as_one() {
         let stored = r#"{"asker":null}"#;
-        let (input, _) = stored_input("7".into(), "pidroid".into(), 1, stored, "run:pidroid/go")
+        let input = stored_input("7:1", "pidroid".into(), stored, "run:pidroid/go")
             .expect("a stored dialog");
         assert_eq!(input.asker, "pidroid extension");
     }
@@ -1626,7 +1704,7 @@ mod tests {
         routes
             .show_input("5", 1, &surface("q"), None, None, 0)
             .unwrap();
-        assert_eq!(routes.pending_input("5").unwrap(), Some(1));
+        assert_eq!(routes.open_inputs("5").unwrap(), [1]);
         assert_eq!(routes.stored_runs().unwrap().len(), 1);
         assert_eq!(routes.stored_runs().unwrap()[0].kind, CallKind::Tool);
         // It is no run: the call's next gate finds none, the run rows skip it, and no token
@@ -1670,12 +1748,12 @@ mod tests {
             .unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "7");
         // Answered, the next request shows; the run's next dialog queues behind it.
-        routes.clear_input("7", 1).unwrap();
+        routes.end_input("7", 1).unwrap();
         routes
             .show_input("7", 2, &surface("a3"), None, None, 0)
             .unwrap();
         assert_eq!(read_custom_input(&db, "2").unwrap().unwrap().run_id, "8");
-        routes.clear_input("8", 1).unwrap();
+        routes.end_input("8", 1).unwrap();
         let next = read_custom_input(&db, "2").unwrap().unwrap();
         assert_eq!((next.run_id.as_str(), next.n), ("7", 2));
         // A bad surface or an unknown run is refused.

@@ -15,6 +15,7 @@
 //! | `harness/document_revisions.jsonl` | `document_revisions` of those documents |
 //! | `harness/durable_schema.jsonl` | the Durable schema version |
 //! | `policy/approvals.jsonl` | `policy.db` `approvals`: the cards and their answers |
+//! | `policy/asks.jsonl` | `asks` of the thread: what waits for the user, without what a dialog showed or the user answered |
 //! | `policy/grants.jsonl` | `grants` of the thread, and those an approval of it made |
 //! | `policy/audit.jsonl` | `audit` rows naming the thread or one of its approvals |
 //! | `policy/notices.jsonl` | `notices` naming the thread |
@@ -561,6 +562,11 @@ fn fill(
             OR thread IN (SELECT value FROM json_each(?1)) \
             OR task_id IN (SELECT value FROM json_each(?2)))";
         let approvals = format!("SELECT * FROM approvals WHERE {mine} ORDER BY created_ms, id");
+        // Never `surface_json` and `answer_json`: a typed answer can be a secret PiDroid does not know of.
+        let asks = "SELECT seq, id, kind, state, task_id, conversation, created_ms FROM asks \
+            WHERE conversation IN (SELECT value FROM json_each(?1)) \
+            OR task_id IN (SELECT value FROM json_each(?2)) ORDER BY seq"
+            .to_owned();
         let grants = format!(
             "SELECT * FROM grants WHERE conversation IN (SELECT value FROM json_each(?1)) \
              OR approval IN (SELECT id FROM approvals WHERE {mine}) ORDER BY id"
@@ -573,6 +579,7 @@ fn fill(
         // (file, query, JSON columns, how many of `?1`, `?2` it uses)
         let jobs = [
             ("policy/approvals.jsonl", approvals, &["request_json", "choices", "covered", "uses_keys"][..], 2),
+            ("policy/asks.jsonl", asks, &[][..], 2),
             ("policy/grants.jsonl", grants, &["args_pin"][..], 2),
             ("policy/audit.jsonl", audit, &["detail_json"][..], 2),
             (
@@ -918,6 +925,9 @@ mod tests {
               VALUES ('apr_mine', '20', 'bash', '{{"verb":"net","args":"{KEY}"}}', 0, 1, '2', '2');
             INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, conversation, thread)
               VALUES ('apr_other', '30', 'bash', '{{"verb":"OTHER-APPROVAL"}}', 0, 1, '3', '3');
+            INSERT INTO asks(id, kind, state, task_id, conversation, surface_json, answer_json)
+              VALUES ('20:1', 'dialog', 'answered', '20', '2', '{{"title":"SHOWN"}}', '{{"name":"TYPED"}}'),
+                ('30:1', 'dialog', 'waiting', '30', '3', '{{"title":"OTHER-DIALOG"}}', NULL);
             INSERT INTO audit(at_ms, kind, detail_json) VALUES (1, 'ApprovalRequested', '{{"id":"apr_mine","conversation":"2"}}');
             INSERT INTO audit(at_ms, kind, detail_json) VALUES (2, 'ApprovalRequested', '{{"id":"apr_other","conversation":"3"}}');
             INSERT INTO audit(at_ms, kind, detail_json) VALUES (3, 'Budget', '{{"metric":"global"}}');
@@ -1107,6 +1117,7 @@ mod tests {
                 "harness/tasks.jsonl",
                 "manifest.json",
                 "policy/approvals.jsonl",
+                "policy/asks.jsonl",
                 "policy/audit.jsonl",
                 "policy/grants.jsonl",
                 "policy/notices.jsonl",
@@ -1134,6 +1145,10 @@ mod tests {
         assert_eq!(ids("harness/documents.jsonl", "id"), [60, 63]);
         assert_eq!(ids("harness/document_revisions.jsonl", "document_id"), [60]);
         assert_eq!(lines(&files, "policy/approvals.jsonl").len(), 1);
+        assert_eq!(
+            files["policy/asks.jsonl"].trim_end(),
+            r#"{"seq":1,"id":"20:1","kind":"dialog","state":"answered","task_id":"20","conversation":"2","created_ms":null}"#
+        );
         assert_eq!(lines(&files, "policy/audit.jsonl").len(), 1);
         assert_eq!(lines(&files, "policy/reports.jsonl").len(), 1);
         assert_eq!(lines(&files, "policy/notices.jsonl").len(), 1);

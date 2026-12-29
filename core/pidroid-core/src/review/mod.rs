@@ -10,7 +10,7 @@ use std::future::Future;
 
 pub use store::{
     add_note, all, begin, block, delete, drop_note, fail, get, notes, ready, recard, start_apply,
-    New, Note, Origin, Review, State,
+    New, Note, Origin, Review, Start, State,
 };
 
 /// What preparing a review again came to.
@@ -53,8 +53,11 @@ pub(crate) trait Kind: Send + Sync {
     fn apply(&self, review: &Review) -> impl Future<Output = Result<(), Failure>> + Send;
 
     /// Settles a review the process died applying: ends it if the change is in place, and removes what is half done
-    /// otherwise. `true`: it goes back to waiting.
-    fn recover(&self, review: &Review) -> impl Future<Output = Result<bool, String>> + Send;
+    /// otherwise. `Some`: it goes back to waiting, with this said of the attempt.
+    fn recover(
+        &self,
+        review: &Review,
+    ) -> impl Future<Output = Result<Option<Failure>, String>> + Send;
 
     /// Waiting with the card [`Kind::prepare`] built. With `blocked`, why it cannot be applied.
     fn put_up(
@@ -105,14 +108,8 @@ pub(crate) async fn resume<K: Kind>(kind: &K, left: Vec<Review>) {
                 Ok(())
             }
             State::Applying => match kind.recover(&review).await {
-                Ok(true) => {
-                    let failure = Failure {
-                        reason: "PiDroid stopped while installing this.".into(),
-                        retry: true,
-                    };
-                    kind.failed(&review, &failure, false)
-                }
-                Ok(false) => Ok(()),
+                Ok(Some(failure)) => kind.failed(&review, &failure, false),
+                Ok(None) => Ok(()),
                 Err(e) => Err(e),
             },
             State::Waiting if kind.outdated(&review) => match kind.prepare(&review).await {

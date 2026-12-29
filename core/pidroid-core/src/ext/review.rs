@@ -285,7 +285,7 @@ impl Kind for Extensions<'_> {
         Err(Failure { reason, retry })
     }
 
-    async fn recover(&self, review: &Review) -> Result<bool, String> {
+    async fn recover(&self, review: &Review) -> Result<Option<Failure>, String> {
         let store = self.store();
         let placed = store
             .all_versions()
@@ -295,7 +295,7 @@ impl Kind for Extensions<'_> {
         match placed {
             Some(v) if v.active => {
                 self.finish(review).map_err(|e| e.to_string())?;
-                return Ok(false);
+                return Ok(None);
             }
             Some(v) => store
                 .delete(&v.name, Some(&v.version))
@@ -319,7 +319,10 @@ impl Kind for Extensions<'_> {
                 }
             }
         }
-        Ok(true)
+        Ok(Some(Failure {
+            reason: "PiDroid stopped while installing this.".into(),
+            retry: true,
+        }))
     }
 
     fn put_up(
@@ -387,7 +390,7 @@ impl Kind for Extensions<'_> {
 }
 
 impl Extensions<'_> {
-    /// The user's no: the review ends and the conversation that proposed it is told.
+    /// The user's no to `review`: it ends and the conversation that proposed it is told.
     pub(crate) fn dismiss(&self, review: &Review) -> Result<(), ExtError> {
         let note = format!(
             "The user dismissed your {}. It was not installed.",

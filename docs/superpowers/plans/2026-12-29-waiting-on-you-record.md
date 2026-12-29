@@ -34,7 +34,7 @@ OD-13: only Rust delivers an answer, to the item shown. OD-8: one table and a `m
 
 ## Decisions
 
-- **`TaskEnded` is a function, `asks::end_tasks`, not an `Event`.** The spec lists it among the events (3.3) and says that it has no decision in it (section 6). Outside `decide`, the split can give it to the kernel as it is.
+- **`TaskEnded` is a function, `asks::end_task`, not an `Event`.** The spec lists it among the events (3.3) and says that it has no decision in it (section 6). Outside `decide`, the split can give it to the kernel as it is.
 - **`apply` returns a refusal beside a database error**, as the broker's transactions do, so a handler can word it.
 - **A task's next dialog takes the place of one that waits, not of one that was answered.** The run can show its second dialog before Rust has heard that the first was delivered.
 - **A dialog shown again while its answer waits for delivery changes nothing:** the answer is to the surface the user saw.
@@ -65,9 +65,9 @@ OD-13: only Rust delivers an answer, to the item shown. OD-8: one table and a `m
 - `Kind { Approval, Dialog, Review }`, `State { Waiting, Answered }`, `New { kind, id, task, conversation, created_ms, surface }`
 - `Event { Asked(New), Answered { kind, id, answer }, Reopened { kind, id }, Ended { kind, id } }`
 - `Refusal { Gone, AlreadyAnswered, NotShown }`
-- `apply(tx, &Event) -> Result<Result<Vec<Change>, Refusal>, PolicyError>`, `end_tasks(tx, &[&str]) -> Result<usize, PolicyError>`, `has_task(task) -> bool`, `dialog_id(task, n)`, `parse_dialog_id(id)`
+- `apply(tx, &Event) -> Result<Result<Vec<Change>, Refusal>, PolicyError>`, `end_task(tx, task) -> Result<usize, PolicyError>`, `has_task(task) -> bool`, `dialog_id(task, n)`, `parse_dialog_id(id)`
 
-- [ ] Tests: each event from each state; the wrong kind, a queued dialog and a second answer are refused; a dialog shown again keeps its place, time and answer; the next dialog of a task; `end_tasks` ends every kind; ids of two kinds do not collide.
+- [ ] Tests: each event from each state; the wrong kind, a queued dialog and a second answer are refused; a dialog shown again keeps its place, time and answer; the next dialog of a task; `end_task` ends every kind; ids of two kinds do not collide.
 - [ ] Run, expect a failure; implement; pass.
 
 ### Task 2: The migration
