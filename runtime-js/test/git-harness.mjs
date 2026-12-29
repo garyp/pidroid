@@ -35,7 +35,7 @@ let n = 0;
 /** A path where nothing is. */
 export const fresh = () => path.join(tmp, `d${n++}`);
 
-/** Runs the tool and gives its text, and what the text says when it is JSON. */
+/** Runs the tool and gives its text, its value, and what a script gets beside that. */
 export async function run(op, dir, args = {}, { on = env, signal, details = async () => {} } = {}) {
   const context = signal === undefined ? m.BACKGROUND_CONTEXT : m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
   const res = await tool.execute({ op, dir, args }, { env: on, details }, context);
@@ -44,7 +44,9 @@ export async function run(op, dir, args = {}, { on = env, signal, details = asyn
   try {
     value = JSON.parse(text);
   } catch {}
-  return { text, value, isError: res.isError === true };
+  // A list has a note before it in the text.
+  const { result, ...rest } = res.structuredOutput ?? {};
+  return { text, value: value ?? result, isError: res.isError === true, ...rest };
 }
 
 /** `run` of a call that has to succeed; gives its value. */

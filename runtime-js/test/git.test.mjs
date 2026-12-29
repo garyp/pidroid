@@ -695,7 +695,7 @@ test("a_folder_of_too_many_files_is_named", async () => {
     real("init", "-q");
     real("add", "-A");
     real("commit", "-q", "-m", "wide");
-    const r = await run("statusMatrix", dir);
+    const r = await run("stash", dir, { op: "push" });
     assert.equal(r.isError, true, r.text);
     assert.ok(r.text.includes(named + rest), r.text);
   }

@@ -74,7 +74,7 @@ apply_filters() {
 
 # Tests of repositories at the size limits: they take minutes and can exceed a CPU budget on a shared
 # machine (pid-pvfa). The release's full suite runs them.
-SCALE_TESTS="clones_100_000_files a_few_files_in_a_huge_repository stop_ends_a_clone_in_each_phase
+SCALE_TESTS="clones_100_000_files status_of_100_000_files a_few_files_in_a_huge_repository stop_ends_a_clone_in_each_phase
   whole_tree_commands_on_the_most_files_they_take whole_tree_commands_on_the_widest_folder_they_take"
 
 # The pidroid-core integration test modules for the changed files $1, one per line. The quick tier

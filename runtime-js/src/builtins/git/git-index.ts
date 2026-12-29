@@ -350,6 +350,11 @@ export class Entries {
     if (data.skip) this.extended = true;
   }
 
+  /** Whether one more entry is sure to fit. */
+  get hasRoom(): boolean {
+    return this.n < MAX_CHANGES - 8192;
+  }
+
   /** Goes back to the first. */
   rewind(): void {
     this.at = 0;

@@ -7,12 +7,13 @@ import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, P
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
 import { MAX_READ, type ObjectStore } from "./objects.ts";
-import type { Pace } from "./pace.ts";
+import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
 
-/** The mode of a folder, and that of a submodule. */
+/** The mode of a folder, of a submodule and of a symbolic link. */
 export const FOLDER = 0o40000;
 export const MODULE = 0o160000;
+export const LINK = 0o120000;
 
 /**
  * Where the entry at `t[at]` has its name, and its mode. One object, as a commit has many entries: another call may
@@ -42,6 +43,69 @@ export function compareNames(a: Uint8Array, from: number, to: number, folder: bo
   const x = to - from > n ? a[from + n] : folder ? 47 : 0;
   const y = bto - bfrom > n ? b[bfrom + n] : bfolder ? 47 : 0;
   return x - y || to - from - (bto - bfrom);
+}
+
+/** The longest name of a file that storage takes, in bytes. */
+const NAME_MAX = 255;
+/**
+ * The longest path of a file that storage takes, in bytes. Each folder of a pack is stored once however often it is in
+ * the tree, so without a limit a small pack could have a million paths of any length.
+ */
+export const MAX_PATH = 4096;
+/** A tree up to this many entries is put in order when it is not. Git always writes them in order. */
+const MAX_UNORDERED = 10_000;
+
+const decoder = new TextDecoder();
+const strict = new TextDecoder("utf-8", { fatal: true });
+
+/** The tree `t` with its entries in order, each name once. */
+export async function ordered(t: Uint8Array, pace: Pace): Promise<Uint8Array> {
+  let good = true;
+  let count = 0;
+  for (let at = 0, from = 0, to = 0, folder = false; at < t.length; ) {
+    readEntry(t, at);
+    const isFolder = entry.mode === FOLDER;
+    if (count > 0 && compareNames(t, from, to, folder, t, entry.from, entry.to, isFolder) >= 0) good = false;
+    ({ from, to } = entry);
+    folder = isFolder;
+    at = to + 21;
+    if ((++count & (CHECK_ITEMS - 1)) === 0 && pace.due()) await pace.pause();
+  }
+  if (good) return t;
+  if (count > MAX_UNORDERED) throw new PackError("a folder's files are out of order");
+  const all: { at: number; from: number; to: number; folder: boolean }[] = [];
+  for (let at = 0; at < t.length; at = entry.to + 21) {
+    readEntry(t, at);
+    all.push({ at, from: entry.from, to: entry.to, folder: entry.mode === FOLDER });
+  }
+  all.sort((a, b) => compareNames(t, a.from, a.to, a.folder, t, b.from, b.to, b.folder));
+  const out = new Uint8Array(t.length);
+  let n = 0;
+  for (const [i, e] of all.entries()) {
+    const last = all[i - 1];
+    if (last !== undefined && compareNames(t, last.from, last.to, last.folder, t, e.from, e.to, e.folder) === 0) throw new PackError("a folder has two files with one name");
+    out.set(t.subarray(e.at, e.to + 21), n);
+    n += e.to + 21 - e.at;
+  }
+  return out;
+}
+
+/** Refuses a name that would lead out of its folder, or into the repository's own. */
+export function checkName(t: Uint8Array, from: number, to: number): void {
+  const unsafe = (): PackError => new PackError(`a file has the unsafe name ${JSON.stringify(decoder.decode(t.subarray(from, Math.min(to, from + 300))))}`);
+  if (from === to) throw unsafe();
+  for (let i = from; i < to; i++) if (t[i] === 47 || (t[i] === 92 && i >= from + 2 && t[i - 1] === 46 && t[i - 2] === 46)) throw unsafe();
+  if (to - from <= 4 && /^(\.|\.\.|\.git)$/i.test(decoder.decode(t.subarray(from, to)))) throw unsafe();
+}
+
+/** The name `t[from, to)` as text, or `undefined` when storage cannot have it. */
+export function storable(t: Uint8Array, from: number, to: number): string | undefined {
+  if (to - from > NAME_MAX) return undefined;
+  try {
+    return strict.decode(t.subarray(from, to));
+  } catch {
+    return undefined;
+  }
 }
 
 /** The path of a file with the id `oid` below one of the trees `roots`. */

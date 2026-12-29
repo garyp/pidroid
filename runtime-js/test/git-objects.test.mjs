@@ -551,8 +551,8 @@ test("whole_tree_commands_refuse_a_large_index", async () => {
   const text = "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
   const requests = server.requests.length;
   for (const [op, args] of [
-    ["statusMatrix"], ["checkout", { ref: "other" }], ["checkout", { ref: "HEAD", force: true }], ["pull", { url, ref: "main" }], ["fastForward", { url, ref: "main" }],
-    ["cherryPick", { oid: "HEAD" }], ["resetIndex", { filepath: "README.md" }], ["listFiles"], ["stash", { op: "push" }], ["abortMerge"],
+    ["checkout", { ref: "other" }], ["checkout", { ref: "HEAD", force: true }], ["pull", { url, ref: "main" }], ["fastForward", { url, ref: "main" }],
+    ["cherryPick", { oid: "HEAD" }], ["stash", { op: "push" }], ["abortMerge"],
     ["updateIndex", { filepath: "README.md" }],
   ]) {
     const r = await run(op, dir, args);
@@ -614,7 +614,7 @@ test("whole_tree_commands_refuse_a_large_commit", async () => {
   for (const [op, args] of [
     ["checkout", { ref: "many" }], ["checkout", { ref: many }], ["checkout", { ref: "tracked" }], ["checkout", { ref: "endless" }], ["checkout", { ref: "noFiles" }],
     ["merge", { theirs: "many" }], ["merge", { ours: "side", theirs: "many" }], ["merge", { ours: "beside", theirs: "back" }], ["merge", { theirs: "many", dryRun: true }],
-    ["cherryPick", { oid: many }], ["cherryPick", { oid: back }], ["statusMatrix", { ref: "many" }], ["listFiles", { ref: "many" }], ["abortMerge", { commit: "many" }],
+    ["cherryPick", { oid: many }], ["cherryPick", { oid: back }], ["abortMerge", { commit: "many" }],
   ]) await refused(dir, op, args);
   for (const branch of ["large", "diverged"]) {
     git(dir, ["checkout", "-q", branch]);
@@ -628,7 +628,6 @@ test("whole_tree_commands_refuse_a_large_commit", async () => {
   }
   // What fits still works, and so does one file of a large commit.
   await good("checkout", dir, { ref: "many", filepaths: ["README.md"], noUpdateHead: true });
-  assert.equal((await good("statusMatrix", dir, { ref: "many", filepaths: ["README.md"] })).length, 1);
   await refused(dir, "checkout", { ref: "many", filepaths: ["README.md", "many"], noUpdateHead: true });
   await good("checkout", dir, { ref: "fits" });
   await good("merge", dir, { theirs: "side" });
@@ -637,7 +636,7 @@ test("whole_tree_commands_refuse_a_large_commit", async () => {
   // A clone without its files has no index to look at.
   const bare = fresh();
   await good("clone", bare, { url, ref: "large", noCheckout: true });
-  for (const [op, args] of [["checkout", {}], ["checkout", { ref: "large" }], ["statusMatrix"], ["stash"], ["abortMerge"], ["listFiles", { ref: "HEAD" }], ["pull", { url, ref: "large" }], ["fastForward", { url, ref: "large" }]]) {
+  for (const [op, args] of [["checkout", {}], ["checkout", { ref: "large" }], ["stash"], ["abortMerge"], ["pull", { url, ref: "large" }], ["fastForward", { url, ref: "large" }]]) {
     await refused(bare, op, args);
   }
   await good("listFiles", bare);
@@ -670,7 +669,7 @@ test("whole_tree_commands_refuse_a_folder_of_more_than_3000_files", async () => 
   // From a small commit to the large one.
   for (const [op, args] of [
     ["checkout", { ref: "wide" }], ["merge", { theirs: "wide" }], ["merge", { ours: "side", theirs: "wide" }], ["cherryPick", { oid: wide }],
-    ["cherryPick", { oid: back }], ["statusMatrix", { ref: "wide" }], ["abortMerge", { commit: "wide" }],
+    ["cherryPick", { oid: back }], ["abortMerge", { commit: "wide" }],
   ]) await refused(dir, op, args);
   git(dir, ["checkout", "-q", "ahead"]);
   for (const op of ["pull", "fastForward"]) await refused(dir, op, { url, ref: "ahead" });
@@ -684,12 +683,11 @@ test("whole_tree_commands_refuse_a_folder_of_more_than_3000_files", async () => 
   await remoteGit(at, "fetch", "-q", url, "main:main");
   const requests = server.requests.length;
   for (const [op, args] of [
-    ["statusMatrix"], ["statusMatrix", { ref: "main" }], ["checkout", { ref: "main" }], ["checkout", {}], ["pull", { url, ref: "wide" }], ["fastForward", { url, ref: "wide" }],
+    ["checkout", { ref: "main" }], ["checkout", {}], ["pull", { url, ref: "wide" }], ["fastForward", { url, ref: "wide" }],
     ["merge", { theirs: "main" }], ["cherryPick", { oid: "HEAD" }], ["abortMerge"], ["abortMerge", { commit: "main" }], ["stash", { op: "push" }],
   ]) await refused(at, op, args);
   assert.equal(server.requests.length, requests, "nothing is asked of the server");
   // One file beside the folder can still be looked at and put back, and the rest works.
-  assert.equal((await good("statusMatrix", at, { filepaths: ["README.md"] })).length, 1);
   await good("checkout", at, { filepaths: ["README.md"], force: true });
   fs.writeFileSync(path.join(at, "wide/f1"), "changed");
   await good("add", at, { filepath: "wide/f1" });
@@ -720,7 +718,7 @@ test("whole_tree_commands_refuse_paths_too_long_to_hold", async () => {
   }
   // An index of a clone may have such paths.
   git(dir, ["read-tree", "wide"]);
-  const r = await run("statusMatrix", dir, { ref: "main" });
+  const r = await run("checkout", dir, { ref: "main" });
   assert.match(r.text, /^The paths of this repository's files are too long/);
 });
 

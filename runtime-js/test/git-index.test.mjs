@@ -237,8 +237,7 @@ test("a_40_mb_file_is_added", async () => {
   assert.equal(await good("status", dir, { filepath: "forty" }), "*unmodified");
   fs.appendFileSync(path.join(dir, "hundred"), "more");
   assert.equal(await good("status", dir, { filepath: "hundred" }), "*modified");
-  // isomorphic-git would hold it in memory several times over.
-  assert.match((await run("statusMatrix", dir)).text, /over 32 MB, too large for this git command in PiDroid/);
+  assert.deepEqual(await good("statusMatrix", dir), [["forty", 1, 1, 3], ["hundred", 1, 2, 1]]);
 });
 
 test("index_version_3_and_4", async () => {

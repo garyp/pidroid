@@ -730,7 +730,6 @@ async fn whole_tree_commands_refuse_a_large_commit() {
     ];
     let from_none = [
         bare,
-        json!({"op": "statusMatrix"}),
         json!({"op": "checkout", "args": {"ref": "many"}}),
         many("pull"),
         json!({"op": "stash", "args": {"op": "push"}}),
@@ -758,7 +757,6 @@ async fn whole_tree_commands_refuse_very_long_paths() {
     let url = format!("{REMOTE}/attack.git");
     let calls = [
         json!({"op": "clone", "args": {"url": url, "noCheckout": true}}),
-        json!({"op": "statusMatrix"}),
         json!({"op": "checkout", "args": {"ref": "main", "force": true}}),
     ];
     let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
@@ -846,6 +844,55 @@ async fn a_few_files_among_500_000() {
     a_few_files_among(500_000).await;
 }
 
+/// The most memory a command over a whole tree may take: the runtime's own and that of one folder's listing.
+const WHOLE_TREE_PEAK: u64 = 200 << 20;
+
+/// The status of many files, `per` of them in each folder, with a slow phone's CPU slice.
+async fn status_of_many(files: usize, per: usize) {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        json!({"op": "statusMatrix"}),
+        json!({"op": "statusMatrix"}),
+        json!({"op": "resetIndex", "args": {"filepath": "."}}),
+        json!({"op": "listFiles"}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    make_repo(&repo, files, per);
+    real_git(&repo, &["reset", "-q", "--hard"]);
+    println!("{files} files, {per} to a folder");
+    // Real git's times are finer than PiDroid's, so each file is read once.
+    let (text, took) = rig.next().await;
+    println!(
+        "status with every file read: {took:.1?}, peak {} MiB",
+        rig.peak() >> 20
+    );
+    assert!(text.contains("files checked, none changed. []"), "{text}");
+    let changed = [made_path(1, per), made_path(files - 1, per)];
+    for file in &changed {
+        std::fs::write(repo.join(file), "changed").unwrap();
+    }
+    std::fs::write(repo.join("new"), "new").unwrap();
+    let (text, took) = rig.next().await;
+    println!("status: {took:.1?}, peak {} MiB", rig.peak() >> 20);
+    assert!(text.contains(", 3 changed. ["), "{text}");
+    for file in &changed {
+        assert!(text.contains(&format!(r#"["{file}",1,2,1]"#)), "{text}");
+    }
+    rig.ok("resetIndex").await;
+    rig.ok("listFiles").await;
+    assert_eq!(real_git(&repo, &["diff", "--cached", "--name-only"]), "");
+    assert!(rig.peak() < WHOLE_TREE_PEAK, "{} MiB", rig.peak() >> 20);
+    rig.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_of_100_000_files() {
+    status_of_many(100_000, 100_000).await;
+    status_of_many(100_000, 20).await;
+}
+
 /// The commands that load the whole index, on as many files as they take and with a slow phone's CPU slice.
 #[tokio::test(flavor = "multi_thread")]
 async fn whole_tree_commands_on_the_most_files_they_take() {
@@ -893,12 +940,7 @@ async fn whole_tree_commands_on_the_widest_folder_they_take() {
     let file = "src/d0/e0/file1.txt";
     let pull = json!({"op": "pull", "args": {"url": url, "ref": "many"}});
     let small = json!({"op": "checkout", "args": {"ref": "main"}});
-    let whole_tree = [
-        json!({"op": "statusMatrix"}),
-        pull,
-        json!({"op": "abortMerge"}),
-        small.clone(),
-    ];
+    let whole_tree = [pull, json!({"op": "abortMerge"}), small.clone()];
     let mut calls = vec![
         clone_of("many"),
         json!({"op": "fetch", "args": {"url": url, "ref": "main", "singleBranch": true}}),
@@ -998,8 +1040,13 @@ async fn a_100_mb_file_is_pushed() {
     rig.close().await;
 }
 
-/// Makes a repository at `repo` whose one commit has `files` small files, 100 to a folder.
-fn make_repo(repo: &Path, files: usize) {
+/// The path of the file number `i` that [`make_repo`] makes.
+fn made_path(i: usize, per: usize) -> String {
+    format!("d{}/f{i}", i / per)
+}
+
+/// Makes a repository at `repo` whose one commit has `files` small files, `per` to a folder.
+fn make_repo(repo: &Path, files: usize, per: usize) {
     use std::io::Write;
     std::fs::create_dir_all(repo).unwrap();
     real_git(repo, &["init", "-q", "--initial-branch=main"]);
@@ -1017,7 +1064,7 @@ fn make_repo(repo: &Path, files: usize) {
     .unwrap();
     for i in 0..files {
         let text = format!("file {i}");
-        let path = format!("d{}/f{i}", i / 100);
+        let path = made_path(i, per);
         write!(to, "M 100644 inline {path}\ndata {}\n{text}\n", text.len()).unwrap();
     }
     to.flush().unwrap();
@@ -1040,7 +1087,7 @@ async fn a_clone_and_a_large_push_at_once() {
         let calls = [json!([clone, send])];
         let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
         let repo = dir.path().join("vfs/files/repos/r");
-        make_repo(&repo, files);
+        make_repo(&repo, files, 100);
         let (_, took) = rig.next().await;
         let results = tool_results(&rig.agent).await;
         // The one that ends first comes first.

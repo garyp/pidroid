@@ -14,7 +14,7 @@
 // code that makes its own requests needs no more than a permission to push.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
-import { bool, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { bool, num, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
@@ -22,15 +22,16 @@ import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
 import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
 import { checkoutNew } from "./checkout.ts";
 import { must, Pages, TooLarge } from "./files.ts";
-import { emptyIndex, Entries, updateIndex } from "./git-index.ts";
+import { compareBytes, emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
 import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
 import type { Repo } from "./loose.ts";
-import { ObjectStore, ObjectTooLarge } from "./objects.ts";
+import { EMPTY_TREE, ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack, packObjects } from "./pack-write.ts";
 import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
+import { listPaths, Page, resetPaths, statusRows, type Row } from "./status.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -246,8 +247,6 @@ function longestBytes(value: unknown): number {
 /** How to call again for a result under the cap, by command. */
 const NARROW = new Map([
   ["log", "Pass a smaller `depth`, or `filepath`."],
-  ["statusMatrix", "Pass `filepaths`, the files or folders to report."],
-  ["listFiles", "Use `readTree` with `filepath` to list one folder at a time."],
   ["readTree", "Pass `filepath` to list a folder inside it."],
   ["listServerRefs", "Pass `prefix`."],
   ["listRefs", "Pass a longer `filepath`."],
@@ -275,16 +274,18 @@ function render(op: string, value: unknown): { text: string; json?: unknown } {
 
 const resultSchema = obj({
   result: opt(unknown({ description: "The command's return value (bytes as {text} or {base64}; null when it returns nothing). Absent when over 256 KiB." })),
-  truncated: bool({ description: "Something is left out: `result` as a whole, or all but the first entries of a list in it. Narrow the request." }),
+  truncated: bool({ description: "Something is left out: `result` as a whole, or all but some entries of a list in it. Narrow the request, or ask for the next page where the command has pages." }),
+  total: opt(num({ description: "statusMatrix and listFiles: how many entries the whole list has. For the next page pass `after`, the path of the last entry here." })),
+  checked: opt(num({ description: "statusMatrix: how many files were checked. Those that did not change are not listed." })),
 });
 
 /**
  * A successful call's result: the model reads `value` as JSON text, after `note`, and a script gets it as `result`.
  * `capped` says that `value` already holds only part of a list.
  */
-function success(op: string, value: unknown, { note, capped = false }: { note?: string; capped?: boolean } = {}) {
+function success(op: string, value: unknown, { note, capped = false, counts }: { note?: string; capped?: boolean; counts?: { total: number; checked?: number } } = {}) {
   const { text, json } = render(op, value);
-  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped };
+  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped, ...counts };
   return {
     // The note first, so that it stays when the text is cut; no newline after it (see `render`).
     output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note} ` }]), { type: "text" as const, text }],
@@ -446,8 +447,6 @@ async function loadedRefs({ objects }: IsoBase["fs"], op: string, options: Recor
   switch (op) {
     case "statusMatrix":
       return [options.ref ?? head, head];
-    case "listFiles":
-      return options.ref ? [options.ref] : [];
     case "abortMerge":
       return [options.commit ?? head, head];
     case "stash":
@@ -590,6 +589,12 @@ const tool = defineTool({
         if (await isUnfinished(env, context, gitdir)) return failure(`The clone in ${dir} did not finish. Clone it again.`);
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
+      const own = LEAVES_LINE_ENDINGS.has(op) && (await convertsLines(fs, dir)) ? undefined : OWN.get(op);
+      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
+      if (own !== undefined) {
+        const result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
+        return result instanceof Listed ? listed(op, result) : success(op, result);
+      }
       const indexed = needsIndexFirst(op, options) && (await checkIndex(env, context, gitdir));
       const filepaths = options.filepaths && list(options.filepaths).map(String);
       if (op === "checkout" && !options.noCheckout && !options.restoreFromIndex) {
@@ -624,10 +629,7 @@ const tool = defineTool({
       }
       let note: string | undefined;
       let result: unknown;
-      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
-      const own = OWN.get(op);
-      if (own !== undefined) result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
-      else if (op === "log") {
+      if (op === "log") {
         const most = typeof options.depth === "number" && options.depth > 0 ? Math.min(options.depth, LOG_MAX) : LOG_COMMITS;
         const commits = await git.log({ ...base, ...options, depth: most + 1 } as any);
         if (commits.length > most && most !== options.depth) {
@@ -692,6 +694,14 @@ const tool = defineTool({
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
         });
       }
+      if (op === "statusMatrix") {
+        // As PiDroid's own gives it.
+        const rows = result as Row[];
+        const page = new Page<Row>(options.after);
+        const changed = rows.filter(([, ...has]) => has.some(n => n !== 1)).map(row => ({ row, path: new TextEncoder().encode(row[0]) }));
+        for (const { row, path } of changed.sort((a, b) => compareBytes(a.path, 0, a.path.length, b.path))) page.add(path, () => row);
+        return listed(op, statusList(page, rows.length));
+      }
       // A note here always says that the list in `result` is capped.
       return success(op, result, { note, capped: note !== undefined });
     } catch (e) {
@@ -713,15 +723,53 @@ interface IsoBase {
 
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
 
+/** A command's list, of which `page` has as much as fits; `says` goes before it. */
+class Listed {
+  constructor(
+    readonly page: Page<unknown>,
+    readonly says?: string,
+    readonly checked?: number,
+  ) {}
+}
+
+/** The successful result of a call that gives a list. */
+function listed(op: string, { page, says, checked }: Listed) {
+  const note = [says, page.next].filter(Boolean).join(" ") || undefined;
+  return success(op, page.entries, { note, capped: page.next !== undefined, counts: { total: page.total, ...(checked === undefined ? {} : { checked }) } });
+}
+
+const statusList = (page: Page<Row>, checked: number): Listed =>
+  new Listed(page, `${grouped(checked)} files checked, ${page.total === 0 ? "none" : grouped(page.total)} changed.`, checked);
+
+/** Whether git's settings have it rewrite the line endings of files (`core.autocrlf`). */
+async function convertsLines(fs: IsoBase["fs"], dir: string): Promise<boolean> {
+  const value = await git.getConfig({ fs, dir, path: "core.autocrlf" });
+  return value !== undefined && String(value) !== "false";
+}
+
+/** The commands below that compare files as they are, and so are isomorphic-git's where line endings are rewritten. */
+const LEAVES_LINE_ENDINGS = new Set(["statusMatrix"]);
+
+/** The tree of the commit `ref`; `undefined` for a `HEAD` that has no commit yet. */
+async function treeFor(fs: IsoBase["fs"], dir: string, ref: unknown): Promise<string | undefined> {
+  const tree = await treeOf(fs, dir, ref === undefined ? "HEAD" : String(ref));
+  if (tree === undefined && ref !== undefined && ref !== "HEAD") throw new git.Errors.NotFoundError(String(ref));
+  return tree;
+}
+
+/** `v`, one path or a list of them, from the top of the work tree; without those in a git folder. */
+const pathsInTree = (dir: string, v: unknown): string[] => list(v).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+
+const grouped = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
+
 /** The commands on an index of any size, in place of isomorphic-git's or around it. Each runs in a turn on the repository. */
 const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress) => Promise<unknown>>([
   ["add", async (repo, base, options, report) => {
-    const autocrlf = await git.getConfig({ fs: base.fs, dir: repo.dir, path: "core.autocrlf" });
-    if (autocrlf !== undefined && String(autocrlf) !== "false") return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
+    if (await convertsLines(base.fs, repo.dir)) return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
     await addPaths(repo, base.fs.promises, list(options.filepath), { force: options.force === true }, report);
   }],
   ["remove", async ({ env, context, dir, gitdir, pace }, _base, options) => {
-    const paths = list(options.filepath).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+    const paths = pathsInTree(dir, options.filepath);
     await updateIndex(env, context, gitdir, pace, new Entries(), { files: paths, folders: paths });
   }],
   ["status", async (repo, base, options) => {
@@ -732,6 +780,20 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     const status = await git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
     // "*": the work tree has what is not staged.
     return changed ? `*${status}` : status;
+  }],
+  ["statusMatrix", async (repo, { fs }, options, report) => {
+    const { page, checked } = await statusRows(repo, fs.promises, await treeFor(fs, repo.dir, options.ref), {
+      filepaths: options.filepaths && pathsInTree(repo.dir, options.filepaths),
+      ignored: options.ignored === true,
+      refresh: options.refresh !== false,
+      after: options.after,
+    }, report);
+    return statusList(page, checked);
+  }],
+  ["listFiles", async (repo, { fs }, options) =>
+    new Listed(await listPaths(repo, options.ref === undefined ? undefined : (await treeFor(fs, repo.dir, options.ref)) ?? EMPTY_TREE, options.after))],
+  ["resetIndex", async (repo, { fs }, options) => {
+    await resetPaths(repo, await treeFor(fs, repo.dir, options.ref), pathsInTree(repo.dir, options.filepath));
   }],
   ["commit", async (repo, base, options) => {
     await checkMerged(repo);
@@ -747,7 +809,7 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
 
 /** isomorphic-git's commands that load the index. They take turns with the ones above. */
 const LOADS_INDEX = new Set([
-  "abortMerge", "checkout", "cherryPick", "fastForward", "listFiles", "merge", "pull", "resetIndex", "stash", "statusMatrix", "updateIndex",
+  "abortMerge", "checkout", "cherryPick", "fastForward", "merge", "pull", "stash", "statusMatrix", "updateIndex",
 ]);
 
 /** isomorphic-git's commands that fetch into a repository that is there. */

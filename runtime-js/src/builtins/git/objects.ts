@@ -34,7 +34,7 @@ const PACK_SPAN = 2 ** 42;
 const MAX_MATCHES = 20;
 
 /** The tree with no entries, which git knows without it being stored. */
-const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /** An object over `MAX_READ`. */
 export class ObjectTooLarge extends Error {
