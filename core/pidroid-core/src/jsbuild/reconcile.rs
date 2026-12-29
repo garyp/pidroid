@@ -537,6 +537,9 @@ pub enum UpdateNotice {
         /// The name, under `refs/pidroid/rebased/`, of the ref that holds the carried-over commits
         /// ([`repo::add_rebased`]).
         rebased: String,
+        /// The newest carried-over commit (40 hex digits), which the version that holds the changes is at.
+        #[serde(default)]
+        tip: String,
     },
     /// `commit` conflicts with the new version in `paths`; the base runs alone.
     Conflict {
@@ -587,10 +590,11 @@ impl StartReport {
             paths.iter().take(NOTICE_PATHS).cloned().collect()
         };
         Some(match self.notice.as_ref()? {
-            UpdateNotice::Applied { base, rebased } => serde_json::json!({
+            UpdateNotice::Applied { base, rebased, tip } => serde_json::json!({
                 "result": "applied",
                 "base": short(base),
                 "rebased": rebased,
+                "tip": tip,
             }),
             UpdateNotice::Conflict {
                 base,
@@ -875,6 +879,7 @@ pub(super) fn persist(
         notice: Some(UpdateNotice::Applied {
             base: repo_commit.clone(),
             rebased,
+            tip: replayed.last().expect("checked above").clone(),
         }),
         generation: None,
     };
@@ -1487,6 +1492,13 @@ pub(super) mod tests {
     }
 
     /// The generation is deactivated only once the record that brings it back is written.
+    #[test]
+    fn a_notice_record_without_a_tip_still_reads() {
+        let read: UpdateNotice =
+            serde_json::from_str(r#"{"result":"applied","base":"b","rebased":"r"}"#).unwrap();
+        assert!(matches!(read, UpdateNotice::Applied { tip, .. } if tip.is_empty()));
+    }
+
     #[tokio::test]
     async fn a_record_that_cannot_be_written_leaves_the_generation_active() {
         let f = fixture(
@@ -1592,6 +1604,7 @@ pub(super) mod tests {
             notice: Some(UpdateNotice::Applied {
                 base: f.new_commit(),
                 rebased: f.new_commit()[..12].to_string(),
+                tip: env.store.read_active().unwrap().unwrap().2.commit,
             }),
             generation: None,
         };
@@ -1602,6 +1615,7 @@ pub(super) mod tests {
                 "result": "applied",
                 "base": &f.new_commit()[..12],
                 "rebased": &f.new_commit()[..12],
+                "tip": env.store.read_active().unwrap().unwrap().2.commit,
             })
         );
         assert_eq!(reconcile_with(&env).await.unwrap(), Some(owed));
@@ -1647,6 +1661,7 @@ pub(super) mod tests {
                 notice: Some(UpdateNotice::Applied {
                     base: "x".into(),
                     rebased: "x".into(),
+                    tip: String::new(),
                 }),
                 generation: None,
             },
@@ -2109,6 +2124,7 @@ pub(super) mod tests {
                 notice: Some(UpdateNotice::Applied {
                     base: "x".into(),
                     rebased: "x".into(),
+                    tip: String::new(),
                 }),
                 generation: None,
             },
@@ -2224,6 +2240,7 @@ pub(super) mod tests {
             Some(UpdateNotice::Applied {
                 base: f.new_commit(),
                 rebased: name.clone(),
+                tip: meta.commit.clone(),
             })
         );
         assert_eq!(report.notice_detail().unwrap()["rebased"], name.as_str());

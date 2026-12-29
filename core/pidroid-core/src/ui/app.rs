@@ -44,7 +44,9 @@ use crate::ui::conversation::{
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
-use crate::ui::inbox::{alerts, approval_view, grant_view, notice_conversation, notice_view};
+use crate::ui::inbox::{
+    alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view, say_changed,
+};
 use crate::ui_runs::{RunRequest, MAX_COMMAND_ARGS, NO_COMMAND};
 use crate::ui_slots::SlotName;
 use crate::vfs::path::check_folder;
@@ -106,6 +108,66 @@ fn shown_reason(reason: String) -> String {
     match reason.strip_prefix("it did not start: ") {
         Some(cause) if !cause.is_empty() => cause.to_string(),
         _ => reason,
+    }
+}
+
+/// The most characters of a change's message the details screen shows.
+const MAX_MESSAGE_CHARS: usize = 4_000;
+
+fn version_view(v: crate::jsbuild::history::VersionDetail) -> crate::ui::api::types::UiJsVersion {
+    use crate::ext::proposal::clean;
+    use crate::jsbuild::history::{FileChange, FileStat, Moved};
+    use crate::ui::api::types::{UiJsChange, UiJsFile, UiJsVersion};
+    let files = |files: Vec<FileStat>| -> Vec<UiJsFile> {
+        files
+            .into_iter()
+            .map(|f| UiJsFile {
+                shown: clean(&f.path),
+                run: f.path.starts_with("runtime-js/src/"),
+                change: match f.change {
+                    FileChange::Added => "added",
+                    FileChange::Changed => "changed",
+                    FileChange::Deleted => "deleted",
+                }
+                .into(),
+                added: to_i64(f.added),
+                removed: to_i64(f.removed),
+                binary: f.binary,
+                path: f.path,
+            })
+            .collect()
+    };
+    let text = |s: &str| {
+        let cut: String = s.chars().take(MAX_MESSAGE_CHARS).collect();
+        let mut out = cut.lines().map(clean).collect::<Vec<_>>().join("\n");
+        if cut.len() < s.len() {
+            out.push('…');
+        }
+        out
+    };
+    UiJsVersion {
+        release: clean(&v.release),
+        changes: v
+            .changes
+            .into_iter()
+            .map(|c| UiJsChange {
+                subject: text(&c.subject),
+                message: text(&c.message),
+                time_ms: to_i64(c.time_ms),
+                moved: match c.moved {
+                    Moved::No => "none",
+                    Moved::Same => "same",
+                    Moved::Changed => "changed",
+                    Moved::Dropped => "dropped",
+                }
+                .into(),
+                files: files(c.files),
+                approved_files: files(c.approved_files),
+                commit: c.commit,
+                approved: c.approved,
+            })
+            .collect(),
+        files: files(v.files),
     }
 }
 
@@ -2741,6 +2803,48 @@ impl App {
             .collect()
     }
 
+    /// What version `id` changes ([`crate::jsbuild::history::detail`]).
+    pub async fn js_version(
+        &self,
+        id: i64,
+    ) -> Result<crate::ui::api::types::UiJsVersion, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || crate::jsbuild::history::detail(&root, id))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+            .map(version_view)
+            .map_err(AppError::Invalid)
+    }
+
+    /// One file's diff in version `id` ([`crate::jsbuild::history::file_diff`]).
+    pub async fn js_file_diff(
+        &self,
+        id: i64,
+        commit: Option<String>,
+        path: String,
+    ) -> Result<crate::ui::api::types::UiJsFileDiff, AppError> {
+        let id = u64::try_from(id).map_err(|_| gone())?;
+        let root = self.cfg.agent.data_dir.clone();
+        let diff = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::history::file_diff(&root, id, commit.as_deref(), &path)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))?
+        .map_err(AppError::Invalid)?;
+        Ok(crate::ui::api::types::UiJsFileDiff {
+            lines: diff
+                .lines
+                .iter()
+                .map(|l| UiDiffLine {
+                    kind: l.kind.as_str().into(),
+                    text: l.text.clone(),
+                })
+                .collect(),
+            left_out: to_i64(diff.left_out),
+        })
+    }
+
     /// Makes generation `id` the one that runs (`None`: the original code alone). With the agent running it waits for
     /// idle and restarts the runtime onto it ([`Agent::set_js_generation`]); without one only the disk changes and the
     /// next start boots it. Trusted UI only. A generation that is gone or parked is [`AppError::Invalid`].
@@ -3182,7 +3286,19 @@ impl App {
         let waiting = alerts(&pending, &questions);
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
-            notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
+            notices: notices
+                .iter()
+                .map(|n| {
+                    let mut view = notice_view(n, &bindings);
+                    if let Some(tip) = carried_tip(n) {
+                        let root = &self.cfg.agent.data_dir;
+                        if let Some(found) = crate::jsbuild::history::changed_in_update(root, tip) {
+                            say_changed(&mut view, found);
+                        }
+                    }
+                    view
+                })
+                .collect(),
             questions,
             reviews: proposals,
             skills: agent.skills().proposals(),

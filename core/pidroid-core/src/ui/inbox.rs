@@ -400,6 +400,24 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     }
 }
 
+/// The newest carried-over commit, of the notice of an update that carried the user's changes over.
+pub(crate) fn carried_tip(n: &Notice) -> Option<&str> {
+    match n.kind {
+        NoticeKind::SourceUpdate if n.detail["result"] == "applied" => n.detail["tip"].as_str(),
+        _ => None,
+    }
+}
+
+/// Says that the update changed `count` of the carried-over changes, which `version` holds.
+pub(crate) fn say_changed(view: &mut UiNotice, (version, count): (u64, u64)) {
+    let were = if count == 1 { "was" } else { "were" };
+    view.body.push_str(&format!(
+        " {count} of your changes {were} changed in the update. Check that {} what you approved.",
+        if count == 1 { "it still does" } else { "they still do" }
+    ));
+    view.js_version = Some(to_i64(version));
+}
+
 /// A `RunFailed` notice's conversation, as `run_failed` stored it (checked there).
 pub(crate) fn notice_conversation(n: &Notice) -> Option<&str> {
     match n.kind {
@@ -486,6 +504,7 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
         conversation_id: notice_conversation(n)
             .filter(|id| crate::ui::conversation::visible_conversation_id(id))
             .map(str::to_owned),
+        js_version: None,
         // The server whose `Sign in` the card starts (P12).
         mcp_server: match n.kind {
             NoticeKind::McpSignInNeeded => n.detail["server"].as_str().map(str::to_owned),
@@ -1134,6 +1153,30 @@ mod tests {
     }
     /// C22: a `/net` notice that offers a grant names the non-provider keys on its origin (an
     /// origin stored with its default port still matches); any other notice names none.
+    #[test]
+    fn an_update_that_changed_a_carried_change_says_how_many_and_which_version() {
+        let applied = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "applied", "current": true, "tip": "abc"}),
+        );
+        assert_eq!(carried_tip(&applied), Some("abc"));
+        let other = notice(
+            NoticeKind::SourceUpdate,
+            json!({"result": "failed", "tip": "abc"}),
+        );
+        assert_eq!(carried_tip(&other), None);
+        let mut view = notice_view(&applied, &[]);
+        assert_eq!(view.js_version, None);
+        say_changed(&mut view, (3, 1));
+        assert_eq!(view.js_version, Some(3));
+        assert!(
+            view.body
+                .ends_with("1 of your changes was changed in the update. Check that it still does what you approved."),
+            "{}",
+            view.body
+        );
+    }
+
     #[test]
     fn notice_view_carries_keys_note() {
         let bindings = [

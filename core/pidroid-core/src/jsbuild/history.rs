@@ -89,7 +89,7 @@ pub struct VersionDetail {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {
     pub lines: Vec<DiffLine>,
-    /// Lines not shown whole: left out past the caps, or cut.
+    /// Lines left out past the card's caps; a line of `lines` stands where they were, unless they were at the end.
     pub left_out: u64,
 }
 
@@ -370,13 +370,16 @@ pub fn file_diff(
     };
     let shown = diff_detail(&file(sides.old)?, &file(sides.new)?);
     let mut lines: Vec<&str> = shown.text.lines().collect();
-    if shown.more > 0 {
-        // `diff_detail`'s own `… N more lines` ends its text; `left_out` says it.
+    // `diff_detail`'s `… N more lines` ends its text when the last lines are left out; `left_out` says it.
+    if lines
+        .last()
+        .is_some_and(|l| l.starts_with("… ") && l.ends_with(" more lines"))
+    {
         lines.pop();
     }
     Ok(FileDiff {
         lines: diff_lines(&lines),
-        left_out: shown.more + shown.cut_lines,
+        left_out: shown.more,
     })
 }
 
@@ -400,6 +403,7 @@ pub fn changed_in_update(root: &Path, tip: &str) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ext::proposal::MAX_DIFF_BYTES;
     use crate::jsbuild::overlay::Overlay;
     use crate::jsbuild::reconcile::test_git;
     use crate::jsbuild::GenerationStore;
@@ -568,10 +572,10 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_file_and_long_lines_say_what_is_not_shown() {
+    fn a_binary_file_and_an_oversized_line_say_what_is_not_shown() {
         let f = Fixture::new();
         let base = f.commit(None, &[("x", "")], "PiDroid");
-        let long = format!("{}\n", "y".repeat(400));
+        let long = format!("{}\nafter\n", "y".repeat(MAX_DIFF_BYTES));
         let repo_dir = repo::store_dir(f.dir.path());
         let one = test_git::commit(
             &repo_dir,
@@ -582,7 +586,10 @@ mod tests {
         let id = f.install(&base, &one, &[]);
         let d = f.detail(id);
         assert!(d.files[0].binary);
-        assert_eq!(file_diff(f.dir.path(), id, None, "x").unwrap().left_out, 1);
+        let x = file_diff(f.dir.path(), id, None, "x").unwrap();
+        assert_eq!(x.left_out, 1);
+        // The lines after the gap stay, the last one too.
+        assert_eq!(x.lines.last().unwrap().text, "+after");
         assert_eq!(
             file_diff(f.dir.path(), id, None, "bin")
                 .unwrap()
