@@ -48,6 +48,8 @@ test("the_description_explains_the_git_workflow", () => {
   assert.match(d, /`name` must equal its directory/);
   assert.match(d, /`pidroid-base-\*` tag/);
   assert.match(d, /`pidroid_source` note/);
+  // The model is sent to what a change comes with before it edits, not only when it shares one.
+  assert.match(d, /Before changing the code, read "What a change comes with" in \/resources\/docs\/own-code\.md/);
   assert.match(d, /`HEAD`/);
   assert.doesNotMatch(d, /draft|edit_source/);
 });

@@ -98,7 +98,8 @@ function failure(text: string) {
 const proposeTool = defineTool({
   name: "propose_source_change",
   description:
-    `PiDroid's own source is a git repository at ${REPOSITORY}. Edit the TypeScript under \`runtime-js/src\` there with the ` +
+    `PiDroid's own source is a git repository at ${REPOSITORY}. Before changing the code, read "What a change comes with" ` +
+    "in /resources/docs/own-code.md. Edit the TypeScript under `runtime-js/src` there with the " +
     "file tools (a built-in's `package.json` `name` must equal its directory) and commit with the `git` tool, then call this " +
     "tool: it takes the commit's `runtime-js/src` as the change, and the user reviews it before anything is installed. `ref` " +
     "names the commit: a branch, a tag, `HEAD` or a 40-digit commit id (default `HEAD`); later commits are not part of this " +

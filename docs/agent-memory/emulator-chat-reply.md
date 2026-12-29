@@ -1,7 +1,7 @@
 ---
 name: Getting a model reply in the debug app by hand
 description: Save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator
-last-checked: 2026-12-28
+last-checked: 2026-12-29
 ---
 
 - The debug APK needs a stored key and a model before it sends: Settings, Providers, Anthropic, key `test-key`; the
@@ -17,3 +17,6 @@ last-checked: 2026-12-28
   `pidroid-call:schedule_create {"label":"Brief","prompt":"…","after":"5m"}`, then switch the conversation to a Tinfoil
   model saved with a dummy key: a real `401 invalid_api_key` shows the run got past the model lookup. `terminate-app`
   cancels alarms, so relaunch the app shortly before the schedule is due (2026-12-28).
+- `pidroid-probe:<needle>` checks what the model is sent (tool descriptions included). Use it as a conversation's first
+  message: sent later in one, it answered `Probe missing` even for text that was found before (cause not looked into).
+  A tool result's echo stops at 600 characters; `read` with `offset` shows a later part of a file (2026-12-29).
