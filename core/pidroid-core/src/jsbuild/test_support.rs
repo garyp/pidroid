@@ -198,12 +198,39 @@ impl super::BundleCompiler for MemoCompiler {
     }
 }
 
-/// What the base build derives (registry, import map, tool views, skills): its own `describeDerived()` answered in
-/// this process and the real tree's static facts, as the pipeline computes them. Memoized. `None` after a skip
-/// message (no `node_modules`).
+/// What the base build derives (registry, import map, tool views, skills), memoized: from the prefilled cache entry
+/// where there is one, else from a build made here. `None` after a skip message (no `node_modules`).
 pub fn base_derived() -> Option<std::sync::Arc<super::Derived>> {
-    static DERIVED: OnceLock<Result<std::sync::Arc<super::Derived>, String>> = OnceLock::new();
-    let made = DERIVED.get_or_init(|| {
+    static DERIVED: OnceLock<Option<std::sync::Arc<super::Derived>>> = OnceLock::new();
+    DERIVED
+        .get_or_init(|| prefilled_derived().or_else(built_derived))
+        .clone()
+}
+
+/// The facts in the prefilled cache entry of this base (`runtime-js/dist/base-cache`, `pidroid-prefill`'s output),
+/// or `None` when it holds none for the tree in `runtime-js/dist/base`. Reading it takes milliseconds; a build takes
+/// several seconds, and nextest runs each test in a process of its own.
+fn prefilled_derived() -> Option<std::sync::Arc<super::Derived>> {
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist");
+    let cache = dist.join(super::source::BASE_CACHE_DIR);
+    // Opening a directory that is not there would create one.
+    if !cache.is_dir() {
+        return None;
+    }
+    let key = super::CacheKey {
+        tree_hash: pidroid_bundle::tree_hash(&Tree::from_dir(&dist.join("base"), None).ok()?),
+        rolldown: pidroid_bundle::ROLLDOWN_VERSION.to_string(),
+        quickjs: super::QUICKJS_VERSION.to_string(),
+        interface: pidroid_runtime::bundle::INTERFACE_VERSION,
+    };
+    let entry = super::BytecodeCache::open(&cache).ok()?.get(&key)?;
+    Some(std::sync::Arc::new(entry.derived))
+}
+
+/// The facts of a build made here: its own `describeDerived()` answered in this process and the real tree's static
+/// facts, as the pipeline computes them. `None` after a skip message.
+fn built_derived() -> Option<std::sync::Arc<super::Derived>> {
+    let made = (|| -> Result<std::sync::Arc<super::Derived>, String> {
         let compiled =
             base_bytecode().ok_or_else(|| "the base cannot be built here".to_string())?;
         let (entry, chunks) = {
@@ -233,11 +260,11 @@ pub fn base_derived() -> Option<std::sync::Arc<super::Derived>> {
         })
         .join()
         .unwrap_or_else(|_| Err("describing the base panicked".into()))
-    });
+    })();
     match made {
-        Ok(d) => Some(d.clone()),
+        Ok(d) => Some(d),
         Err(e) => {
-            skip(e);
+            skip(&e);
             None
         }
     }
@@ -305,5 +332,24 @@ impl crate::convert::Converter for BaseConverter {
         base_build().cloned().ok_or_else(|| {
             crate::convert::BundleError::Unavailable("the base tree cannot be built here".into())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test that reads the registry before any boot takes the facts from the prefilled entry rather than building
+    /// the base, so they must be the ones a build gives.
+    #[test]
+    fn prefilled_derived_is_what_the_base_build_derives() {
+        let Some(built) = built_derived() else {
+            return;
+        };
+        let Some(prefilled) = prefilled_derived() else {
+            skip("runtime-js/dist/base-cache is absent or stale (run `pidroid-prefill`)");
+            return;
+        };
+        assert_eq!(*prefilled, *built);
     }
 }

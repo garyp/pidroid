@@ -87,3 +87,34 @@ fn durable_version_is_pinned() {
     assert_eq!(pin, "1.12.0");
     assert_eq!(pidroid_runtime::bundle::DURABLE_VERSION, pin);
 }
+
+/// Every agent start in a test unpacks the base archive through flate2, so each crate flate2 decompresses with is
+/// optimised in the dev profile. A dependency can switch flate2 to another backend (`gix` turns on `zlib-rs`), which
+/// unoptimised would make every booting test slower without failing any.
+#[test]
+fn flate2_and_its_backends_are_optimised_in_tests() {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest =
+        std::fs::read_to_string(core.join("Cargo.toml")).expect("the workspace manifest");
+    let lock = std::fs::read_to_string(core.join("Cargo.lock")).expect("Cargo.lock");
+    let flate2 = lock
+        .split("[[package]]")
+        .find(|p| p.contains("\nname = \"flate2\"\n"))
+        .expect("Cargo.lock has flate2");
+    let (_, deps) = flate2
+        .split_once("dependencies = [")
+        .expect("flate2 has dependencies");
+    let deps = deps.split(']').next().expect("a list");
+    // A name with a version after it (two versions in the tree) is one profile entry.
+    let names = deps
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|d| d.split(' ').next());
+    for name in names.chain(["flate2"]) {
+        assert!(
+            manifest.contains(&format!("[profile.dev.package.{name}]\nopt-level = 3\n")),
+            "core/Cargo.toml does not build {name} optimised in the dev profile"
+        );
+    }
+}
