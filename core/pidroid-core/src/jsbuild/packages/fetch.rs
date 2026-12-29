@@ -53,7 +53,7 @@ impl From<EgressError> for Reason {
 }
 
 /// A failed write to the file system.
-fn write_failed(e: io::Error) -> Reason {
+pub(super) fn write_failed(e: io::Error) -> Reason {
     if e.kind() == io::ErrorKind::StorageFull {
         Reason::StorageFull
     } else {

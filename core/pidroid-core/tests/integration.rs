@@ -155,6 +155,8 @@ mod no_rolldown_in_core;
 mod open_url;
 #[cfg(feature = "test-hooks")]
 mod package_import;
+#[cfg(feature = "test-hooks")]
+mod packages;
 mod paths;
 mod pi_package;
 #[cfg(feature = "test-hooks")]
