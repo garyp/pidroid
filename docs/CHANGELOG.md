@@ -73,8 +73,7 @@
 - New extension APIs: `pidroid:files`, `pidroid:bytes`, `pidroid:time`, `pidroid:images`; `toolResult`, `errorResult`
   and `DeviceError` in `pidroid:device`; `said` and `search` in `pidroid:conversations`. Installed extensions can
   declare `read /device/…` permissions, and a tool that marks its results as external content can now use a phone
-  feature. `details._keepVisible` keeps a call out of
-  the fold. (pid-fics, pid-xc34, pid-wqqs, pid-5sk5, #324, #326, #335, #336, #366, #373)
+  feature. (pid-fics, pid-xc34, pid-wqqs, pid-5sk5, #324, #326, #335, #336, #366, #373)
 - `pidroid:time`, `resolvePath` in `pidroid:files` and the `DeviceError` export may be replaced or removed in a later
   release (test `e.name` and `e.code` instead of `DeviceError`), and `pidroid:bytes` will only gain additions.
   Extensions that use the first three may need updating then.

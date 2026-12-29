@@ -674,7 +674,7 @@ defineTool({
 });
 ```
 
-- **Results** have three channels: `output` for the model, `details` for the app (persisted, never sent to the model), and `structuredOutput` for tools that call this one. `details._keepVisible: true` keeps the call's row from folding away in the chat (see [Keeping a call in view](extension-ui.md#keeping-a-call-in-view)). `isError: true` marks a failure the model should see; a throw does the same with the error's message.
+- **Results** have three channels: `output` for the model, `details` for the app (persisted, never sent to the model), and `structuredOutput` for tools that call this one. `isError: true` marks a failure the model should see; a throw does the same with the error's message.
 - **Running output:** `api.output()` streams text, which becomes the result when `execute()` returns no `output`. `api.details()` updates the app's row while the call runs.
 - **Replay:** each call is a durable task whose intent is committed before `execute()` runs. If the app is stopped mid-call, a `replay: "safe"` tool runs again; any other gets an `interrupted` error result. A tool with effects outside the conversation (sharing, sending) stays `"unsafe"`, or memoizes an idempotency key with `api.memo()` first.
 - **Same names:** a later extension's tool with the same name replaces an earlier one; `wrapTool()` decorates whichever won.
