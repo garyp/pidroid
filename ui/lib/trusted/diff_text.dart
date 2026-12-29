@@ -1,4 +1,5 @@
 import 'package:diff_match_patch/diff_match_patch.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// The lines of a unified diff as [DiffText] takes them: each with its kind (`header`, `hunk`,
@@ -42,9 +43,10 @@ List<(String, String)> unifiedDiffLines(String diff) {
   ];
 }
 
-/// Most words, spaces and marks of a line that is compared word by word. A longer line has its line colour only, which
-/// keeps a diff of minified code quick to draw.
-const maxEmphasisTokens = 2000;
+/// Most words, spaces and marks of a line that is compared word by word, and of all the lines compared in one diff.
+/// Lines past either have their line colour only, which keeps a diff of minified or very large files quick to draw.
+const maxEmphasisTokens = 1500;
+const maxDiffEmphasisTokens = 20000;
 
 final _token = RegExp(
   r'[\p{L}\p{M}\p{N}_]+|\s+|.',
@@ -65,15 +67,22 @@ List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
     return i;
   }
 
+  var budget = maxDiffEmphasisTokens;
   var i = 0;
   while (i < lines.length) {
     final added = run(i, 'removed');
     final end = run(added, 'added');
     for (var k = 0; i + k < added && added + k < end; k++) {
-      final pair = _compare(lines[i + k].$2, lines[added + k].$2);
-      if (pair case (final old, final now)) {
-        out[i + k] = old;
-        out[added + k] = now;
+      final old = _tokens(lines[i + k].$2), now = _tokens(lines[added + k].$2);
+      if (old.length > maxEmphasisTokens ||
+          now.length > maxEmphasisTokens ||
+          old.length + now.length > budget) {
+        continue;
+      }
+      budget -= old.length + now.length;
+      if (_compare(old, now) case (final removed, final inserted)) {
+        out[i + k] = removed;
+        out[added + k] = inserted;
       }
     }
     i = end > i ? end : i + 1;
@@ -81,13 +90,14 @@ List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
   return out;
 }
 
-/// What differs between a removed and an added line, past their `-` and `+`; null when they are not compared.
-(List<(int, int)>, List<(int, int)>)? _compare(String removed, String added) {
-  List<String> tokens(String line) => [
-    for (final m in _token.allMatches(line, 1)) m[0]!,
-  ];
-  final a = tokens(removed), b = tokens(added);
-  if (a.length > maxEmphasisTokens || b.length > maxEmphasisTokens) return null;
+/// A line's words, spaces and marks, past its `-` or `+`.
+List<String> _tokens(String line) => [
+  for (final m in _token.allMatches(line, 1)) m[0]!,
+];
+
+/// What differs between the tokens of a removed and an added line, as ranges of each line; null when more than half the
+/// words do.
+(List<(int, int)>, List<(int, int)>)? _compare(List<String> a, List<String> b) {
   // The comparison is of characters: one stands for each different token.
   final codes = <String, int>{};
   String encode(List<String> line) => String.fromCharCodes([
@@ -136,7 +146,7 @@ List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
 /// between a pair of them ([wordEmphasis]) on a stronger one, underlined. One
 /// [Text], so a selection copies it with its line breaks. No Markdown and no links: the lines
 /// are the agent's.
-class DiffText extends StatelessWidget {
+class DiffText extends StatefulWidget {
   const DiffText(this.lines, {super.key, this.textKey});
 
   /// Each line's kind, as [unifiedDiffLines] and Rust's `UiDiffLine` name them, and its text.
@@ -144,6 +154,22 @@ class DiffText extends StatelessWidget {
 
   /// The key of the [Text] itself.
   final Key? textKey;
+
+  @override
+  State<DiffText> createState() => _DiffTextState();
+}
+
+class _DiffTextState extends State<DiffText> {
+  // Made once for the lines shown: a card rebuilds for its buttons, and comparing words is the slow part.
+  late List<List<(int, int)>> _emphasis = wordEmphasis(widget.lines);
+
+  @override
+  void didUpdateWidget(DiffText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.lines, widget.lines)) {
+      _emphasis = wordEmphasis(widget.lines);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -166,7 +192,7 @@ class DiffText extends StatelessWidget {
       ),
       decoration: TextDecoration.underline,
     );
-    final emphasis = wordEmphasis(lines);
+    final lines = widget.lines, emphasis = _emphasis;
     TextSpan span(int i, String kind, String text) {
       if (emphasis[i].isEmpty) return TextSpan(text: text, style: style(kind));
       var at = 0;
@@ -197,7 +223,7 @@ class DiffText extends StatelessWidget {
           ],
         ],
       ),
-      key: textKey,
+      key: widget.textKey,
       style: theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace'),
     );
   }

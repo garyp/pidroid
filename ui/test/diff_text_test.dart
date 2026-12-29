@@ -122,6 +122,19 @@ void main() {
     expect(emphasised(pair('${long}a', '${long}b')), [[], []]);
   });
 
+  test('words_are_compared_up_to_a_limit_for_the_whole_diff', () {
+    // Each pair has well over a thousand tokens on each side.
+    final words = 'word ' * 600;
+    final out = wordEmphasis([
+      for (var i = 0; i < 20; i++) ...[
+        ...pair('${words}old', '${words}new'),
+        ('context', ' same'),
+      ],
+    ]);
+    expect(out.first, isNotEmpty);
+    expect(out[out.length - 3], isEmpty);
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('changed_words_are_shaded_and_underlined_${brightness.name}', (
       tester,
