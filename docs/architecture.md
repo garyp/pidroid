@@ -42,6 +42,10 @@ The source for this section is the
   `defineExtension`" and wins on that point.)
 - Extensions should handle their own permissions, and the core holds no extension-specific code. (Owner, 2026-12-27,
   pid-2qwm; OD-35)
+- An API given to extensions follows a web standard where one fits what we are building, with those also
+  standardized for server runtimes first. Where none fits and a Node API does, it follows that. Where neither fits,
+  it is our own. Within one area (all hashing, all compression) there is one consistent surface: if part of an area
+  needs a custom API, the whole area gets it, not a mix of web, Node and custom calls. (OD-39)
 
 ## Shape
 

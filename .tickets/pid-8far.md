@@ -66,3 +66,7 @@ Owner, 2026-12-28: "Yes I should be able to turn off and upgrade/replace built-i
 **2026-12-28T12:59:30Z**
 
 Product ranking of the build tickets for 2.6.0, 2026-12-28: pid-98fe (spike, P1, may start before 2.5.0 ships since it changes no shipped code); then pid-u2z3, pid-1l8y, pid-vdfw in that order; pid-o3g1 with the resolver; then pid-0q79 and pid-2rqs (the owner's second goal: built-ins as standalone extensions, git first); then pid-g9js; pid-m75h (PiDroid's own packages) last of these, since extensions come first (design section 4.3, for the owner to confirm); pid-uvgv after 2.6.0 unless there is room. The dependencies already hold this order, so priorities stay as filed.
+
+**2026-12-29T12:36:42Z**
+
+2026-12-29, owner decision 39 (extension APIs follow web standards, then Node, then our own, consistent within an area). Four 2.6.0 tickets from it, ranked with the packages work: pid-g4yv (time zone in Date and Intl) and pid-u9h8 (node:path) sit beside the loader (pid-1l8y), since npm libraries expect both; pid-g4yv's design can start now. pid-qe48 (pidroid:bytes) after its design passes a fresh reviewer, in parallel, as it touches only bytes and git. pid-g0fy (DeviceError export, P3) with the other 2.6.0 breaks.

@@ -93,6 +93,15 @@
     for an answer.
 - Other work needs none of this.
 
+## Extension APIs follow standards (owner, 2026-12-29)
+
+- An API given to extensions follows a web standard where one fits what we are building, with those also
+  standardized for server runtimes first. Where none fits and a Node API does, it follows that. Where neither fits,
+  it is our own. Within one area (all hashing, all compression) there is one consistent surface: if part of an area
+  needs a custom API, the whole area gets it, not a mix of web, Node and custom calls.
+- Owner decision 39 (`docs/superpowers/decisions/2026-11-24-pidroid-v2-owner-decisions.md`) records it; check designs
+  against it.
+
 ## Dependencies (owner, 2026-11-26)
 
 - **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
