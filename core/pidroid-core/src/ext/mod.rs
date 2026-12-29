@@ -8,6 +8,7 @@ pub mod loader;
 pub mod manifest;
 pub mod proposal;
 pub mod providers;
+pub(crate) mod review;
 pub mod secrets;
 pub mod skills;
 pub mod snapshot;

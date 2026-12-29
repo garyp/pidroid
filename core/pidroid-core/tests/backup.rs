@@ -1574,14 +1574,15 @@ async fn opens_with_pending_update(fixture: &str, has_call: bool) {
     };
     assert_eq!(greeter().await.active.as_deref(), Some("1.0.0"));
     let mut inbox = app.watch_inbox();
-    let cards = within("card", inbox.wait_for(|i| !i.extensions.is_empty()))
+    let cards = within("card", inbox.wait_for(|i| !i.reviews.is_empty()))
         .await
         .unwrap()
-        .extensions
+        .reviews
         .clone();
     let [card] = cards.as_slice() else {
         panic!("{cards:?}: {RECAPTURE}")
     };
+    let card = &common::review::proposal(&app, card).await;
     assert_eq!(
         (card.name.as_str(), card.version.as_str()),
         (FIXTURE_EXTENSION, "1.1.0")
@@ -1595,11 +1596,11 @@ async fn opens_with_pending_update(fixture: &str, has_call: bool) {
 
     within(
         "answer",
-        app.answer_extension_proposal(card.id.clone(), true),
+        common::review::answer(&app, card.id.clone(), true),
     )
     .await
     .unwrap();
-    within("card gone", inbox.wait_for(|i| i.extensions.is_empty()))
+    within("card gone", inbox.wait_for(|i| i.reviews.is_empty()))
         .await
         .unwrap();
     let installed = greeter().await;
@@ -1803,7 +1804,7 @@ fn format_versions_pinned() {
     );
     pinned(
         FIXTURE_2_5_0,
-        pidroid_core::policy::SCHEMA_VERSION,
+        pidroid_core::policy::RELEASE_2_5_0,
         pidroid_core::surfaces::SURFACES_VERSION,
         pidroid_core::export::FORMAT,
     );
@@ -2121,7 +2122,7 @@ async fn capture_release_fixture() {
         .await
         .unwrap();
     let mut inbox = app.watch_inbox();
-    within("card", inbox.wait_for(|i| i.extensions.len() == 1))
+    within("card", inbox.wait_for(|i| i.reviews.len() == 1))
         .await
         .unwrap();
     assert!(app.watch_conversations().borrow().len() >= 2);

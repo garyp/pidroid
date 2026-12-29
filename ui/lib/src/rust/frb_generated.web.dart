@@ -192,9 +192,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAuthMethod> dco_decode_list_ui_auth_method(dynamic raw);
 
   @protected
-  List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw);
-
-  @protected
   List<UiChoice> dco_decode_list_ui_choice(dynamic raw);
 
   @protected
@@ -226,15 +223,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
-
-  @protected
-  List<UiExtensionFile> dco_decode_list_ui_extension_file(dynamic raw);
-
-  @protected
-  List<UiExtensionProposal> dco_decode_list_ui_extension_proposal(dynamic raw);
-
-  @protected
-  List<UiExtensionSkill> dco_decode_list_ui_extension_skill(dynamic raw);
 
   @protected
   List<UiExtensionVersion> dco_decode_list_ui_extension_version(dynamic raw);
@@ -283,6 +271,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiReturnedSend> dco_decode_list_ui_returned_send(dynamic raw);
+
+  @protected
+  List<UiReview> dco_decode_list_ui_review(dynamic raw);
+
+  @protected
+  List<UiReviewLine> dco_decode_list_ui_review_line(dynamic raw);
+
+  @protected
+  List<UiReviewSection> dco_decode_list_ui_review_section(dynamic raw);
 
   @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
@@ -420,9 +417,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBugReportFile dco_decode_ui_bug_report_file(dynamic raw);
 
   @protected
-  UiCapabilityChange dco_decode_ui_capability_change(dynamic raw);
-
-  @protected
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw);
 
   @protected
@@ -481,15 +475,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiExtension dco_decode_ui_extension(dynamic raw);
-
-  @protected
-  UiExtensionFile dco_decode_ui_extension_file(dynamic raw);
-
-  @protected
-  UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw);
-
-  @protected
-  UiExtensionSkill dco_decode_ui_extension_skill(dynamic raw);
 
   @protected
   UiExtensionVersion dco_decode_ui_extension_version(dynamic raw);
@@ -583,6 +568,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiReturnedSend dco_decode_ui_returned_send(dynamic raw);
+
+  @protected
+  UiReview dco_decode_ui_review(dynamic raw);
+
+  @protected
+  UiReviewLine dco_decode_ui_review_line(dynamic raw);
+
+  @protected
+  UiReviewSection dco_decode_ui_review_section(dynamic raw);
 
   @protected
   UiRunNotice dco_decode_ui_run_notice(dynamic raw);
@@ -889,11 +883,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<UiCapabilityChange> sse_decode_list_ui_capability_change(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   List<UiChoice> sse_decode_list_ui_choice(SseDeserializer deserializer);
 
   @protected
@@ -937,21 +926,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiExtension> sse_decode_list_ui_extension(SseDeserializer deserializer);
-
-  @protected
-  List<UiExtensionFile> sse_decode_list_ui_extension_file(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  List<UiExtensionProposal> sse_decode_list_ui_extension_proposal(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  List<UiExtensionSkill> sse_decode_list_ui_extension_skill(
-    SseDeserializer deserializer,
-  );
 
   @protected
   List<UiExtensionVersion> sse_decode_list_ui_extension_version(
@@ -1012,6 +986,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiReturnedSend> sse_decode_list_ui_returned_send(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiReview> sse_decode_list_ui_review(SseDeserializer deserializer);
+
+  @protected
+  List<UiReviewLine> sse_decode_list_ui_review_line(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiReviewSection> sse_decode_list_ui_review_section(
     SseDeserializer deserializer,
   );
 
@@ -1185,11 +1172,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBugReportFile sse_decode_ui_bug_report_file(SseDeserializer deserializer);
 
   @protected
-  UiCapabilityChange sse_decode_ui_capability_change(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer);
 
   @protected
@@ -1258,17 +1240,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiExtension sse_decode_ui_extension(SseDeserializer deserializer);
-
-  @protected
-  UiExtensionFile sse_decode_ui_extension_file(SseDeserializer deserializer);
-
-  @protected
-  UiExtensionProposal sse_decode_ui_extension_proposal(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  UiExtensionSkill sse_decode_ui_extension_skill(SseDeserializer deserializer);
 
   @protected
   UiExtensionVersion sse_decode_ui_extension_version(
@@ -1366,6 +1337,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiReturnedSend sse_decode_ui_returned_send(SseDeserializer deserializer);
+
+  @protected
+  UiReview sse_decode_ui_review(SseDeserializer deserializer);
+
+  @protected
+  UiReviewLine sse_decode_ui_review_line(SseDeserializer deserializer);
+
+  @protected
+  UiReviewSection sse_decode_ui_review_section(SseDeserializer deserializer);
 
   @protected
   UiRunNotice sse_decode_ui_run_notice(SseDeserializer deserializer);
@@ -1722,12 +1702,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_ui_capability_change(
-    List<UiCapabilityChange> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_ui_choice(List<UiChoice> self, SseSerializer serializer);
 
   @protected
@@ -1787,24 +1761,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_extension(
     List<UiExtension> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_ui_extension_file(
-    List<UiExtensionFile> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_ui_extension_proposal(
-    List<UiExtensionProposal> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_ui_extension_skill(
-    List<UiExtensionSkill> self,
     SseSerializer serializer,
   );
 
@@ -1886,6 +1842,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_returned_send(
     List<UiReturnedSend> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_review(List<UiReview> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ui_review_line(
+    List<UiReviewLine> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_review_section(
+    List<UiReviewSection> self,
     SseSerializer serializer,
   );
 
@@ -2109,12 +2080,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_ui_capability_change(
-    UiCapabilityChange self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer);
 
   @protected
@@ -2197,24 +2162,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_extension(UiExtension self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_ui_extension_file(
-    UiExtensionFile self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_ui_extension_proposal(
-    UiExtensionProposal self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_ui_extension_skill(
-    UiExtensionSkill self,
-    SseSerializer serializer,
-  );
 
   @protected
   void sse_encode_ui_extension_version(
@@ -2348,6 +2295,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_returned_send(
     UiReturnedSend self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_review(UiReview self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_review_line(UiReviewLine self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_review_section(
+    UiReviewSection self,
     SseSerializer serializer,
   );
 

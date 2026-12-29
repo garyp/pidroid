@@ -202,7 +202,7 @@ void main() {
         questions: const [],
         approvals: const [],
         notices: const [],
-        extensions: const [],
+        reviews: const [],
         skills: [_proposal()],
       ),
     );

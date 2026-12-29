@@ -1,6 +1,6 @@
 //! Proposals (plan 2a Task 8, spec §7.10): the agent's draft, snapshotted and staged with the
-//! card the user reviews in the Inbox. Only the user's answer, through the trusted UI
-//! (`App::answer_extension_proposal`), installs it; the runtime can only propose
+//! card the user reviews in the conversation or the Inbox. Only the user's answer, through the trusted UI
+//! (`App::answer_review`), installs it; the runtime can only propose
 //! (`ext_propose`).
 //!
 //! The card is built here, in Rust, from the staged snapshot and the active version: every
@@ -28,6 +28,7 @@ use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
+use crate::review::Origin;
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -184,10 +185,16 @@ pub fn propose(
 ) -> Result<(String, ProposalCard), String> {
     let mut card = card(store, snap)?;
     card.tests = report.card_text();
+    // The review keeps where it was proposed: its card shows there too, and the conversation is told what became of
+    // it.
+    let origin = Origin {
+        conversation: anchor.as_ref().map(|a| a.conversation_id.clone()),
+        call_id: anchor.as_ref().map(|a| a.call_id.clone()),
+    };
     card.anchor = anchor;
     let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
     let id = store
-        .stage(snap, &json, &super::api_stamp())
+        .stage_from(snap, &json, &super::api_stamp(), &origin)
         .map_err(|e| e.to_string())?;
     Ok((id, card))
 }
@@ -205,7 +212,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let off = match previous {
         Some(_) => None,
         None => store
-            .all_versions()
+            .settled_versions()
             .map_err(|e| e.to_string())?
             .into_iter()
             .rev()
@@ -941,12 +948,18 @@ async fn blocking<T: Send + 'static>(
 /// The agent's error for a run whose cases failed: the counts, then the first
 /// [`MAX_LISTED_FAILURES`] failures, one per line. Names and errors come already cut and
 /// cleaned by [`ExtTests::run`].
-fn failures(report: &TestReport) -> String {
+pub(crate) fn failures(report: &TestReport) -> String {
     let n = report.passed_count + report.failed_count;
-    let mut out = format!(
-        "The tests failed ({} of {n}), so nothing was proposed:",
-        report.failed_count
-    );
+    format!(
+        "The tests failed ({} of {n}), so nothing was proposed:{}",
+        report.failed_count,
+        failure_list(report)
+    )
+}
+
+/// The first [`MAX_LISTED_FAILURES`] failures, each on a line of its own, starting with a newline.
+pub(crate) fn failure_list(report: &TestReport) -> String {
+    let mut out = String::new();
     for (name, error) in report.failed.iter().take(MAX_LISTED_FAILURES) {
         out.push_str(&format!("\n- {name}: {error}"));
     }

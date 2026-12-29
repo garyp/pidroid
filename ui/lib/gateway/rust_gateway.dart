@@ -437,8 +437,8 @@ class RustGateway implements Gateway {
       api.answerSourceProposal(id: id, install: install);
 
   @override
-  Future<void> answerExtensionProposal(String id, bool install) =>
-      api.answerExtensionProposal(id: id, install: install);
+  Future<void> answerReview(String id, bool accept) =>
+      api.answerReview(id: id, accept: accept);
 
   @override
   Future<void> answerSkillProposal(String id, bool add) =>

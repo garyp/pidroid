@@ -13,7 +13,7 @@ import '../arrival_time.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
-import '../trusted/extension_card.dart';
+import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'feed_scroll.dart';
 import 'inline_surface.dart';
@@ -96,7 +96,7 @@ class _ConversationPageState extends State<ConversationPage> {
     loaded: false,
   );
   List<UiApproval> _approvals = const [];
-  List<UiExtensionProposal> _proposals = const [];
+  List<UiReview> _reviews = const [];
   String? _error;
   bool _loading = false;
 
@@ -132,6 +132,13 @@ class _ConversationPageState extends State<ConversationPage> {
 
   final _scroll = FeedScrollController();
 
+  /// The reviews whose card has been in the feed.
+  final _seenReviews = <String>{};
+
+  /// The review whose tall card the feed was taken to the start of, and its row's key, until
+  /// it is answered.
+  ({String id, String row})? _revealed;
+
   /// The feed's entries as last built.
   List<Widget> _entries = const [];
 
@@ -162,6 +169,8 @@ class _ConversationPageState extends State<ConversationPage> {
               _openSteps.clear();
               _thinking = null;
               _landing = false;
+              _seenReviews.clear();
+              _revealed = null;
               _scroll.release();
               _untint();
               if (widget.target?.value case final target?
@@ -187,13 +196,13 @@ class _ConversationPageState extends State<ConversationPage> {
         ),
       )
       ..add(
-        _gateway.inbox().listen(
-          (i) => setState(() {
+        _gateway.inbox().listen((i) {
+          _answered(i.reviews);
+          setState(() {
             _approvals = i.approvals;
-            _proposals = i.extensions;
-          }),
-          onError: (Object _) {},
-        ),
+            _reviews = i.reviews;
+          });
+        }, onError: (Object _) {}),
       );
     _loadViews();
     // An install, rollback or removal can change the installed versions' views, and which
@@ -252,6 +261,41 @@ class _ConversationPageState extends State<ConversationPage> {
   int? _childIndex(String key) {
     final at = _entries.indexWhere((e) => e.key == ValueKey<String>(key));
     return at < 0 ? null : 2 * (_entries.length - 1 - at);
+  }
+
+  /// A review's card first shows from its start: one taller than the feed, which the newest
+  /// end would show from its buttons, is scrolled to the top and held there while the reply
+  /// arrives under it.
+  void _revealTallCards(List<ChatRow> rows) {
+    for (final row in rows) {
+      for (final review in row.reviews) {
+        if (!_seenReviews.add(review.id)) continue;
+        // A search's match comes first.
+        if (review.applying || widget.target?.value != null) continue;
+        final key = rowKey(row);
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted) return;
+          final index = _childIndex(key);
+          if (index == null || !_scroll.cutsOff(index)) return;
+          _revealed = (id: review.id, row: key);
+          await _scroll.reveal(() => _childIndex(key));
+        });
+      }
+    }
+  }
+
+  /// Once the revealed card is answered (`reviews` no longer has it waiting), the feed follows
+  /// its newest row again, unless the user has gone elsewhere in it.
+  void _answered(List<UiReview> reviews) {
+    final revealed = _revealed;
+    if (revealed == null ||
+        reviews.any((r) => r.id == revealed.id && !r.applying)) {
+      return;
+    }
+    _revealed = null;
+    // Asked before the card leaves the feed.
+    final index = _childIndex(revealed.row);
+    if (index != null && _scroll.showing(index)) _scroll.follow();
   }
 
   /// Goes to the target once the frame that holds its entry is laid out.
@@ -357,6 +401,12 @@ class _ConversationPageState extends State<ConversationPage> {
         ext: item.ext,
         skill: item.skill,
         template: item.template,
+      );
+    }
+    if (item != null && item.kind == UiItemKind.note) {
+      return Center(
+        key: ValueKey(item.key),
+        child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -561,19 +611,19 @@ class _ConversationPageState extends State<ConversationPage> {
         ),
       ),
     // The same card as in the Inbox; an answer in either place removes both.
-    for (final proposal in row.extensions)
+    for (final review in row.reviews)
       Padding(
-        key: ValueKey('extension:${proposal.id}'),
+        key: ValueKey('review:${review.id}'),
         padding: const EdgeInsets.only(top: 8),
-        child: ExtensionCard(
-          key: ValueKey(proposal.id),
-          proposal: proposal,
+        child: ReviewCard(
+          key: ValueKey(review.id),
+          review: review,
           gateway: _gateway,
           host: widget.host,
           held: _live.busy,
         ),
       ),
-    if (row.extensions.isNotEmpty && _live.busy)
+    if (row.reviews.isNotEmpty && _live.busy)
       const Padding(
         padding: EdgeInsets.only(top: 4),
         child: Text(heldCardLine),
@@ -607,7 +657,7 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final overlaid = overlay(conv, _live, _approvals, _proposals);
+    final overlaid = overlay(conv, _live, _approvals, _reviews);
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
@@ -676,6 +726,7 @@ class _ConversationPageState extends State<ConversationPage> {
         _keepOpen(conv, parts);
         final feed = _feed(entries(parts));
         _jumpWhenHeld(conv.conversationId);
+        _revealTallCards(overlaid);
         return Column(
           children: [
             UiSlotRow(

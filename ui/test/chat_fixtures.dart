@@ -1,6 +1,16 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 /// Shared values for the conversation, overlay and Inbox tests.
+
+/// A line PiDroid adds to a conversation, such as a review's outcome.
+UiItem noteItem(String key, String text) => UiItem(
+  key: key,
+  kind: UiItemKind.note,
+  text: text,
+  redacted: false,
+  truncatedBytes: 0,
+);
+
 UiItem userItem(
   String key,
   String text, {
@@ -317,64 +327,137 @@ UiApproval pinnedSameOriginApproval() => pageApproval(
   pinned: true,
 );
 
-/// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
-UiExtensionProposal updateProposal({
+/// A line of a review card; [framed] marks the proposer's words.
+UiReviewLine reviewLine(
+  String text, {
+  bool strong = false,
+  bool framed = false,
+  bool mono = false,
+}) => UiReviewLine(text: text, strong: strong, framed: framed, mono: mono);
+
+/// The review card of greeter 1.0.0 → 1.0.1, as Rust builds it (`ui/review.rs`); with
+/// [previous] null, the card of a first install.
+UiReview updateProposal({
   int? createdMs,
+  String version = '1.0.1',
+  String? previous = '1.0.0',
   String? description =
       'Greets someone by name and saves the greeting to a file.',
+  List<String> capabilities = const [
+    '  greet: Write files at {args.path}',
+    '+ greet: Connect to https://api.example.com',
+    '− greet: Read files at {args.path}',
+  ],
   String? diff,
   int diffTruncated = 0,
-  List<UiExtensionSkill> skills = const [],
+  List<({String name, String description, bool shownInFull})> skills = const [],
   List<String> skillNotes = const [],
   List<UiProviderCard> providers = const [],
   String? conversationId,
   String? callId,
-}) => UiExtensionProposal(
-  createdMs: createdMs,
-  id: 'prop_1',
-  conversationId: conversationId,
-  callId: callId,
-  name: 'greeter',
-  version: '1.0.1',
-  previous: '1.0.0',
-  description: description,
-  digest12: '0123456789ab',
-  capabilities: const [
-    UiCapabilityChange(
-      tool: 'greet',
-      request: 'Write files at {args.path}',
-      change: 'same',
-    ),
-    UiCapabilityChange(
-      tool: 'greet',
-      request: 'Connect to https://api.example.com',
-      change: 'added',
-    ),
-    UiCapabilityChange(
-      tool: 'greet',
-      request: 'Read files at {args.path}',
-      change: 'removed',
-    ),
-  ],
-  providers: providers,
-  secrets: const [],
-  files: const [
-    UiExtensionFile(path: 'index.ts', bytes: 420),
-    UiExtensionFile(path: 'package.json', bytes: 380),
-    UiExtensionFile(path: 'test.ts', bytes: 40),
-  ],
-  diff:
-      diff ??
-      '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
-          ' import { defineExtension } from "@earendil-works/pi-durable";\n'
-          '-const GREETING = "Hello";\n'
-          '+const GREETING = "Hi";\n'
-          ' export const E = defineExtension({ name: "greeter" });',
-  diffTruncated: diffTruncated,
-  tests: 'passed: 2 tests in 1.4 s',
-  skills: skills,
-  skillNotes: skillNotes,
-);
+  String? reason,
+  bool canRetry = false,
+  bool blocked = false,
+  bool applying = false,
+  bool replaced = false,
+  int attempt = 0,
+}) {
+  final cut = [
+    for (final k in skills)
+      if (!k.shownInFull) k,
+  ];
+  return UiReview(
+    createdMs: createdMs,
+    attempt: attempt,
+    id: 'prop_1',
+    kind: 'extension',
+    conversationId: conversationId,
+    callId: callId,
+    asks: 'PiDroid asks',
+    title: previous == null
+        ? 'Install greeter $version?'
+        : 'Update greeter $previous → $version?',
+    saysLabel: 'The extension says',
+    says: description,
+    sections: [
+      UiReviewSection(
+        key: 'capabilities',
+        title: 'Capabilities',
+        lines: [
+          if (capabilities.isEmpty) reviewLine('None'),
+          for (final c in capabilities) reviewLine(c),
+        ],
+      ),
+      if (providers.isNotEmpty)
+        UiReviewSection(
+          key: 'providers',
+          title: 'Model providers',
+          lines: [
+            for (final (n, p) in providers.indexed) ...[
+              if (n > 0) reviewLine(''),
+              for (final (i, t) in p.lines.indexed)
+                reviewLine(t, strong: i == 0),
+            ],
+          ],
+        ),
+      UiReviewSection(key: 'files', lines: [reviewLine('Files: 3')]),
+    ],
+    diff:
+        diff ??
+        '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
+            ' import { defineExtension } from "@earendil-works/pi-durable";\n'
+            '-const GREETING = "Hello";\n'
+            '+const GREETING = "Hi";\n'
+            ' export const E = defineExtension({ name: "greeter" });',
+    diffTruncated: diffTruncated,
+    notes: [
+      if (skills.isNotEmpty || skillNotes.isNotEmpty)
+        UiReviewSection(
+          key: 'skills',
+          title: 'Skills',
+          lines: [
+            for (final k in skills)
+              reviewLine('${k.name}: ${k.description}', framed: true),
+            if (skills.isNotEmpty)
+              reviewLine(
+                cut.isEmpty
+                    ? 'Installing adds these skills. Their files are shown above.'
+                    : 'Installing adds these skills.',
+              ),
+            if (cut.isNotEmpty) ...[
+              reviewLine(
+                'Too long to show here; review these in Settings → Skills after installing:',
+              ),
+              for (final k in cut) reviewLine(k.name, framed: true),
+            ],
+            if (skillNotes.isNotEmpty) ...[
+              reviewLine('Left out'),
+              for (final n in skillNotes) reviewLine(n, framed: true),
+            ],
+          ],
+        ),
+      UiReviewSection(
+        key: 'checks',
+        lines: [
+          reviewLine('Tests: passed: 2 tests in 1.4 s'),
+          reviewLine('Digest: 0123456789ab', mono: true),
+        ],
+      ),
+    ],
+    warning: reviewTrustWarning,
+    acceptLabel: 'Install',
+    reason: reason,
+    canRetry: canRetry,
+    blocked: blocked,
+    applying: applying,
+    replaced: replaced,
+  );
+}
+
+/// The warning of an extension's card (`ui/review.rs`).
+const reviewTrustWarning =
+    'Install only code you trust. PiDroid refuses a call an extension changes after you approve '
+    'it, but that does not stop an extension written to deceive PiDroid.';
 
 /// pi-ai's models as the picker tests list them: Haiku takes `off`, Sonnet does not.
 const haikuModel = UiModel(

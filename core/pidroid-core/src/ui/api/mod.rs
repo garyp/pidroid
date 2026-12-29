@@ -987,12 +987,10 @@ pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
     run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
 }
 
-/// Answers an extension proposal from its install card: `install` installs exactly the
-/// snapshot on the card and turns it on; otherwise it is rejected. Throws `failed` with the
-/// reason when the new version does not load (it stays installed but off; the previous version
-/// stays on), `invalid` for an unknown or answered proposal.
-pub async fn answer_extension_proposal(id: String, install: bool) -> Result<(), UiError> {
-    run(move |app| async move { app.answer_extension_proposal(id, install).await }).await
+/// Answers review `id`: `accept` applies exactly what its card showed and returns once it is being applied (the
+/// outcome shows on the card); otherwise the proposal is dismissed and the assistant that made it is told.
+pub async fn answer_review(id: String, accept: bool) -> Result<(), UiError> {
+    run(move |app| async move { app.answer_review(id, accept).await }).await
 }
 
 /// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;

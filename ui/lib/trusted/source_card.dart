@@ -10,7 +10,7 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
-import 'extension_card.dart';
+import 'review_card.dart';
 import 'trusted_frame.dart';
 
 /// The approval card of a change to PiDroid's own source, drawn in a

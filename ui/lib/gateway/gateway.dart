@@ -476,11 +476,10 @@ abstract interface class Gateway {
   /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.
   Future<List<UiToolView>> toolViews();
 
-  /// Answers extension proposal [id] from its install card (trusted UI only): [install]
-  /// installs exactly the snapshot on the card and turns it on; otherwise it is rejected.
-  /// Throws [UiError] (`invalid`: unknown or answered; `failed`: the new version did not load,
-  /// so it is installed but off and the previous version stays).
-  Future<void> answerExtensionProposal(String id, bool install);
+  /// Answers review [id] from its card (trusted UI only): [accept] applies exactly what the card
+  /// showed, and returns once it is being applied (the card shows the outcome); otherwise it is
+  /// dismissed. Throws [UiError] (`invalid`: unknown, answered or changed since it was shown).
+  Future<void> answerReview(String id, bool accept);
 
   /// Answers the source-change card [id] (trusted UI only): [install] records the approval
   /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws

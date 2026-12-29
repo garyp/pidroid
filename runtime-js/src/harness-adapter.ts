@@ -149,7 +149,7 @@ import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap a
 import { GRACE_MS, alarmAt, dueConversations, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
-import { SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
+import { REVIEW_NOTE_KIND, SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { forgetSends, pendingSends, prepareSend, takeBackSend } from "./composer-sends.ts";
 import type { PendingSend } from "./composer-sends.ts";
@@ -716,6 +716,18 @@ async function conversationFor(id?: string): Promise<Conversation> {
   const conversation = listed ? await harness.conversation(cid, BACKGROUND_CONTEXT) : undefined;
   if (!conversation) throw new Error(`NotFound: no conversation ${JSON.stringify(id)}`);
   return conversation;
+}
+
+/**
+ * Tells listed conversation `conversationId` what became of a review it proposed (Rust's `review`): a write the model
+ * reads on its next turn and that starts none (pi-durable README "Busy Conversations"), placed at the next boundary
+ * while a run works, idempotent per `requestId`. `line`, when not empty, shows in the conversation.
+ */
+export async function noteReview(conversationId: string, requestId: string, text: string, line: string): Promise<void> {
+  const conversation = await conversationFor(conversationId);
+  const message = { role: "user" as const, content: text, timestamp: Date.now() };
+  const entry = { kind: REVIEW_NOTE_KIND, data: (line === "" ? {} : { line }) as { [key: string]: string }, model: [message] };
+  await conversation.submit({ type: "write", requestId, entry }, BACKGROUND_CONTEXT);
 }
 
 /**

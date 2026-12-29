@@ -67,6 +67,7 @@ frb_hidden! {
     pub mod redact;
     mod rename;
     pub mod resources;
+    pub mod review;
     pub mod runtime_child;
     pub mod secrets;
     pub mod signin;

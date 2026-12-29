@@ -6,7 +6,7 @@ import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/arming.dart';
-import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
@@ -14,7 +14,7 @@ import 'fake_gateway.dart';
 
 Future<void> pumpCard(
   WidgetTester tester,
-  UiExtensionProposal proposal,
+  UiReview proposal,
   FakeGateway gateway, {
   FakeHost? host,
 }) async {
@@ -27,8 +27,8 @@ Future<void> pumpCard(
       home: Scaffold(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(12),
-          child: ExtensionCard(
-            proposal: proposal,
+          child: ReviewCard(
+            review: proposal,
             gateway: gateway,
             host: host ?? FakeHost(),
           ),
@@ -49,7 +49,7 @@ bool framed(Finder f) => find
     .isNotEmpty;
 
 Finder inCard(Finder f) =>
-    find.descendant(of: find.byType(ExtensionCard), matching: f);
+    find.descendant(of: find.byType(ReviewCard), matching: f);
 
 void main() {
   testWidgets('install_calls_the_trusted_answer', (tester) async {
@@ -59,20 +59,20 @@ void main() {
     expect(inCard(find.byType(TrustedFrame)), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Dismiss'));
     await tester.pump();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
     gateway.hold!.complete();
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
   });
 
-  testWidgets('reject_calls_the_trusted_answer', (tester) async {
+  testWidgets('dismiss_calls_the_trusted_answer', (tester) async {
     final gateway = FakeGateway();
     await pumpCard(tester, updateProposal(), gateway);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Dismiss'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, false)']);
+    expect(gateway.calls, ['answerReview(prop_1, false)']);
   });
 
   testWidgets('install_failure_shows_and_reenables', (tester) async {
@@ -125,6 +125,7 @@ void main() {
   testWidgets('update_title_and_diff_markers', (tester) async {
     final gateway = FakeGateway();
     await pumpCard(tester, updateProposal(), gateway);
+    expect(inCard(find.text('PiDroid asks')), findsOneWidget);
     expect(inCard(find.text('Update greeter 1.0.0 → 1.0.1?')), findsOneWidget);
     expect(inCard(find.text('Capabilities')), findsOneWidget);
     expect(
@@ -146,9 +147,9 @@ void main() {
       findsOneWidget,
     );
     expect(inCard(find.text('Digest: 0123456789ab')), findsOneWidget);
-    expect(inCard(find.text(trustWarning)), findsOneWidget);
+    expect(inCard(find.text(reviewTrustWarning)), findsOneWidget);
     final diff = tester.widget<Text>(
-      inCard(find.byKey(const ValueKey('extension-diff'))),
+      inCard(find.byKey(const ValueKey('review-diff'))),
     );
     expect(diff.style?.fontFamily, 'monospace');
     expect(
@@ -157,8 +158,8 @@ void main() {
     );
     expect(diff.textSpan!.toPlainText(), contains('+const GREETING = "Hi";'));
     await expectLater(
-      find.byType(ExtensionCard),
-      matchesGoldenFile('goldens/extension_card.png'),
+      find.byType(ReviewCard),
+      matchesGoldenFile('goldens/review_card.png'),
     );
   });
 
@@ -191,7 +192,7 @@ void main() {
     ]) {
       expect(
         find.descendant(
-          of: find.byKey(const ValueKey('extension-providers')),
+          of: find.byKey(const ValueKey('review-providers')),
           matching: find.text(line),
         ),
         findsOneWidget,
@@ -205,24 +206,13 @@ void main() {
   });
 
   testWidgets('install_title', (tester) async {
-    final p = updateProposal();
     await pumpCard(
       tester,
-      UiExtensionProposal(
-        id: p.id,
-        name: p.name,
+      updateProposal(
         version: '1.0.0',
+        previous: null,
         description: null,
-        digest12: p.digest12,
         capabilities: const [],
-        providers: const [],
-        secrets: const [],
-        files: p.files,
-        diff: p.diff,
-        diffTruncated: 0,
-        tests: p.tests,
-        skills: const [],
-        skillNotes: const [],
       ),
       FakeGateway(),
     );
@@ -238,9 +228,8 @@ void main() {
       updateProposal(diff: lines.join('\n')),
       FakeGateway(),
     );
-    Text diff() => tester.widget<Text>(
-      inCard(find.byKey(const ValueKey('extension-diff'))),
-    );
+    Text diff() =>
+        tester.widget<Text>(inCard(find.byKey(const ValueKey('review-diff'))));
     expect(
       diff().textSpan!.toPlainText().split('\n'),
       lines.take(collapsedDiffLines).toList(),
@@ -254,7 +243,7 @@ void main() {
 
   // Plan 2d Task 7: the skills an extension ships, a binary file's one diff line (as Rust
   // writes it), and the count of diff lines Rust left out.
-  testWidgets('extension_card_lists_skills_and_binaries', (tester) async {
+  testWidgets('review_card_lists_skills_and_binaries', (tester) async {
     final diff = [
       '--- /dev/null',
       '+++ b/skills/pics/SKILL.md',
@@ -270,11 +259,7 @@ void main() {
       updateProposal(
         diff: diff,
         skills: const [
-          UiExtensionSkill(
-            name: 'pics',
-            description: 'Pictures.',
-            shownInFull: true,
-          ),
+          (name: 'pics', description: 'Pictures.', shownInFull: true),
         ],
         skillNotes: const [
           'skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
@@ -315,16 +300,8 @@ void main() {
         diff: diff,
         diffTruncated: 12,
         skills: const [
-          UiExtensionSkill(
-            name: 'pics',
-            description: 'Pictures.',
-            shownInFull: true,
-          ),
-          UiExtensionSkill(
-            name: 'long',
-            description: 'Long.',
-            shownInFull: false,
-          ),
+          (name: 'pics', description: 'Pictures.', shownInFull: true),
+          (name: 'long', description: 'Long.', shownInFull: false),
         ],
       ),
       FakeGateway(),
@@ -367,7 +344,7 @@ void main() {
     expect(gateway.calls, isEmpty);
     await tester.tap(again);
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
   });
 
   testWidgets('whole_diff_installs_in_one_tap', (tester) async {
@@ -376,10 +353,10 @@ void main() {
     expect(find.textContaining('without seeing'), findsNothing);
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
   });
 
-  testWidgets('extension_card_armed_and_shielded', (tester) async {
+  testWidgets('review_card_armed_and_shielded', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost();
     tester.view.physicalSize = const Size(400, 1200);
@@ -389,8 +366,8 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
-            child: ExtensionCard(
-              proposal: updateProposal(),
+            child: ReviewCard(
+              review: updateProposal(),
               gateway: gateway,
               host: host,
             ),
@@ -400,14 +377,14 @@ void main() {
     );
     expect(host.shieldCalls, ['setCardShield(true)']);
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Dismiss'));
     await tester.pump();
     expect(gateway.calls, isEmpty, reason: 'not armed yet');
     await tester.pump(Arming.delay);
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
     await tester.pumpWidget(const SizedBox());
     expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
@@ -430,6 +407,88 @@ void main() {
     await tester.pump(Arming.delay);
     await tester.tap(again);
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
+  });
+
+  testWidgets('a_failed_apply_shows_the_reason_and_tries_again', (
+    tester,
+  ) async {
+    const reason = 'greeter 1.0.1: it failed to load: boom';
+    final gateway = FakeGateway();
+    await pumpCard(
+      tester,
+      updateProposal(reason: reason, canRetry: true),
+      gateway,
+    );
+    final text = tester.widget<Text>(
+      inCard(find.byKey(const ValueKey('review-reason'))),
+    );
+    expect(text.data, reason);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerReview(prop_1, true)']);
+  });
+
+  testWidgets('a_blocked_review_offers_dismiss_only', (tester) async {
+    const reason = 'greeter needs a newer PiDroid.';
+    final gateway = FakeGateway();
+    await pumpCard(
+      tester,
+      updateProposal(reason: reason, blocked: true),
+      gateway,
+    );
+    expect(inCard(find.text(reason)), findsOneWidget);
+    expect(inCard(find.byType(FilledButton)), findsNothing);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Dismiss'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerReview(prop_1, false)']);
+  });
+
+  testWidgets('applying_says_installing_with_both_buttons_off', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(applying: true), gateway);
+    final install = find.widgetWithText(FilledButton, applyingLabel);
+    final dismiss = find.widgetWithText(OutlinedButton, 'Dismiss');
+    expect(applyingLabel, 'Installing…');
+    expect(tester.widget<FilledButton>(install).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(dismiss).onPressed, isNull);
+    await tester.tap(install);
+    await tester.tap(dismiss);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('a_replacing_proposal_says_so', (tester) async {
+    await pumpCard(tester, updateProposal(), FakeGateway());
+    expect(find.text(replacedNote), findsNothing);
+    await pumpCard(tester, updateProposal(replaced: true), FakeGateway());
+    expect(inCard(find.text(replacedNote)), findsOneWidget);
+  });
+
+  testWidgets('a_card_waiting_again_can_be_answered_again', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    // Answered: off until Rust pushes the review's next state.
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Install'))
+          .onPressed,
+      isNull,
+    );
+    await pumpCard(tester, updateProposal(applying: true), gateway);
+    await pumpCard(
+      tester,
+      updateProposal(reason: 'It failed to load.', canRetry: true),
+      gateway,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Try again'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'answerReview(prop_1, true)',
+      'answerReview(prop_1, true)',
+    ]);
   });
 }

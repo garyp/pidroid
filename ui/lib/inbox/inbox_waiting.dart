@@ -5,6 +5,6 @@ import '../src/rust/ui/api/types.dart';
 int inboxWaiting(UiInbox inbox) =>
     inbox.approvals.length +
     inbox.questions.length +
-    inbox.extensions.length +
+    inbox.reviews.length +
     inbox.skills.length +
     (inbox.source == null ? 0 : 1);

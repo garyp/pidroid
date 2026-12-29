@@ -12,7 +12,7 @@ class ChatRow {
     this.item,
     this.slot,
     this.approvals = const [],
-    this.extensions = const [],
+    this.reviews = const [],
     this.streaming,
     this.streamingThinking,
     this.askingTasks = const [],
@@ -29,9 +29,9 @@ class ChatRow {
   /// positions the cards; their content is the approvals' own (from `policy.db`).
   final List<UiApproval> approvals;
 
-  /// The pending extension proposals made by this row's call. The call id, which the runtime
+  /// The waiting reviews proposed by this row's call. The call id, which the runtime
   /// reports, only places the card; its content is Rust's.
-  final List<UiExtensionProposal> extensions;
+  final List<UiReview> reviews;
   final String? streaming;
   final String? streamingThinking;
 
@@ -53,7 +53,7 @@ ChatRow asked(ChatRow row, List<String> tasks) {
     item: row.item,
     slot: slot,
     approvals: row.approvals,
-    extensions: row.extensions,
+    reviews: row.reviews,
     askingTasks: mine,
   );
 }
@@ -84,7 +84,7 @@ UiToolView? rowView(ChatRow row, List<UiToolView> views) {
 /// Whether [tool] made proposal [p]: a `propose_extension` call with its id, or the `codemode`
 /// script whose nested call did (a nested call's id is `<script's call id>/<key>`, pi-durable
 /// `harness/tool.ts`).
-bool _proposed(UiToolCall tool, UiExtensionProposal p) => switch (tool.name) {
+bool _proposed(UiToolCall tool, UiReview p) => switch (tool.name) {
   'propose_extension' => p.callId == tool.callId,
   'codemode' => p.callId?.startsWith('${tool.callId}/') ?? false,
   _ => false,
@@ -95,14 +95,14 @@ bool _proposed(UiToolCall tool, UiExtensionProposal p) => switch (tool.name) {
 /// a row of its own, after the items; pending approvals attach to the row whose slot has
 /// their task id as its own or among its nested ones, or to the extension run row
 /// ([UiItemKind.run]) of their task when they were filed under its run's pseudo-tool
-/// (`run:<ext>/...`); a pending extension proposal of this conversation attaches to
+/// (`run:<ext>/...`); a waiting review proposed in this conversation attaches to
 /// the newest item with its call id; the streamed answer is the last row. Approvals and
 /// proposals that attach nowhere are left to the Inbox.
 List<ChatRow> overlay(
   UiConversation conv,
   UiLive live,
   List<UiApproval> approvals, [
-  List<UiExtensionProposal> extensions = const [],
+  List<UiReview> reviews = const [],
 ]) {
   final slots = {for (final s in live.slots) s.callId: s};
   final byTask = <String, List<UiApproval>>{};
@@ -159,9 +159,9 @@ List<ChatRow> overlay(
         item: item,
         slot: slot,
         approvals: attach(slot),
-        extensions: [
+        reviews: [
           if (item.tool case final tool? when newest[tool.callId] == i)
-            for (final p in extensions)
+            for (final p in reviews)
               if (p.conversationId == conv.conversationId && _proposed(tool, p))
                 p,
         ],

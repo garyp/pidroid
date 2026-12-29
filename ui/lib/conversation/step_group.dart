@@ -128,7 +128,7 @@ bool _isStep(ChatRow row) {
   final item = row.item;
   if (item != null && item.kind == UiItemKind.thinking) return true;
   if (item != null && item.kind != UiItemKind.tool) return false;
-  if (row.extensions.isNotEmpty || _keepVisible(row)) return false;
+  if (row.reviews.isNotEmpty || _keepVisible(row)) return false;
   return item == null || row.slot != null || renderUiCall(item) == null;
 }
 

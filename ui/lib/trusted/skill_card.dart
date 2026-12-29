@@ -10,7 +10,7 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
-import 'extension_card.dart'
+import 'review_card.dart'
     show CutInstall, collapsedDiffLines, cutInstallAgain, cutInstallLabel;
 import 'trusted_frame.dart';
 

@@ -54,6 +54,25 @@ class FeedScrollController extends ScrollController {
   /// Lets the feed follow its newest row again.
   void release() => _feed?.release();
 
+  /// Goes to the newest end and follows it.
+  void follow() {
+    release();
+    final feed = _feed;
+    feed?.jumpTo(feed.minScrollExtent);
+  }
+
+  /// Whether some of the list's child [index] is on screen.
+  bool showing(int index) => _feed?.showing(index) != null;
+
+  /// Whether the feed, at its newest end, shows the list's child [index] without its start:
+  /// it is taller than the feed.
+  bool cutsOff(int index) {
+    final feed = _feed;
+    if (feed == null || feed.pixels > feed.minScrollExtent) return false;
+    final row = feed.showing(index);
+    return row != null && row.size.height > feed.viewportDimension;
+  }
+
   /// The user has taken the feed: from here a viewport resize keeps its bottom edge, as in
   /// any reversed list, not the row [reveal] put at its top.
   void touched() => _feed?._pinnedTop = false;
@@ -153,6 +172,26 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
     final root = context.storageContext.findRenderObject();
     if (root != null) visit(root);
     return found;
+  }
+
+  /// The list's child [index] when some of it is on screen.
+  RenderBox? showing(int index) {
+    final sliver = list;
+    if (sliver == null) return null;
+    for (
+      var child = sliver.firstChild;
+      child != null;
+      child = sliver.childAfter(child)
+    ) {
+      if (sliver.indexOf(child) != index) continue;
+      final offset = sliver.childScrollOffset(child);
+      final shows =
+          offset != null &&
+          offset < pixels + viewportDimension &&
+          offset + child.size.height > pixels;
+      return shows ? child : null;
+    }
+    return null;
   }
 
   void jumpWithin(double to) =>

@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1122015431;
+  int get rustContentHash => 843508253;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -107,15 +107,15 @@ abstract class RustLibApi extends BaseApi {
     String? actionJson,
   });
 
-  Future<void> crateUiApiAnswerExtensionProposal({
-    required String id,
-    required bool install,
-  });
-
   Future<void> crateUiApiApprovalAnswerPickedApproval({
     required String id,
     required UiScope scope,
     required List<String> ids,
+  });
+
+  Future<void> crateUiApiAnswerReview({
+    required String id,
+    required bool accept,
   });
 
   Future<void> crateUiApiAnswerSkillProposal({
@@ -649,41 +649,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateUiApiAnswerExtensionProposal({
-    required String id,
-    required bool install,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(id, serializer);
-          sse_encode_bool(install, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 6,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: sse_decode_ui_error,
-        ),
-        constMeta: kCrateUiApiAnswerExtensionProposalConstMeta,
-        argValues: [id, install],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateUiApiAnswerExtensionProposalConstMeta =>
-      const TaskConstMeta(
-        debugName: "answer_extension_proposal",
-        argNames: ["id", "install"],
-      );
-
-  @override
   Future<void> crateUiApiApprovalAnswerPickedApproval({
     required String id,
     required UiScope scope,
@@ -699,7 +664,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 6,
             port: port_,
           );
         },
@@ -719,6 +684,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         debugName: "answer_picked_approval",
         argNames: ["id", "scope", "ids"],
       );
+
+  @override
+  Future<void> crateUiApiAnswerReview({
+    required String id,
+    required bool accept,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(id, serializer);
+          sse_encode_bool(accept, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_ui_error,
+        ),
+        constMeta: kCrateUiApiAnswerReviewConstMeta,
+        argValues: [id, accept],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateUiApiAnswerReviewConstMeta => const TaskConstMeta(
+    debugName: "answer_review",
+    argNames: ["id", "accept"],
+  );
 
   @override
   Future<void> crateUiApiAnswerSkillProposal({
@@ -4482,12 +4481,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_ui_capability_change).toList();
-  }
-
-  @protected
   List<UiChoice> dco_decode_list_ui_choice(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_choice).toList();
@@ -4551,26 +4544,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_extension).toList();
-  }
-
-  @protected
-  List<UiExtensionFile> dco_decode_list_ui_extension_file(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_ui_extension_file).toList();
-  }
-
-  @protected
-  List<UiExtensionProposal> dco_decode_list_ui_extension_proposal(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>)
-        .map(dco_decode_ui_extension_proposal)
-        .toList();
-  }
-
-  @protected
-  List<UiExtensionSkill> dco_decode_list_ui_extension_skill(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_ui_extension_skill).toList();
   }
 
   @protected
@@ -4667,6 +4640,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<UiReturnedSend> dco_decode_list_ui_returned_send(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_returned_send).toList();
+  }
+
+  @protected
+  List<UiReview> dco_decode_list_ui_review(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_review).toList();
+  }
+
+  @protected
+  List<UiReviewLine> dco_decode_list_ui_review_line(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_review_line).toList();
+  }
+
+  @protected
+  List<UiReviewSection> dco_decode_list_ui_review_section(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_review_section).toList();
   }
 
   @protected
@@ -5028,19 +5019,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiCapabilityChange dco_decode_ui_capability_change(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-    return UiCapabilityChange(
-      tool: dco_decode_String(arr[0]),
-      request: dco_decode_String(arr[1]),
-      change: dco_decode_String(arr[2]),
-    );
-  }
-
-  @protected
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -5345,59 +5323,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiExtensionFile dco_decode_ui_extension_file(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-    return UiExtensionFile(
-      path: dco_decode_String(arr[0]),
-      bytes: dco_decode_i_64(arr[1]),
-    );
-  }
-
-  @protected
-  UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 18)
-      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
-    return UiExtensionProposal(
-      id: dco_decode_String(arr[0]),
-      conversationId: dco_decode_opt_String(arr[1]),
-      callId: dco_decode_opt_String(arr[2]),
-      name: dco_decode_String(arr[3]),
-      version: dco_decode_String(arr[4]),
-      previous: dco_decode_opt_String(arr[5]),
-      description: dco_decode_opt_String(arr[6]),
-      digest12: dco_decode_String(arr[7]),
-      capabilities: dco_decode_list_ui_capability_change(arr[8]),
-      providers: dco_decode_list_ui_provider_card(arr[9]),
-      secrets: dco_decode_list_ui_provider_card(arr[10]),
-      files: dco_decode_list_ui_extension_file(arr[11]),
-      diff: dco_decode_String(arr[12]),
-      diffTruncated: dco_decode_i_64(arr[13]),
-      tests: dco_decode_String(arr[14]),
-      skills: dco_decode_list_ui_extension_skill(arr[15]),
-      skillNotes: dco_decode_list_String(arr[16]),
-      createdMs: dco_decode_opt_box_autoadd_i_64(arr[17]),
-    );
-  }
-
-  @protected
-  UiExtensionSkill dco_decode_ui_extension_skill(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-    return UiExtensionSkill(
-      name: dco_decode_String(arr[0]),
-      description: dco_decode_String(arr[1]),
-      shownInFull: dco_decode_bool(arr[2]),
-    );
-  }
-
-  @protected
   UiExtensionVersion dco_decode_ui_extension_version(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -5494,7 +5419,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       approvals: dco_decode_list_ui_approval(arr[0]),
       notices: dco_decode_list_ui_notice(arr[1]),
       questions: dco_decode_list_ui_question(arr[2]),
-      extensions: dco_decode_list_ui_extension_proposal(arr[3]),
+      reviews: dco_decode_list_ui_review(arr[3]),
       skills: dco_decode_list_ui_skill_proposal(arr[4]),
       source: dco_decode_opt_box_autoadd_ui_source_proposal(arr[5]),
     );
@@ -5861,6 +5786,64 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       attachments: dco_decode_list_ui_draft_attachment(arr[2]),
       skill: dco_decode_opt_String(arr[3]),
       template: dco_decode_opt_String(arr[4]),
+    );
+  }
+
+  @protected
+  UiReview dco_decode_ui_review(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 21)
+      throw Exception('unexpected arr length: expect 21 but see ${arr.length}');
+    return UiReview(
+      id: dco_decode_String(arr[0]),
+      kind: dco_decode_String(arr[1]),
+      conversationId: dco_decode_opt_String(arr[2]),
+      callId: dco_decode_opt_String(arr[3]),
+      asks: dco_decode_String(arr[4]),
+      title: dco_decode_String(arr[5]),
+      saysLabel: dco_decode_String(arr[6]),
+      says: dco_decode_opt_String(arr[7]),
+      sections: dco_decode_list_ui_review_section(arr[8]),
+      diff: dco_decode_String(arr[9]),
+      diffTruncated: dco_decode_i_64(arr[10]),
+      notes: dco_decode_list_ui_review_section(arr[11]),
+      warning: dco_decode_opt_String(arr[12]),
+      acceptLabel: dco_decode_String(arr[13]),
+      reason: dco_decode_opt_String(arr[14]),
+      canRetry: dco_decode_bool(arr[15]),
+      blocked: dco_decode_bool(arr[16]),
+      applying: dco_decode_bool(arr[17]),
+      attempt: dco_decode_i_64(arr[18]),
+      replaced: dco_decode_bool(arr[19]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[20]),
+    );
+  }
+
+  @protected
+  UiReviewLine dco_decode_ui_review_line(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return UiReviewLine(
+      text: dco_decode_String(arr[0]),
+      strong: dco_decode_bool(arr[1]),
+      framed: dco_decode_bool(arr[2]),
+      mono: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
+  UiReviewSection dco_decode_ui_review_section(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return UiReviewSection(
+      key: dco_decode_String(arr[0]),
+      title: dco_decode_opt_String(arr[1]),
+      lines: dco_decode_list_ui_review_line(arr[2]),
     );
   }
 
@@ -6721,20 +6704,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<UiCapabilityChange> sse_decode_list_ui_capability_change(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <UiCapabilityChange>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_ui_capability_change(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
   List<UiChoice> sse_decode_list_ui_choice(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -6874,48 +6843,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <UiExtension>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ui_extension(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<UiExtensionFile> sse_decode_list_ui_extension_file(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <UiExtensionFile>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_ui_extension_file(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<UiExtensionProposal> sse_decode_list_ui_extension_proposal(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <UiExtensionProposal>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_ui_extension_proposal(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<UiExtensionSkill> sse_decode_list_ui_extension_skill(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <UiExtensionSkill>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_ui_extension_skill(deserializer));
     }
     return ans_;
   }
@@ -7124,6 +7051,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <UiReturnedSend>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ui_returned_send(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<UiReview> sse_decode_list_ui_review(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiReview>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_review(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<UiReviewLine> sse_decode_list_ui_review_line(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiReviewLine>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_review_line(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<UiReviewSection> sse_decode_list_ui_review_section(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiReviewSection>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_review_section(deserializer));
     }
     return ans_;
   }
@@ -7731,21 +7698,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiCapabilityChange sse_decode_ui_capability_change(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_tool = sse_decode_String(deserializer);
-    var var_request = sse_decode_String(deserializer);
-    var var_change = sse_decode_String(deserializer);
-    return UiCapabilityChange(
-      tool: var_tool,
-      request: var_request,
-      change: var_change,
-    );
-  }
-
-  @protected
   UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_provider = sse_decode_String(deserializer);
@@ -8083,72 +8035,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiExtensionFile sse_decode_ui_extension_file(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_path = sse_decode_String(deserializer);
-    var var_bytes = sse_decode_i_64(deserializer);
-    return UiExtensionFile(path: var_path, bytes: var_bytes);
-  }
-
-  @protected
-  UiExtensionProposal sse_decode_ui_extension_proposal(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_id = sse_decode_String(deserializer);
-    var var_conversationId = sse_decode_opt_String(deserializer);
-    var var_callId = sse_decode_opt_String(deserializer);
-    var var_name = sse_decode_String(deserializer);
-    var var_version = sse_decode_String(deserializer);
-    var var_previous = sse_decode_opt_String(deserializer);
-    var var_description = sse_decode_opt_String(deserializer);
-    var var_digest12 = sse_decode_String(deserializer);
-    var var_capabilities = sse_decode_list_ui_capability_change(deserializer);
-    var var_providers = sse_decode_list_ui_provider_card(deserializer);
-    var var_secrets = sse_decode_list_ui_provider_card(deserializer);
-    var var_files = sse_decode_list_ui_extension_file(deserializer);
-    var var_diff = sse_decode_String(deserializer);
-    var var_diffTruncated = sse_decode_i_64(deserializer);
-    var var_tests = sse_decode_String(deserializer);
-    var var_skills = sse_decode_list_ui_extension_skill(deserializer);
-    var var_skillNotes = sse_decode_list_String(deserializer);
-    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
-    return UiExtensionProposal(
-      id: var_id,
-      conversationId: var_conversationId,
-      callId: var_callId,
-      name: var_name,
-      version: var_version,
-      previous: var_previous,
-      description: var_description,
-      digest12: var_digest12,
-      capabilities: var_capabilities,
-      providers: var_providers,
-      secrets: var_secrets,
-      files: var_files,
-      diff: var_diff,
-      diffTruncated: var_diffTruncated,
-      tests: var_tests,
-      skills: var_skills,
-      skillNotes: var_skillNotes,
-      createdMs: var_createdMs,
-    );
-  }
-
-  @protected
-  UiExtensionSkill sse_decode_ui_extension_skill(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_name = sse_decode_String(deserializer);
-    var var_description = sse_decode_String(deserializer);
-    var var_shownInFull = sse_decode_bool(deserializer);
-    return UiExtensionSkill(
-      name: var_name,
-      description: var_description,
-      shownInFull: var_shownInFull,
-    );
-  }
-
-  @protected
   UiExtensionVersion sse_decode_ui_extension_version(
     SseDeserializer deserializer,
   ) {
@@ -8244,7 +8130,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_approvals = sse_decode_list_ui_approval(deserializer);
     var var_notices = sse_decode_list_ui_notice(deserializer);
     var var_questions = sse_decode_list_ui_question(deserializer);
-    var var_extensions = sse_decode_list_ui_extension_proposal(deserializer);
+    var var_reviews = sse_decode_list_ui_review(deserializer);
     var var_skills = sse_decode_list_ui_skill_proposal(deserializer);
     var var_source = sse_decode_opt_box_autoadd_ui_source_proposal(
       deserializer,
@@ -8253,7 +8139,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       approvals: var_approvals,
       notices: var_notices,
       questions: var_questions,
-      extensions: var_extensions,
+      reviews: var_reviews,
       skills: var_skills,
       source: var_source,
     );
@@ -8705,6 +8591,79 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       skill: var_skill,
       template: var_template,
     );
+  }
+
+  @protected
+  UiReview sse_decode_ui_review(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
+    var var_callId = sse_decode_opt_String(deserializer);
+    var var_asks = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_saysLabel = sse_decode_String(deserializer);
+    var var_says = sse_decode_opt_String(deserializer);
+    var var_sections = sse_decode_list_ui_review_section(deserializer);
+    var var_diff = sse_decode_String(deserializer);
+    var var_diffTruncated = sse_decode_i_64(deserializer);
+    var var_notes = sse_decode_list_ui_review_section(deserializer);
+    var var_warning = sse_decode_opt_String(deserializer);
+    var var_acceptLabel = sse_decode_String(deserializer);
+    var var_reason = sse_decode_opt_String(deserializer);
+    var var_canRetry = sse_decode_bool(deserializer);
+    var var_blocked = sse_decode_bool(deserializer);
+    var var_applying = sse_decode_bool(deserializer);
+    var var_attempt = sse_decode_i_64(deserializer);
+    var var_replaced = sse_decode_bool(deserializer);
+    var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    return UiReview(
+      id: var_id,
+      kind: var_kind,
+      conversationId: var_conversationId,
+      callId: var_callId,
+      asks: var_asks,
+      title: var_title,
+      saysLabel: var_saysLabel,
+      says: var_says,
+      sections: var_sections,
+      diff: var_diff,
+      diffTruncated: var_diffTruncated,
+      notes: var_notes,
+      warning: var_warning,
+      acceptLabel: var_acceptLabel,
+      reason: var_reason,
+      canRetry: var_canRetry,
+      blocked: var_blocked,
+      applying: var_applying,
+      attempt: var_attempt,
+      replaced: var_replaced,
+      createdMs: var_createdMs,
+    );
+  }
+
+  @protected
+  UiReviewLine sse_decode_ui_review_line(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_text = sse_decode_String(deserializer);
+    var var_strong = sse_decode_bool(deserializer);
+    var var_framed = sse_decode_bool(deserializer);
+    var var_mono = sse_decode_bool(deserializer);
+    return UiReviewLine(
+      text: var_text,
+      strong: var_strong,
+      framed: var_framed,
+      mono: var_mono,
+    );
+  }
+
+  @protected
+  UiReviewSection sse_decode_ui_review_section(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_key = sse_decode_String(deserializer);
+    var var_title = sse_decode_opt_String(deserializer);
+    var var_lines = sse_decode_list_ui_review_line(deserializer);
+    return UiReviewSection(key: var_key, title: var_title, lines: var_lines);
   }
 
   @protected
@@ -9784,18 +9743,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_list_ui_capability_change(
-    List<UiCapabilityChange> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_ui_capability_change(item, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_list_ui_choice(
     List<UiChoice> self,
     SseSerializer serializer,
@@ -9924,42 +9871,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ui_extension(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_ui_extension_file(
-    List<UiExtensionFile> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_ui_extension_file(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_ui_extension_proposal(
-    List<UiExtensionProposal> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_ui_extension_proposal(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_ui_extension_skill(
-    List<UiExtensionSkill> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_ui_extension_skill(item, serializer);
     }
   }
 
@@ -10140,6 +10051,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ui_returned_send(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ui_review(
+    List<UiReview> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_review(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ui_review_line(
+    List<UiReviewLine> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_review_line(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ui_review_section(
+    List<UiReviewSection> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_review_section(item, serializer);
     }
   }
 
@@ -10674,17 +10621,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_ui_capability_change(
-    UiCapabilityChange self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.tool, serializer);
-    sse_encode_String(self.request, serializer);
-    sse_encode_String(self.change, serializer);
-  }
-
-  @protected
   void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.provider, serializer);
@@ -10919,53 +10855,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_ui_extension_file(
-    UiExtensionFile self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.path, serializer);
-    sse_encode_i_64(self.bytes, serializer);
-  }
-
-  @protected
-  void sse_encode_ui_extension_proposal(
-    UiExtensionProposal self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.id, serializer);
-    sse_encode_opt_String(self.conversationId, serializer);
-    sse_encode_opt_String(self.callId, serializer);
-    sse_encode_String(self.name, serializer);
-    sse_encode_String(self.version, serializer);
-    sse_encode_opt_String(self.previous, serializer);
-    sse_encode_opt_String(self.description, serializer);
-    sse_encode_String(self.digest12, serializer);
-    sse_encode_list_ui_capability_change(self.capabilities, serializer);
-    sse_encode_list_ui_provider_card(self.providers, serializer);
-    sse_encode_list_ui_provider_card(self.secrets, serializer);
-    sse_encode_list_ui_extension_file(self.files, serializer);
-    sse_encode_String(self.diff, serializer);
-    sse_encode_i_64(self.diffTruncated, serializer);
-    sse_encode_String(self.tests, serializer);
-    sse_encode_list_ui_extension_skill(self.skills, serializer);
-    sse_encode_list_String(self.skillNotes, serializer);
-    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
-  }
-
-  @protected
-  void sse_encode_ui_extension_skill(
-    UiExtensionSkill self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.name, serializer);
-    sse_encode_String(self.description, serializer);
-    sse_encode_bool(self.shownInFull, serializer);
-  }
-
-  @protected
   void sse_encode_ui_extension_version(
     UiExtensionVersion self,
     SseSerializer serializer,
@@ -11037,7 +10926,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_ui_approval(self.approvals, serializer);
     sse_encode_list_ui_notice(self.notices, serializer);
     sse_encode_list_ui_question(self.questions, serializer);
-    sse_encode_list_ui_extension_proposal(self.extensions, serializer);
+    sse_encode_list_ui_review(self.reviews, serializer);
     sse_encode_list_ui_skill_proposal(self.skills, serializer);
     sse_encode_opt_box_autoadd_ui_source_proposal(self.source, serializer);
   }
@@ -11342,6 +11231,52 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_ui_draft_attachment(self.attachments, serializer);
     sse_encode_opt_String(self.skill, serializer);
     sse_encode_opt_String(self.template, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_review(UiReview self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
+    sse_encode_opt_String(self.callId, serializer);
+    sse_encode_String(self.asks, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.saysLabel, serializer);
+    sse_encode_opt_String(self.says, serializer);
+    sse_encode_list_ui_review_section(self.sections, serializer);
+    sse_encode_String(self.diff, serializer);
+    sse_encode_i_64(self.diffTruncated, serializer);
+    sse_encode_list_ui_review_section(self.notes, serializer);
+    sse_encode_opt_String(self.warning, serializer);
+    sse_encode_String(self.acceptLabel, serializer);
+    sse_encode_opt_String(self.reason, serializer);
+    sse_encode_bool(self.canRetry, serializer);
+    sse_encode_bool(self.blocked, serializer);
+    sse_encode_bool(self.applying, serializer);
+    sse_encode_i_64(self.attempt, serializer);
+    sse_encode_bool(self.replaced, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_review_line(UiReviewLine self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.text, serializer);
+    sse_encode_bool(self.strong, serializer);
+    sse_encode_bool(self.framed, serializer);
+    sse_encode_bool(self.mono, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_review_section(
+    UiReviewSection self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.key, serializer);
+    sse_encode_opt_String(self.title, serializer);
+    sse_encode_list_ui_review_line(self.lines, serializer);
   }
 
   @protected

@@ -34,8 +34,12 @@ use crate::broker::path;
 /// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
 /// (`crate::broker`). 17: the permissions an extension names; the schema is 16's, its stored
 /// permissions rewritten ([`name_permissions`]). 18: an extension's permissions on paths of its
-/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]).
-pub(crate) const VERSION: i64 = 18;
+/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 19: the `reviews` table
+/// (`crate::review`) holds what `ext_proposals` held ([`SINCE_2_5_0`]).
+pub(crate) const VERSION: i64 = 19;
+
+/// The version PiDroid 2.5.0 writes: [`RELEASE_2_3_0`]'s schema.
+pub const RELEASE_2_5_0: i64 = 18;
 
 /// The version PiDroid 2.4.0 writes: [`RELEASE_2_3_0`]'s schema, with an extension's permission
 /// stored as `named:<extension>:<key>` in `grants.match_kind`.
@@ -258,12 +262,56 @@ const SINCE_2_1_0: &str = r#"
     ALTER TABLE approvals ADD COLUMN input_digest BLOB;
 "#;
 
+/// What this build adds to [`RELEASE_2_5_0`]'s schema. A waiting extension proposal becomes a waiting review without a
+/// card, with the conversation and call it came from: the card is built anew from its staged files.
+const SINCE_2_5_0: &str = r#"
+    -- What the user is asked to review (crate::review), one row each; a review that ends is deleted. `state` is
+    -- preparing, waiting or applying. `card_json` is NULL while preparing, and on a waiting review whose card has
+    -- still to be built from its staged files. `base` is what the card compares with.
+    CREATE TABLE reviews (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        item TEXT NOT NULL,
+        state TEXT NOT NULL,
+        version TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        card_json TEXT,
+        base TEXT NOT NULL DEFAULT '',
+        stamp TEXT NOT NULL DEFAULT '',
+        reason TEXT,
+        retry INTEGER NOT NULL DEFAULT 0,
+        blocked INTEGER NOT NULL DEFAULT 0,
+        replaced INTEGER NOT NULL DEFAULT 0,
+        -- How often the user has said yes, so a card that failed the same way twice still changes.
+        attempts INTEGER NOT NULL DEFAULT 0,
+        conversation TEXT,
+        call_id TEXT,
+        created_ms INTEGER NOT NULL
+    );
+    -- What a conversation has still to be told about a review it proposed. `id` is the delivery's request id.
+    CREATE TABLE review_notes (
+        id TEXT PRIMARY KEY,
+        conversation TEXT NOT NULL,
+        text TEXT NOT NULL,
+        line TEXT NOT NULL
+    );
+
+    INSERT INTO reviews(id, kind, item, state, version, digest, stamp, conversation, call_id, created_ms)
+        SELECT id, 'extension', name, 'waiting', version, digest, tests_stamp,
+            CASE WHEN json_valid(card_json) THEN json_extract(card_json, '$.anchor.conversation_id') END,
+            CASE WHEN json_valid(card_json) THEN json_extract(card_json, '$.anchor.call_id') END,
+            created_ms
+        FROM ext_proposals;
+    DROP TABLE ext_proposals;
+"#;
+
 /// The statements that make the schema of `version`, one a release or this build writes.
 fn statements(version: i64) -> Option<&'static [&'static str]> {
     match version {
         RELEASE_2_0_0 => Some(&[SCHEMA]),
         RELEASE_2_1_0 => Some(&[SCHEMA, SINCE_2_0_0]),
-        RELEASE_2_3_0 | RELEASE_2_4_0 | VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
+        RELEASE_2_3_0 | RELEASE_2_4_0 | RELEASE_2_5_0 => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0]),
+        VERSION => Some(&[SCHEMA, SINCE_2_0_0, SINCE_2_1_0, SINCE_2_5_0]),
         _ => None,
     }
 }
@@ -288,7 +336,7 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
             .len(),
     };
     let tx = c.transaction()?;
-    for batch in &[SCHEMA, SINCE_2_0_0, SINCE_2_1_0][have..] {
+    for batch in &statements(VERSION).expect("this build's own version")[have..] {
         tx.execute_batch(batch)?;
     }
     if current == RELEASE_2_0_0 {
@@ -300,7 +348,7 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     if (1..=RELEASE_2_3_0).contains(&current) {
         name_permissions(&tx)?;
     }
-    if current != 0 {
+    if (1..=RELEASE_2_4_0).contains(&current) {
         own_paths(&tx)?;
     }
     tx.pragma_update(None, "user_version", VERSION)?;
@@ -548,7 +596,7 @@ pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
     let Some(batches) = statements(version) else {
         return Err(PolicyError::Corrupt(format!(
             "policy.db has schema version {version}, but this build restores only versions \
-             {RELEASE_2_0_0}, {RELEASE_2_1_0}, {RELEASE_2_3_0}, {RELEASE_2_4_0} and {VERSION}"
+             {RELEASE_2_0_0}, {RELEASE_2_1_0}, {RELEASE_2_3_0}, {RELEASE_2_4_0}, {RELEASE_2_5_0} and {VERSION}"
         )));
     };
     let fresh = Connection::open_in_memory()?;
@@ -637,7 +685,7 @@ mod tests {
         check_schema(&c).unwrap();
         open_schema(&mut c).unwrap();
         let kept: String = c
-            .query_row("SELECT name FROM ext_proposals", [], |r| r.get(0))
+            .query_row("SELECT item FROM reviews", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, "n");
         let bound: Option<Vec<u8>> = c
@@ -1004,6 +1052,70 @@ mod tests {
         let label = own_path("git", "force-push", &long).unwrap().label.unwrap();
         assert_eq!(label.chars().count(), crate::broker::MAX_LABEL_CHARS);
         assert!(label.ends_with('…'), "{label}");
+    }
+
+    /// A database as 2.5.0 left it, with waiting proposals, a grant and an unanswered approval.
+    fn release_2_5_0() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        for batch in [SCHEMA, SINCE_2_0_0, SINCE_2_1_0] {
+            c.execute_batch(batch).unwrap();
+        }
+        c.execute_batch(
+            r#"INSERT INTO ext_proposals VALUES ('i', 'greeter', '1.0.0', 'd',
+                   '{"anchor":{"conversation_id":"7","call_id":"toolu_1"}}', 's', 5);
+               INSERT INTO ext_proposals VALUES ('j', 'plain', '2', 'e', '{"anchor":null}', 't', 6);
+               INSERT INTO ext_proposals VALUES ('k', 'damaged', '3', 'f', 'not json', 'u', 7);
+               INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, label, created_ms)
+                   VALUES ('call', '/ext/greeter/send', 'prefix', 'allow', 'conversation', '7', 'L', 5);
+               INSERT INTO approvals (id, task_id, tool, request_json, attempt, created_ms)
+                   VALUES ('a', '1', 'write', '{}', 0, 1);"#,
+        )
+        .unwrap();
+        c.pragma_update(None, "user_version", RELEASE_2_5_0)
+            .unwrap();
+        check_schema(&c).unwrap();
+        c
+    }
+
+    /// Every column of every row of `table`, as text.
+    fn rows_of(c: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = stmt.column_count();
+        let rows = stmt
+            .query_map([], |r| {
+                let mut out = vec![];
+                for i in 0..columns {
+                    out.push(format!("{:?}", r.get::<_, rusqlite::types::Value>(i)?));
+                }
+                Ok(out.join("|"))
+            })
+            .unwrap();
+        rows.collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn release_2_5_0_proposals_become_reviews_without_a_card() {
+        let mut c = release_2_5_0();
+        let before = (rows_of(&c, "grants"), rows_of(&c, "approvals"));
+        open_schema(&mut c).unwrap();
+        assert_eq!((rows_of(&c, "grants"), rows_of(&c, "approvals")), before);
+        assert_eq!(
+            all(
+                &c,
+                "SELECT concat_ws('|', id, kind, item, state, version, digest, stamp, \
+                 ifnull(conversation, '-'), ifnull(call_id, '-'), created_ms, ifnull(card_json, '-'), base, blocked, \
+                 retry, replaced) FROM reviews ORDER BY created_ms"
+            ),
+            [
+                "i|extension|greeter|waiting|1.0.0|d|s|7|toolu_1|5|-||0|0|0",
+                "j|extension|plain|waiting|2|e|t|-|-|6|-||0|0|0",
+                "k|extension|damaged|waiting|3|f|u|-|-|7|-||0|0|0",
+            ]
+        );
+        let mut fresh = Connection::open_in_memory().unwrap();
+        open_schema(&mut fresh).unwrap();
+        assert_eq!(schema_rows(&c).unwrap(), schema_rows(&fresh).unwrap());
+        check_schema(&c).unwrap();
     }
 
     #[test]

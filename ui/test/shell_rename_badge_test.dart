@@ -163,7 +163,7 @@ void main() {
       UiInbox(
         questions: const [],
         approvals: [fsApproval()],
-        extensions: [updateProposal()],
+        reviews: [updateProposal()],
         source: sourceProposal(),
         skills: [_skill],
         notices: const [_notice],
@@ -184,7 +184,7 @@ void main() {
       UiInbox(
         questions: const [],
         approvals: const [],
-        extensions: [updateProposal()],
+        reviews: [updateProposal()],
         skills: const [],
         notices: const [_notice],
       ),
@@ -195,7 +195,7 @@ void main() {
       const UiInbox(
         questions: [],
         approvals: [],
-        extensions: [],
+        reviews: [],
         skills: [],
         notices: [],
       ),

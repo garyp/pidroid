@@ -19,7 +19,7 @@ List<String> shape(
   UiConversation conv, {
   UiLive? state,
   List<UiApproval> approvals = const [],
-  List<UiExtensionProposal> proposals = const [],
+  List<UiReview> proposals = const [],
 }) => [
   for (final e in groups(
     conv,
@@ -38,7 +38,7 @@ List<FeedPart> groups(
   UiConversation conv, {
   UiLive? state,
   List<UiApproval> approvals = const [],
-  List<UiExtensionProposal> proposals = const [],
+  List<UiReview> proposals = const [],
 }) {
   final l = state ?? live();
   return groupSteps(overlay(conv, l, approvals, proposals), busy: l.busy);

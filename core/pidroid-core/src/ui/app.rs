@@ -18,21 +18,22 @@ use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::egress::SecretBinding;
+use crate::ext::review::Extensions;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
 use crate::policy::NoticeKind;
 use crate::providers::is_provider_secret;
+use crate::review::{Review, State};
 use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft,
-    UiDraftAttachment, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal,
-    UiExtensionSkill, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
-    UiMedia, UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend,
+    UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation, UiConversationMeta,
+    UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft, UiDraftAttachment, UiExportFile,
+    UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia,
+    UiModel, UiOpenLink, UiProviderCard, UiQuestion, UiRendererMessage, UiReturnedSend, UiReview,
     UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep,
     UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
@@ -2021,72 +2022,28 @@ fn activation_error(e: AgentError) -> AppError {
     }
 }
 
-/// The card of proposal `id` from its stored JSON (Rust wrote it, [`crate::ext::propose`]);
-/// `None`, logged, if it does not parse.
-fn proposal_view(
-    id: &str,
-    card_json: &str,
-    created_ms: i64,
-    secrets: &SavedSecrets,
-) -> Option<UiExtensionProposal> {
-    let card: ProposalCard = match serde_json::from_str(card_json) {
+/// The card of `review`, once it has one; `None`, logged, if its stored card does not parse.
+fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
+    if review.state == State::Preparing {
+        return None;
+    }
+    let card: ProposalCard = match serde_json::from_str(review.card_json.as_deref()?) {
         Ok(c) => c,
         Err(e) => {
-            log::error!(target: LOG, "proposal {id}: card unreadable: {e}");
+            log::error!(target: LOG, "review {}: card unreadable: {e}", review.id);
             return None;
         }
     };
-    let (conversation_id, call_id) = card.anchor.map(|a| (a.conversation_id, a.call_id)).unzip();
-    Some(UiExtensionProposal {
-        created_ms: Some(created_ms),
-        id: id.to_owned(),
-        conversation_id,
-        call_id,
-        name: card.name,
-        version: card.version,
-        previous: card.previous,
-        description: card.description,
-        digest12: card.digest12,
-        capabilities: card
-            .capabilities
-            .into_iter()
-            .map(|c| UiCapabilityChange {
-                tool: c.tool,
-                request: c.request,
-                change: c.change.as_str().into(),
-            })
-            .collect(),
-        providers: card
-            .providers
-            .into_iter()
-            .map(|p| UiProviderCard {
-                change: p.change.as_str().into(),
-                lines: p.lines,
-            })
-            .collect(),
-        secrets: secrets.cards(&card.secrets),
-        files: card
-            .files
-            .into_iter()
-            .map(|(path, bytes)| UiExtensionFile {
-                path,
-                bytes: to_i64(bytes),
-            })
-            .collect(),
-        diff: card.diff,
-        diff_truncated: to_i64(card.diff_truncated),
-        tests: card.tests,
-        skills: card
-            .skills
-            .into_iter()
-            .map(|s| UiExtensionSkill {
-                name: s.name,
-                description: s.description,
-                shown_in_full: s.shown_in_full,
-            })
-            .collect(),
-        skill_notes: card.skill_notes,
-    })
+    let secret_lines = secrets
+        .cards(&card.secrets)
+        .into_iter()
+        .map(|c| c.lines)
+        .collect();
+    Some(crate::ui::review::extension_card(
+        review,
+        card,
+        secret_lines,
+    ))
 }
 
 /// What the cards' secret lines depend on: the bindings of the saved values and the labels PiDroid's fields show.
@@ -2754,40 +2711,6 @@ impl App {
         Ok(status)
     }
 
-    /// Answers extension proposal `id` (trusted UI only; no host function reaches this): `install`
-    /// installs its staged snapshot (exactly the files on its card, never the newer draft) and
-    /// hot-activates it ([`crate::agent::Agent::activate`]); otherwise it is rejected and its
-    /// staged files removed. Both are audited. When the new version fails to load it stays
-    /// installed but off, with its error in Settings and an `ExtensionFailed` notice, the
-    /// previous version stays active, and this is [`AppError::Failed`] with the reason. An
-    /// unknown or answered proposal is [`AppError::Invalid`].
-    pub async fn answer_extension_proposal(
-        &self,
-        id: String,
-        install: bool,
-    ) -> Result<(), AppError> {
-        let slot = self.slot().await;
-        let agent = self.running(&slot)?;
-        let store = agent.extensions().clone();
-        let answered = tokio::task::spawn_blocking(move || {
-            if install {
-                store.install(&id).map(Some)
-            } else {
-                store.reject(&id).map(|()| None)
-            }
-        })
-        .await
-        .map_err(|e| AppError::Failed(format!("answering the proposal: {e}")))?
-        .map_err(ext_error)?;
-        match answered {
-            Some(v) => agent
-                .activate(&v.name, &v.version)
-                .await
-                .map_err(activation_error),
-            None => Ok(()),
-        }
-    }
-
     /// Answers the source-change card `id` (trusted UI only; no host function reaches this): Reject drops the proposal;
     /// Install records the approval after checking, once more, that the installed source is still the one the
     /// proposal was made on (the install path installs it). A card that was answered, replaced or lost to a restart, or
@@ -3259,7 +3182,7 @@ impl App {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             questions: questions.clone(),
-            extensions: proposals,
+            reviews: proposals,
             skills: agent.skills().proposals(),
             source: agent
                 .source_proposals()
@@ -3280,9 +3203,10 @@ impl App {
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
     /// boot (they got the built-ins' alone while the agent was down).
-    fn extension_views(&self, agent: &Agent, secrets: &SavedSecrets) -> Vec<UiExtensionProposal> {
+    fn extension_views(&self, agent: &Agent, secrets: &SavedSecrets) -> Vec<UiReview> {
+        self.deliver_review_notes_if_any(agent);
         let store = agent.extensions();
-        let key = (Arc::as_ptr(store) as usize, store.generation());
+        let mut key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ptr, generation, bindings, cards)) = cache.as_ref() {
             // A card's secret lines say whether a value is saved.
@@ -3290,13 +3214,16 @@ impl App {
                 return cards.clone();
             }
         }
-        let cards: Vec<UiExtensionProposal> = match store.proposals() {
-            Ok(p) => p
+        // After a store change, cards are brought up to date with what is installed before they are read.
+        Extensions { agent }.settle();
+        key.1 = store.generation();
+        let cards: Vec<UiReview> = match store.reviews() {
+            Ok(reviews) => reviews
                 .iter()
-                .filter_map(|(id, card, created_ms)| proposal_view(id, card, *created_ms, &secrets))
+                .filter_map(|r| review_view(r, secrets))
                 .collect(),
             Err(e) => {
-                log::error!(target: LOG, "reading the extension proposals: {e}");
+                log::error!(target: LOG, "reading the reviews: {e}");
                 return Vec::new();
             }
         };
@@ -3311,6 +3238,14 @@ impl App {
         }
         *cache = Some((key.0, key.1, secrets.bindings.clone(), cards.clone()));
         cards
+    }
+
+    fn deliver_review_notes_if_any(&self, agent: &Agent) {
+        match agent.extensions().notes() {
+            Ok(notes) if !notes.is_empty() => self.deliver_review_notes(),
+            Ok(_) => {}
+            Err(e) => log::error!(target: LOG, "reading the review notes: {e}"),
+        }
     }
 
     /// Tells the platform the waiting questions when which ones wait has changed. The caller
@@ -3338,7 +3273,7 @@ impl App {
             let empty = cur.approvals.is_empty()
                 && cur.notices.is_empty()
                 && cur.questions.is_empty()
-                && cur.extensions.is_empty()
+                && cur.reviews.is_empty()
                 && cur.skills.is_empty()
                 && cur.source.is_none();
             if !empty {

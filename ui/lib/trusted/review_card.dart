@@ -1,0 +1,372 @@
+import 'diff_text.dart';
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../agent_frame.dart';
+import '../gateway/gateway.dart';
+import '../host.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import 'arming.dart';
+import 'trusted_frame.dart';
+
+/// Source-change lines shown before **Show all**.
+const collapsedDiffLines = 40;
+
+/// How long the second tap of an install with a cut diff may wait.
+const cutInstallConfirm = Duration(seconds: 5);
+
+/// The install button's text while Rust cut [truncated] lines of the diff .
+String cutInstallLabel(int truncated) =>
+    'Install without seeing $truncated lines';
+
+/// The install button's text after its first tap, until [cutInstallConfirm] passes.
+const cutInstallAgain = 'Tap again to install';
+
+/// What the yes button reads while the review is being applied.
+const applyingLabel = 'Installing…';
+
+/// The line of a card that took the place of an earlier proposal.
+const replacedNote = 'This replaces an earlier proposal.';
+
+/// The two-tap install of a cut diff: the first tap only arms a confirm state, and a
+/// second tap at least [Arming.delay] later and within [cutInstallConfirm] answers; a quicker
+/// second tap (a habitual double tap) is ignored. Mixed into the extension and skill cards.
+mixin CutInstall<T extends StatefulWidget> on State<T> {
+  Timer? _confirmTimer;
+
+  /// Until [Arming.delay] after the first tap: a second tap is ignored.
+  Timer? _gapTimer;
+
+  /// The first tap was given; the next one, within [cutInstallConfirm], installs.
+  bool get confirming => _confirmTimer != null;
+
+  /// A tap on the install button: with a cut diff, the first tap arms [confirming].
+  void tapInstall({required bool cut, required void Function() install}) {
+    // Too soon after the first tap: a double tap, not a second look.
+    if (confirming && _gapTimer != null) return;
+    if (!cut || confirming) {
+      cancelConfirm();
+      install();
+      return;
+    }
+    setState(() {
+      _gapTimer = Timer(Arming.delay, () => _gapTimer = null);
+      _confirmTimer = Timer(cutInstallConfirm, () {
+        if (mounted) setState(() => _confirmTimer = null);
+      });
+    });
+  }
+
+  void cancelConfirm() {
+    _confirmTimer?.cancel();
+    _confirmTimer = null;
+    _gapTimer?.cancel();
+    _gapTimer = null;
+  }
+
+  @override
+  void dispose() {
+    cancelConfirm();
+    super.dispose();
+  }
+}
+
+/// The card of a review (reviewed-change design, section 4.2), drawn in a [TrustedFrame]. Rust
+/// built every field from its own snapshot and wrote every label; strings the proposer supplied
+/// (what it says about itself, names, the source diff) are shown as untrusted plain text: no
+/// Markdown, no links. Its only actions are the yes button (**Install**, or **Try again**) and
+/// **Dismiss**, which answer this review's id through the trusted [Gateway.answerReview]; a
+/// double tap sends one call. A review that cannot be applied offers **Dismiss** alone.
+///
+/// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
+/// ([CardShield]) on [host] while it is on screen. When Rust cut lines of the diff, the yes
+/// button reads "Install without seeing N lines" and needs a second tap ([CutInstall]).
+class ReviewCard extends StatefulWidget {
+  const ReviewCard({
+    super.key,
+    required this.review,
+    required this.gateway,
+    required this.host,
+    this.held = false,
+  });
+
+  final UiReview review;
+  final Gateway gateway;
+
+  /// Holds the overlay shield while the card shows.
+  final Host host;
+
+  /// The card may still move under a finger (a reply is streaming below it in a conversation):
+  /// its buttons stay disabled, and arm again once it ends.
+  final bool held;
+
+  @override
+  State<ReviewCard> createState() => _ReviewCardState();
+}
+
+class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
+  /// An answer is in flight or was given; both buttons stay disabled until the review changes.
+  bool _busy = false;
+  bool _showAll = false;
+  String? _error;
+
+  static List<Object?> _sections(List<UiReviewSection> sections) => [
+    for (final s in sections)
+      [
+        s.title,
+        for (final l in s.lines) [l.text, l.strong, l.framed],
+      ],
+  ];
+
+  /// What the card shows, as Rust built it ([ArmedButtons.contentKey]).
+  static String _contentKey(UiReview p) => jsonEncode([
+    p.id,
+    p.asks,
+    p.title,
+    p.says,
+    _sections(p.sections),
+    p.diff,
+    p.diffTruncated.toString(),
+    _sections(p.notes),
+    p.warning,
+    p.acceptLabel,
+    p.reason,
+    p.canRetry,
+    p.blocked,
+    p.applying,
+    p.replaced,
+    p.attempt.toString(),
+  ]);
+
+  @override
+  void didUpdateWidget(ReviewCard old) {
+    super.didUpdateWidget(old);
+    if (old.review.id != widget.review.id) {
+      _showAll = false;
+      _error = null;
+    }
+    if (_contentKey(old.review) != _contentKey(widget.review)) {
+      // A review that changed (one that failed to apply is waiting again) can be answered.
+      _busy = false;
+      cancelConfirm();
+    }
+  }
+
+  Future<void> _answer(bool accept) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.gateway.answerReview(widget.review.id, accept);
+      // Answered: the card shows the outcome, or leaves with the review.
+    } on UiError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.review;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final label = theme.textTheme.labelMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final body = theme.textTheme.bodyMedium;
+    final failed = body?.copyWith(color: scheme.error);
+    final lines = p.diff.split('\n');
+    final collapsed = !_showAll && lines.length > collapsedDiffLines;
+    final diff = collapsed ? lines.take(collapsedDiffLines).join('\n') : p.diff;
+    final truncated = p.diffTruncated.toInt();
+    final off = widget.held || _busy || p.applying;
+    final accept = p.applying
+        ? applyingLabel
+        : confirming
+        ? cutInstallAgain
+        : p.canRetry
+        ? 'Try again'
+        : truncated > 0
+        ? cutInstallLabel(truncated)
+        : p.acceptLabel;
+    return ArmedButtons(
+      shieldHost: widget.host,
+      contentKey: (widget.held, _contentKey(p)),
+      armsAtEnd: true,
+      builder: (context, armed, _) => TrustedFrame(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SelectionArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // [TrustedFrame]'s title is who asks ([UiReview.asks]).
+                  Text(p.title, style: theme.textTheme.titleSmall),
+                  if (p.replaced) Text(replacedNote, style: body),
+                  if (p.reason case final reason?) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      reason,
+                      key: const ValueKey('review-reason'),
+                      style: failed,
+                    ),
+                  ],
+                  if (p.says case final says?) ...[
+                    const SizedBox(height: 12),
+                    Text(p.saysLabel, style: label),
+                    const SizedBox(height: 4),
+                    // The proposer's own words, set apart (plain text, never Markdown).
+                    DecoratedBox(
+                      key: const ValueKey('review-says'),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        border: BorderDirectional(
+                          start: BorderSide(color: scheme.outline, width: 3),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                        child: Text(
+                          says,
+                          style: body?.copyWith(fontStyle: FontStyle.italic),
+                        ),
+                      ),
+                    ),
+                  ],
+                  for (final s in p.sections) _section(context, s),
+                  const SizedBox(height: 12),
+                  Text('Source changes', style: label),
+                  const SizedBox(height: 4),
+                  // Left to right whatever the app's direction: a right-to-left character in the
+                  // source cannot reorder the lines around it.
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: DiffText(
+                      unifiedDiffLines(diff),
+                      textKey: const ValueKey('review-diff'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (collapsed)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: () => setState(() => _showAll = true),
+                  child: Text('Show all (${lines.length} lines)'),
+                ),
+              ),
+            if (truncated > 0)
+              Text('$truncated more lines not shown', style: body),
+            SelectionArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final s in p.notes) _section(context, s),
+                  if (p.warning case final warning?) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      warning,
+                      style: body?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (_error case final error?) ...[
+              const SizedBox(height: 8),
+              Text(error, style: failed),
+            ],
+            const SizedBox(height: 12),
+            // Wraps: "Install without seeing N lines" may not fit beside Dismiss.
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: !armed || off ? null : () => _answer(false),
+                  child: const Text('Dismiss'),
+                ),
+                if (!p.blocked)
+                  FilledButton(
+                    onPressed: !armed || off
+                        ? null
+                        : () => tapInstall(
+                            cut: truncated > 0,
+                            install: () => _answer(true),
+                          ),
+                    child: Text(accept),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A titled group of lines. Consecutive framed lines (the proposer's words) share one
+  /// [AgentContentFrame].
+  Widget _section(BuildContext context, UiReviewSection s) {
+    final theme = Theme.of(context);
+    final body = theme.textTheme.bodyMedium;
+    final children = <Widget>[];
+    final framed = <Widget>[];
+    void flush() {
+      if (framed.isEmpty) return;
+      children.add(
+        AgentContentFrame(
+          capped: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [...framed],
+          ),
+        ),
+      );
+      framed.clear();
+    }
+
+    for (final l in s.lines) {
+      var style = l.strong ? body?.copyWith(fontWeight: FontWeight.w600) : body;
+      if (l.mono) style = style?.copyWith(fontFamily: 'monospace');
+      if (l.framed) {
+        framed.add(Text(l.text, style: style));
+        continue;
+      }
+      flush();
+      children.add(
+        l.text.isEmpty ? const SizedBox(height: 6) : Text(l.text, style: style),
+      );
+    }
+    flush();
+    return Column(
+      key: ValueKey('review-${s.key}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 12),
+        if (s.title case final title?) ...[
+          Text(
+            title,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        ...children,
+      ],
+    );
+  }
+}

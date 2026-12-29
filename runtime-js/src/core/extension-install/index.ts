@@ -1,7 +1,7 @@
 // The `extension-install` core module (plan 2a Task 8, spec §7.10): `propose_extension` asks the user to install the
 // extension the agent drafted in `/workspace/ext-drafts/<name>`. Rust (host call `ext_propose`,
 // core/pidroid-core/src/ext/proposal.rs) snapshots the draft, checks it, builds the install card and stages both; the
-// user reviews the card in the Inbox. Nothing here installs: only the user's answer, through Rust's trusted UI, does,
+// user reviews the card in the conversation or the Inbox. Nothing here installs: only the user's answer, through Rust's trusted UI, does,
 // and it installs the staged snapshot, never the draft as it is then.
 //
 // Upstream: the tool is a pi-durable `defineTool` (README "Tools"), `replay: "unsafe"` because a proposal acts outside
@@ -115,7 +115,7 @@ const proposeTool = defineTool({
           type: "text",
           text:
             `Proposed ${args.name} ${proposed.version}. ` +
-            "The user reviews it in the Inbox; it is not installed until they approve.",
+            "The user reviews it in this conversation or the Inbox; it is not installed until they approve.",
         },
       ],
     };

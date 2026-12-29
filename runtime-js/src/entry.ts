@@ -72,6 +72,7 @@ export {
   withdrawnSends,
   forgetWithdrawn,
   submitUiMessage,
+  noteReview,
   runExtension,
   answerRun,
   abortRuns,

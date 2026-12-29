@@ -37,6 +37,8 @@ pub use schema::RELEASE_2_1_0;
 pub use schema::RELEASE_2_3_0;
 /// The `policy.db` schema version PiDroid 2.4.0 writes, which this build migrates.
 pub use schema::RELEASE_2_4_0;
+/// The `policy.db` schema version PiDroid 2.5.0 writes, which this build migrates.
+pub use schema::RELEASE_2_5_0;
 /// The `policy.db` schema version this build writes (`PRAGMA user_version`); it also migrates
 /// every release's.
 pub const SCHEMA_VERSION: i64 = schema::VERSION;
@@ -95,6 +97,9 @@ pub enum NoticeKind {
     /// stopped; the notice can turn the extension off (spec §7.10 step 5).
     /// `{name, version, taskId}`.
     ExtensionFaulted,
+    /// A proposal waiting for the user was withdrawn (`crate::review`): what it changes is no longer as its card
+    /// showed it, or its files are damaged. `{noun, name, version?, reason}`.
+    ReviewWithdrawn,
     /// Tasks cannot run because the extension that defines them is off (Durable's
     /// `missing_task`, plan 2a P21); one notice for all of them, whose action aborts them
     /// ([`crate::agent::Agent::stop_blocked_tasks`]). `{count}`.
@@ -138,7 +143,7 @@ pub enum NoticeKind {
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 19] = [
+    pub const ALL: [NoticeKind; 20] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -158,6 +163,7 @@ impl NoticeKind {
         Self::SourceProposalDropped,
         Self::SourceBootFallback,
         Self::SourceUpdate,
+        Self::ReviewWithdrawn,
     ];
 
     /// The stored name.
@@ -172,6 +178,7 @@ impl NoticeKind {
             Self::AwakePaused => "AwakePaused",
             Self::ExtensionFailed => "ExtensionFailed",
             Self::ExtensionFaulted => "ExtensionFaulted",
+            Self::ReviewWithdrawn => "ReviewWithdrawn",
             Self::TasksBlocked => "TasksBlocked",
             Self::McpUnreachable => "McpUnreachable",
             Self::McpChanged => "McpChanged",
@@ -532,6 +539,19 @@ impl PolicyStore {
         Ok(())
     }
 
+    /// Dismisses the `ExtensionFailed` notices of a version that was removed again, as its review's card says why.
+    pub fn dismiss_failed_notices(&self, name: &str, version: &str) -> Result<(), PolicyError> {
+        for n in self.notices()? {
+            if n.kind == NoticeKind::ExtensionFailed
+                && n.detail["name"] == name
+                && n.detail["version"] == version
+            {
+                self.dismiss_notice(n.id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Dismisses the open notices saying extension `name` is off for being written for an older
     /// PiDroid.
     pub fn dismiss_old_style_notices(&self, name: &str) -> Result<(), PolicyError> {
@@ -639,7 +659,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 19);
+        assert_eq!(NoticeKind::ALL.len(), 20);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

@@ -187,6 +187,19 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 n.detail["version"].as_str().unwrap_or("?")
             ),
         ),
+        // Rust's words; the name is the one the proposal's card showed.
+        NoticeKind::ReviewWithdrawn => {
+            let what = ["noun", "name", "version"]
+                .iter()
+                .filter_map(|k| n.detail[*k].as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let reason = n.detail["reason"].as_str().unwrap_or("it no longer applies");
+            (
+                "A proposal was withdrawn".into(),
+                format!("The proposal for the {what} was withdrawn: {reason}"),
+            )
+        }
         // `count` is Rust's (`Agent`'s `refresh_blocked_notice`).
         NoticeKind::TasksBlocked => {
             let n = n.detail["count"].as_u64().unwrap_or(0);

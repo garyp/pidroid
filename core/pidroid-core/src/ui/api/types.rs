@@ -223,6 +223,8 @@ pub enum UiItemKind {
     Thinking,
     /// An extension run's row ([`UiItem::run`]).
     Run,
+    /// A line of the app's own about something that happened here ([`UiItem::text`]).
+    Note,
 }
 
 /// What a [`UiItemKind::Run`] item ran: an extension's command, or its handler of taps on its
@@ -698,7 +700,7 @@ pub struct UiQuestion {
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
+/// `CapabilityRequired` first, then newest first), reviews (oldest first) and
 /// skill proposals (oldest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
@@ -706,7 +708,8 @@ pub struct UiInbox {
     pub notices: Vec<UiNotice>,
     /// At most one per conversation, newest first.
     pub questions: Vec<UiQuestion>,
-    pub extensions: Vec<UiExtensionProposal>,
+    /// The proposals waiting for the user (or being applied), oldest first.
+    pub reviews: Vec<UiReview>,
     pub skills: Vec<UiSkillProposal>,
     /// The source change the user is asked to approve: at most one, a newer proposal
     /// replaces it.
@@ -837,69 +840,73 @@ pub struct UiSkillProposal {
     pub created_ms: Option<i64>,
 }
 
-/// An extension's install card, built in Rust from the staged snapshot. Every
-/// string the extension supplied (description, file paths, the diff, capability values) has
-/// card-unsafe characters replaced; show it as untrusted plain text.
+/// A card asking the user to review a proposed change (reviewed-change design, section 4.2), drawn by the app. Rust
+/// wrote every label and built every field from its own snapshot; strings that the proposer supplied have card-unsafe
+/// characters replaced: show them as untrusted plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiExtensionProposal {
-    /// The proposal's id, for `answer_extension_proposal`.
+pub struct UiReview {
+    /// For `answer_review`.
     pub id: String,
+    /// What is reviewed: `extension`.
+    pub kind: String,
     /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
     pub conversation_id: Option<String>,
     /// That call's id, as the runtime reported it.
     pub call_id: Option<String>,
-    pub name: String,
-    pub version: String,
-    /// The active version this one would replace, if any.
-    pub previous: Option<String>,
-    /// From `package.json`, at most 300 characters.
-    pub description: Option<String>,
-    /// The first 12 hex digits of the snapshot's digest.
-    pub digest12: String,
-    /// Per tool: each capability declaration and how it changed from `previous`.
-    pub capabilities: Vec<UiCapabilityChange>,
-    /// The model providers it declares (and those it drops), in id order.
-    pub providers: Vec<UiProviderCard>,
-    /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
-    pub secrets: Vec<UiProviderCard>,
-    /// The snapshot's files, in path order.
-    pub files: Vec<UiExtensionFile>,
-    /// A unified diff against `previous`'s files (or of the new files, whole), capped.
+    /// Who asks: `PiDroid asks`.
+    pub asks: String,
+    /// The headline: `Install plan-notes 1.1.0?`.
+    pub title: String,
+    /// What the item says about itself, under `says_label`.
+    pub says_label: String,
+    pub says: Option<String>,
+    /// What it will be able to do, above the content.
+    pub sections: Vec<UiReviewSection>,
+    /// A unified diff against what is installed (or of the new files, whole), capped.
     pub diff: String,
     /// How many diff lines were left out.
     pub diff_truncated: i64,
-    /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
-    pub tests: String,
-    /// The skills the extension ships, by path: Install adds them, reviewed
-    /// when shown in full.
-    pub skills: Vec<UiExtensionSkill>,
-    /// Skills the extension holds but that are left out (a name clash inside it, no
-    /// description), each `<path>: <why>`: untrusted plain text.
-    pub skill_notes: Vec<String>,
+    /// What follows the content: what it brings along, the checks' result.
+    pub notes: Vec<UiReviewSection>,
+    /// The warning above the answers.
+    pub warning: Option<String>,
+    /// The yes button: `Install`.
+    pub accept_label: String,
+    /// Why the last attempt failed.
+    pub reason: Option<String>,
+    /// The yes button reads `Try again`.
+    pub can_retry: bool,
+    /// It cannot be applied: only Dismiss is offered.
+    pub blocked: bool,
+    /// The user said yes and it is being applied.
+    pub applying: bool,
+    /// How often the user has said yes: a card that failed the same way twice differs by it.
+    pub attempt: i64,
+    /// It took the place of an earlier proposal for the same thing.
+    pub replaced: bool,
     /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
     pub created_ms: Option<i64>,
 }
 
-/// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
-/// frontmatter, cleaned: untrusted plain text.
+/// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiExtensionSkill {
-    pub name: String,
-    pub description: String,
-    /// Every file of the skill is in the card's diff, none cut: Install records it as reviewed.
-    /// Otherwise it needs a review in Settings → Skills after installing.
-    pub shown_in_full: bool,
+pub struct UiReviewSection {
+    /// Names the section for tests: `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
+    pub key: String,
+    pub title: Option<String>,
+    pub lines: Vec<UiReviewLine>,
 }
 
-/// One capability declaration on an install card.
+/// One line of a review card; an empty one is a gap.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiCapabilityChange {
-    pub tool: String,
-    /// The approval card's description of the request, placeholders as written
-    /// (`Write files at {args.path}`).
-    pub request: String,
-    /// `added`, `removed` or `same`.
-    pub change: String,
+pub struct UiReviewLine {
+    pub text: String,
+    /// A heading within its section.
+    pub strong: bool,
+    /// Text the proposer wrote: shown in an agent frame with the framed lines around it.
+    pub framed: bool,
+    /// A digest or the like, in a fixed-width face.
+    pub mono: bool,
 }
 
 /// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
@@ -911,13 +918,6 @@ pub struct UiProviderCard {
     /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
     /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
     pub lines: Vec<String>,
-}
-
-/// One file of a proposed extension.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiExtensionFile {
-    pub path: String,
-    pub bytes: i64,
 }
 
 /// An installed extension, for Settings → Extensions.

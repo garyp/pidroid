@@ -282,6 +282,7 @@ class Writer {
     }
     // The export says what ran, not how it ended.
     if (f.role === "runEnd") return;
+    if (f.role === "note") return;
     if (f.role === "run") {
       // An extension run's row: what ran, never what the extension did (that is not in the transcript).
       this.flushCalls();

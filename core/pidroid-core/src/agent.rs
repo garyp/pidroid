@@ -1101,8 +1101,7 @@ pub struct Agent {
     /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
     /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
     turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
-    /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
-    #[cfg(feature = "test-hooks")]
+    /// Closed once the re-test pass ended.
     retests_done: watch::Receiver<()>,
     /// Test-only: [`Agent::debug_hold_resume`]'s gate.
     #[cfg(feature = "test-hooks")]
@@ -2198,11 +2197,12 @@ impl Agent {
         // Here, not in `build_parts`: a runtime restart starts no second pass (a version the
         // pass loaded has its stamp, so the rebuild loads it).
         let (retests_done, _done) = watch::channel(());
-        let retests = tokio::spawn(retest_pass(
-            Arc::downgrade(&settings),
-            Arc::downgrade(&parts),
-            retests_done,
-        ));
+        let pass = retest_pass(Arc::downgrade(&settings), Arc::downgrade(&parts));
+        // Sends once the pass ran to its end; a pass that is aborted drops the sender unsent.
+        let retests = tokio::spawn(async move {
+            pass.await;
+            retests_done.send_replace(());
+        });
         let waiting = tokio::spawn(push_waiting(
             settings.broker.subscribe_waiting(),
             Arc::downgrade(&parts),
@@ -2227,7 +2227,6 @@ impl Agent {
             deaths,
             turns,
             installer,
-            #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
             hold_resume: std::sync::Mutex::new(None),
@@ -2643,6 +2642,30 @@ impl Agent {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Tells conversations what became of the reviews they proposed. A note for a conversation that is gone is
+    /// dropped; one that cannot be delivered now stays for the next time.
+    pub(crate) async fn deliver_review_notes(&self) {
+        let store = self.settings.extensions.clone();
+        let notes = match store.notes() {
+            Ok(n) => n,
+            Err(e) => return log::error!(target: "pidroid::review", "reading the notes: {e}"),
+        };
+        for note in notes {
+            let args = json!([note.conversation, note.id, note.text, note.line]);
+            match self.call("noteReview", args).await {
+                Ok(_) => {}
+                Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("NotFound:") => {}
+                Err(e) => {
+                    log::warn!(target: "pidroid::review", "telling conversation {}: {e}", note.conversation);
+                    continue;
+                }
+            }
+            if let Err(e) = store.drop_note(&note.id) {
+                log::error!(target: "pidroid::review", "dropping note {}: {e}", note.id);
+            }
+        }
+    }
+
     /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
     pub(crate) fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
         self.settings.policy.add_notice(kind, detail)
@@ -2955,6 +2978,18 @@ impl Agent {
         if let Err(e) = res {
             log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
         }
+    }
+
+    /// Dismisses the notices saying a version that was removed again failed to load.
+    pub(crate) fn dismiss_failed_notices(&self, name: &str, version: &str) {
+        if let Err(e) = self.settings.policy.dismiss_failed_notices(name, version) {
+            log::error!(target: "pidroid::agent", "dismissing the notices of {name}: {e}");
+        }
+    }
+
+    /// Closed once the re-test pass of this start ended.
+    pub(crate) fn retests_done(&self) -> watch::Receiver<()> {
+        self.retests_done.clone()
     }
 
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
@@ -6247,11 +6282,7 @@ async fn hot_load(
 /// it is turned on again), with the load error [`RETEST_UNAVAILABLE`] and no notice. Holds the
 /// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
 /// interrupted mid-test keeps its old stamp, so it is never loaded untested.
-async fn retest_pass(
-    settings: Weak<Settings>,
-    parts: Weak<RwLock<Parts>>,
-    _done: watch::Sender<()>,
-) {
+async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
     let Some(stale) = settings.upgrade().and_then(|s| {
         if s.extensions_unreadable.is_some() {
             return None;
