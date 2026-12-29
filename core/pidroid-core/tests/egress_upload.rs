@@ -18,7 +18,7 @@ use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{Egress, EgressConfig};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::{AuditKind, PolicyStore, RecordingSink};
-use pidroid_core::runtime::{HostFn, Message};
+use pidroid_core::runtime::{HostFn, Message, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 
 use crate::common::gate::eventually;
@@ -653,4 +653,25 @@ async fn fetch_write_refuses_what_it_cannot_send() {
     .await
     .unwrap_err();
     assert!(e.contains("requestId"), "{e}");
+}
+
+/// The whole way: a stream in the runtime, `fetch`, the network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_javascript_stream_of_100_mb_is_sent() {
+    let server = Server::start(&[("/up", Does::Reads)]).await;
+    let host = Arc::new(Egress::new(config(&server).0)).host_fns();
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    let src = format!(
+        r#"export async function f() {{
+          let n = 0;
+          const body = new ReadableStream({{ pull(c) {{ if (n++ === 100) c.close(); else c.enqueue(new Uint8Array(1 << 20).fill(n)); }} }});
+          const r = await fetch("{}/up", {{ method: "POST", body, duplex: "half" }});
+          return [r.status, await r.text()];
+        }}"#,
+        server.origin
+    );
+    rt.load_module("t", src).await.unwrap();
+    let out = rt.call("t", "f", "[]".into()).await.unwrap();
+    assert_eq!(out.json, r#"[200,"ok"]"#);
+    assert_eq!(server.bytes(), 100 * MIB as u64);
 }

@@ -324,6 +324,27 @@ return { output: [{ type: "image", data: image.data, mimeType: image.mimeType }]
 
 Inside a tool, pass the call's `context` to every `pidroid:*` call that takes one, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
 
+To send a large body, give `fetch` a `ReadableStream` with `duplex: "half"`, as the Fetch standard has it: the body is read as the network takes it, so its size does not matter to memory.
+
+```ts
+const file = await envFs(api.env, context).promises.open(path);
+let at = 0;
+const body = new ReadableStream({
+  async pull(c) {
+    const { bytesRead, buffer } = await file.read(new Uint8Array(1 << 20), 0, 1 << 20, at);
+    at += bytesRead;
+    if (bytesRead === 0) c.close();
+    else c.enqueue(buffer.subarray(0, bytesRead));
+  },
+});
+const res = await fetch(url, { method: "PUT", body, duplex: "half", signal: context.abortSignal }).finally(() => file.close());
+```
+
+- Nothing of the stream is sent before the request is allowed. An answer that refuses the request, a failure and an abort cancel the stream; an error in the stream ends the request with that error.
+- Such a body is sent once. A redirect after it fails, except a 303, which asks for a `GET`; and it cannot go to an MCP server's address.
+- `fetch` also takes a stream without `duplex`, where the standard throws. That one is read whole before it is sent, so it is held in memory, and one over 32 MiB fails.
+- A request ends after a minute in which nothing moves: the server takes no more of the body, or does not start its answer. How long the whole body takes does not matter.
+
 ### Tool parameter schemas
 
 Tool parameters are JSON Schema, built with `@earendil-works/pi-schema`. `defineTool()` types `args` from `parameters`, and the harness coerces and validates the model's arguments before `execute()`:
