@@ -45,7 +45,7 @@ export const DEFAULT_TITLE = "New conversation";
 /**
  * The largest list, as UTF-8 bytes of its rows' JSON: the storage holds no value over 16 MiB (Rust's
  * `MAX_VALUE_LENGTH`), and a checkpoint of the document is one value. The 1 MiB left is for what existing rows gain (a
- * rename, a first title, a folder). Rows are 100 to 400 bytes, so this is some 50,000 to 150,000 conversations.
+ * rename, a first title, a folder). Rows are 100 to 400 bytes, so this is some 40,000 to 150,000 conversations.
  */
 export const MAX_LIST_BYTES = 15 * 1024 * 1024;
 /** More than any row takes (a title of `MAX_TITLE_BYTES`, escaped, with the other fields and a folder). */

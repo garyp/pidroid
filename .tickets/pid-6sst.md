@@ -25,3 +25,8 @@ None measured on a phone.
 
 The list's memory and write cost do not grow with every row, or the measured numbers say they need not.
 
+## Notes
+
+**2026-12-29T18:00:00Z**
+
+Paging the list must keep the boot scan (runtime-js/src/core/conversation-meta/recover.ts) bringing back the conversations a full list left out: it runs today and skips them only for want of room. Add a test that fills the list to MAX_LIST_BYTES, creates a conversation that gets no row, and checks it is listed after the change to paging. The measured timings are above.
