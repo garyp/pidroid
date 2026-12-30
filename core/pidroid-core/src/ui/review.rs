@@ -231,7 +231,7 @@ fn card_spool(
             sides.note.as_deref(),
             &sides.old,
             &snap.files,
-            store.diff_memory(),
+            store.diff_bounds(),
         )
         .map_err(storage_error)
     })();
@@ -242,7 +242,13 @@ fn card_spool(
         .and_then(|r| paged_card(&r))
         .is_some_and(|c| c.diff_digest == card.diff_digest);
     let spool = match built {
-        Ok(spool) if stands && spool.summary().digest == card.diff_digest => return Ok(spool),
+        Ok(spool) if stands && spool.summary().digest == card.diff_digest => {
+            // A comparison the process died in since the card was made is left out now: the card says so too.
+            if spool.summary().unreadable > card.diff_unreadable && review.state == State::Waiting {
+                rebuild(store, review).map_err(AppError::Failed)?;
+            }
+            return Ok(spool);
+        }
         built if stands => built?,
         built => {
             if let Ok(spool) = built {
@@ -340,6 +346,44 @@ impl App {
             .collect())
     }
 
+    /// Compares again the files of diff `digest` that were left out because the process died comparing them, and brings
+    /// the card that counts them up to date. A skill's review in Settings keeps the counts it was opened with.
+    pub async fn retry_diff(&self, of: UiDiffOf, digest: String) -> Result<(), AppError> {
+        let spool = self.diff_spool(&of, Some(&digest)).await?;
+        if !spool.has_closed() {
+            return Ok(());
+        }
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            spool.retry(
+                &crate::datadir::diff_cache_dir(&root),
+                &crate::datadir::diff_guard_dir(&root),
+            );
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))?;
+        match of.kind.as_str() {
+            "review" => {
+                let (store, review, _) = self.paged_review(&of.id).await?;
+                if review.state == State::Waiting {
+                    tokio::task::spawn_blocking(move || rebuild(&store, &review))
+                        .await
+                        .map_err(|e| AppError::Failed(e.to_string()))?
+                        .map_err(AppError::Failed)?;
+                }
+            }
+            "skill_proposal" => {
+                let skills = self.running_skills().await?;
+                tokio::task::spawn_blocking(move || skills.recompare(&of.id))
+                    .await
+                    .map_err(|e| AppError::Failed(e.to_string()))?;
+            }
+            // The other diffs have no card with counts that is kept: the screen makes them again.
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A
     /// card that no longer matches what is installed is built again, and the call refused.
     async fn diff_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
@@ -355,7 +399,21 @@ impl App {
         if of.kind != "review" {
             return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
         }
-        let (store, review, card) = {
+        let (store, review, card) = self.paged_review(&of.id).await?;
+        if digest.is_some_and(|d| d != card.diff_digest) {
+            return Err(replaced());
+        }
+        tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+    }
+
+    /// Review `id` with its store and card, when its diff can be paged.
+    async fn paged_review(
+        &self,
+        id: &str,
+    ) -> Result<(Arc<ExtensionStore>, Review, ProposalCard), AppError> {
+        let found = {
             // Not held while files are compared.
             let slot = self.slot().await;
             let agent = self.running(&slot)?;
@@ -363,17 +421,12 @@ impl App {
                 .reviews()
                 .map_err(AppError::Failed)?
                 .into_iter()
-                .find(|r| r.id == of.id && r.state != State::Preparing)
+                .find(|r| r.id == id && r.state != State::Preparing)
                 .ok_or_else(replaced)?;
             let card = paged_card(&review).ok_or_else(replaced)?;
             (agent.extensions().clone(), review, card)
         };
-        if digest.is_some_and(|d| d != card.diff_digest) {
-            return Err(replaced());
-        }
-        tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
-            .await
-            .map_err(|e| AppError::Failed(e.to_string()))?
+        Ok(found)
     }
 
     /// [`App::diff_spool`] for a skill proposal or a skill's or package's review: its diff, or a text of it.
@@ -424,7 +477,7 @@ impl App {
                 sides.note,
                 &sides.old,
                 &sides.new,
-                diff::memory_budget(),
+                diff::Bounds::new(diff::memory_budget(), crate::datadir::diff_guard_dir(&root)),
             )
             .map_err(storage_error)
         })

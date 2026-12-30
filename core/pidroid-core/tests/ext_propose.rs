@@ -944,6 +944,61 @@ async fn a_long_diff_is_previewed_on_the_card_and_read_whole_in_chunks() {
 }
 
 #[tokio::test]
+async fn a_file_the_app_died_comparing_is_compared_again_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    // Big enough to be guarded.
+    write_draft(dir.path(), "1.0.0", "Hello", &"\n".repeat(290_000), &[]);
+    let app = running(dir.path(), &server).await;
+    let index = std::fs::read(draft_dir(dir.path()).join("index.ts")).unwrap();
+    app.with_agent(async |a| a.extensions().debug_mark_diff("index.ts", &index))
+        .await
+        .unwrap();
+    let card = propose(&app).await;
+    assert_eq!(card.ui.diff_unreadable, 1);
+    let rows = all_rows(&app, &card.id).await;
+    assert!(
+        rows.iter().any(|r| r.kind == "closed"
+            && r.text
+                .starts_with("PiDroid closed while comparing this file: index.ts, ")),
+        "{:?}",
+        rows.first()
+    );
+
+    let of = diff_of_review(&card.id);
+    app.retry_diff(of.clone(), card.ui.diff_digest.clone())
+        .await
+        .unwrap();
+    let inbox = inbox_until(&app, "the card to follow", |i| {
+        i.reviews().first().is_some_and(|r| r.diff_unreadable == 0)
+    })
+    .await;
+    assert!(inbox.reviews()[0].diff_rows > 290_000);
+    let rows = all_rows(&app, &card.id).await;
+    assert!(rows.iter().all(|r| r.kind != "closed"));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("diff-guard"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    // It dies while the diff is made again for the screen: the card says so too.
+    app.with_agent(async |a| a.extensions().debug_mark_diff("index.ts", &index))
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    app.diff_summary(of.clone()).await.unwrap();
+    inbox_until(&app, "the card to count it", |i| {
+        i.reviews().first().is_some_and(|r| r.diff_unreadable == 1)
+    })
+    .await;
+
+    // A diff that was replaced is not retried.
+    assert!(app.retry_diff(of, "0".repeat(64)).await.is_err());
+}
+
+#[tokio::test]
 async fn a_diff_that_is_not_the_cards_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let server = model(&[Turn::Propose]).await;

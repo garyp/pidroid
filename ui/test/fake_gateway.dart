@@ -1000,6 +1000,16 @@ class FakeGateway implements Gateway {
     return nextDiffFiles.skip(from).take(2).toList();
   }
 
+  /// The chunks once [retryDiff] is called.
+  List<List<UiDiffLine>>? diffChunksAfterRetry;
+
+  @override
+  Future<void> retryDiff(UiDiffOf of, String digest) async {
+    await _call('retryDiff(${of.id}, $digest)', null);
+    _checkDigest(digest);
+    nextDiffChunks = diffChunksAfterRetry ?? nextDiffChunks;
+  }
+
   @override
   Future<List<UiDiffLine>> diffChunk(
     UiDiffOf of,

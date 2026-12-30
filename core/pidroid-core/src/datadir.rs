@@ -48,6 +48,9 @@
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
 //!                                 not exported, emptied by a restore
 //! <root>/cache/ext-js/            the transpile cache (crate::ext::TranspileCache); not exported
+//! <root>/diff-guard/<sha256>      a marker of a diff comparison under way (crate::review::diff); one left behind
+//!                                 keeps that pair from being compared unasked; cleared by a new build of the app,
+//!                                 not exported
 //! <root>/backups/pre-durable-<v>/harness.db
 //!                                 harness.db as it was before Pi Durable <v> first opened it
 //!                                 (crate::backup); one generation, never exported, emptied by a
@@ -140,6 +143,11 @@ pub enum DataDirError {
 /// [`DataDir::diff_cache_dir`] of the data directory `root`, which need not be open.
 pub(crate) fn diff_cache_dir(root: &Path) -> PathBuf {
     root.join("cache/diffs")
+}
+
+/// The markers of diff comparisons under way ([`crate::review::diff`]) in the data directory `root`, made as needed.
+pub(crate) fn diff_guard_dir(root: &Path) -> PathBuf {
+    root.join("diff-guard")
 }
 
 /// An open data directory: the layout exists and `LOCK` is held until this is dropped.
@@ -263,6 +271,11 @@ impl DataDir {
     /// The diffs a review's screen pages ([`crate::review::diff`]); not created by [`DataDir::open`].
     pub(crate) fn diff_cache_dir(&self) -> PathBuf {
         diff_cache_dir(&self.root)
+    }
+
+    /// [`diff_guard_dir`].
+    pub(crate) fn diff_guard_dir(&self) -> PathBuf {
+        diff_guard_dir(&self.root)
     }
 
     /// The copies made before a Pi Durable upgrade ([`crate::backup`]); not created by

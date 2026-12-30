@@ -164,6 +164,46 @@ void main() {
     expect(line('c0 l0'), findsOneWidget);
   });
 
+  testWidgets('a_file_left_out_after_a_crash_is_compared_again_when_asked', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [row('+first')],
+        [row('PiDroid closed while comparing this file: b', kind: 'closed')],
+      ]
+      ..diffChunksAfterRetry = [
+        [row('+first')],
+        [row('+compared')],
+      ];
+    await pumpScreen(tester, gateway);
+    expect(find.text(tryAgainLabel), findsOneWidget);
+    expect(line('+compared'), findsNothing);
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('retryDiff(prop_1, digest1)'));
+    expect(line('+compared'), findsOneWidget);
+    expect(find.text(tryAgainLabel), findsNothing);
+  });
+
+  testWidgets('a_refused_retry_shows_its_message', (tester) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [row('PiDroid closed', kind: 'closed')],
+      ]
+      ..failOn['retryDiff'] = const UiError(
+        code: 'invalid',
+        message: 'This change was replaced. Go back to the card.',
+      );
+    await pumpScreen(tester, gateway);
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('This change was replaced. Go back to the card.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('one_file_has_no_list', (tester) async {
     final gateway = FakeGateway()
       ..nextDiffChunks = diffOf(1, 3)

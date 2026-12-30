@@ -903,7 +903,8 @@ pub struct UiSourceFile {
 /// One line of a source diff, without its newline.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiDiffLine {
-    /// `header`, `hunk`, `context`, `added` or `removed`.
+    /// `header`, `hunk`, `context`, `added`, `removed` or `closed` (a file left out because PiDroid closed while
+    /// comparing it: [`crate::ui::api::retry_diff`]).
     pub kind: String,
     pub text: String,
     /// The second or a later row of a long line.

@@ -307,6 +307,10 @@ fn install_base_from(
     let t = std::time::Instant::now();
     let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, sync)?;
     let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
+    // A base unpacked anew is another build of the app, which may compare what an earlier one could not.
+    if unpacked {
+        clear_diff_guard(root);
+    }
     let dir = js.join(BASE_DIR);
     let manifest_bytes = std::fs::read(dir.join("manifest.json"))?;
     let manifest = serde_json::from_slice(&manifest_bytes)
@@ -330,6 +334,15 @@ fn install_base_from(
         t.elapsed().as_secs_f64() * 1000.0
     );
     Ok(BaseTree { dir, manifest })
+}
+
+fn clear_diff_guard(root: &Path) {
+    match std::fs::remove_dir_all(crate::datadir::diff_guard_dir(root)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            log::warn!(target: "pidroid::jsbuild", "clearing the diff markers: {e}");
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -403,6 +416,20 @@ mod tests {
         assert!(
             !root.path().join("js/base.tmp").exists() && !root.path().join("js/base.old").exists()
         );
+    }
+
+    #[test]
+    fn a_base_unpacked_anew_forgets_the_diffs_it_died_comparing() {
+        let root = tempfile::tempdir().unwrap();
+        let base = install_base(root.path()).unwrap();
+        let marker = crate::datadir::diff_guard_dir(root.path()).join("marker");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        install_base(root.path()).unwrap();
+        assert!(marker.exists(), "the same build");
+        std::fs::write(base.dir.join(crate::resources::STAMP), "another build").unwrap();
+        install_base(root.path()).unwrap();
+        assert!(!marker.exists());
     }
 
     #[test]

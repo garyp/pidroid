@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use super::{lock, plain_text, read_with, Skills, Snapshot, StagedReview, LOG, SKILL_RULES};
 use crate::ext::proposal::{card_diff, unshown, CardDiff};
-use crate::review::diff::{self, Files, Spool};
+use crate::review::diff::{self, Bounds, Files, Spool};
 use crate::ui::api::types::{UiDiffLine, UiDiffOf};
 
 /// What a proposal compares with the installed files.
@@ -48,15 +48,18 @@ pub(super) fn count(n: u64) -> i64 {
 }
 
 impl Skills {
-    /// Where the spools are, and the memory that comparing files may take.
-    fn diff_place(&self) -> (PathBuf, u64) {
+    /// Where the spools are, and what bounds comparing files.
+    fn diff_place(&self) -> (PathBuf, Bounds) {
         match self.extensions.get() {
-            Some(store) => (store.diff_dir(), store.diff_memory()),
+            Some(store) => (store.diff_dir(), store.diff_bounds()),
             // Skills with no extension store: the VFS is a directory of the data directory.
-            None => (
-                crate::datadir::diff_cache_dir(self.vfs_root.parent().unwrap_or(&self.vfs_root)),
-                diff::memory_budget(),
-            ),
+            None => {
+                let root = self.vfs_root.parent().unwrap_or(&self.vfs_root);
+                (
+                    crate::datadir::diff_cache_dir(root),
+                    Bounds::new(diff::memory_budget(), crate::datadir::diff_guard_dir(root)),
+                )
+            }
         }
     }
 
@@ -87,8 +90,8 @@ impl Skills {
                 )),
             ),
         };
-        let (dir, memory) = self.diff_place();
-        card_diff(&dir, memory, note.as_deref(), old, &new.files)
+        let (dir, bounds) = self.diff_place();
+        card_diff(&dir, bounds, note.as_deref(), old, &new.files)
     }
 
     /// The diff of a fetched skill that replaces `name`: against the installed files `old`, or a line saying they
@@ -99,14 +102,14 @@ impl Skills {
         old: Option<&Files>,
         new: &Snapshot,
     ) -> CardDiff {
-        let (dir, memory) = self.diff_place();
+        let (dir, bounds) = self.diff_place();
         match old {
-            Some(old) => card_diff(&dir, memory, None, old, &new.files),
+            Some(old) => card_diff(&dir, bounds, None, old, &new.files),
             None => {
                 let note = format!(
                     "(Your skill {name} could not be read, so it cannot be compared: Turn on replaces it.)"
                 );
-                card_diff(&dir, memory, Some(&note), &Files::new(), &Files::new())
+                card_diff(&dir, bounds, Some(&note), &Files::new(), &Files::new())
             }
         }
     }
@@ -138,6 +141,16 @@ impl Skills {
                 self.put_unshown_on_card(&id);
             }
         }
+    }
+
+    /// Compares waiting proposal `id` again and puts the outcome on its card.
+    pub(crate) fn recompare(&self, id: &str) {
+        let Some(proposal) = self.proposal(id) else {
+            return;
+        };
+        // As in `attach_proposals`: a skill already written would compare equal to itself.
+        let compares = self.installed(&proposal.name).digest() != Some(proposal.snapshot.digest());
+        self.compare_all(vec![(id.to_owned(), compares)]);
     }
 
     fn put_unshown_on_card(&self, id: &str) {
@@ -222,6 +235,10 @@ impl Skills {
         let Some(proposal) = self.proposal(id) else {
             return Ok(None);
         };
+        let said = lock(&self.proposals)
+            .iter()
+            .find(|(p, _)| p.id == id)
+            .map_or(0, |(p, _)| p.diff_unreadable);
         let installed = self.installed(&proposal.name);
         // As `attach_proposals` does: a skill already written would compare equal to itself.
         let compares = installed.digest() != Some(proposal.snapshot.digest());
@@ -230,6 +247,10 @@ impl Skills {
         if card.digest != shown {
             self.put_on_card(id, &card, &installed);
             return Ok(None);
+        }
+        // A comparison the process died in since the card was made is left out now: the card says so too.
+        if count(card.unreadable.len() as u64) > said {
+            self.put_on_card(id, &card, &installed);
         }
         Spool::at(&dir, &shown).map(Some)
     }
