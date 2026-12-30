@@ -1,7 +1,9 @@
 //! A scripted npm registry: each path answers one fixed way, and every request is recorded.
 use bytes::Bytes;
 use hyper::body::Incoming;
-use hyper::header::{HeaderValue, CONTENT_LENGTH, LOCATION};
+use hyper::header::{
+    HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, LAST_MODIFIED, LOCATION, RANGE,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -26,6 +28,12 @@ const CHUNK: usize = 64 * 1024;
 pub enum Served {
     Ok(Vec<u8>),
     Status(u16),
+    /// `body` as a file of its own date: a request with a `Range` header gets a 206 with `body`'s first byte and
+    /// its length, any other the whole.
+    Ranged {
+        body: Vec<u8>,
+        last_modified: String,
+    },
     /// No answer at all.
     Silent,
     /// A 302 to this location.
@@ -118,11 +126,33 @@ impl Drop for MockRegistry {
 async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<ChanBody>, Infallible> {
     let path = req.uri().path().to_string();
     sh.requests.lock().unwrap().push(path.clone());
+    let ranged = req.headers().contains_key(RANGE);
     let (tx, rx) = mpsc::channel::<Bytes>(4);
     let mut resp = Response::new(ChanBody(rx));
     let (body, send, piece, pause, stall) = match sh.files.get(&path).cloned() {
         None => return Ok(with_status(resp, 404)),
         Some(Served::Status(status)) => return Ok(with_status(resp, status)),
+        Some(Served::Ranged {
+            mut body,
+            last_modified,
+        }) => {
+            let headers = resp.headers_mut();
+            headers.insert(
+                LAST_MODIFIED,
+                HeaderValue::from_str(&last_modified).expect("valid date"),
+            );
+            if ranged && !body.is_empty() {
+                let of = format!("bytes 0-0/{}", body.len());
+                headers.insert(
+                    CONTENT_RANGE,
+                    HeaderValue::from_str(&of).expect("valid range"),
+                );
+                *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+                body.truncate(1);
+            }
+            let send = body.len();
+            (body, send, CHUNK, Duration::ZERO, false)
+        }
         Some(Served::Silent) => {
             // The server drops this future when the client closes the connection.
             let _closed = OnDrop(|| {

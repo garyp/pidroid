@@ -45,6 +45,7 @@ and "Owner decision 40 records it; check designs against it."
 | Own-code changes and pull requests (pid-9r3c, pid-ye08) | Diff caps "per file and stated"; and my own review asked to "cap the number of requests a plan may list" | The diff caps are to go once diffs page. My request added a count with no resource behind it. | I withdraw the count: the plan is already bounded by the size of one message from the runtime, and the form lists every address. I have told that thread. |
 | Resolving packages (pid-vdfw) | 8 requests to the registry at once (`FETCHES`) | It bounds sockets and documents being written, not how many packages there are. Unmeasured. | Keep. Measure with a large set if a look-up is slow. |
 | Resolving packages (pid-vdfw) | The converter's answer is at most 8 MiB (`RESOLVE_MAX_OUTPUT`) | It protects the app's memory, which holds the answer whole. Unmeasured: a lock entry is under 1 KiB. | Keep. It goes when snapshots stream. |
+| Resolving packages (pid-vdfw) | A package published in the last 7 days is said to be new (`RECENT_DAYS`) | Not a limit: a product number on the install card. | Nothing. |
 
 ## 5. What I do next
 

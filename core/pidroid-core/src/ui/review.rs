@@ -124,11 +124,14 @@ fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
             "Nothing to download: {} is already on the phone.",
             size_text(stored)
         ))),
-        n => {
-            let noun = if n == 1 { "package" } else { "packages" };
-            lines.push(line(format!(
-                "Download size: not known yet for {n} {noun}."
-            )));
+        _ => {
+            lines.push(line(match packages.unsized_count {
+                0 => format!("Download size: {}.", size_text(packages.download_bytes)),
+                n => {
+                    let noun = if n == 1 { "package" } else { "packages" };
+                    format!("Download size: not known yet for {n} {noun}.")
+                }
+            }));
             if stored > 0 {
                 let stored = size_text(stored);
                 lines.push(line(format!("Already on the phone: {stored}.")));
@@ -1257,6 +1260,8 @@ mod packages_tests {
             stored_bytes: 1_234_567,
             to_download: 2,
             warnings: strings(&["Made for x ^2, PiDroid has 1.0.0."]),
+            unsized_count: 2,
+            ..Default::default()
         });
         assert_eq!(section.title.as_deref(), Some("Packages"));
         assert_eq!(
@@ -1289,6 +1294,17 @@ mod packages_tests {
         });
         assert_eq!(texts(&section.lines)[1], "and 1 no longer needed");
         assert_eq!(section.folded_at, 1);
+    }
+
+    #[test]
+    fn a_download_that_is_sized_says_how_large() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["lib 1.0.0"]),
+            to_download: 3,
+            download_bytes: 1_234_567,
+            ..Default::default()
+        });
+        assert_eq!(texts(&section.lines)[2], "Download size: 1.2 MB.");
     }
 
     #[test]

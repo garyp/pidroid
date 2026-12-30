@@ -93,7 +93,7 @@ const SMALL_MEMORY: u64 = 200_000;
 
 async fn install(agent: &Agent, snap: &Snapshot) -> ProposalCard {
     let store = agent.extensions().clone();
-    let c = card(&store, snap).unwrap();
+    let c = card(&store, snap, &Default::default()).unwrap();
     let id = store
         .stage(snap, &serde_json::to_string(&c).unwrap(), &api_stamp())
         .unwrap();
@@ -471,7 +471,7 @@ async fn card_lists_binary_by_name_and_size() {
             ("skills/pics/old.png", PNG),
         ],
     );
-    let c = card(agent.extensions(), &v1).unwrap();
+    let c = card(agent.extensions(), &v1, &Default::default()).unwrap();
     assert!(
         diff(&agent, &c).contains("Binary file skills/pics/logo.png, 4 bytes\n"),
         "{}",
@@ -492,7 +492,7 @@ async fn card_lists_binary_by_name_and_size() {
     v2.files
         .insert("skills/pics/logo.png".into(), [PNG, b"!!"].concat());
     v2.files.remove("skills/pics/old.png");
-    let c = card(agent.extensions(), &v2).unwrap();
+    let c = card(agent.extensions(), &v2, &Default::default()).unwrap();
     assert!(
         diff(&agent, &c).contains("Binary file skills/pics/logo.png: 4 → 6 bytes\n"),
         "{}",
@@ -699,7 +699,7 @@ async fn update_adding_skill_md_to_existing_folder_needs_review() {
             ("skills/n/notes.md", notes),
         ],
     );
-    let shown = card(agent.extensions(), &v2).unwrap();
+    let shown = card(agent.extensions(), &v2, &Default::default()).unwrap();
     assert!(!diff(&agent, &shown).contains("notes.md"));
     let c2 = install(&agent, &v2).await;
     assert_eq!(c2.skills.len(), 1);

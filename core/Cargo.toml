@@ -29,6 +29,7 @@ typify = { version = "=0.11.0", default-features = false }
 schemars = "=0.8.22"
 thiserror = "=2.0.21"
 futures = "=0.3.34"
+httpdate = "=1.0.4"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # Exact package versions (jsbuild/packages/lock.rs); already in the tree.

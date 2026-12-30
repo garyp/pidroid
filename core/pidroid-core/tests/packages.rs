@@ -21,7 +21,9 @@ use pidroid_core::jsbuild::packages::{
     LockEntry, PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
-use pidroid_core::jsbuild::packages::{resolve_registry, resolve_stored, ResolveError, Wanted};
+use pidroid_core::jsbuild::packages::{
+    registry_facts, resolve_registry, resolve_stored, RegistryFact, ResolveError, Wanted,
+};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
@@ -1207,4 +1209,42 @@ async fn dropping_a_resolution_ends_its_requests_and_leaves_nothing() {
     }
     assert!(until(|| mock.given_up() == 1).await);
     fixture.holds_only(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_and_a_date_are_asked_of_each_file() {
+    let body = vec![7; 1234];
+    let mock = MockRegistry::start(vec![
+        (
+            at("ranged"),
+            Served::Ranged {
+                body: body.clone(),
+                last_modified: "Sun, 06 Nov 1994 08:49:37 GMT".into(),
+            },
+        ),
+        (at("whole"), Served::Ok(body.clone())),
+    ])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let entries = [entry("ranged", b"a"), entry("whole", b"b")];
+    let facts = registry_facts(&fixture.env, &entries).await.unwrap();
+    assert_eq!(
+        facts["ranged@1.0.0"],
+        RegistryFact {
+            bytes: 1234,
+            modified_ms: Some(784_111_777_000)
+        }
+    );
+    assert_eq!(
+        facts["whole@1.0.0"],
+        RegistryFact {
+            bytes: 1234,
+            modified_ms: None
+        }
+    );
+    let missing = registry_facts(&fixture.env, &[entry("gone", b"c")]).await;
+    assert!(matches!(missing, Err(ResolveError::Failed(_))), "{missing:?}");
+    deny_registry(&fixture.env.broker);
+    let blocked = registry_facts(&fixture.env, &entries).await;
+    assert_eq!(blocked, Err(ResolveError::Blocked));
 }
