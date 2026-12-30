@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 2
 parent: pid-4lgq
-tags: [limits, owner-observations, core, design, release-2-6]
+tags: [limits, owner-observations, core, design, release-2-7]
 ---
 # Stage skills, packages and extension snapshots on disk
 
@@ -27,3 +27,7 @@ Split agreed with the coordinator (2026-12-29): skill and git skill-package impo
 **2026-12-29T23:17:56Z**
 
 2026-12-29, software architect: the snapshot-storage part of pid-7zx0 is done with the skills move (pid-1m5w and pid-a55s), not pid-c5au, so skills are migrated once. Extension and skill snapshot size caps stay until those paths stop reading snapshots whole; own code needs no new storage.
+
+**2026-12-30T09:09:41Z**
+
+Moved to the 2.7.0 skills work (product manager, on the architect's ruling); no longer with the limits-audit thread.
