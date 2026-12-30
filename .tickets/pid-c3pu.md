@@ -30,3 +30,7 @@ At each a2ui upgrade, check its zod dependency and grep its schemas for upper si
 **2026-12-27T03:20:00Z**
 
 web_core 0.19.1 and agent 0.4.1 (pid-4ny3) still use zod 3. PiDroid's two catalog documents declare no `maxItems` or other upper size limit on a collection, so the advisory stays unreachable.
+
+**2026-12-30T11:06:40Z**
+
+2026-12-30: Dependabot alert 1 reports this advisory. Rechecked main and v2.5.0: the review above still holds, so no dependency change. zod 3 has no fixed release, and the latest @a2ui/web_core (0.19.1) and @a2ui/agent (0.4.1) still use it; forcing zod 4 would break web_core, and 4.6.6 leaves its zod/v3 code unchanged. web_core's catalog loader builds schemas from catalog documents, so at a catalog change or a2ui upgrade check PiDroid's catalog documents for maxItems too.
