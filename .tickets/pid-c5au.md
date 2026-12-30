@@ -1,6 +1,6 @@
 ---
 id: pid-c5au
-status: in_progress
+status: closed
 deps: [pid-qabj]
 links: [pid-9r3c, pid-8jj4, pid-im2s]
 created: 2026-12-28T13:05:09Z
