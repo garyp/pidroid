@@ -101,11 +101,13 @@ class ChartTable {
 }
 
 /// A chart, as far as the agent described it and within PiDroid's limits. Nothing here throws on
-/// agent data: what cannot be used becomes a gap, and what exceeds a limit is cut and noted.
+/// agent data: what cannot be used becomes a gap, and what exceeds a limit is noted: a series of
+/// more than [maxSamples] points is thinned to that many, evenly spaced and keeping its ends, and
+/// a pie's slices past [maxSlices] are added up in a last one.
 ///
 /// Points by [kind] (the cell at 0 is a number unless noted):
 /// line, area, scatter: `[x, y]`; bar: `[category (text or number), y]`; pie: `[label, value]`
-/// (first series only, at most [maxSlices] slices, values <= 0 skipped); radar: `[axis label, value]`
+/// (first series only, values <= 0 skipped); radar: `[axis label, value]`
 /// (axes from the first series); candlestick: `[x, open, high, low, close]` (first series);
 /// gauge: `[value]` (first series), on the scale [yMin]..[yMax] (default 0..100).
 class ChartSpec {
@@ -185,33 +187,47 @@ class ChartSpec {
     }
     final series = <ChartSeries>[];
     var cut = 0;
-    for (final (i, raw) in rawSeries.take(limit).indexed) {
-      final m = raw is Map ? raw : const {};
+    final drawn = [
+      for (final raw in rawSeries.take(limit)) raw is Map ? raw : const {},
+    ];
+    // The series of a bar chart share their categories, so they are thinned together.
+    final categories = kind == ChartKind.bar ? _barCategories(drawn) : null;
+    for (final (i, m) in drawn.indexed) {
       final label = m['label'] is String && (m['label']! as String).isNotEmpty
           ? m['label']! as String
           : 'series ${i + 1}';
-      final rawPoints = m['points'] is List ? m['points']! as List : const [];
-      if (rawPoints.length > maxSamples) cut = math.max(cut, rawPoints.length);
-      final cap = kind == ChartKind.pie ? maxSlices : maxSamples;
+      var rawPoints = m['points'] is List ? m['points']! as List : const [];
+      // A gauge draws its first value and a radar its first axes; a pie adds up what is left.
+      final thinned = !const {
+        ChartKind.pie,
+        ChartKind.radar,
+        ChartKind.gauge,
+      }.contains(kind);
+      if (thinned && rawPoints.length > maxSamples) {
+        cut = math.max(cut, rawPoints.length);
+        if (categories == null) rawPoints = _evenly(rawPoints, maxSamples);
+      }
+      if (categories != null) {
+        rawPoints = [
+          for (final p in rawPoints)
+            if (categories.contains(_category(p))) p,
+        ];
+      }
+      // A category given twice can leave a thinned bar series still too long.
+      if (categories != null && rawPoints.length > maxSamples) {
+        rawPoints = _evenly(rawPoints, maxSamples);
+      }
       var points = [
-        for (final p in rawPoints.take(
-          kind == ChartKind.pie ? rawPoints.length : cap,
-        ))
+        for (final p
+            in kind == ChartKind.pie ? rawPoints : rawPoints.take(maxSamples))
           _point(kind, p),
       ];
-      if (kind == ChartKind.pie) {
-        points = [
-          for (final p in points)
-            if (p[1] is double && (p[1]! as double) > 0) p,
-        ];
-        if (points.length > maxSlices) {
-          notes.add('Showing $maxSlices of ${points.length} slices.');
-          points = points.sublist(0, maxSlices);
-        }
-      }
+      if (kind == ChartKind.pie) points = _slices(points);
       series.add(ChartSeries(label, points));
     }
-    if (cut > 0) notes.add('Showing $maxSamples of $cut points.');
+    if (cut > 0) {
+      notes.add('Showing $maxSamples of $cut points, evenly spaced.');
+    }
     var drawable = series.any((s) => s.points.isNotEmpty);
     if (kind == ChartKind.radar && drawable) {
       var axes = series.first.points.length;
@@ -242,6 +258,53 @@ class ChartSpec {
       notes: notes,
       drawable: drawable,
     );
+  }
+
+  /// [count] of [all], evenly spaced, the first and last included.
+  static List<Object?> _evenly(List<Object?> all, int count) => [
+    for (var i = 0; i < count; i++) all[i * (all.length - 1) ~/ (count - 1)],
+  ];
+
+  /// The category a bar point falls in, as its axis names it.
+  static String _category(Object? raw) {
+    final c = _point(ChartKind.bar, raw)[0];
+    return c is double ? fmt(c) : (c as String?) ?? '';
+  }
+
+  /// The categories to draw when a bar series holds too many points: [maxSamples] of those of
+  /// all series, evenly spaced. `null` when no series does, or when there are no more
+  /// categories than that.
+  static Set<String>? _barCategories(List<Map<dynamic, dynamic>> series) {
+    final points = [
+      for (final m in series)
+        if (m['points'] is List) m['points'] as List,
+    ];
+    if (!points.any((p) => p.length > maxSamples)) return null;
+    final all = <String>{for (final p in points) ...p.map(_category)};
+    if (all.length <= maxSamples) return null;
+    return {..._evenly(all.toList(), maxSamples).cast<String>()};
+  }
+
+  /// The slices of a pie that have a positive value, at most [maxSlices]: past that, the last
+  /// is the sum of those left, so that every share is of the whole.
+  static List<List<Object?>> _slices(List<List<Object?>> points) {
+    final positive = [
+      for (final p in points)
+        if (p[1] is double && (p[1]! as double) > 0) p,
+    ];
+    if (positive.length <= maxSlices) return positive;
+    final rest = positive.sublist(maxSlices - 1);
+    return [
+      ...positive.take(maxSlices - 1),
+      [
+        'Other (${rest.length} slices)',
+        // Finite, so that its share is a number.
+        math.min(
+          rest.fold<double>(0, (a, p) => a + (p[1]! as double)),
+          double.maxFinite,
+        ),
+      ],
+    ];
   }
 
   static double? _num(Object? v) =>
@@ -361,7 +424,8 @@ class ChartSpec {
           rows.add([
             cell(p[0]),
             cell(p[1]),
-            '${(100 * (p[1]! as double) / total).round()}%',
+            // Divided first: 100 times a huge value is infinite.
+            '${((p[1]! as double) / total * 100).round()}%',
           ]);
         }
       case ChartKind.candlestick:

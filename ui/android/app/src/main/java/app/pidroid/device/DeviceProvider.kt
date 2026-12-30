@@ -69,6 +69,7 @@ object DeviceProvider {
     const val OPEN_PREFIX = "open:"
     /** Rust's cap on a link (`MAX_URL_BYTES` in core/pidroid-core/src/device/kinds.rs), checked again. */
     private const val MAX_URL_CHARS = 8 * 1024
+    const val MAX_LINK_TEXT_CHARS = 4000
 
     private val random = SecureRandom()
 
@@ -108,6 +109,17 @@ object DeviceProvider {
     fun viewIntent(url: String): Intent =
         Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+    /**
+     * [url] as its notification shows it: whole up to [MAX_LINK_TEXT_CHARS], about what an expanded
+     * notification holds, then cut, saying how long it is.
+     */
+    fun linkText(url: String): String {
+        if (url.length <= MAX_LINK_TEXT_CHARS) return url
+        // Not between the two halves of a surrogate pair.
+        val end = if (url[MAX_LINK_TEXT_CHARS - 1].isHighSurrogate()) MAX_LINK_TEXT_CHARS - 1 else MAX_LINK_TEXT_CHARS
+        return "${url.substring(0, end)}… (${url.codePointCount(0, url.length)} characters)"
+    }
+
     /** The error for a link no app on the device opens. */
     fun noAppMessage(url: String): String =
         "No app on this device can open ${Uri.parse(url).scheme ?: url.substringBefore(':')}: links."
@@ -139,7 +151,12 @@ object DeviceProvider {
         val tag = OPEN_PREFIX + randomHex()
         val pending = PendingIntent.getActivity(ctx, REQUEST, viewIntent(url).setIdentifier(tag), PendingIntent.FLAG_IMMUTABLE)
         val scheme = Uri.parse(url).scheme
-        post(ctx, tag, base(ctx, "Tap to open the $scheme: link", url.take(200)).setContentIntent(pending).build())
+        val text = linkText(url)
+        val n = base(ctx, "Tap to open the $scheme: link", text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pending)
+            .build()
+        post(ctx, tag, n)
         return "notification"
     }
 

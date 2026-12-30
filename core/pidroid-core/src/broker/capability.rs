@@ -296,23 +296,18 @@ pub fn default_mode(req: &Request, d: &Defaults) -> Mode {
 }
 
 /// The card shows an MCP call's `arguments` cut after this many characters, with
-/// `… (<n> characters)` after them ([`card_arguments`]).
+/// `… (<n> characters)` after them.
 pub const CARD_ARGUMENTS_CHARS: usize = 2000;
 
-/// An MCP call's arguments as its card shows them (W3 C4): their source text `args_text`,
-/// compacted without parsing a value ([`compact_json`]: an integer no `f64` holds shows as
-/// written, an escape as written), [card-unsafe](card_unsafe) characters replaced by U+FFFD,
-/// and past [`CARD_ARGUMENTS_CHARS`] cut there, with `… (<n> characters)` after it (as a
-/// device text, [`crate::device`]).
-pub fn card_arguments(args_text: &str) -> String {
-    let json = compact_json(args_text);
-    let shown = |c: char| if card_unsafe(c) { '\u{FFFD}' } else { c };
-    let n = json.chars().count();
-    let mut out: String = json.chars().take(CARD_ARGUMENTS_CHARS).map(shown).collect();
-    if n > CARD_ARGUMENTS_CHARS {
-        out.push_str(&format!("… ({n} characters)"));
-    }
-    out
+/// An MCP call's arguments as its card shows them (W3 C4), whole: their source text
+/// `args_text`, compacted without parsing a value ([`compact_json`]: an integer no `f64` holds
+/// shows as written, an escape as written), with [card-unsafe](card_unsafe) characters replaced
+/// by U+FFFD. The card cuts this after [`CARD_ARGUMENTS_CHARS`].
+pub(crate) fn card_arguments(args_text: &str) -> String {
+    compact_json(args_text)
+        .chars()
+        .map(|c| if card_unsafe(c) { '\u{FFFD}' } else { c })
+        .collect()
 }
 
 #[cfg(test)]

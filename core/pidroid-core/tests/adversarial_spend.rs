@@ -787,7 +787,7 @@ async fn ui_round(
     let status = app.watch_status().borrow().clone();
     let _ = app.watch_conversation().borrow().items.len();
     let grants = within("grants", app.grants()).await;
-    let activity = within("activity", app.activity(10)).await;
+    let activity = within("activity", app.activity(None, 10)).await;
     assert!(
         t.elapsed() < Duration::from_secs(1),
         "the UI's reads took {:?}",

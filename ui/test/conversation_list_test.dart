@@ -245,10 +245,15 @@ void main() {
       expect(onPage('No conversations match.'), findsOneWidget);
     });
 
-    testWidgets('waits_for_two_characters_and_a_pause', (tester) async {
+    testWidgets('searches_one_character', (tester) async {
       final gateway = await searching(tester);
-      await tester.enterText(find.byType(SearchBar), 'm');
+      await tester.enterText(find.byType(SearchBar), '梨');
       await settleSearch(tester);
+      expect(gateway.calls, ['searchConversations(梨)']);
+    });
+
+    testWidgets('waits_for_a_pause', (tester) async {
+      final gateway = await searching(tester);
       await tester.enterText(find.byType(SearchBar), 'me');
       await tester.pump(const Duration(milliseconds: 100));
       await tester.enterText(find.byType(SearchBar), 'med ');

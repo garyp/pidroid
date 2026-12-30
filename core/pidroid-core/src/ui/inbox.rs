@@ -8,9 +8,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::broker::capability::Mode;
-use crate::broker::card::{card_details, grant_sentence, grant_status, quoted};
+use crate::broker::card::{card_fields, grant_sentence, grant_status, quoted};
 use crate::broker::path::{Match, Root, Verb};
-use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
+use crate::broker::{
+    ApprovalAnswer, Grant, GrantScope, PendingApproval, Request, CARD_AGENT_SAYS_CHARS,
+};
+use crate::device::kinds::cut_for_card;
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::ext::review::card_updates;
 use crate::jsbuild::history::ToCheck;
@@ -623,7 +626,11 @@ fn tool_says(req: &Request) -> Option<UiToolSays> {
         rows: card
             .rows
             .into_iter()
-            .map(|(name, value)| UiField { name, value })
+            .map(|(name, value)| UiField {
+                name,
+                value,
+                cut: false,
+            })
             .collect(),
         covers: card.covers.map(|c| quoted(&c)),
         wider: card.wider.map(|w| UiWider {
@@ -668,6 +675,22 @@ fn fixed_lasting_note(p: &PendingApproval) -> Option<&'static str> {
         .then_some(LASTING_NET_CALL_NOTE)
 }
 
+/// The name under which [`approval_whole_text`] reads the agent's explanation. No card field
+/// has it.
+const AGENT_SAYS_FIELD: &str = "agent_says";
+
+/// The whole text of `p`'s card that its cut view of `field` was cut from: the agent's
+/// explanation (`"agent_says"`) or a detail field's name. `None` for any other name.
+pub(crate) fn approval_whole_text(p: &PendingApproval, field: &str) -> Option<String> {
+    if field == AGENT_SAYS_FIELD {
+        return p.agent_says.clone();
+    }
+    card_fields(&p.request, p.pinned_ip)
+        .into_iter()
+        .find(|f| f.name == field)
+        .map(|f| f.whole)
+}
+
 /// The trusted card for `p`.
 pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     // Rust places the tool and the bold host, in Dart's units (UTF-16), so the UI never
@@ -676,6 +699,13 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     let (what_host, what_host_at) = match &p.what_host {
         Some(r) => (Some(p.what[r.clone()].to_owned()), at(r.start)),
         None => (None, 0),
+    };
+    let (agent_says, agent_says_cut) = match &p.agent_says {
+        Some(says) => {
+            let (says, cut) = cut_for_card(says.clone(), CARD_AGENT_SAYS_CHARS);
+            (Some(says), cut)
+        }
+        None => (None, false),
     };
     UiApproval {
         id: p.id.0.clone(),
@@ -686,11 +716,15 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         what_tool_at: at(p.what_tool.start),
         what_host,
         what_host_at,
-        fields: card_details(&p.request, p.pinned_ip)
+        fields: card_fields(&p.request, p.pinned_ip)
             .into_iter()
-            .map(|(name, value)| UiField { name, value })
+            .map(|f| {
+                let (name, value, cut) = f.view();
+                UiField { name, value, cut }
+            })
             .collect(),
-        agent_says: p.agent_says.clone(),
+        agent_says,
+        agent_says_cut,
         created_ms: to_i64(p.created_ms),
         conversation_id: p
             .thread
@@ -1022,10 +1056,60 @@ mod tests {
         assert_eq!(
             v.fields,
             [UiField {
+                cut: false,
                 name: "url".into(),
                 value: "https://www.google.com/search?q=x".into()
             }]
         );
+    }
+
+    /// What "Show all" reads is the text the cut view was cut from: the agent's explanation
+    /// and a long MCP call's arguments, unsafe characters replaced in both.
+    #[test]
+    fn a_cut_view_is_a_prefix_of_the_whole_text() {
+        let args = format!("{{\"q\": \"{}\u{202E}tail\"}}", "é".repeat(3000));
+        let args = serde_json::value::RawValue::from_string(args).unwrap();
+        let says = "\u{1F4E6}".repeat(600);
+        let p = PendingApproval {
+            request: Request::mcp("docs", "search", &args).unwrap(),
+            agent_says: Some(says.clone()),
+            ..pending("apr_1", "search", true)
+        };
+        let v = approval_view(&p);
+        assert!(v.agent_says_cut);
+        assert_eq!(
+            v.agent_says.as_deref(),
+            Some(&*format!("{}… (600 characters)", "\u{1F4E6}".repeat(500)))
+        );
+        assert_eq!(approval_whole_text(&p, "agent_says"), Some(says));
+
+        let field = &v.fields[0];
+        assert_eq!((field.name.as_str(), field.cut), ("arguments", true));
+        let whole = approval_whole_text(&p, "arguments").unwrap();
+        let (shown, note) = field.value.split_once('…').unwrap();
+        assert!(whole.starts_with(shown));
+        assert_eq!(note, format!(" ({} characters)", whole.chars().count()));
+        assert!(whole.ends_with("\u{FFFD}tail\"}"), "{whole}");
+
+        assert_eq!(approval_whole_text(&p, "url"), None);
+        assert_eq!(approval_whole_text(&p, "/arguments/q"), None);
+    }
+
+    #[test]
+    fn a_short_value_is_not_cut() {
+        let v = approval_view(&pending("apr_1", "write", true));
+        assert!(!v.agent_says_cut);
+        assert!(v.fields.iter().all(|f| !f.cut));
+    }
+
+    /// `agent_says` names the explanation to [`approval_whole_text`], so no card field may.
+    #[test]
+    fn no_card_field_is_named_like_the_explanation() {
+        for source in crate::device::decl::sources().all() {
+            for op in source.ops.values() {
+                assert!(!op.card.fields.iter().any(|f| f == AGENT_SAYS_FIELD));
+            }
+        }
     }
 
     fn dialog(run: &str, conversation: &str, asker: &str) -> UiAsk {

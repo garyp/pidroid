@@ -61,6 +61,13 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
         .unwrap();
     assert!(titled.hits.is_empty(), "{titled:?}");
 
+    // A query of any length is searched for.
+    let long = "there ".repeat(60);
+    let found = within("long", app.search_conversations(&long))
+        .await
+        .unwrap();
+    assert_eq!(found.hits.len(), 1, "{found:?}");
+
     for none in ["", "   ", "absent", &"x".repeat(201)] {
         let found = within("none", app.search_conversations(none))
             .await

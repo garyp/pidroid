@@ -168,6 +168,10 @@ class UiApproval {
 
   /// The agent's explanation, shown apart under "The agent says".
   final String? agentSays;
+
+  /// `agent_says` is a cut view of a longer text, which
+  /// [`crate::app::App::approval_text`] reads.
+  final bool agentSaysCut;
   final PlatformInt64 createdMs;
 
   /// The conversation the request belongs to (a decimal Durable conversation id), which the
@@ -247,6 +251,7 @@ class UiApproval {
     required this.whatHostAt,
     required this.fields,
     this.agentSays,
+    this.agentSaysCut = false,
     required this.createdMs,
     this.conversationId,
     required this.onceAllowed,
@@ -277,6 +282,7 @@ class UiApproval {
       whatHostAt.hashCode ^
       fields.hashCode ^
       agentSays.hashCode ^
+      agentSaysCut.hashCode ^
       createdMs.hashCode ^
       conversationId.hashCode ^
       onceAllowed.hashCode ^
@@ -309,6 +315,7 @@ class UiApproval {
           whatHostAt == other.whatHostAt &&
           fields == other.fields &&
           agentSays == other.agentSays &&
+          agentSaysCut == other.agentSaysCut &&
           createdMs == other.createdMs &&
           conversationId == other.conversationId &&
           onceAllowed == other.onceAllowed &&
@@ -1701,10 +1708,14 @@ class UiField {
   final String name;
   final String value;
 
-  const UiField({required this.name, required this.value});
+  /// `value` is a cut view of a longer text, which [`crate::app::App::approval_text`] reads
+  /// (only on [`UiApproval::fields`]).
+  final bool cut;
+
+  const UiField({required this.name, required this.value, this.cut = false});
 
   @override
-  int get hashCode => name.hashCode ^ value.hashCode;
+  int get hashCode => name.hashCode ^ value.hashCode ^ cut.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1712,7 +1723,8 @@ class UiField {
       other is UiField &&
           runtimeType == other.runtimeType &&
           name == other.name &&
-          value == other.value;
+          value == other.value &&
+          cut == other.cut;
 }
 
 /// A stored grant, for Settings → Permissions.
@@ -3780,11 +3792,15 @@ class UiSkill {
 class UiSkillFetch {
   final UiSkillReview? review;
   final List<String> folders;
+
+  /// How many more folders hold a skill but are not listed: PiDroid can't use their names.
+  final PlatformInt64 skippedFolders;
   final bool upToDate;
 
   const UiSkillFetch({
     this.review,
     required this.folders,
+    this.skippedFolders = 0,
     required this.upToDate,
   });
 
@@ -3792,7 +3808,11 @@ class UiSkillFetch {
       RustLib.instance.api.crateUiApiTypesUiSkillFetchDefault();
 
   @override
-  int get hashCode => review.hashCode ^ folders.hashCode ^ upToDate.hashCode;
+  int get hashCode =>
+      review.hashCode ^
+      folders.hashCode ^
+      skippedFolders.hashCode ^
+      upToDate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3801,6 +3821,7 @@ class UiSkillFetch {
           runtimeType == other.runtimeType &&
           review == other.review &&
           folders == other.folders &&
+          skippedFolders == other.skippedFolders &&
           upToDate == other.upToDate;
 }
 

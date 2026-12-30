@@ -38,6 +38,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
+pub(crate) use approvals::CARD_AGENT_SAYS_CHARS;
 pub(crate) use approvals::{ext_of_tool, Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,

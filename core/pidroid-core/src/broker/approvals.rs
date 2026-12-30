@@ -30,8 +30,8 @@ use crate::ui::conversation::{
 
 /// At this many pending approvals, `gate` refuses instead of asking (Global Constraints).
 const MAX_PENDING: i64 = 100;
-/// `agent_says` is cut to this many characters.
-const MAX_AGENT_SAYS: usize = 500;
+/// The card shows `agent_says` cut after this many characters; it is stored whole.
+pub(crate) const CARD_AGENT_SAYS_CHARS: usize = 500;
 /// Whether `tool` may name a gated call: 1-64 characters of `[A-Za-z0-9_.-]`. The name opens
 /// the approval card's line ("`<tool>` wants to …"), so it must not read as words (no spaces,
 /// no punctuation that could end a sentence). It is the model providers' tool-name rule
@@ -584,7 +584,6 @@ impl Broker {
                 reason: DenyReason::Default,
             });
         }
-        let agent_says = agent_says.map(|s| s.chars().take(MAX_AGENT_SAYS).collect::<String>());
         // A live call reporting the input it is bound to, with nothing to ask: no database.
         if let Some(lease) = input
             .filter(|_| reqs.is_empty())
@@ -1875,7 +1874,6 @@ impl Broker {
             }));
         }
         if let Some(says) = &args.agent_says {
-            // `gate` cuts it to length after this.
             match normalize_agent_says(says) {
                 Some(s) => args.agent_says = Some(s),
                 None => {

@@ -46,6 +46,9 @@ List<Color> seriesColors(ColorScheme s) => [
   s.error,
 ];
 
+/// The start of the label of a pie's summed slice.
+final _otherSlices = RegExp(r'^Other \((?=\d+ slices\)$)');
+
 /// A chart drawn from a [ChartSpec], with a spoken summary and a table of its values.
 class ChartView extends StatelessWidget {
   const ChartView({super.key, required this.spec, this.height = 240});
@@ -349,8 +352,9 @@ class ChartView extends StatelessWidget {
                   .withHue((base.hue + i * 360 / points.length) % 360)
                   .toColor(),
               radius: 70,
+              // The count on its own line: on one it is wider than its slice.
               title: p[0] is String
-                  ? p[0]! as String
+                  ? (p[0]! as String).replaceFirst(_otherSlices, 'Other\n(')
                   : fmt(p[0] as double? ?? 0),
               titleStyle: style?.copyWith(color: Colors.white),
             ),

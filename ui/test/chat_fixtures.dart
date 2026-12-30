@@ -664,3 +664,7 @@ UiInbox inboxOf({
   skills: skills,
   source: source,
 );
+
+/// An `onText` for a card nothing is read from.
+Future<UiEntryText> noText(String field, int offset) async =>
+    const UiEntryText(text: '');

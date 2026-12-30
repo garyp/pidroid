@@ -44,6 +44,84 @@ void main() {
     expect(pie.series.first.points, hasLength(12));
   });
 
+  test('a_long_series_is_thinned_evenly_keeping_its_ends', () {
+    final s = spec([
+      {'label': 'a', 'points': pts(10000)},
+    ]);
+    final xs = [for (final p in s.series.first.points) p[0]! as double];
+    expect(xs, hasLength(500));
+    expect([xs.first, xs.last], [0, 9999]);
+    for (var i = 1; i < xs.length; i++) {
+      expect(xs[i] - xs[i - 1], closeTo(9999 / 499, 1));
+    }
+    expect(s.notes, ['Showing 500 of 10000 points, evenly spaced.']);
+    final radar = spec([
+      {'label': 'a', 'points': pts(600)},
+    ], kind: 'radar');
+    expect(radar.series.first.points.first[1], 0);
+    expect(radar.series.first.points.last[1], 11);
+    expect(radar.notes, ['Showing 12 axes.']);
+  });
+
+  test('pie_slices_past_the_last_are_added_up_so_shares_are_of_the_whole', () {
+    final pie = spec([
+      {
+        'label': 'p',
+        'points': [
+          for (var i = 0; i < 20; i++) ['c$i', 5],
+          ['none', 0],
+        ],
+      },
+    ], kind: 'pie');
+    final slices = pie.series.first.points;
+    expect(slices, hasLength(12));
+    expect(slices.first, ['c0', 5]);
+    expect(slices[10], ['c10', 5]);
+    expect(slices.last, ['Other (9 slices)', 45]);
+    expect(pie.table.rows.first, ['c0', '5', '5%']);
+    expect(pie.table.rows.last, ['Other (9 slices)', '45', '45%']);
+    expect(pie.notes, isEmpty);
+  });
+
+  test(
+    'bar_series_of_different_lengths_are_thinned_over_one_set_of_categories',
+    () {
+      List<Object?> bars(int n) => [
+        for (var i = 0; i < n; i++) ['d$i', i],
+      ];
+      final chart = ChartSpec.parse({
+        'kind': 'bar',
+        'description': 'Two series',
+        'series': [
+          {'label': 'a', 'points': bars(600)},
+          {'label': 'b', 'points': bars(400)},
+        ],
+      })!;
+      final a = [for (final p in chart.series[0].points) p[0]! as String];
+      final b = [for (final p in chart.series[1].points) p[0]! as String];
+      expect(a.length, 500);
+      expect([a.first, a.last], ['d0', 'd599']);
+      expect(b, a.where((c) => int.parse(c.substring(1)) < 400));
+    },
+  );
+
+  test('a_pie_whose_other_slice_overflows_still_has_a_table', () {
+    final pie = ChartSpec.parse({
+      'kind': 'pie',
+      'description': 'Huge',
+      'series': [
+        {
+          'label': 'a',
+          'points': [
+            for (var i = 0; i < 20; i++) ['c$i', 1e308],
+          ],
+        },
+      ],
+    })!;
+    expect((pie.series.first.points.last[1]! as double).isFinite, isTrue);
+    expect(pie.table.rows, hasLength(12));
+  });
+
   test('bad_shapes_become_gaps_never_throw', () {
     final s = spec([
       {

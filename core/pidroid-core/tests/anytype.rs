@@ -1795,7 +1795,7 @@ mod lifecycle {
             .unwrap();
         seen.push(("notices".into(), format!("{notices:?}")));
         seen.push(("inbox".into(), format!("{:?}", app.watch_inbox().borrow())));
-        let audit = app.activity(1_000).await.unwrap();
+        let audit = app.activity(None, 1_000).await.unwrap();
         assert!(!audit.is_empty());
         seen.push(("audit".into(), format!("{audit:?}")));
         seen.push(("link".into(), format!("{link:?}")));
@@ -2094,7 +2094,7 @@ mod lifecycle {
         assert_eq!(all_notices(&app).await, notices_before);
         assert!(server.requests().is_empty(), "{:?}", server.requests());
         // Audited as refused `net:` uses.
-        let audit = format!("{:?}", app.activity(1_000).await.unwrap());
+        let audit = format!("{:?}", app.activity(None, 1_000).await.unwrap());
         assert!(audit.contains(crate::common::net(&o).as_str()), "{audit}");
 
         // A loss: the server moves, the link reconnects (held), and the old port is refused

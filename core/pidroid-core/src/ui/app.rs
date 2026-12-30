@@ -46,6 +46,7 @@ use crate::ui::conversation::{
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
+use crate::ui::inbox::approval_whole_text;
 use crate::ui::inbox::{
     alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view,
     review_alerts, say_changed,
@@ -1332,6 +1333,26 @@ impl App {
             )
             .await
             .map_err(not_found)
+    }
+
+    /// A piece of the whole text behind a cut value of the waiting approval `id`'s card, from
+    /// `offset` (0, or the piece's `next`). `field` is `"agent_says"` or one of the card's field
+    /// names; the text is read from the stored approval, the same one the card's view is cut
+    /// from. A gone approval or another name is [`AppError::Invalid`]. Needs a running agent.
+    pub async fn approval_text(
+        &self,
+        id: &str,
+        field: &str,
+        offset: i64,
+    ) -> Result<UiEntryText, AppError> {
+        let slot = self.slot().await;
+        let pending = self.running(&slot)?.approvals().pending()?;
+        let whole = pending
+            .iter()
+            .find(|p| p.id.0 == id)
+            .and_then(|p| approval_whole_text(p, field))
+            .ok_or_else(|| AppError::Invalid("that text is no longer there".into()))?;
+        piece(&whole, offset)
     }
 
     /// Where item `key`'s text is: as found before when `again`, else from what is shown.
@@ -2707,12 +2728,19 @@ impl App {
         Ok(())
     }
 
-    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first. Their
+    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows older than row `before`
+    /// (all rows if `None`), newest first. Their
     /// `detail_json` holds values the runtime influenced (extension names, origins, paths):
     /// the UI renders it as untrusted plain text.
-    pub async fn activity(&self, limit: usize) -> Result<Vec<UiAudit>, AppError> {
+    pub async fn activity(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<UiAudit>, AppError> {
         let slot = self.slot().await;
-        let rows = self.running(&slot)?.audit_tail(limit.min(MAX_ACTIVITY))?;
+        let rows = self
+            .running(&slot)?
+            .audit_page(before, limit.min(MAX_ACTIVITY))?;
         Ok(rows
             .into_iter()
             .map(|r| UiAudit {
@@ -4037,4 +4065,48 @@ fn forward<T: Clone + Send + Sync + 'static>(
             }
         }
     });
+}
+
+/// The most bytes of one piece of [`App::approval_text`].
+const PIECE_BYTES: usize = 64 * 1024;
+
+/// The piece of `whole` from byte `offset`, which ends on a character boundary; an offset that
+/// is not one is [`AppError::Invalid`].
+fn piece(whole: &str, offset: i64) -> Result<UiEntryText, AppError> {
+    let bad = || AppError::Invalid("no text at that offset".into());
+    let from = usize::try_from(offset).map_err(|_| bad())?;
+    let rest = whole.get(from..).ok_or_else(bad)?;
+    let mut end = rest.len().min(PIECE_BYTES);
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    let next = from + end;
+    Ok(UiEntryText {
+        text: rest[..end].to_owned(),
+        next: (next < whole.len()).then_some(next as i64),
+    })
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn pieces_join_to_the_whole_on_character_boundaries() {
+        let whole = format!("a{}", "é".repeat(PIECE_BYTES));
+        let (mut at, mut joined, mut pieces) = (Some(0), String::new(), 0);
+        while let Some(offset) = at {
+            let p = piece(&whole, offset).unwrap();
+            assert!(p.text.len() <= PIECE_BYTES);
+            joined.push_str(&p.text);
+            at = p.next;
+            pieces += 1;
+        }
+        assert_eq!(joined, whole);
+        assert_eq!(pieces, 3);
+        // Inside the second byte of an "é", or past the end.
+        assert!(piece(&whole, 2).is_err());
+        assert!(piece(&whole, whole.len() as i64 + 1).is_err());
+        assert!(piece(&whole, -1).is_err());
+    }
 }

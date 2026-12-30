@@ -44,6 +44,9 @@ class _AddSkillPageState extends State<AddSkillPage> {
   final _ref = TextEditingController();
   final _folder = TextEditingController();
   List<String> _folders = const [];
+
+  /// Skill folders that cannot be picked for their names.
+  int _skipped = 0;
   bool _busy = false;
   String? _error;
 
@@ -66,6 +69,7 @@ class _AddSkillPageState extends State<AddSkillPage> {
       _busy = true;
       _error = null;
       _folders = const [];
+      _skipped = 0;
     });
     try {
       final found = await widget.gateway.addSkillFromGit(
@@ -87,7 +91,10 @@ class _AddSkillPageState extends State<AddSkillPage> {
         );
         if (on == true && mounted) Navigator.of(context).pop(true);
       } else {
-        setState(() => _folders = found.folders);
+        setState(() {
+          _folders = found.folders;
+          _skipped = found.skippedFolders;
+        });
       }
     } catch (e) {
       if (mounted) setState(() => _error = errorText(e));
@@ -167,6 +174,12 @@ class _AddSkillPageState extends State<AddSkillPage> {
             ),
           ),
         ],
+        if (_skipped > 0)
+          Text(
+            _skipped == 1
+                ? '1 folder was left out: PiDroid can\'t use its name.'
+                : '$_skipped folders were left out: PiDroid can\'t use their names.',
+          ),
       ],
     ),
   );

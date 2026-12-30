@@ -885,7 +885,7 @@ fn pending_capped() {
 }
 
 #[test]
-fn agent_says_is_cut() {
+fn agent_says_is_stored_whole() {
     let f = fixture();
     let b = &f.broker;
     let says = "é".repeat(600);
@@ -899,7 +899,7 @@ fn agent_says_is_cut() {
     )
     .unwrap();
     let p = &b.pending().unwrap()[0];
-    assert_eq!(p.agent_says.as_ref().unwrap().chars().count(), 500);
+    assert_eq!(p.agent_says.as_ref().unwrap().chars().count(), 600);
     assert_eq!(p.tool, "write");
     assert_eq!(p.task_id, "t1");
     assert_eq!(p.created_ms, NOON);

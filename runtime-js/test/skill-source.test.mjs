@@ -30,13 +30,19 @@ const write = (dir, rel, text) => {
 };
 const skill = name => `---\nname: ${name}\ndescription: Does ${name}.\n---\nBody of ${name}.\n`;
 const server = await startGitServer({
-  repos: ["many", "linked", "plain", "badname"],
+  repos: ["many", "linked", "plain", "badname", "crowded", "badnames"],
   seed(work) {
     const name = work.split(path.sep).pop().replace("-seed", "");
     if (name === "many") {
       write(work, "skills/a/SKILL.md", skill("a"));
       write(work, "skills/a/scripts/run.sh", "echo a\n");
       write(work, "skills/b/SKILL.md", skill("b"));
+    } else if (name === "crowded") {
+      for (let i = 0; i < 40; i++) write(work, `s/n${String(i).padStart(2, "0")}/SKILL.md`, skill(`n${i}`));
+      write(work, "s/with space/SKILL.md", skill("spaced"));
+      write(work, "my skills/deep/SKILL.md", skill("deep"));
+    } else if (name === "badnames") {
+      write(work, "my skills/a/SKILL.md", skill("a"));
     } else if (name === "linked") {
       write(work, "SKILL.md", skill("linked"));
       fs.symlinkSync("/etc/passwd", path.join(work, "p"));
@@ -78,6 +84,17 @@ test("a folder without SKILL.md lists the folders that have one", async () => {
   const { result, files } = await fetch_("many");
   assert.deepEqual(result, { folders: ["skills/a", "skills/b"] });
   assert.deepEqual(files, []);
+});
+
+test("lists every skill folder and counts those left out for their names", async () => {
+  const { result } = await fetch_("crowded");
+  assert.equal(result.folders.length, 40);
+  assert.equal(result.folders.at(-1), "s/n39");
+  assert.equal(result.skipped, 2);
+});
+
+test("says so when every skill folder has a name PiDroid cannot use", async () => {
+  assert.match((await fetch_("badnames")).result.error, /folders whose names PiDroid can't use/);
 });
 
 test("a repository with no skill, a missing ref and a symlink are refused", async () => {

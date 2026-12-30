@@ -262,11 +262,22 @@ impl PolicyStore {
 
     /// The newest `limit` audit rows, newest first.
     pub fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
+        self.audit_page(None, limit)
+    }
+
+    /// [`PolicyStore::audit_tail`] of the rows with an id below `before`.
+    pub fn audit_page(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<AuditRecord>, PolicyError> {
         let c = self.lock();
         let mut stmt = c.prepare_cached(
-            "SELECT id, at_ms, ext, kind, detail_json FROM audit ORDER BY id DESC LIMIT ?1",
+            "SELECT id, at_ms, ext, kind, detail_json FROM audit \
+             WHERE ?2 IS NULL OR id < ?2 ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(rusqlite::params![limit, before], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,

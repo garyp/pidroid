@@ -29,6 +29,9 @@ enum Fetched {
     },
     Folders {
         folders: Vec<String>,
+        /// Skill folders left out for their names.
+        #[serde(default)]
+        skipped: u32,
     },
     Commit {
         commit: String,
@@ -77,8 +80,9 @@ impl Agent {
                         break;
                     }
                 }
-                Fetched::Folders { folders } => {
+                Fetched::Folders { folders, skipped } => {
                     return Ok(UiSkillFetch {
+                        skipped_folders: skipped.into(),
                         folders: folders
                             .iter()
                             .map(|f| crate::skills::clean(f, 512))
@@ -188,5 +192,20 @@ impl Agent {
                     })
             })
             .map(|b| format!("Basic {}", b.placeholder()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folders_answer_carries_the_count_left_out_if_any() {
+        let skipped = |v| match serde_json::from_value(v) {
+            Ok(Fetched::Folders { skipped, .. }) => skipped,
+            _ => panic!("not a folders answer"),
+        };
+        assert_eq!(skipped(json!({"folders": ["a"], "skipped": 2})), 2);
+        assert_eq!(skipped(json!({"folders": ["a"]})), 0);
     }
 }

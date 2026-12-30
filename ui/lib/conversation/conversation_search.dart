@@ -22,12 +22,11 @@ bool titleMatches(String title, List<String> words) =>
 enum TextSearch { off, searching, done, failed }
 
 /// The search of message text behind the list's search box ([Gateway.searchConversations]):
-/// it starts once the query has [minChars] characters and typing has paused for [pause], and
-/// only the answer to the latest query is kept.
+/// it starts once there is a query and typing has paused for [pause], and only the answer to
+/// the latest query is kept.
 class ConversationSearch extends ChangeNotifier {
   ConversationSearch(this._gateway);
 
-  static const minChars = 2;
   static const pause = Duration(milliseconds: 300);
 
   final Gateway _gateway;
@@ -46,7 +45,7 @@ class ConversationSearch extends ChangeNotifier {
     _timer?.cancel();
     final mine = ++_latest;
     found = null;
-    if (text.length < minChars) {
+    if (text.isEmpty) {
       state = TextSearch.off;
       _stop();
     } else {

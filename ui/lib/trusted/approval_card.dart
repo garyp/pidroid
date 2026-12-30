@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import '../conversation/conversation_list_page.dart';
+import '../conversation/full_text_page.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -35,6 +36,7 @@ class ApprovalCard extends StatefulWidget {
     required this.approval,
     required this.onAnswer,
     required this.onPick,
+    required this.onText,
     required this.host,
     this.conversationTitle,
     this.onOpenConversation,
@@ -64,6 +66,10 @@ class ApprovalCard extends StatefulWidget {
   /// on a picker card is [onAnswer]. Errors as [onAnswer].
   final Future<void> Function(UiScope scope, List<String> ids) onPick;
 
+  /// The pieces of the whole text behind a cut value (`approvalText`): [field] is
+  /// `agent_says` or the field's name.
+  final Future<UiEntryText> Function(String field, int offset) onText;
+
   /// What the card shows, as Rust sent it ([ArmedButtons.contentKey]): every field the card
   /// draws or answers by, JSON-encoded so that lists compare by value. Never a local choice
   /// (a picked scope or a tick).
@@ -76,9 +82,10 @@ class ApprovalCard extends StatefulWidget {
     a.whatHost,
     a.whatHostAt.toString(),
     [
-      for (final f in a.fields) [f.name, f.value],
+      for (final f in a.fields) [f.name, f.value, f.cut],
     ],
     a.agentSays,
+    a.agentSaysCut,
     a.onceAllowed,
     a.conversationAllowed,
     a.alwaysAllowed,
@@ -156,6 +163,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// the user changes them. Local only: it never re-arms the card.
   late Set<String> _ticked;
 
+  /// How often the user has left the card to read a whole text: the card arms again after.
+  int _reads = 0;
+
   /// An answer is in flight or has been given; every button stays disabled.
   bool _busy = false;
   String? _error;
@@ -232,6 +242,30 @@ class _ApprovalCardState extends State<ApprovalCard> {
 
   /// Deny is Once unless the user picked a scope (Final I1); on a picker card always Once
   /// (preflight H20: a lasting deny at the source's root would also cut the covered items).
+  /// Opens the whole text behind [field]'s cut view. Reading answers nothing, so it needs no
+  /// arming; the buttons arm again on the way back.
+  void _showAll(String field) {
+    setState(() => _reads++);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        // Left to right, as the card shows it.
+        builder: (_) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: FullTextPage(read: (offset) => widget.onText(field, offset)),
+        ),
+      ),
+    );
+  }
+
+  Widget _showAllButton(String field) => Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: TextButton(
+      key: ValueKey('show-all-$field'),
+      onPressed: () => _showAll(field),
+      child: const Text('Show all'),
+    ),
+  );
+
   Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) => _send(() {
     final scope = allow || _denyTakesScope ? _scope! : UiScope.once;
     return widget.onAnswer(allow, scope, reach);
@@ -322,7 +356,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final page = _page(a);
     return ArmedButtons(
       shieldHost: widget.host,
-      contentKey: ApprovalCard.contentKey(a),
+      contentKey: (ApprovalCard.contentKey(a), _reads),
       armsAtEnd: true,
       builder: (context, armed, tall) => _card(context, a, page, armed, tall),
     );
@@ -410,6 +444,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                           : body,
                     ),
                   ),
+                  if (f.cut) _showAllButton(f.name),
                 ],
                 // Rust's line naming the saved keys this approval also lets requests use
                 // (C22): never worded here.
@@ -445,6 +480,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     key: const ValueKey('agent-says'),
                     children: [Text(says, style: quoted)],
                   ),
+                  if (a.agentSaysCut) _showAllButton('agent_says'),
                 ],
               ],
             ),

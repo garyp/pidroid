@@ -87,6 +87,7 @@ void main() {
 
     gateway.nextFetch = const UiSkillFetch(
       folders: ['a', 'b'],
+      skippedFolders: 3,
       upToDate: false,
     );
     await tester.enterText(
@@ -98,6 +99,10 @@ void main() {
     expect(
       gateway.calls,
       contains('addSkillFromGit(https://example.com/o/skills, , )'),
+    );
+    expect(
+      find.text("3 folders were left out: PiDroid can't use their names."),
+      findsOneWidget,
     );
 
     gateway.nextFetch = UiSkillFetch(

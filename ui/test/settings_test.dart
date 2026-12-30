@@ -1024,4 +1024,29 @@ void main() {
     expect(gateway.calls.last, 'setDefaultAgent(claude-sonnet-5-5, high)');
     expect(gateway.lastProvider, 'anthropic');
   });
+
+  testWidgets('activity_reads_the_next_page_at_the_end', (tester) async {
+    final gateway = FakeGateway()
+      ..nextActivity = [
+        for (var id = 450; id > 0; id--)
+          UiAudit(
+            id: id,
+            atMs: 1764200000000,
+            kind: 'Kind$id',
+            detailJson: '{}',
+          ),
+      ];
+    await pumpPage(tester, ActivityPage(gateway: gateway));
+    expect(gateway.calls.where((c) => c.startsWith('activity')), [
+      'activity(200)',
+    ]);
+    await tester.scrollUntilVisible(find.text('Kind1'), 2000, maxScrolls: 200);
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('activity')), [
+      'activity(200)',
+      'activity(before: 251, 200)',
+      'activity(before: 51, 200)',
+    ]);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
 }

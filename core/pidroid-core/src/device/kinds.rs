@@ -418,12 +418,17 @@ pub fn card_text_whole(s: &str) -> String {
 /// card-unsafe character U+FFFD; past [`CARD_TEXT_CHARS`] it is cut, with
 /// `… (<n> characters)` after it.
 pub fn card_text(s: &str) -> String {
-    let n = s.chars().count();
-    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(card_shown).collect();
-    if n > CARD_TEXT_CHARS {
-        out.push_str(&format!("… ({n} characters)"));
-    }
-    out
+    cut_for_card(card_text_whole(s), CARD_TEXT_CHARS).0
+}
+
+/// `whole` as a card's cut view of it: past `max` characters cut there, with
+/// `… (<n> characters)` after it. The flag says whether it was cut.
+pub(crate) fn cut_for_card(whole: String, max: usize) -> (String, bool) {
+    let Some((end, _)) = whole.char_indices().nth(max) else {
+        return (whole, false);
+    };
+    let n = whole.chars().count();
+    (format!("{}… ({n} characters)", &whole[..end]), true)
 }
 
 /// `s` on one line: line breaks and tabs become spaces, every other

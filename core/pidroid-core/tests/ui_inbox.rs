@@ -105,6 +105,43 @@ async fn tool_results(app: &App) -> Vec<String> {
     .unwrap()
 }
 
+/// "Show all" reads the stored explanation of a waiting approval by its id and nothing else.
+#[tokio::test]
+async fn approval_text_reads_the_whole_explanation() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    let says = "é".repeat(600);
+    let check = json!({"taskId": "t1", "tool": "write", "agentSays": says,
+                       "requests": [{"verb": "write", "path": "/fs/files/a.md"}]});
+    app.with_agent(async |a| {
+        a.debug_host_call("broker_check", Message::json(check.to_string()))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let inbox = one_approval(&app).await;
+    let card = inbox.approvals()[0].clone();
+    assert!(card.agent_says_cut);
+    assert_ne!(card.agent_says.as_deref(), Some(&*says));
+
+    let piece = app.approval_text(&card.id, "agent_says", 0).await.unwrap();
+    assert_eq!((piece.text, piece.next), (says, None));
+    for (id, field) in [
+        (card.id.as_str(), "description"),
+        ("apr_other", "agent_says"),
+    ] {
+        let res = app.approval_text(id, field, 0).await;
+        assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    }
+    app.answer_approval(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    let res = app.approval_text(&card.id, "agent_says", 0).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+}
+
 #[tokio::test]
 async fn inbox_shows_pending_then_clears() {
     let server = server(TOOL_WRITE).await;
@@ -502,7 +539,7 @@ async fn settings_roundtrip() {
     app.answer_approval(&id, ApprovalAnswer::Deny(GrantScope::Once))
         .await
         .unwrap();
-    let rows = app.activity(50).await.unwrap();
+    let rows = app.activity(None, 50).await.unwrap();
     assert!(rows.len() <= 50);
     assert!(rows.windows(2).all(|w| w[0].id > w[1].id), "newest first");
     let answered = rows
@@ -512,6 +549,12 @@ async fn settings_roundtrip() {
     let detail: Value = serde_json::from_str(&answered.detail_json).unwrap();
     assert_eq!(detail["id"], json!(id));
     assert_eq!(detail["decision"], json!("deny"));
+
+    let older = app.activity(Some(rows[0].id), 50).await.unwrap();
+    assert_eq!(
+        older.iter().map(|r| r.id).collect::<Vec<_>>(),
+        rows.iter().skip(1).map(|r| r.id).collect::<Vec<_>>()
+    );
 
     // A listed provider's key is removed only through the provider calls.
     let res = app.remove_secret(&key_name).await;

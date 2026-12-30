@@ -43,6 +43,7 @@ Future<void> pumpLive(
               host: host,
               onAnswer: (allow, scope, reach) async => answers?.add(allow),
               onPick: (_, _) async {},
+              onText: noText,
             ),
           ),
         ),
@@ -183,6 +184,7 @@ void main() {
                   host: FakeHost(),
                   onAnswer: (_, _, _) async {},
                   onPick: (_, _) async {},
+                  onText: noText,
                 ),
                 const SizedBox(height: 500),
               ],
@@ -220,6 +222,7 @@ void main() {
                     host: FakeHost(),
                     onAnswer: (_, _, _) async {},
                     onPick: (_, _) async {},
+                    onText: noText,
                   ),
                 ),
               ],
@@ -256,6 +259,7 @@ void main() {
       host: host,
       onAnswer: (_, _, _) async {},
       onPick: (_, _) async {},
+      onText: noText,
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -386,6 +390,7 @@ void main() {
                     host: host,
                     onAnswer: (_, _, _) async {},
                     onPick: (_, _) async {},
+                    onText: noText,
                   ),
                 ),
               ],
@@ -453,6 +458,7 @@ void main() {
                 host: FakeHost(),
                 onAnswer: (_, _, _) async {},
                 onPick: (_, _) async {},
+                onText: noText,
               ),
             ),
           ),
@@ -570,6 +576,7 @@ void main() {
                   host: FakeHost(),
                   onAnswer: (_, _, _) async {},
                   onPick: (_, _) async {},
+                  onText: noText,
                 ),
                 const SizedBox(height: 500),
               ],
@@ -628,6 +635,7 @@ void main() {
         host: FakeHost(),
         onAnswer: (_, _, _) async {},
         onPick: (_, _) async {},
+        onText: noText,
       ),
     );
     expect(armedNow(tester), isTrue);
@@ -663,6 +671,7 @@ void main() {
         host: FakeHost(),
         onAnswer: (_, _, _) async {},
         onPick: (_, _) async {},
+        onText: noText,
       ),
     );
     expect(armedNow(tester), isTrue);
@@ -685,6 +694,7 @@ void main() {
               host: FakeHost(),
               onAnswer: (_, _, _) async {},
               onPick: (_, _) async {},
+              onText: noText,
             ),
           ),
         ),
