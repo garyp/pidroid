@@ -137,6 +137,11 @@ pub enum DataDirError {
     Io(String),
 }
 
+/// [`DataDir::diff_cache_dir`] of the data directory `root`, which need not be open.
+pub(crate) fn diff_cache_dir(root: &Path) -> PathBuf {
+    root.join("cache/diffs")
+}
+
 /// An open data directory: the layout exists and `LOCK` is held until this is dropped.
 #[derive(Debug)]
 pub struct DataDir {
@@ -257,7 +262,7 @@ impl DataDir {
 
     /// The diffs a review's screen pages ([`crate::review::diff`]); not created by [`DataDir::open`].
     pub(crate) fn diff_cache_dir(&self) -> PathBuf {
-        self.root.join("cache/diffs")
+        diff_cache_dir(&self.root)
     }
 
     /// The copies made before a Pi Durable upgrade ([`crate::backup`]); not created by

@@ -1,13 +1,14 @@
 //! The review cards of the Inbox (`crate::review`): what each kind's stored card shows, and the user's answer.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
 use crate::ext::proposal::{sides, ProposalCard, NOT_STORED};
 use crate::ext::review::{rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
-use crate::review::diff::Spool;
+use crate::jsbuild::{history, InstallError};
+use crate::review::diff::{self, Spool};
 use crate::review::{self, Kind, Review, Start, State};
 use crate::ui::api::types::{
     UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
@@ -342,6 +343,9 @@ impl App {
     /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A
     /// card that no longer matches what is installed is built again, and the call refused.
     async fn diff_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
+        if of.kind == "js_version" {
+            return self.version_spool(of, digest).await;
+        }
         if of.kind != "review" {
             return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
         }
@@ -364,6 +368,52 @@ impl App {
         tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
             .await
             .map_err(|e| AppError::Failed(e.to_string()))?
+    }
+
+    /// [`App::diff_spool`] for a file of a kept version of PiDroid's own code. It is read from the disk, so it needs no
+    /// agent.
+    async fn version_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
+        let gone = || AppError::Invalid(InstallError::Gone.to_string());
+        let id = of.id.parse::<u64>().map_err(|_| gone())?;
+        let Some(path) = of.path.clone() else {
+            return Err(AppError::Invalid("a version's diff is of one file".into()));
+        };
+        let root = self.cfg.agent.data_dir.clone();
+        // The spool last made for `of`, so that a chunk is read without reading the source again.
+        let made = self
+            .version_diff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|(o, d)| o == of && digest == Some(d.as_str()));
+        let commit = of.commit.clone();
+        let spool = tokio::task::spawn_blocking(move || {
+            let dir = crate::datadir::diff_cache_dir(&root);
+            if let Some(spool) = made.and_then(|(_, d)| Spool::at(&dir, &d).ok()) {
+                return Ok(spool);
+            }
+            let sides = history::diff_sides(&root, id, commit.as_deref(), &path)
+                .map_err(AppError::Invalid)?;
+            Spool::open(
+                &dir,
+                sides.note,
+                &sides.old,
+                &sides.new,
+                diff::memory_budget(),
+            )
+            .map_err(storage_error)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))??;
+        let made = &spool.summary().digest;
+        if digest.is_some_and(|d| d != made) {
+            return Err(replaced());
+        }
+        *self
+            .version_diff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((of.clone(), made.clone()));
+        Ok(spool)
     }
 
     /// Answers review `id`, whose card had `card_digest` when the user saw it. `accept` moves it to applying and

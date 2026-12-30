@@ -35,11 +35,10 @@ use types::{
     UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
     UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
     UiDraft, UiEntryText, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
-    UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive,
-    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
-    UiToolView,
+    UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -1045,16 +1044,6 @@ pub async fn js_version(id: i64) -> Result<UiJsVersion, UiError> {
 /// gone, or cannot be shared this way, such as one with a binary change).
 pub async fn export_js_patch(id: i64) -> Result<UiExportFile, UiError> {
     run(move |app| async move { app.export_js_patch(id).await }).await
-}
-
-/// The diff of the file `path` in version `id`: of `commit` (a change's `commit` or `approved`), or with `null` of the
-/// whole version. Throws `invalid` with plain text when there is none.
-pub async fn js_file_diff(
-    id: i64,
-    commit: Option<String>,
-    path: String,
-) -> Result<UiJsFileDiff, UiError> {
-    run(move |app| async move { app.js_file_diff(id, commit, path).await }).await
 }
 
 /// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every

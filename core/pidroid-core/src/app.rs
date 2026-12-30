@@ -596,6 +596,8 @@ pub struct App {
     /// Each published server's sign-in need as its stored credential says it (P6), before
     /// [`McpState::auth_state`] is applied: the state lines follow both ([`McpView::apply`]).
     mcp_stored_needs: Mutex<std::collections::HashMap<String, Option<String>>>,
+    /// The spool last made for a diff of a version of PiDroid's own code, by what it is of ([`App::diff_spool`]).
+    pub(crate) version_diff: std::sync::Mutex<Option<(crate::ui::api::types::UiDiffOf, String)>>,
     /// The Inbox's review cards: reread only when the store changed.
     pub(crate) proposals: Mutex<Option<ReviewCards>>,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
@@ -734,6 +736,7 @@ impl App {
             mcp_servers: watch::Sender::new(Arc::new(Vec::new())),
             mcp_state,
             mcp_stored_needs: Mutex::new(std::collections::HashMap::new()),
+            version_diff: Default::default(),
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),

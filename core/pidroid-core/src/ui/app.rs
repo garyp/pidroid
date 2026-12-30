@@ -3047,35 +3047,6 @@ impl App {
         .map_err(|e| AppError::Failed(format!("export: {e}")))?
     }
 
-    /// One file's diff in version `id` ([`crate::jsbuild::history::file_diff`]).
-    pub async fn js_file_diff(
-        &self,
-        id: i64,
-        commit: Option<String>,
-        path: String,
-    ) -> Result<crate::ui::api::types::UiJsFileDiff, AppError> {
-        let id = u64::try_from(id).map_err(|_| gone())?;
-        let root = self.cfg.agent.data_dir.clone();
-        let diff = tokio::task::spawn_blocking(move || {
-            crate::jsbuild::history::file_diff(&root, id, commit.as_deref(), &path)
-        })
-        .await
-        .map_err(|e| AppError::Failed(e.to_string()))?
-        .map_err(AppError::Invalid)?;
-        Ok(crate::ui::api::types::UiJsFileDiff {
-            lines: diff
-                .lines
-                .iter()
-                .map(|l| UiDiffLine {
-                    continued: false,
-                    kind: l.kind.as_str().into(),
-                    text: l.text.clone(),
-                })
-                .collect(),
-            left_out: to_i64(diff.left_out),
-        })
-    }
-
     /// Makes generation `id` the one that runs (`None`: the original code alone). With the agent running it waits for
     /// idle and restarts the runtime onto it ([`Agent::set_js_generation`]); without one only the disk changes and the
     /// next start boots it. Trusted UI only. A generation that is gone or parked is [`AppError::Invalid`].

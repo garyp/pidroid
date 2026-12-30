@@ -583,9 +583,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiJsFile dco_decode_ui_js_file(dynamic raw);
 
   @protected
-  UiJsFileDiff dco_decode_ui_js_file_diff(dynamic raw);
-
-  @protected
   UiJsGeneration dco_decode_ui_js_generation(dynamic raw);
 
   @protected
@@ -1450,9 +1447,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiJsFile sse_decode_ui_js_file(SseDeserializer deserializer);
-
-  @protected
-  UiJsFileDiff sse_decode_ui_js_file_diff(SseDeserializer deserializer);
 
   @protected
   UiJsGeneration sse_decode_ui_js_generation(SseDeserializer deserializer);
@@ -2520,9 +2514,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_js_file(UiJsFile self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_ui_js_file_diff(UiJsFileDiff self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_js_generation(

@@ -26,6 +26,7 @@ use pidroid_core::jsbuild::{
     list_generations, BaseManifest, Change, GenMeta, GenerationStore, Overlay,
 };
 use pidroid_core::runtime::{Message, SandboxError, SandboxJob, SandboxRuntime};
+use pidroid_core::ui::api::types::UiDiffOf;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -1192,14 +1193,46 @@ async fn an_update_that_changes_a_change_counts_it() {
     assert_eq!(version.changes[0].moved, "changed");
     let commit = version.changes[0].commit.clone();
     let path = version.changes[0].files[0].path.clone();
-    let diff = app.js_file_diff(id, commit, path.clone()).await.unwrap();
-    assert!(diff.lines.iter().any(|l| l.text == "+// mine"));
+    let of = |id: i64, commit: Option<String>| UiDiffOf {
+        kind: "js_version".into(),
+        id: id.to_string(),
+        commit,
+        path: Some(path.clone()),
+    };
+    // No agent runs.
+    let summary = app.diff_summary(of(id, commit.clone())).await.unwrap();
+    let digest = summary.digest.clone();
+    let files = app
+        .diff_files(of(id, commit.clone()), digest.clone(), 0)
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    let mut rows = Vec::new();
+    for n in 0..summary.chunks {
+        rows.extend(
+            app.diff_chunk(of(id, commit.clone()), digest.clone(), n)
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(rows.iter().any(|l| l.text == "+// mine"));
+    // A spool that was removed is made again.
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    let again = app
+        .diff_chunk(of(id, commit.clone()), digest.clone(), 0)
+        .await
+        .unwrap();
+    assert!(!again.is_empty());
+    // A digest that is not this diff's is refused.
+    let stale = app
+        .diff_chunk(of(id, commit.clone()), "0".repeat(64), 0)
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("was replaced"), "{stale}");
     for gone in [id + 7, -1] {
         for error in [
             app.js_version(gone).await.unwrap_err(),
-            app.js_file_diff(gone, None, path.clone())
-                .await
-                .unwrap_err(),
+            app.diff_summary(of(gone, None)).await.unwrap_err(),
         ] {
             assert!(
                 error.to_string().contains("no longer on this phone"),

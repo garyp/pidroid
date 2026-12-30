@@ -5,7 +5,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
-import '../trusted/diff_text.dart';
+import '../trusted/diff_screen.dart';
 import '../trusted/shield.dart';
 import 'settings_page.dart';
 import 'source_page.dart';
@@ -447,88 +447,66 @@ class FileDiffPage extends StatefulWidget {
 
 class _FileDiffPageState extends State<FileDiffPage> {
   late bool _showApproved = widget.now == null;
-  Future<UiJsFileDiff>? _diff;
 
   @override
-  void initState() {
-    super.initState();
-    _read();
-  }
-
-  static bool _fileHeader(UiDiffLine l) =>
-      l.kind == 'header' &&
-      (l.text.startsWith('--- ') || l.text.startsWith('+++ '));
-
-  void _read() {
+  Widget build(BuildContext context) {
     final side = _showApproved ? widget.approved : widget.now;
-    _diff = side == null
-        ? null
-        : widget.gateway.jsFileDiff(widget.id, side.commit, widget.file.path);
-  }
-
-  @override
-  Widget build(BuildContext context) => SectionScaffold(
-    // The name alone: a long path would be cut before it. The whole path is below.
-    title: widget.file.shown.split('/').last,
-    body: SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
+    return SectionScaffold(
+      // The name alone: a long path would be cut before it. The whole path is below.
+      title: widget.file.shown.split('/').last,
+      body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SelectableText(widget.file.shown),
-          if (widget.switchable)
-            SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(value: true, label: Text(asApprovedLabel)),
-                ButtonSegment(value: false, label: Text(nowLabel)),
-              ],
-              selected: {_showApproved},
-              onSelectionChanged: (s) => setState(() {
-                _showApproved = s.single;
-                _read();
-              }),
+          // A long path scrolls here, and leaves the diff its room.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height / 4,
             ),
-          const SizedBox(height: 8),
-          if (_diff == null)
-            Text(_showApproved ? notApprovedLine : notNowLine)
-          else
-            FutureBuilder(
-              // A new side is a new read: nothing of the other one stays.
-              key: ValueKey(_showApproved),
-              future: _diff,
-              builder: (context, read) {
-                if (read.error case final UiError e) {
-                  return ErrorLine(e.message);
-                }
-                final diff = read.data;
-                if (diff == null) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (diff.leftOut > 0)
-                      Text(
-                        '${_counted(diff.leftOut, 'line')} of this diff not '
-                        'shown.',
-                      ),
-                    if (diff.lines.isEmpty)
-                      const Text('No lines differ.')
-                    else
-                      SelectionArea(
-                        child: DiffText.rows([
-                          // The page names the file: the header's two file
-                          // lines would say it again.
-                          for (final l in diff.lines)
-                            if (!_fileHeader(l)) l,
-                        ]),
-                      ),
-                  ],
-                );
-              },
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SelectableText(widget.file.shown),
+                  if (widget.switchable)
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(
+                          value: true,
+                          label: Text(asApprovedLabel),
+                        ),
+                        ButtonSegment(value: false, label: Text(nowLabel)),
+                      ],
+                      selected: {_showApproved},
+                      onSelectionChanged: (s) =>
+                          setState(() => _showApproved = s.single),
+                    ),
+                ],
+              ),
             ),
+          ),
+          Expanded(
+            child: side == null
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(_showApproved ? notApprovedLine : notNowLine),
+                  )
+                : DiffList(
+                    // A new side is a new diff.
+                    key: ValueKey(_showApproved),
+                    of: UiDiffOf(
+                      kind: 'js_version',
+                      id: '${widget.id}',
+                      commit: side.commit,
+                      path: widget.file.path,
+                    ),
+                    gateway: widget.gateway,
+                    // The page names the file.
+                    fileHeaders: false,
+                  ),
+          ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }

@@ -808,9 +808,9 @@ pub struct UiJsVersion {
 /// One change of a version of PiDroid's own code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiJsChange {
-    /// The commit the version holds, for `js_file_diff`; `None` for a change the new PiDroid already has.
+    /// The commit the version holds, for a `js_version` diff; `None` for a change the new PiDroid already has.
     pub commit: Option<String>,
-    /// The commit the user approved, for `js_file_diff`.
+    /// The commit the user approved, for a `js_version` diff.
     pub approved: String,
     /// The first line of the message and the whole of it: the agent's words, card-safe.
     pub subject: String,
@@ -829,7 +829,7 @@ pub struct UiJsChange {
 /// One file a version of PiDroid's own code changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiJsFile {
-    /// What `js_file_diff` takes.
+    /// What a `js_version` diff takes.
     pub path: String,
     /// The path, card-safe.
     pub shown: String,
@@ -842,14 +842,6 @@ pub struct UiJsFile {
     pub binary: bool,
     /// The file is part of the code PiDroid runs (`runtime-js/src`).
     pub run: bool,
-}
-
-/// One file's diff (`js_file_diff`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiJsFileDiff {
-    pub lines: Vec<UiDiffLine>,
-    /// Lines left out past the card's caps.
-    pub left_out: i64,
 }
 
 /// One file of a proposed source change.
@@ -877,12 +869,14 @@ pub struct UiDiffLine {
 /// Which diff to page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiDiffOf {
-    /// `review`.
+    /// `review` or `js_version`.
     pub kind: String,
-    /// The review's id.
+    /// The review's id, or the version's number.
     pub id: String,
-    /// One change of a version of PiDroid's own code; `None` for a review.
+    /// For `js_version`: the change, one of its `commit` or `approved`; `None` for the whole version.
     pub commit: Option<String>,
+    /// For `js_version`: the file (`UiJsFile::path`), which the diff is restricted to.
+    pub path: Option<String>,
 }
 
 /// What there is to page of a diff.

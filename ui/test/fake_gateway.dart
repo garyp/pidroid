@@ -902,7 +902,6 @@ class FakeGateway implements Gateway {
   /// The one added line of each commit's diff.
   Map<String?, String> nextDiffs = {};
   List<UiDiffLine>? nextDiffLines;
-  int nextDiffLeftOut = 0;
 
   @override
   Future<UiJsVersion> jsVersion(int id) =>
@@ -918,24 +917,9 @@ class FakeGateway implements Gateway {
     ),
   );
 
-  @override
-  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) => _call(
-    'jsFileDiff($id, $commit, $path)',
-    UiJsFileDiff(
-      lines:
-          nextDiffLines ??
-          [
-            UiDiffLine(
-              kind: 'added',
-              text: nextDiffs[commit] ?? '',
-              continued: false,
-            ),
-          ],
-      leftOut: nextDiffLeftOut,
-    ),
-  );
-
-  /// The paged diff of a review: its chunks and files, under [nextDiffDigest].
+  /// The paged diff of a review: its chunks and files, under [nextDiffDigest]. A diff of a
+  /// version's file is [nextDiffLines], else the line [nextDiffs] has for its commit, unless
+  /// [nextDiffChunks] has chunks.
   List<List<UiDiffLine>> nextDiffChunks = [];
   List<UiDiffFile> nextDiffFiles = [];
   String nextDiffDigest = 'digest1';
@@ -950,13 +934,29 @@ class FakeGateway implements Gateway {
     }
   }
 
+  List<List<UiDiffLine>> _chunksOf(UiDiffOf of) =>
+      of.kind != 'js_version' || nextDiffChunks.isNotEmpty
+      ? nextDiffChunks
+      : [
+          nextDiffLines ??
+              [
+                UiDiffLine(
+                  kind: 'added',
+                  text: nextDiffs[of.commit] ?? '',
+                  continued: false,
+                ),
+              ],
+        ];
+
   @override
   Future<UiDiffSummary> diffSummary(UiDiffOf of) => _call(
-    'diffSummary(${of.id})',
+    of.kind == 'js_version'
+        ? 'diffSummary(${of.id}, ${of.commit}, ${of.path})'
+        : 'diffSummary(${of.id})',
     UiDiffSummary(
       digest: nextDiffDigest,
-      chunks: nextDiffChunks.length,
-      rows: nextDiffChunks.fold(0, (n, c) => n + c.length),
+      chunks: _chunksOf(of).length,
+      rows: _chunksOf(of).fold(0, (n, c) => n + c.length),
       unreadable: 0,
     ),
   );
@@ -980,7 +980,7 @@ class FakeGateway implements Gateway {
   ) async {
     await _call('diffChunk($chunk)', null);
     _checkDigest(digest);
-    return nextDiffChunks.elementAtOrNull(chunk) ?? [];
+    return _chunksOf(of).elementAtOrNull(chunk) ?? [];
   }
 
   @override

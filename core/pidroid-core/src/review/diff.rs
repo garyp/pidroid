@@ -162,6 +162,9 @@ struct IndexFile {
     unreadable: bool,
 }
 
+/// Held while a spool is made and while spools are cleared.
+static BUILDING: Mutex<()> = Mutex::new(());
+
 pub(crate) struct Spool {
     /// Read through this handle: the spool stays readable whatever happens to its name.
     file: File,
@@ -184,7 +187,6 @@ impl Spool {
         if let Ok(spool) = Spool::at(dir, &digest) {
             return Ok(spool);
         }
-        static BUILDING: Mutex<()> = Mutex::new(());
         let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
         // Made while this call waited.
         if let Ok(spool) = Spool::at(dir, &digest) {
@@ -324,6 +326,8 @@ pub(crate) fn remove(dir: &Path, digest: &str) {
 
 /// Removes every spool in `dir`, which holds nothing else.
 pub(crate) fn clear(dir: &Path) {
+    // Not while a spool is being written into it.
+    let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             log::warn!(target: "pidroid::review", "removing the diff spools: {e}");
