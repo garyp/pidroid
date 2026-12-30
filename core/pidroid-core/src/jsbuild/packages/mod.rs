@@ -32,7 +32,7 @@ pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockErr
 pub use memory::{recorded_builds, BuildMemory, BuildOutcome};
 pub use npm_lock::{made_from, package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
 pub(crate) use store::tarball_in;
-pub use resolve::{resolve_stored, ResolveError, Wanted};
+pub use resolve::{resolve_registry, resolve_stored, ResolveError, Wanted, FETCHES};
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};
 pub use summary::{summarize, PackagesSummary};
 

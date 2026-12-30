@@ -1,20 +1,31 @@
-//! The lock of a consumer's `package.json`, made by the converter from the stored packages
-//! (`Op::Resolve`, `docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md` §5.1). What
-//! the stored files and the converter's answer hold is another's.
+//! The lock of a consumer's `package.json`, made by the converter (`Op::Resolve`) from the stored
+//! packages or from the registry's documents
+//! (`docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md` §5.1). What the stored files,
+//! the documents and the converter's answer hold is another's.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
+
+use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 
 use pidroid_convert_wire::{
     write_resolve_header, write_resolve_record, ResolveKind, ResolveRecord, Resolved,
 };
 
-use super::PackageStore;
+use super::fetch::{self, write_failed, Reason};
+use super::{name_ok, FetchEnv, PackageStore, StopOnDrop};
+use crate::broker::{JobScope, UserJob};
 use crate::convert::{self, Converter};
+use crate::egress::PrivateFetch;
+
+/// The most requests to the registry at once. It bounds the sockets open and the documents being
+/// written; unmeasured.
+pub const FETCHES: usize = 8;
 
 /// The longest the converter may give no answer.
 const QUIET: Duration = Duration::from_secs(120);
@@ -152,6 +163,133 @@ fn round(
         now: Box::new(io::empty()),
     };
     convert::resolve(converter, Box::new(records), QUIET, stop)
+}
+
+impl From<Reason> for ResolveError {
+    fn from(reason: Reason) -> Self {
+        match reason {
+            Reason::Blocked => Self::Blocked,
+            Reason::Offline(why) => Self::Offline(why),
+            Reason::Stalled => Self::Offline("it stopped answering".into()),
+            Reason::StorageFull => Self::StorageFull,
+            Reason::Stopped => Self::Stopped,
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+/// A user job that may `GET` these addresses of the registry and nothing else. It ends with the job.
+pub(super) fn get_job(env: &FetchEnv, urls: &[String]) -> Result<UserJob, ResolveError> {
+    let failed = |why: String| ResolveError::Failed(why);
+    let pages = urls
+        .iter()
+        .map(|url| Ok(("GET", url::Url::parse(url)?)))
+        .collect::<Result<Vec<_>, url::ParseError>>()
+        .map_err(|e| failed(e.to_string()))?;
+    // A job names a folder; nothing is written to this one.
+    let scope =
+        JobScope::new(&pages, "/workspace/.package-job", false).map_err(|e| failed(e.0))?;
+    env.broker
+        .user_job(scope)
+        .map_err(|e| failed(e.to_string()))
+}
+
+async fn fetch_one(
+    fetch: &PrivateFetch,
+    job: &UserJob,
+    store: &PackageStore,
+    name: String,
+    to: PathBuf,
+) -> Result<(String, Option<PathBuf>), ResolveError> {
+    let found = fetch::document(fetch, job.lease(), &name, &to, store.disk()).await?;
+    Ok((name, found.then_some(to)))
+}
+
+/// Fetches the documents of `names` into `folder` and adds them to `documents`, `None` for a name the registry
+/// does not have.
+async fn fetch_documents(
+    store: &PackageStore,
+    env: &FetchEnv,
+    names: Vec<String>,
+    folder: &Path,
+    documents: &mut BTreeMap<String, Option<PathBuf>>,
+) -> Result<(), ResolveError> {
+    for name in &names {
+        // Before it is part of an address.
+        if !name_ok(name) {
+            let shown: String = name.chars().take(214).collect();
+            return Err(ResolveError::Refused(format!(
+                "{} is not a package name.",
+                shown.escape_debug()
+            )));
+        }
+        if documents.contains_key(name) {
+            return Err(ResolveError::Failed(format!(
+                "the converter asked for {name} again"
+            )));
+        }
+    }
+    let urls: Vec<String> = names.iter().map(|n| fetch::document_url(n)).collect();
+    // Over this round's addresses, so no lease outlasts its round.
+    let job = get_job(env, &urls)?;
+    let first = documents.len();
+    let requests: Vec<_> = names
+        .into_iter()
+        .enumerate()
+        // Named by number: a package name is no file name.
+        .map(|(i, name)| {
+            let to = folder.join((first + i).to_string());
+            fetch_one(&env.fetch, &job, store, name, to)
+        })
+        .collect();
+    let fetched: Vec<_> = stream::iter(requests)
+        .buffer_unordered(FETCHES)
+        .try_collect()
+        .await?;
+    documents.extend(fetched);
+    Ok(())
+}
+
+/// The lock, from the registry's documents. Dropping the future ends its requests and its converter and leaves
+/// nothing in the store.
+pub async fn resolve_registry(
+    store: &Arc<PackageStore>,
+    env: &FetchEnv,
+    wanted: &Wanted<'_>,
+) -> Result<String, ResolveError> {
+    let folder = store
+        .staging()
+        .map_err(|e| ResolveError::from(write_failed(e)))?;
+    let stop = StopOnDrop::default();
+    let mut documents = BTreeMap::new();
+    loop {
+        let mut items = asked(wanted);
+        items.extend(documents.iter().map(|(name, path): (&String, &Option<PathBuf>)| {
+            match path {
+                Some(path) => Item::File {
+                    kind: ResolveKind::Document,
+                    name: name.clone(),
+                    path: path.clone(),
+                },
+                None => Item::Record(ResolveRecord::NotFound { name: name.clone() }),
+            }
+        }));
+        let (converter, stopped) = (env.converter.clone(), stop.flag());
+        let answer = tokio::task::spawn_blocking(move || round(&*converter, items, &stopped))
+            .await
+            .map_err(|e| ResolveError::Failed(e.to_string()))??;
+        match answer {
+            Resolved::Lock(lock) => return Ok(lock),
+            Resolved::Refused(why) => return Err(ResolveError::Refused(why)),
+            // Nothing asked for would ask the same again.
+            Resolved::Missing(names) if names.is_empty() => {
+                return Err(ResolveError::Failed("the converter gave no lock".into()))
+            }
+            Resolved::Missing(names) => {
+                fetch_documents(store, env, names, folder.path(), &mut documents).await?;
+            }
+        }
+    }
 }
 
 /// The lock, from stored packages alone; `None` when they are not enough. Blocking.
