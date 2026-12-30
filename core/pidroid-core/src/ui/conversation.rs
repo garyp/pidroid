@@ -42,14 +42,14 @@ pub const MAX_HELD: usize = 1_000;
 /// Most bytes the held entries may take, counted once per entry ([`FeedEntry::held_bytes`]):
 /// the window's other bound, as [`MAX_HELD`].
 pub const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
-/// Most items one [`UiConversation`] carries before "Load earlier" shows more: every commit
+/// Most items one [`UiConversation`] carries before "Show older messages" shows more: every commit
 /// copies the snapshot (the watch, the pump, frb's encoding), so it shows only the newest held
-/// entries. Older held entries stay held and show on "Load earlier".
+/// entries. Older held entries stay held and show on "Show older messages".
 pub const MAX_SNAPSHOT_ITEMS: usize = 200;
 /// Most bytes ([`FeedEntry::held_bytes`]) of the entries one [`UiConversation`] shows before
-/// "Load earlier" shows more.
+/// "Show older messages" shows more.
 pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
-/// Entries one "Load earlier" asks for.
+/// Entries one "Show older messages" asks for.
 pub const EARLIER_PAGE: usize = 50;
 /// Most live tool slots in one push; more is refused `LimitExceeded`.
 pub const MAX_SLOTS: usize = 64;
@@ -1090,7 +1090,7 @@ pub(crate) struct ConvHolder {
     /// The newest window pushed with entries, taken again on the way back to the newest end.
     tail: Option<Window>,
     rev: i64,
-    /// Items and bytes "Load earlier" added to the snapshot's budget
+    /// Items and bytes "Show older messages" added to the snapshot's budget
     /// ([`MAX_SNAPSHOT_ITEMS`], [`MAX_SNAPSHOT_BYTES`]); reset when the held entries are
     /// replaced.
     extra_items: usize,
@@ -1378,8 +1378,8 @@ impl ConvHolder {
     }
 
     /// The index of the oldest held entry the snapshot shows: the newest entries within
-    /// [`MAX_SNAPSHOT_ITEMS`] items and [`MAX_SNAPSHOT_BYTES`] bytes (plus what "Load earlier"
-    /// added), and always the newest one.
+    /// [`MAX_SNAPSHOT_ITEMS`] items and [`MAX_SNAPSHOT_BYTES`] bytes (plus what "Show older
+    /// messages" added), and always the newest one.
     fn shown_from(&self) -> usize {
         let max_items = MAX_SNAPSHOT_ITEMS.saturating_add(self.extra_items);
         let max_bytes = MAX_SNAPSHOT_BYTES.saturating_add(self.extra_bytes);
@@ -2978,7 +2978,7 @@ mod tests {
     }
 
     /// Many small entries: the snapshot carries only the newest [`MAX_SNAPSHOT_ITEMS`] items;
-    /// "Load earlier" shows the held ones a page at a time, and a page from the runtime once
+    /// "Show older messages" shows the held ones a page at a time, and a page from the runtime once
     /// every held entry shows.
     #[test]
     fn snapshot_bounded_by_items() {

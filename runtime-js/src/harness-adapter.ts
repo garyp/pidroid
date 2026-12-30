@@ -1020,8 +1020,8 @@ export async function searchConversations(
 }
 
 /**
- * The UI's "Load earlier": the `limit` newest feed entries of conversation `conversationId` (default: the one the feed
- * shows) before entry `id`, oldest first, and whether more exist.
+ * The UI's "Show older messages": the `limit` newest feed entries of conversation `conversationId` (default: the one
+ * the feed shows) before entry `id`, oldest first, and whether more exist.
  */
 export async function entriesBefore(
   id: string,

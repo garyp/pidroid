@@ -687,8 +687,8 @@ class UiCommand {
 }
 
 /// The conversation as the UI shows it: the newest of the held block's entries (at most
-/// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Load earlier") assembled
-/// into items.
+/// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Show older messages")
+/// assembled into items.
 class UiConversation {
   /// Grows on every change.
   final PlatformInt64 rev;
@@ -698,8 +698,8 @@ class UiConversation {
   final bool hasEarlier;
 
   /// [`crate::app::App::load_earlier`] can add items: held entries are left out, or
-  /// `has_earlier` and an entry is held to page back from. The UI shows "Load earlier" only
-  /// while this is set.
+  /// `has_earlier` and an entry is held to page back from. The UI shows "Show older messages"
+  /// only while this is set.
   final bool canLoadEarlier;
 
   /// The items are of an earlier part of the conversation, and newer entries exist

@@ -931,12 +931,12 @@ void main() {
         canLoadEarlier: true,
       ),
     );
-    await tester.tap(find.text('Load earlier'));
+    await tester.tap(find.text('Show older messages'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['loadEarlier']);
     gateway.conversationController.add(conversation([userItem('u1', 'hi')]));
     await tester.pumpAndSettle();
-    expect(find.text('Load earlier'), findsNothing);
+    expect(find.text('Show older messages'), findsNothing);
   });
 
   group('a window away from the newest end', () {
@@ -948,7 +948,7 @@ void main() {
     testWidgets('load_later_and_jump_to_latest', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away());
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Jump to latest'));
       await tester.pumpAndSettle();
@@ -957,7 +957,7 @@ void main() {
         conversation([userItem('9', 'newest')]),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Load later'), findsNothing);
+      expect(find.text('Show newer messages'), findsNothing);
       expect(find.text('Jump to latest'), findsNothing);
     });
 
@@ -966,7 +966,7 @@ void main() {
       final items = [for (var i = 0; i < 40; i++) userItem('$i', 'message $i')];
       await pumpChat(tester, gateway, conv: away(items));
       final before = tester.getTopLeft(find.text('message 38')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(
         away([
           ...items,
@@ -1014,7 +1014,7 @@ void main() {
       final items = messages(0, 40);
       final gateway = await awayAndWaiting(tester, items);
       final before = tester.getTopLeft(find.text('message 39')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(0, 60)));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -1029,7 +1029,7 @@ void main() {
         toolItem('a'),
         toolItem('b'),
       ]);
-      final later = tester.getBottomLeft(find.text('Load later')).dy;
+      final later = tester.getBottomLeft(find.text('Show newer messages')).dy;
       expect(
         tester.getTopLeft(find.byType(ApprovalCard)).dy,
         greaterThan(later),
@@ -1042,7 +1042,7 @@ void main() {
     testWidgets('a_page_builds_only_the_rows_near_the_screen', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 500)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(0, 700)));
       await tester.pump();
       expect(built().length, lessThan(100));
@@ -1055,7 +1055,7 @@ void main() {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(100, 200)));
       final before = tester.getTopLeft(find.text('message 198')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(150, 250)));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('message 198')).dy, before);
@@ -1079,7 +1079,7 @@ void main() {
           tester.getTopLeft(find.text('message 102')).dy -
           tester.getBottomLeft(find.byType(CustomScrollView)).dy;
       final before = fromBottom();
-      await tester.tap(find.text('Load earlier'));
+      await tester.tap(find.text('Show older messages'));
       gateway.conversationController.add(
         conversation(messages(50, 150), canLoadEarlier: true, hasLater: true),
       );
@@ -1090,7 +1090,7 @@ void main() {
     testWidgets('the_feed_follows_again_at_the_newest_end', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 40)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       // The page reaches the newest end, with the reader there.
       gateway.conversationController.add(conversation(messages(0, 40)));
       await tester.pumpAndSettle();
@@ -1105,7 +1105,7 @@ void main() {
     ) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 40)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(conversation(messages(0, 60)));
       await tester.pumpAndSettle();
       for (var i = 0; i < 5; i++) {

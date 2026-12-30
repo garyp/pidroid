@@ -120,7 +120,7 @@ typedef SurfaceTrack = ({
 /// A conversation is a canvas (`@a2ui/agent` README "Chat and canvas"): a later `render_ui`
 /// call updates a surface where it was created, so the surface shows once, at its creating
 /// row, with every update folded in. An update whose creating call is not loaded (older than
-/// "Load earlier") has no track. A `deleteSurface` folds in too: the row then shows `Removed`
+/// "Show older messages") has no track. A `deleteSurface` folds in too: the row then shows `Removed`
 /// ([SurfaceView]), until a create starts a new track. A delete never touches a pin on Home.
 Map<String, SurfaceTrack> surfaceTracks(UiConversation conv) {
   final tracks = <String, SurfaceTrack>{};
