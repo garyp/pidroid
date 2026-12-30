@@ -1,0 +1,7 @@
+{
+  "name": "uses-packages",
+  "version": "1.0.0",
+  "dependencies": { "yaml": "2.9.1", "leftpad": "npm:left-pad@1.3.0" },
+  "peerDependencies": { "@earendil-works/pi-schema": "^1.0.0" },
+  "devDependencies": { "is-number": "7.0.0" }
+}

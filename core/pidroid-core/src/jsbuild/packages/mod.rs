@@ -4,6 +4,7 @@
 
 mod fetch;
 mod lock;
+mod npm_lock;
 mod store;
 
 use std::fs::File;
@@ -22,6 +23,7 @@ use crate::staged::{TreeWriter, WriteError};
 
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
+pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};
 
 /// What [`add`] downloads and unpacks with.
