@@ -200,6 +200,7 @@ class _StepLine extends StatelessWidget {
           icon: heading.icon,
           name: heading.name,
           summary: heading.summary,
+          tail: heading.tail,
           expanded: false,
         ),
       ),

@@ -138,6 +138,21 @@ void main() {
     expect(renderSummary('{args.q}', {'q': 'a\n  b'}, null), 'a b');
   });
 
+  test('trailing_details_need_whitespace_before_them', () {
+    final glued = summaryParts(
+      '{args.dir}/{details.name}',
+      {'dir': 'a'},
+      {'name': 'b'},
+    );
+    expect(glued, (head: 'a/b', tail: ''));
+    final spaced = summaryParts(
+      '{args.dir}  {details.name}',
+      {'dir': 'a'},
+      {'name': 'b'},
+    );
+    expect(spaced, (head: 'a', tail: 'b'));
+  });
+
   test('view_lookup', () {
     final views = [...declaredViews('web-fetch'), ...declaredViews('fs-tools')];
     expect(

@@ -251,19 +251,24 @@ class _NestedCallRowState extends State<NestedCallRow>
     final scheme = theme.colorScheme;
     final view = viewFor(widget.views, call.name);
     final args = decodeOrNull(call.args);
-    var summary = view != null && args != null
-        ? renderSummary(view.summary, args, call.details)
-        : '';
-    if (summary.isEmpty) summary = oneLine(call.subject ?? '');
+    var (head: summary, :tail) = view != null && args != null
+        ? summaryParts(view.summary, args, call.details)
+        : (head: '', tail: '');
+    bool none() => summary.isEmpty && tail.isEmpty;
+    if (none()) summary = oneLine(call.subject ?? '');
     final parses = call.args == null || _parses(call.args!);
-    if (summary.isEmpty) {
+    if (none()) {
       // Cut arguments read like a direct call's where they can be closed again.
       final readable = parses ? call.args : _closeCutJson(call.args!);
       final closed = parses ? null : decodeOrNull(readable);
       if (view != null && closed != null) {
-        summary = renderSummary(view.summary, closed, call.details);
+        (head: summary, :tail) = summaryParts(
+          view.summary,
+          closed,
+          call.details,
+        );
       }
-      if (summary.isEmpty) summary = argsSummary(readable ?? call.args);
+      if (none()) summary = argsSummary(readable ?? call.args);
     }
     final shortened = call.argsCut || !parses;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
@@ -314,6 +319,7 @@ class _NestedCallRowState extends State<NestedCallRow>
                                     ? 0.75
                                     : 0.6,
                                 summary: summary,
+                                tail: tail,
                                 expanded: _expanded,
                               ),
                             ),

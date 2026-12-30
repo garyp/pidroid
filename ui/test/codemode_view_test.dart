@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
@@ -11,7 +12,7 @@ import 'package:pidroid/conversation/tool_view.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'surfaces.dart';
-import 'tool_view_test.dart' show builtViews;
+import 'tool_view_test.dart' show builtViews, pumpRow;
 
 final longPath = '/files/repos/${'a-long-folder-name/' * 6}__init__.py';
 
@@ -139,8 +140,77 @@ void main() {
         'details': {'progress': '· Receiving 45%'},
       },
     ]);
+    expect(inNested(find.text('clone /files/repos/linux')), findsOneWidget);
+    expect(inNested(find.text('· Receiving 45%')), findsOneWidget);
+  });
+
+  testWidgets('a_long_folder_is_cut_before_the_progress', (tester) async {
+    const progress = '· Finding files 45%';
+    final dir = '/files/repos/${'a-long-folder-name/' * 3}pidroid';
+    for (final scale in [1.0, 2.0]) {
+      for (final status in ['running', 'done']) {
+        // A new row, collapsed again.
+        await tester.pumpWidget(const SizedBox());
+        await pumpScript(
+          tester,
+          [
+            {
+              'name': 'git',
+              'args': jsonEncode({'op': 'checkout', 'dir': dir}),
+              'status': status == 'done' ? 'ok' : status,
+              'taskId': '11',
+              'details': {'progress': progress},
+            },
+          ],
+          status: status,
+          textScale: scale,
+        );
+        if (status == 'done') await tap(tester, find.byTooltip('Show output'));
+        final reason = '$status at $scale';
+        final words = tester.renderObject<RenderParagraph>(
+          inNested(find.textContaining('Finding files')),
+        );
+        expect(words.didExceedMaxLines, isFalse, reason: reason);
+        final folder = tester.renderObject<RenderParagraph>(
+          inNested(find.textContaining('checkout')),
+        );
+        expect(folder.didExceedMaxLines, isTrue, reason: reason);
+        expect(tester.takeException(), isNull, reason: reason);
+      }
+    }
+  });
+
+  testWidgets('a_direct_call_keeps_its_progress_whole_too', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpRow(
+      tester,
+      UiItem(
+        key: 'tool:g1',
+        kind: UiItemKind.tool,
+        text: '',
+        tool: UiToolCall(
+          callId: 'g1',
+          name: 'git',
+          argsJson: jsonEncode({'op': 'checkout', 'dir': longPath}),
+          done: true,
+          isError: false,
+          detailsJson: jsonEncode({'progress': '· Finding files 45%'}),
+        ),
+        redacted: false,
+        truncatedBytes: 0,
+      ),
+      builtViews(),
+    );
+    final words = tester.renderObject<RenderParagraph>(
+      find.textContaining('Finding files'),
+    );
+    expect(words.didExceedMaxLines, isFalse);
+    // Expanded, the summary reads as one text.
+    await tap(tester, find.byTooltip('Show output'));
     expect(
-      inNested(find.text('clone /files/repos/linux · Receiving 45%')),
+      find.textContaining(RegExp(r'^checkout /files/.*… · Finding files 45%$')),
       findsOneWidget,
     );
   });
