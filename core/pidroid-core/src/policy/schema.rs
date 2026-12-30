@@ -93,7 +93,8 @@ const SCHEMA: &str = r#"
 
     -- The broker's grants and approvals. A grant is a verb and a path, matched by prefix or
     -- exactly (`match_kind`: MATCH is an SQLite keyword); deny and ask grants are only at a
-    -- family root (B5). `args_pin`: a Once lease's card arguments. `conversation`: the thread
+    -- family root (B5). `args_pin`: the only request arguments the grant covers, on a Once lease
+    -- its card's, and on a lasting grant of the package look-up none. `conversation`: the thread
     -- root id of a `conversation` grant. `label`: an item grant's display name.
     CREATE TABLE grants (
         id INTEGER PRIMARY KEY,

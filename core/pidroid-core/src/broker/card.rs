@@ -448,6 +448,12 @@ fn is_registry_origin(path: &ResourcePath) -> bool {
     path_url(path).is_some_and(|url| url.strip_suffix('/').unwrap_or(&url) == REGISTRY)
 }
 
+/// Whether `req` is the package look-up's: a read of the npm registry's origin that names no page. A lasting Allow
+/// of it is pinned to that, so it lets no page of the registry be read, its root page included.
+pub(super) fn is_package_look_up(req: &Request) -> bool {
+    req.verb() == Verb::Read && req.args().is_empty() && is_registry_origin(req.target())
+}
+
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
 pub fn grant_sentence(g: &Grant) -> String {
     let (path, exact) = (&g.path, g.matching == Match::Exact);
@@ -469,9 +475,9 @@ pub fn grant_sentence(g: &Grant) -> String {
                 (_, false) => format!("Read files in {x} and below"),
             }
         }
-        // The exact grant on the registry's origin path is what the package look-up's card mints: it covers no
-        // package's document, and lets the look-up run without asking (`ext::lookup`).
-        Root::Net if exact && g.verb == Verb::Read && is_registry_origin(path) => {
+        // What the package look-up's card mints ([`is_package_look_up`]): it covers no page, and lets the look-up
+        // run without asking (`ext::lookup`).
+        Root::Net if exact && g.verb == Verb::Read && g.args_pin.is_some() && is_registry_origin(path) => {
             "Look up packages on npm".into()
         }
         Root::Net => {
