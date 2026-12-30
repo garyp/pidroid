@@ -531,3 +531,136 @@ fn a_stored_package_keeps_that_it_has_an_install_script() {
         "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
     );
 }
+
+/// The lock of `dependencies` over `documents`, starting from `previous`.
+fn again(previous: &str, dependencies: Value, documents: &[ResolveRecord]) -> Value {
+    let mut records = vec![
+        root(dependencies),
+        ResolveRecord::Previous(previous.as_bytes().to_vec()),
+    ];
+    records.extend_from_slice(documents);
+    lock(&records)
+}
+
+/// A lock of `a` 1.0.0 (which needs `c` 1.0.0), made when nothing newer was there.
+fn locked_at_the_first_versions() -> String {
+    let Resolved::Lock(text) = resolve(&[
+        root(json!({"a": "^1"})),
+        document("a", &[("1.0.0", needs(json!({"c": "^1"})))]),
+        document("c", &[("1.0.0", json!({}))]),
+    ]) else {
+        panic!("no lock")
+    };
+    text
+}
+
+/// The same registry later, with a newer `a` and `c`, and a `b`.
+fn later() -> Vec<ResolveRecord> {
+    vec![
+        document(
+            "a",
+            &[
+                ("1.0.0", needs(json!({"c": "^1"}))),
+                ("1.1.0", needs(json!({"c": "^1"}))),
+            ],
+        ),
+        document("b", &[("1.0.0", needs(json!({"c": "^1"})))]),
+        document("c", &[("1.0.0", json!({})), ("1.2.0", json!({}))]),
+    ]
+}
+
+#[test]
+fn a_new_dependency_leaves_the_locked_versions() {
+    let lock = again(
+        &locked_at_the_first_versions(),
+        json!({"a": "^1", "b": "^1"}),
+        &later(),
+    );
+    assert_eq!(
+        places(&lock),
+        [
+            "node_modules/a 1.0.0",
+            "node_modules/b 1.0.0",
+            "node_modules/c 1.0.0",
+        ]
+    );
+}
+
+#[test]
+fn a_raised_range_moves_its_package() {
+    let lock = again(
+        &locked_at_the_first_versions(),
+        json!({"a": "^1.1"}),
+        &later(),
+    );
+    assert_eq!(lock["packages"]["node_modules/a"]["version"], "1.1.0");
+}
+
+#[test]
+fn a_removed_dependency_leaves_no_entry() {
+    let lock = again(
+        &locked_at_the_first_versions(),
+        json!({"b": "^1"}),
+        &later(),
+    );
+    assert!(lock["packages"].get("node_modules/a").is_none());
+    assert_eq!(lock["packages"][""]["dependencies"], json!({"b": "^1"}));
+}
+
+#[test]
+fn a_locked_package_with_no_document_is_missing() {
+    let records = [
+        root(json!({"a": "^1"})),
+        ResolveRecord::Previous(locked_at_the_first_versions().into_bytes()),
+    ];
+    assert_eq!(missing(&records), ["a", "c"]);
+}
+
+#[test]
+fn a_shared_package_in_a_locked_entry_keeps_the_lock() {
+    let records = [
+        root(json!({"a": "^1"})),
+        shared("react", "18.3.1"),
+        document(
+            "a",
+            &[("1.0.0", json!({"peerDependencies": {"react": "^18"}}))],
+        ),
+    ];
+    let Resolved::Lock(previous) = resolve(&records) else {
+        panic!("no lock")
+    };
+    let mut later = vec![ResolveRecord::Previous(previous.into_bytes())];
+    later.push(records[0].clone());
+    later.push(records[1].clone());
+    later.push(document(
+        "a",
+        &[
+            ("1.0.0", json!({"peerDependencies": {"react": "^18"}})),
+            ("1.1.0", json!({})),
+        ],
+    ));
+    let lock = lock(&later);
+    assert_eq!(lock["packages"]["node_modules/a"]["version"], "1.0.0");
+}
+
+/// A lock that cannot be read, or names what is no longer there, is as none.
+#[test]
+fn a_previous_lock_that_gives_nothing_is_left_aside() {
+    let without = lock(&[&[root(json!({"a": "^1"}))], later().as_slice()].concat());
+    let gone = locked_at_the_first_versions().replace("\"1.0.0\"", "\"0.9.0\"");
+    for previous in [
+        "",
+        "[]",
+        "{}",
+        r#"{"packages": {"": 1}}"#,
+        r#"{"packages": {"": {"dependencies": {"a": "^1"}}, "node_modules/a": 5}}"#,
+        r#"{"packages": {"": {"dependencies": {"a": "^1"}}, "node_modules/a": {"version": "x"}}}"#,
+        gone.as_str(),
+    ] {
+        assert_eq!(
+            again(previous, json!({"a": "^1"}), &later()),
+            without,
+            "{previous}"
+        );
+    }
+}

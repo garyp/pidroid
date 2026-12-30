@@ -37,6 +37,21 @@ fn shown(text: &str) -> String {
         .to_string()
 }
 
+/// Whether the lock `lock_json` was made from a `package.json` that asks for `declared`: its own
+/// package's entry asks for the same. `false` for a lock that does not read.
+pub fn made_from(lock_json: &[u8], declared: &Declared) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(lock_json) else {
+        return false;
+    };
+    value
+        .get("packages")
+        .and_then(|packages| packages.get(""))
+        .and_then(Value::as_object)
+        .is_some_and(|root| {
+            Declared::of(root, "`package-lock.json`").is_ok_and(|asked| asked == *declared)
+        })
+}
+
 /// The package a spec belongs to: `@s/n/sub` -> `@s/n`.
 pub fn package_of(spec: &str) -> &str {
     let slashes = if spec.starts_with('@') { 2 } else { 1 };

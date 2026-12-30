@@ -16,8 +16,8 @@ use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
 use pidroid_core::egress::{Egress, EgressConfig};
 use pidroid_core::jsbuild::packages::{
-    add, build, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock, LockEntry,
-    PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
+    add, build, made_from, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock,
+    LockEntry, PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
@@ -962,4 +962,21 @@ fn a_dependency_on_a_folder_stays_in_its_entry_and_is_refused() {
     let declared = Declared::parse(root.to_string().as_bytes()).unwrap();
     let refused = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap_err();
     assert!(refused.0.contains('x'), "{refused}");
+}
+
+#[test]
+fn a_lock_is_made_from_what_its_root_entry_asks_for() {
+    let (root, lock) = resolved_lock(json!({"a": "^1"}), &[("a", json!({}))]);
+    let declared = |text: String| Declared::parse(text.as_bytes()).unwrap();
+    assert!(made_from(lock.as_bytes(), &declared(root.to_string())));
+    let changed = json!({"dependencies": {"a": "^2"}}).to_string();
+    assert!(!made_from(lock.as_bytes(), &declared(changed)));
+    let moved = json!({"peerDependencies": {"a": "^1"}}).to_string();
+    assert!(!made_from(lock.as_bytes(), &declared(moved)));
+    for unreadable in ["", "[]", "{}", r#"{"packages":{"":{"dependencies":1}}}"#] {
+        assert!(
+            !made_from(unreadable.as_bytes(), &declared("{}".into())),
+            "{unreadable}"
+        );
+    }
 }
