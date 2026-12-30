@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -184,6 +186,30 @@ void main() {
     expect(gateway.calls, contains('retryDiff(prop_1, digest1)'));
     expect(line('+compared'), findsOneWidget);
     expect(find.text(tryAgainLabel), findsNothing);
+  });
+
+  testWidgets('a_page_of_files_asked_for_before_a_retry_is_dropped', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [row('PiDroid closed', kind: 'closed')],
+      ]
+      ..nextDiffFiles = [file('a.ts', 0), file('b.ts', 0), file('c.ts', 0)];
+    await pumpScreen(tester, gateway);
+    final held = gateway.holdFiles = Completer<void>();
+    await tester.tap(find.text(jumpToFileLabel));
+    await tester.pump();
+    gateway.nextDiffFiles = [file('x.ts', 0), file('y.ts', 0)];
+    await tester.tap(find.text(tryAgainLabel));
+    await tester.pumpAndSettle();
+    held.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(jumpToFileLabel));
+    await tester.pumpAndSettle();
+    expect(find.text('x.ts'), findsOneWidget);
+    expect(find.text('y.ts'), findsOneWidget);
+    expect(find.text('c.ts'), findsNothing);
   });
 
   testWidgets('a_refused_retry_shows_its_message', (tester) async {

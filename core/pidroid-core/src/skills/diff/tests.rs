@@ -107,7 +107,7 @@ fn a_card_follows_what_the_process_died_comparing() {
     let guard = crate::datadir::diff_guard_dir(dir.path());
     let spools = crate::datadir::diff_cache_dir(dir.path());
     std::fs::create_dir_all(&guard).unwrap();
-    std::fs::write(guard.join(marker_name("big.txt", None, Some(&big))), "").unwrap();
+    std::fs::write(guard.join(marker_name("big.txt", None, Some(&big[..]))), "").unwrap();
     std::fs::remove_dir_all(&spools).unwrap();
     let spool = skills
         .proposal_spool("trip", Some(&card.diff_digest))
@@ -121,6 +121,30 @@ fn a_card_follows_what_the_process_died_comparing() {
     let card = skills.proposals().remove(0);
     assert_eq!(card.diff_unreadable, 0);
     assert!(card.diff_rows > 290_000);
+
+    // The card counts a file left out, and the spool has it compared: opening the diff brings the card up to date,
+    // whether the spool has to be made or is there already.
+    let open = || {
+        skills
+            .proposal_spool("trip", Some(&card.diff_digest))
+            .unwrap()
+            .unwrap();
+        skills.proposals()[0].diff_unreadable
+    };
+    let spool = spools.join(&card.diff_digest);
+    let compared = std::fs::read(&spool).unwrap();
+    let marker = guard.join(marker_name("big.txt", None, Some(&big[..])));
+    std::fs::write(&marker, "").unwrap();
+    std::fs::remove_file(&spool).unwrap();
+    assert_eq!(open(), 1);
+    let left_out = std::fs::read(&spool).unwrap();
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::remove_file(&spool).unwrap();
+    assert_eq!(open(), 0, "made again");
+    std::fs::write(&spool, left_out).unwrap();
+    assert_eq!(open(), 1, "there, with more left out");
+    std::fs::write(&spool, compared).unwrap();
+    assert_eq!(open(), 0, "there, with less left out");
 }
 
 /// The diff an update shows and the files Turn on checks for come from one read.

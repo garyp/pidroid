@@ -305,10 +305,12 @@ fn install_base_from(
         JsDirError::Io(m) => io::Error::other(m),
     })?;
     let t = std::time::Instant::now();
+    let previous = std::fs::read_to_string(js.join(BASE_DIR).join(crate::resources::STAMP)).ok();
     let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, sync)?;
     let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
-    // A base unpacked anew is another build of the app, which may compare what an earlier one could not.
-    if unpacked {
+    // Another build of the app may compare what an earlier one could not. A base unpacked where there was no stamp is
+    // a first install or the repair of a damaged one ([`BaseTree::reinstall`]), not another build.
+    if unpacked && previous.is_some_and(|s| s != sha256) {
         clear_diff_guard(root);
     }
     let dir = js.join(BASE_DIR);
@@ -430,6 +432,13 @@ mod tests {
         std::fs::write(base.dir.join(crate::resources::STAMP), "another build").unwrap();
         install_base(root.path()).unwrap();
         assert!(!marker.exists());
+        // Repairing this build's damaged base is not another build.
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        let (first, _) = base.manifest.files.iter().next().unwrap();
+        std::fs::write(base.dir.join(first), b"damaged").unwrap();
+        base.load_tree_verified().unwrap();
+        assert!(marker.exists(), "a repair");
     }
 
     #[test]

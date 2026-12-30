@@ -8,9 +8,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use super::{lock, plain_text, read_with, Skills, Snapshot, StagedReview, LOG, SKILL_RULES};
-use crate::ext::proposal::{card_diff, unshown, CardDiff};
+use crate::ext::proposal::{card_diff, unshown, CardDiff, PREVIEW_ROWS};
 use crate::review::diff::{self, Bounds, Files, Spool};
-use crate::ui::api::types::{UiDiffLine, UiDiffOf};
+use crate::ui::api::types::{UiDiffLine, UiDiffOf, UiSkillProposal};
 
 /// What a proposal compares with the installed files.
 struct Proposal {
@@ -45,6 +45,19 @@ pub(super) fn preview(card: &CardDiff) -> Vec<UiDiffLine> {
 
 pub(super) fn count(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Whether the card `view` says what `spool` holds.
+fn says(view: &UiSkillProposal, spool: &Spool) -> io::Result<bool> {
+    let summary = spool.summary();
+    let preview = spool.preview(PREVIEW_ROWS)?;
+    Ok(view.diff_rows == count(summary.rows)
+        && view.diff_unreadable == count(summary.unreadable)
+        && view
+            .preview
+            .iter()
+            .map(|r| (r.kind.as_str(), &r.text, r.continued))
+            .eq(preview.iter().map(|r| (r.kind, &r.text, r.continued))))
 }
 
 impl Skills {
@@ -220,25 +233,26 @@ impl Skills {
         id: &str,
         digest: Option<&str>,
     ) -> io::Result<Option<Spool>> {
-        let shown = lock(&self.proposals)
+        let view = lock(&self.proposals)
             .iter()
             .find(|(p, _)| p.id == id)
-            .map(|(p, _)| p.diff_digest.clone())
-            .filter(|d| !d.is_empty());
-        let Some(shown) = shown.filter(|s| digest.is_none_or(|d| d == s)) else {
+            .map(|(p, _)| p.clone())
+            .filter(|p| !p.diff_digest.is_empty());
+        let Some(view) = view.filter(|v| digest.is_none_or(|d| d == v.diff_digest)) else {
             return Ok(None);
         };
+        let shown = view.diff_digest.clone();
         let dir = self.diff_place().0;
+        // The same two sides can spool differently: a file the process died comparing is left out until it is compared
+        // again. A spool that is not what the card says goes the way of a missing one.
         if let Ok(spool) = Spool::at(&dir, &shown) {
-            return Ok(Some(spool));
+            if says(&view, &spool)? {
+                return Ok(Some(spool));
+            }
         }
         let Some(proposal) = self.proposal(id) else {
             return Ok(None);
         };
-        let said = lock(&self.proposals)
-            .iter()
-            .find(|(p, _)| p.id == id)
-            .map_or(0, |(p, _)| p.diff_unreadable);
         let installed = self.installed(&proposal.name);
         // As `attach_proposals` does: a skill already written would compare equal to itself.
         let compares = installed.digest() != Some(proposal.snapshot.digest());
@@ -248,11 +262,11 @@ impl Skills {
             self.put_on_card(id, &card, &installed);
             return Ok(None);
         }
-        // A comparison the process died in since the card was made is left out now: the card says so too.
-        if count(card.unreadable.len() as u64) > said {
+        let spool = Spool::at(&dir, &shown)?;
+        if !says(&view, &spool)? {
             self.put_on_card(id, &card, &installed);
         }
-        Spool::at(&dir, &shown).map(Some)
+        Ok(Some(spool))
     }
 
     /// The spool of the diff that the staged review `id` shows, as [`Skills::proposal_spool`]. `None` when the review

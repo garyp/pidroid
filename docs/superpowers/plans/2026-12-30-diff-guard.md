@@ -12,10 +12,13 @@ architect; upstream has nothing for this (it is PiDroid's own spool, `core/pidro
   with a row of kind `closed`. The spool index keeps the marker's name.
 - Bridge `retry_diff(of, digest)`: removes the markers the spool names and the spool, and brings the card that holds
   counts up to date (extension review: rebuilt; skill proposal: compared again). The screen reloads.
-- A spool made with more unreadable files than its card says updates the card (extension review, skill proposal).
+- A waiting card that does not say what its spool holds (rows, unreadable files, preview, and for an extension which
+  skills are shown in full) is brought up to date when the diff is opened (extension review, skill proposal).
+- A skill's review in Settings reads the count again when its diff screen closes.
 - UI: the chunk holding a `closed` row has "Try again" under it (a skipped file is alone in its chunk).
 - The folder is cleared when the base of PiDroid's JavaScript is unpacked anew (`jsbuild/source.rs`,
-  `install_base_from`), which is what a new app build does. It is outside `cache/diffs`, not in the export's
+  `install_base_from`), which is what a new app build does; a first install and the repair of a damaged base do not.
+  It is outside `cache/diffs`, not in the export's
   allow-list, and Android backup is off.
 - Limits audit: rows for the diff constants. pid-1m5w: note.
 

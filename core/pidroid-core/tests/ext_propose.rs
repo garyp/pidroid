@@ -994,6 +994,33 @@ async fn a_file_the_app_died_comparing_is_compared_again_when_asked() {
     })
     .await;
 
+    // The card counts a file left out, and the spool has it compared: opening the diff brings the card up to date,
+    // whether the spool has to be made or is there already.
+    let spool = dir.path().join("cache/diffs").join(&card.ui.diff_digest);
+    let guard = dir.path().join("diff-guard");
+    let forget = || {
+        for marker in std::fs::read_dir(&guard).unwrap() {
+            std::fs::remove_file(marker.unwrap().path()).unwrap();
+        }
+    };
+    let counts = |n| {
+        inbox_until(&app, "the card to follow", move |i| {
+            i.reviews().first().is_some_and(|r| r.diff_unreadable == n)
+        })
+    };
+    let left_out = std::fs::read(&spool).unwrap();
+    forget();
+    std::fs::remove_file(&spool).unwrap();
+    app.diff_summary(of.clone()).await.unwrap();
+    counts(0).await;
+    let compared = std::fs::read(&spool).unwrap();
+    std::fs::write(&spool, left_out).unwrap();
+    app.diff_summary(of.clone()).await.unwrap();
+    counts(1).await;
+    std::fs::write(&spool, compared).unwrap();
+    app.diff_summary(of.clone()).await.unwrap();
+    counts(0).await;
+
     // A diff that was replaced is not retried.
     assert!(app.retry_diff(of, "0".repeat(64)).await.is_err());
 }

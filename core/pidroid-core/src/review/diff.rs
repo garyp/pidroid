@@ -432,9 +432,22 @@ pub(crate) fn text_digest(text: &str) -> String {
     digest(FORMAT | 1 << 31, Some(text), &none, &none)
 }
 
+/// [`digest_fields`] of the files of either side.
+fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
+    let files = paths(old, new).into_iter().map(|path| {
+        let (o, n) = (old.get(path), new.get(path));
+        (path.as_str(), o.map(Vec::as_slice), n.map(Vec::as_slice))
+    });
+    digest_fields(format, note, files)
+}
+
 /// SHA-256, in hex, over `format`, the note, then each path with its old and new side, each length-prefixed. A missing
 /// note, or a side that has no such file, has a length nothing has.
-fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
+fn digest_fields<'a>(
+    format: u32,
+    note: Option<&str>,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>, Option<&'a [u8]>)>,
+) -> String {
     let mut sha = Sha256::new();
     sha.update(format.to_le_bytes());
     let mut field = |bytes: Option<&[u8]>| {
@@ -442,10 +455,10 @@ fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
         sha.update(bytes.unwrap_or_default());
     };
     field(note.map(str::as_bytes));
-    for path in paths(old, new) {
+    for (path, old, new) in files {
         field(Some(path.as_bytes()));
-        field(old.get(path).map(Vec::as_slice));
-        field(new.get(path).map(Vec::as_slice));
+        field(old);
+        field(new);
     }
     crate::skills::hex(&sha.finalize())
 }
@@ -555,7 +568,12 @@ fn write_file<W: Write>(
         return w.left_out(entry, "context", &row);
     }
     let guard = bounds.guard.as_deref().filter(|_| needed > GUARD_FLOOR);
-    let _under_way = match guard.map(|dir| (dir, marker_name(path, old, new))) {
+    // Nothing in the size of the files is allocated until the marker is there: the kill may come from that.
+    let name = |dir| {
+        let (old, new) = (old.map(Vec::as_slice), new.map(Vec::as_slice));
+        (dir, marker_name(path, old, new))
+    };
+    let _under_way = match guard.map(name) {
         Some((dir, name)) if dir.join(&name).exists() => {
             entry.marker = Some(name);
             let row = format!("PiDroid closed while comparing this file: {sizes}");
@@ -596,14 +614,8 @@ fn write_file<W: Write>(
 }
 
 /// The name of the marker of comparing `old` and `new` as `path`.
-pub(crate) fn marker_name(path: &str, old: Option<&Vec<u8>>, new: Option<&Vec<u8>>) -> String {
-    let side = |bytes: Option<&Vec<u8>>| -> Files {
-        bytes
-            .map(|b| (path.to_owned(), b.clone()))
-            .into_iter()
-            .collect()
-    };
-    digest(FORMAT, None, &side(old), &side(new))
+pub(crate) fn marker_name(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> String {
+    digest_fields(FORMAT, None, [(path, old, new)])
 }
 
 /// A comparison under way: an empty file that goes when the comparison is over, and stays when the process dies.
@@ -1338,7 +1350,11 @@ mod tests {
 
     fn mark(guard: &Path, path: &str, old: &Files, new: &Files) {
         std::fs::create_dir_all(guard).unwrap();
-        let name = marker_name(path, old.get(path), new.get(path));
+        let name = marker_name(
+            path,
+            old.get(path).map(Vec::as_slice),
+            new.get(path).map(Vec::as_slice),
+        );
         std::fs::write(guard.join(name), "").unwrap();
     }
 
@@ -1374,7 +1390,11 @@ mod tests {
         w.end_run().unwrap();
         assert_eq!(
             w.out.seen,
-            [marker_name("big", old.get("big"), new.get("big"))]
+            [marker_name(
+                "big",
+                old.get("big").map(Vec::as_slice),
+                new.get("big").map(Vec::as_slice)
+            )]
         );
         assert!(entries(&guard).is_empty(), "removed after");
     }

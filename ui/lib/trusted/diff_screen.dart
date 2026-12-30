@@ -107,6 +107,9 @@ class _DiffListState extends State<DiffList> {
   final _files = <UiDiffFile>[];
   bool _moreFiles = true;
   bool _readingFiles = false;
+
+  /// Goes up each time the diff is read anew: a page asked for before is not of this one.
+  int _generation = 0;
   bool _listOpen = false;
 
   late String? _digest = widget.digest;
@@ -160,8 +163,10 @@ class _DiffListState extends State<DiffList> {
     if (!mounted) return;
     setState(() {
       _heights.clear();
+      _generation++;
       _files.clear();
       _moreFiles = true;
+      _readingFiles = false;
       _listOpen = false;
       _digest = widget.digest;
       _chunks = null;
@@ -174,21 +179,22 @@ class _DiffListState extends State<DiffList> {
   Future<void> _readFiles() async {
     if (_readingFiles || !_moreFiles) return;
     _readingFiles = true;
+    final generation = _generation;
     try {
       final page = await widget.gateway.diffFiles(
         widget.of,
         _digest!,
         _files.length,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _files.addAll(page);
         _moreFiles = page.isNotEmpty;
       });
     } on UiError catch (e) {
-      _fail(e);
+      if (generation == _generation) _fail(e);
     } finally {
-      _readingFiles = false;
+      if (generation == _generation) _readingFiles = false;
     }
   }
 

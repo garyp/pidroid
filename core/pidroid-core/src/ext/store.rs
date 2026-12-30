@@ -218,7 +218,7 @@ impl ExtensionStore {
     #[cfg(feature = "test-hooks")]
     pub fn debug_mark_diff(&self, path: &str, new: &[u8]) {
         let guard = self.dir.diff_guard_dir();
-        let name = diff::marker_name(path, None, Some(&new.to_vec()));
+        let name = diff::marker_name(path, None, Some(new));
         std::fs::create_dir_all(&guard).expect("the folder");
         std::fs::write(guard.join(name), "").expect("a marker");
     }

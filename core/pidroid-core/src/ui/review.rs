@@ -4,7 +4,7 @@ use std::sync::{Arc, PoisonError};
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
-use crate::ext::proposal::{sides, ProposalCard, NOT_STORED};
+use crate::ext::proposal::{clean, sides, ProposalCard, NOT_STORED, PREVIEW_ROWS};
 use crate::ext::review::{rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::{history, InstallError};
@@ -218,6 +218,7 @@ fn card_spool(
 ) -> Result<Spool, AppError> {
     let dir = store.diff_dir();
     if let Ok(spool) = Spool::at(&dir, &card.diff_digest) {
+        follow(store, review, card, &spool)?;
         return Ok(spool);
     }
     store.before_diff_build();
@@ -243,10 +244,7 @@ fn card_spool(
         .is_some_and(|c| c.diff_digest == card.diff_digest);
     let spool = match built {
         Ok(spool) if stands && spool.summary().digest == card.diff_digest => {
-            // A comparison the process died in since the card was made is left out now: the card says so too.
-            if spool.summary().unreadable > card.diff_unreadable && review.state == State::Waiting {
-                rebuild(store, review).map_err(AppError::Failed)?;
-            }
+            follow(store, review, card, &spool)?;
             return Ok(spool);
         }
         built if stands => built?,
@@ -263,6 +261,42 @@ fn card_spool(
         rebuild(store, review).map_err(AppError::Failed)?;
     }
     Err(replaced())
+}
+
+/// Builds the card of waiting `review` again when it does not say what its diff's `spool` holds. The same two sides
+/// can spool differently: a file the process died comparing is left out until it is compared again.
+fn follow(
+    store: &ExtensionStore,
+    review: &Review,
+    card: &ProposalCard,
+    spool: &Spool,
+) -> Result<(), AppError> {
+    if review.state != State::Waiting {
+        return Ok(());
+    }
+    let preview = spool.preview(PREVIEW_ROWS).map_err(storage_error)?;
+    let summary = spool.summary();
+    let same_preview = card
+        .preview
+        .iter()
+        .map(|r| (r.kind.as_str(), &r.text, r.continued))
+        .eq(preview.iter().map(|r| (r.kind, &r.text, r.continued)));
+    let left_out = |root: &str| {
+        let prefix = clean(&format!("{root}/"));
+        spool.unreadable().any(|p| p.starts_with(&prefix))
+    };
+    let same_skills = card
+        .skills
+        .iter()
+        .all(|s| s.shown_in_full != left_out(&s.root));
+    if card.diff_rows == summary.rows
+        && card.diff_unreadable == summary.unreadable
+        && same_preview
+        && same_skills
+    {
+        return Ok(());
+    }
+    rebuild(store, review).map_err(AppError::Failed)
 }
 
 fn storage_error(e: std::io::Error) -> AppError {
