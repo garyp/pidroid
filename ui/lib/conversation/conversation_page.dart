@@ -821,7 +821,7 @@ class _ConversationPageState extends State<ConversationPage> {
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
-    List<Widget> entries(List<FeedPart> parts) => [
+    List<Widget> entries(List<FeedPart> parts, List<FeedPart> waiting) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -839,8 +839,10 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load later'),
           ),
         ),
-        // What waits on the user and whose row is not held here (a command's run, a
-        // review) stays in the chat.
+        // What waits on the user and whose row is not held here (a call, a command's run,
+        // a review) stays in the chat, below the button: it does not follow the last row
+        // held.
+        for (final part in waiting) ..._part(part, conv, tracks, timedReplies),
         ..._cards(_unheldCards(conv, overlaid)),
       ],
       if (shownLive.retryAtMs case final at?)
@@ -892,17 +894,26 @@ class _ConversationPageState extends State<ConversationPage> {
       builder: (context, slots, live) {
         // Questions are marked before grouping, so a run's line counts them.
         final asking = slots?.askingTasks ?? const <String>[];
-        final parts = groupSteps([
-          for (final row in overlaid.map((r) => asked(r, asking)))
-            // A call the conversation does not hold here shows only what waits on the user.
-            if (!conv.hasLater ||
-                row.item != null ||
-                row.approvals.isNotEmpty ||
-                row.askingTasks.isNotEmpty)
-              row,
-        ], busy: _live.busy);
-        _keepOpen(conv, parts);
-        final feed = _feed(entries(parts), detached: conv.hasLater);
+        final rows = [for (final row in overlaid) asked(row, asking)];
+        // At an earlier part, a call the conversation does not hold here shows only what
+        // waits on the user, in runs of its own.
+        bool held(ChatRow row) => !conv.hasLater || row.item != null;
+        final parts = groupSteps(
+          rows.where(held).toList(),
+          busy: !conv.hasLater && _live.busy,
+        );
+        final waiting = groupSteps(
+          [
+            for (final row in rows)
+              if (!held(row) &&
+                  (row.approvals.isNotEmpty || row.askingTasks.isNotEmpty))
+                row,
+          ],
+          busy: _live.busy,
+          before: 'later',
+        );
+        _keepOpen(conv, [...parts, ...waiting]);
+        final feed = _feed(entries(parts, waiting), detached: conv.hasLater);
         _jumpWhenHeld(conv.conversationId);
         _revealTallCards(overlaid);
         return Column(
@@ -994,7 +1005,12 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_recenter || (_center != null && !ids.contains(_center))) {
       _recenter = false;
       // The newest built row that stays: the rows under it are the fewest to change slivers.
-      final held = ids.where(_canCentre).toSet();
+      // A later page goes in above **Load later**, so no row from there on can be it.
+      final later = ids.indexOf('later');
+      final held = ids
+          .take(later < 0 ? ids.length : later)
+          .where(_canCentre)
+          .toSet();
       final at = _scroll.rows().where((r) => held.contains(r.id)).firstOrNull;
       _center = at?.id;
       _scroll.centerAt(at?.up ?? 0);

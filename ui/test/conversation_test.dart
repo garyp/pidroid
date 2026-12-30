@@ -988,6 +988,57 @@ void main() {
     ScrollPosition position(WidgetTester tester) =>
         tester.state<ScrollableState>(find.byType(Scrollable).first).position;
 
+    // A call waiting for approval whose row the window does not hold.
+    Future<FakeGateway> awayAndWaiting(
+      WidgetTester tester,
+      List<UiItem> items,
+    ) async {
+      final gateway = FakeGateway();
+      await pumpChat(
+        tester,
+        gateway,
+        conv: away(items),
+        state: live(
+          slots: [slot('w', taskId: 'task_1', status: 'sleeping')],
+        ),
+        approvals: [fsApproval(conversationId: '1')],
+        settle: false,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      return gateway;
+    }
+
+    testWidgets('load_later_with_a_call_waiting_keeps_the_rows', (
+      tester,
+    ) async {
+      final items = messages(0, 40);
+      final gateway = await awayAndWaiting(tester, items);
+      final before = tester.getTopLeft(find.text('message 39')).dy;
+      await tester.tap(find.text('Load later'));
+      gateway.conversationController.add(away(messages(0, 60)));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.getTopLeft(find.text('message 39')).dy, before);
+    });
+
+    testWidgets('a_waiting_call_not_held_shows_below_load_later', (
+      tester,
+    ) async {
+      await awayAndWaiting(tester, [
+        userItem('1', 'first'),
+        toolItem('a'),
+        toolItem('b'),
+      ]);
+      final later = tester.getBottomLeft(find.text('Load later')).dy;
+      expect(
+        tester.getTopLeft(find.byType(ApprovalCard)).dy,
+        greaterThan(later),
+      );
+      // The held calls are a run of their own, above the button.
+      expect(find.text('2 steps'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('2 steps')).dy, lessThan(later));
+    });
+
     testWidgets('a_page_builds_only_the_rows_near_the_screen', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 500)));
