@@ -32,6 +32,7 @@ See [Examples Reference](#examples-reference) for working implementations.
 - [Quick Start](#quick-start)
 - [Extension Locations](#extension-locations)
 - [Available Imports](#available-imports)
+  - [npm packages](#npm-packages)
   - [Tool parameter schemas](#tool-parameter-schemas)
 - [Declaring a model provider](#declaring-a-model-provider)
 - [Declaring a secret](#declaring-a-secret)
@@ -100,7 +101,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid.toolViews` | How the app shows each tool's calls (see [Tool views](extension-ui.md#tool-views)) |
 | `pidroid.test` | Required: the relative path of the test entry, run in a sandbox before the install card, after PiDroid updates and before an older version is turned on (see [Testing](#testing)) |
 
-`description`, `type`, `exports` and `dependencies` are allowed and ignored. Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
+`description`, `type` and `exports` are allowed and ignored. `dependencies`, `peerDependencies` and `optionalDependencies` name [npm packages](#npm-packages). Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
 
 ## Available Imports
 
@@ -135,7 +136,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
-These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work; `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in other than `node:path`, or an unlisted package (`dependencies` are ignored, never installed).
+These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work, the [npm packages](#npm-packages) its `package.json` asks for can be imported, and `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in other than `node:path`, or a package that is not in the lock.
 
 There are no Node built-ins but `node:path` (no `fs`, `child_process`, `process`, ...), no shell and no WebAssembly. Files go through the call's environment (`api.env`, or the upstream file tools), the network through the global `fetch`, and the device through the `pidroid:*` modules. Each extension gets its own instance of every `pidroid:*` module, tagged with its name for the audit log.
 
@@ -346,6 +347,26 @@ const res = await fetch(url, { method: "PUT", body, duplex: "half", signal: cont
 - Such a body is sent once. A redirect after it fails, except a 303, which asks for a `GET`; and it cannot go to an MCP server's address.
 - `fetch` also takes a stream without `duplex`, where the standard throws. That one is read whole before it is sent, so it is held in memory, and one over 32 MiB fails.
 - A request ends after a minute in which nothing moves: the server takes no more of the body, or does not start its answer. How long the whole body takes does not matter.
+
+### npm packages
+
+An extension can use packages from the npm registry. List them in `dependencies` and put the lock npm writes, `package-lock.json` with `lockfileVersion` 3, beside `package.json` (`npm install` writes it; `npm install --package-lock-only` writes it without downloading the packages). The lock is what is installed: nothing is resolved on the phone, so a `package.json` that asks for packages without a lock, or with a lock made from other `dependencies`, is refused. You have no shell to run npm: take the lock from the extension's repository or from the user, and never write one by hand, since it holds each package file's hash.
+
+```json
+{
+  "name": "greeter",
+  "version": "1.0.0",
+  "dependencies": { "yaml": "2.9.1" },
+  "peerDependencies": { "@earendil-works/pi-schema": "*" },
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
+}
+```
+
+- The packages in the table above are PiDroid's own: put them in `peerDependencies`. They are never downloaded or bundled, and the card warns when a version range does not match PiDroid's.
+- The install card lists the packages. After the user allows it, PiDroid downloads them from `https://registry.npmjs.org` only, checks each against the lock's hash, and builds them with the extension. Install scripts never run, `devDependencies` are not installed, and `file:`, `git`, `http:`, `link:` and `workspace:` dependencies are refused.
+- If a package still has to be downloaded, the tests run after the user allows the install, and nothing is installed if they fail.
+- A package runs as part of the extension, with its permissions and no more. It can import other packages of the lock, PiDroid's own, and these Node modules: `child_process`, `crypto`, `fs`, `os`, `path`, `process`, `readline`, `stream` and `util`, most of which are stand-ins that do little or throw. It cannot import any other Node module or `pidroid:*`, and has no native addons or WebAssembly. Your own code can import only `node:path` of the Node modules.
+- A build needs memory in proportion to the size of the packages. If the phone has too little free, the install says so with both numbers and can be tried again.
 
 ### Tool parameter schemas
 
