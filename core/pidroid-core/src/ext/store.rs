@@ -118,6 +118,8 @@ pub struct ExtensionVersion {
     /// The API stamp ([`api_stamp`](super::api_stamp)) its tests last passed under; `None`:
     /// they never passed.
     pub tests_stamp: Option<String>,
+    /// Installed with packages of its own: it runs from a build of its files and theirs, not from its files alone.
+    pub bundled: bool,
 }
 
 pub struct ExtensionStore {
@@ -150,7 +152,7 @@ fn card_digest(card_json: &str) -> Option<String> {
 pub type DiffHook = Arc<dyn Fn() + Send + Sync>;
 
 const COLUMNS: &str =
-    "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp";
+    "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp, bundled";
 
 impl ExtensionStore {
     /// The store of `dir`, whose `policy.db` is `policy`. Removes what no row names: staging
@@ -629,15 +631,19 @@ impl ExtensionStore {
     /// Installs proposal `proposal`, inactive, and ends its review: [`ExtensionStore::place`], then
     /// [`ExtensionStore::finish`].
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
-        let version = self.place(proposal)?;
+        let version = self.place(proposal, false)?;
         self.finish(proposal, None)?;
         Ok(version)
     }
 
     /// Installs the files of proposal `proposal`, inactive: its staged files, whose digest must still be the
     /// proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row is added. The review stays,
-    /// so a failure to load the version can put it back to waiting.
-    pub(crate) fn place(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+    /// so a failure to load the version can put it back to waiting. `bundled` is recorded with the row.
+    pub(crate) fn place(
+        &self,
+        proposal: &str,
+        bundled: bool,
+    ) -> Result<ExtensionVersion, ExtError> {
         let _w = self.lock();
         let review = self.review(proposal)?;
         let (name, version, digest) = (review.item, review.version, review.digest);
@@ -687,9 +693,17 @@ impl ExtensionStore {
         let stored = self.policy.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq, \
-                 tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, \
-                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6)",
-                params![name, version, digest, manifest_json, now_ms(), tests_stamp],
+                 tests_stamp, bundled) VALUES (?1, ?2, ?3, ?4, ?5, \
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6, ?7)",
+                params![
+                    name,
+                    version,
+                    digest,
+                    manifest_json,
+                    now_ms(),
+                    tests_stamp,
+                    bundled
+                ],
             )?;
             Ok(())
         });
@@ -1164,6 +1178,7 @@ type Row = (
     bool,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -1176,11 +1191,22 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         r.get(5)?,
         r.get(6)?,
         r.get(7)?,
+        r.get(8)?,
     ))
 }
 
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
-    let (name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp) = row;
+    let (
+        name,
+        version,
+        digest,
+        manifest_json,
+        installed_ms,
+        active,
+        load_error,
+        tests_stamp,
+        bundled,
+    ) = row;
     // A reserved name is not corruption: a newer PiDroid's built-in may take an installed
     // extension's name. The agent leaves that extension off ([`super::is_reserved_name`]).
     let manifest = check_row(&name, &version, &digest, &manifest_json)
@@ -1194,6 +1220,7 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
         active,
         load_error,
         tests_stamp,
+        bundled,
     })
 }
 
@@ -1271,4 +1298,28 @@ pub(crate) fn hex(b: &[u8]) -> String {
 
 fn now_ms() -> i64 {
     i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_placed_version_records_whether_it_is_bundled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Arc::new(DataDir::open(tmp.path().join("data")).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter");
+        let snap = crate::ext::read_draft(&fixture).unwrap();
+        let id = store.stage(&snap, "{}", "s").unwrap();
+        assert!(store.place(&id, true).unwrap().bundled);
+        let mut next = snap.clone();
+        let mut pkg: serde_json::Value = serde_json::from_slice(&next.files[PACKAGE_JSON]).unwrap();
+        pkg["version"] = "9.0.0".into();
+        next.files
+            .insert(PACKAGE_JSON.into(), serde_json::to_vec(&pkg).unwrap());
+        let id = store.stage(&next, "{}", "s").unwrap();
+        assert!(!store.install(&id).unwrap().bundled);
+    }
 }

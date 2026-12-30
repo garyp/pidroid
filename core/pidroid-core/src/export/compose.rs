@@ -437,7 +437,7 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         take(
             "extensions",
             "name, version, digest, manifest_json, installed_ms, seq, active, load_error, \
-             tests_stamp",
+             tests_stamp, bundled",
             "true",
         )?;
         take(

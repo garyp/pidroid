@@ -220,6 +220,7 @@ mod tests {
             active,
             load_error: None,
             tests_stamp: None,
+            bundled: false,
         }
     }
 

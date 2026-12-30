@@ -280,7 +280,7 @@ impl Kind for Extensions<'_> {
     async fn apply(&self, review: &Review) -> Result<(), Failure> {
         let store = self.agent.extensions().clone();
         let id = review.id.clone();
-        let placed = tokio::task::spawn_blocking(move || store.place(&id))
+        let placed = tokio::task::spawn_blocking(move || store.place(&id, false))
             .await
             .map_err(|e| Failure {
                 reason: format!("Installing stopped: {e}"),

@@ -35,10 +35,10 @@ use crate::broker::path;
 /// (`crate::broker`). 17: the permissions an extension names; the schema is 16's, its stored
 /// permissions rewritten ([`name_permissions`]). 18: an extension's permissions on paths of its
 /// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 21: the `reviews` table
-/// (`crate::review`) holds what `ext_proposals` and
-/// `source_proposals` held, and the `asks` table (`crate::asks`) says what waits for the user
+/// (`crate::review`) holds what `ext_proposals` and `source_proposals` held, and the `asks` table (`crate::asks`) says
+/// what waits for the user. 22: `extensions.bundled`, whether a version runs from a build with its packages
 /// ([`SINCE_2_5_0`]).
-pub(crate) const VERSION: i64 = 21;
+pub(crate) const VERSION: i64 = 22;
 
 /// The version PiDroid 2.5.0 writes: [`RELEASE_2_3_0`]'s schema.
 pub const RELEASE_2_5_0: i64 = 18;
@@ -346,6 +346,8 @@ const SINCE_2_5_0: &str = r#"
     ALTER TABLE ext_runs DROP COLUMN input_n;
     ALTER TABLE ext_runs DROP COLUMN input_json;
     ALTER TABLE ext_runs DROP COLUMN input_seq;
+    -- Whether the version was installed with packages of its own, and runs from its build (crate::ext::bundle).
+    ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// The statements that make the schema of `version`, one a release or this build writes.
@@ -1161,6 +1163,22 @@ mod tests {
             assert!(all(&c, "SELECT id FROM asks WHERE kind = 'review'").is_empty());
             check_schema(&c).unwrap();
         }
+    }
+
+    #[test]
+    fn release_2_5_0_data_gains_bundled_false() {
+        let mut c = release_2_5_0();
+        c.execute(
+            "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq) \
+             VALUES ('e', '1', 'd', '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+        open_schema(&mut c).unwrap();
+        assert_eq!(
+            all(&c, "SELECT CAST(bundled AS TEXT) FROM extensions"),
+            ["0"]
+        );
     }
 
     /// Every column of every row of `table`, as text.
