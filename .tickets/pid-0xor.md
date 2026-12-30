@@ -26,3 +26,7 @@ Checked against v2.5.0 with overlapping git calls. Most failures come before any
 **2026-12-30T04:29:09Z**
 
 Review found a second race with its own cause, also in v2.5.0: isomorphic-git reads .git/shallow before it asks the server and writes it whole after the answer, so of two fetches (or a pull and a fetch) at once in one shallow repository the first one's boundary was lost, and git fsck and log then failed on its missing parents. Fetches into one repository take turns (fetchTurns in pace.ts).
+
+**2026-12-30T08:58:59Z**
+
+Owner, 2026-12-30: "The git fix can wait until 2.6.0". So there is no 2.5.1. Product manager's application: the 2.6.0 release notes must name this fix, and tell a 2.5.0 user who saw a git step fail to check the folder out again.
