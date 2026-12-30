@@ -15,7 +15,8 @@ use super::card::{card, diff_sides};
 use super::generations::GenerationStore;
 use super::git;
 use super::proposal::{
-    commit_overlay, left_out, load_effective, ProposedCommit, SourceProposals, StagedSource,
+    commit_overlay, is_current_on_disk, left_out, load_effective, ProposedCommit, Published,
+    SourceProposals, StagedSource,
 };
 use super::proposal_store::{Row, State};
 use super::repo::store_dir;
@@ -209,6 +210,9 @@ pub(crate) async fn evaluate_again(
         }
     };
     let Unfinished { seq, staged } = &unfinished;
+    if !is_current_on_disk(staged, root) {
+        return Again::Done(proposals.abandon(*seq).then_some(CHANGED));
+    }
     let report = evaluate(env, root, staged, &base).await;
     if report.retryable {
         return Again::Retry(unfinished);
@@ -230,10 +234,13 @@ pub(crate) async fn evaluate_again(
         }),
     };
     match built {
-        Ok(built) => match proposals.publish(*seq, built, report) {
-            Ok(_) => Again::Done(None),
-            Err(_) => Again::Retry(unfinished),
-        },
+        Ok(built) => {
+            match proposals.publish(*seq, built, report, |s| is_current_on_disk(s, root)) {
+                Ok(Published::Stale) => Again::Done(Some(CHANGED)),
+                Ok(Published::Shown | Published::Replaced) => Again::Done(None),
+                Err(_) => Again::Retry(unfinished),
+            }
+        }
         Err(why) => {
             log::warn!(target: "pidroid::jsbuild", "the proposed change did not pass again: {why}");
             Again::Done(proposals.abandon(*seq).then_some(FAILED))

@@ -461,6 +461,7 @@ mod tests {
     use crate::jsbuild::candidate::CandidateReport;
     use crate::jsbuild::card::card as make_card;
     use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
+    use crate::jsbuild::proposal::Published;
     use crate::jsbuild::proposal::{ProposedCommit, StagedSource};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -568,7 +569,10 @@ mod tests {
         let diffs = tempfile::tempdir().unwrap();
         let c = make_card(&staged, base, base, &report, COMMIT, diffs.path()).unwrap();
         let id = c.id.clone();
-        assert!(env.proposals.publish(seq, c, report).unwrap());
+        assert_eq!(
+            env.proposals.publish(seq, c, report, |_| true),
+            Ok(Published::Shown)
+        );
         env.proposals.answer(&id, true, |_| true).unwrap();
         id
     }
@@ -803,10 +807,11 @@ mod tests {
         let id = c.id.clone();
         // The approval pairs the card's staged snapshot with a report of another: never installed.
         let other = staged(edit(&base, "src/a.ts", "other\n"), None);
-        assert!(env
-            .proposals
-            .publish(seq, c, CandidateReport::for_test_built(&other))
-            .unwrap());
+        assert_eq!(
+            env.proposals
+                .publish(seq, c, CandidateReport::for_test_built(&other), |_| true),
+            Ok(Published::Shown)
+        );
         env.proposals.answer(&id, true, |_| true).unwrap();
         assert_eq!(
             install_snapshot(&env, &id).await,

@@ -142,6 +142,16 @@ pub struct Approved {
     pub report: Option<CandidateReport>,
 }
 
+/// What [`SourceProposals::publish`] did with a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Published {
+    Shown,
+    /// A newer proposal replaced this one.
+    Replaced,
+    /// The installed source moved on, so the proposal was dropped.
+    Stale,
+}
+
 /// What `source_propose` says while the user's approval of an earlier change waits to be installed.
 pub const APPROVAL_WAITING: &str = "An earlier change was approved by the user and is waiting to be installed (it installs when the agent is idle), so no new change can be proposed yet. Wait for it to be installed, then propose again.";
 
@@ -287,18 +297,28 @@ impl SourceProposals {
         self.lock().staged.clone()
     }
 
-    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`. `Ok(false)` when a newer proposal
-    /// replaced it meanwhile: nothing is shown then. `Err` when it could not be stored: nothing is shown either.
+    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`, if the installed source is still the
+    /// one it was made on (`current`): the source can be switched while the candidate is evaluated, and a proposal made
+    /// on source that no longer runs is dropped. `Err` when it could not be stored: nothing is shown then.
     pub fn publish(
         &self,
         seq: u64,
         card: SourceCard,
         report: CandidateReport,
-    ) -> Result<bool, String> {
+        current: impl FnOnce(&StagedSource) -> bool,
+    ) -> Result<Published, String> {
         let mut slot = self.lock();
         let Some(staged) = slot.staged.clone().filter(|_| slot.seq == seq) else {
-            return Ok(false);
+            return Ok(Published::Replaced);
         };
+        // Under the lock: a switch writes the disk and then takes it to withdraw a card, so none slips between.
+        if !current(&staged) {
+            slot.staged = None;
+            self.forget();
+            drop(slot);
+            self.changed();
+            return Ok(Published::Stale);
+        }
         if let Some(store) = &self.store {
             store.show(&card).map_err(not_saved)?;
         }
@@ -309,7 +329,7 @@ impl SourceProposals {
         });
         drop(slot);
         self.changed();
-        Ok(true)
+        Ok(Published::Shown)
     }
 
     /// Whether no newer proposal replaced the one of ticket `seq`.
@@ -1103,10 +1123,12 @@ pub(crate) fn propose_host_fn(
                 out["leaves_out"] = report;
             }
             out["smoke"] = Value::Array(smoke);
-            if !proposals.publish(p.seq, built, report)? {
-                return Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into());
+            let at = root.clone();
+            match proposals.publish(p.seq, built, report, |staged| is_current_on_disk(staged, &at))? {
+                Published::Shown => Ok(out.to_string()),
+                Published::Replaced => Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into()),
+                Published::Stale => Err("PiDroid's source changed before this change's checks finished, so it was not shown to the user. Propose it again.".into()),
             }
-            Ok(out.to_string())
         }
     })
 }
@@ -1286,7 +1308,7 @@ mod tests {
         let diffs = tempfile::tempdir().unwrap();
         let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
         let id = c.id.clone();
-        assert!(p.publish(seq, c, report).unwrap());
+        assert_eq!(p.publish(seq, c, report, |_| true), Ok(Published::Shown));
         (seq, id)
     }
 
@@ -1314,8 +1336,24 @@ mod tests {
         let report = CandidateReport::for_test(&s, true, vec![]);
         let diffs = tempfile::tempdir().unwrap();
         let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
-        assert!(!p.publish(slow, c, report).unwrap());
+        assert_eq!(
+            p.publish(slow, c, report, |_| true),
+            Ok(Published::Replaced)
+        );
         assert!(p.card().is_none(), "staging cleared the old card");
+    }
+
+    #[test]
+    fn a_card_for_source_that_no_longer_runs_is_not_shown() {
+        let p = SourceProposals::default();
+        let s = staged_of("A\n");
+        let b = base();
+        let report = CandidateReport::for_test(&s, true, vec![]);
+        let seq = p.stage(s.clone()).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
+        assert_eq!(p.publish(seq, c, report, |_| false), Ok(Published::Stale));
+        assert!(p.card().is_none() && p.current().is_none());
     }
 
     #[test]

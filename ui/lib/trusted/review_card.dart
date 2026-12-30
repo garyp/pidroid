@@ -173,6 +173,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
 
   Future<void> _answer(bool accept) async {
     if (_busy) return;
+    final ownCodeInstall = accept && widget.review.kind == 'source';
     setState(() {
       _busy = true;
       _error = null;
@@ -184,10 +185,12 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       await widget.gateway.answerReview(widget.review, accept);
       // Answered: the card shows the outcome, or leaves with the review.
     } on UiError catch (e) {
-      if (!mounted) {
+      // Rust drops an own-code card when it refuses its install, before or after the refusal gets
+      // here: the snack bar keeps the text readable either way.
+      if (!mounted || ownCodeInstall) {
         messenger?.showSnackBar(SnackBar(content: Text(e.message)));
-        return;
       }
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _error = e.message;

@@ -607,4 +607,21 @@ void main() {
     await tester.pump();
     expect(find.textContaining('source changed after'), findsOneWidget);
   });
+
+  // Rust answers with the refusal first and drops the card after: the inline text goes with it.
+  testWidgets('a_refused_source_install_stays_readable_when_the_card_leaves', (
+    tester,
+  ) async {
+    const refusal = 'PiDroid\'s source changed after this change was prepared.';
+    final gateway = FakeGateway()
+      ..failWith = const UiError(code: 'invalid', message: refusal);
+    await pumpCard(tester, sourceReview(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    await tester.pump();
+    expect(find.text(refusal), findsOneWidget);
+  });
 }

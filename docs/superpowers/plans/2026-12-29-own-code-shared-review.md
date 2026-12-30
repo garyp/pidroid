@@ -346,3 +346,6 @@ line: "You dismissed the change to PiDroid's code."
   snack bar. The card's labels are the review card's (**Dismiss**, `Source changes`).
 - `source_propose` takes `toolCallId`. `INTERFACE_VERSION` is 13, which `main` had already bumped to by the time this
   landed, so there is no bump of its own.
+- The installed source can be switched while a candidate is evaluated, so `SourceProposals::publish` checks it again
+  and drops a proposal made on source that no longer runs.
+- The review card shows every refusal of an own-code install in a snack bar too: Rust drops the card with it.
