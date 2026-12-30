@@ -2,15 +2,16 @@
 // where real git takes the pack.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import zlib from "node:zlib";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost } from "./fake-host.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
-import { appending, commitAll, copying, git, gitIndex, inPieces, oidOf, PackWriter, repository, scattered, varint, withShared } from "./packs.mjs";
+import { appending, commitAll, copying, entryHead, git, gitIndex, inPieces, oidOf, PackWriter, repository, scattered, varint, withShared } from "./packs.mjs";
 
 installFakeHost();
 installNativeBytes();
@@ -236,6 +237,61 @@ function mixed(count, named) {
   }
   return w.finish();
 }
+
+// Offsets past 2 GiB have a table of their own in an index. By hand, since it takes about a minute and 5 GB of storage:
+// PIDROID_BIG_PACK=1 node --test --test-name-pattern=past_2_gib test/git-receive.test.mjs
+test("a_pack_past_2_gib_has_the_index_of_git", { skip: process.env.PIDROID_BIG_PACK === undefined && "PIDROID_BIG_PACK is not set" }, async () => {
+  const [LARGE, AFTER] = [6, 600];
+  const file = path.join(tmp, "large.pack");
+  const fd = fs.openSync(file, "w");
+  const sum = createHash("sha1");
+  let at = 0;
+  const put = (...parts) => {
+    for (const b of parts) {
+      fs.writeSync(fd, b);
+      sum.update(b);
+      at += b.length;
+    }
+  };
+  /** Puts the entry that `add` gives a writer. */
+  const entry = add => {
+    const w = new PackWriter();
+    w.size = at;
+    add(w);
+    put(...w.parts);
+  };
+  const head = Buffer.from("PACK\0\0\0\x02....");
+  head.writeUInt32BE(LARGE * (AFTER + 1), 8);
+  put(head);
+  // 400 MiB that are stored and not compressed, then whole objects and deltas on objects anywhere before them.
+  const bases = [];
+  for (let k = 0; k < LARGE; k++) {
+    const large = Buffer.alloc(400 << 20, k + 1);
+    put(entryHead(3, large.length), zlib.deflateSync(large, { level: 0 }));
+    for (let i = 0; i < AFTER; i++) {
+      const start = at;
+      let bytes = Buffer.from(`object ${k} ${i} `);
+      if (i % 3 === 0) entry(w => w.whole(3, bytes));
+      else {
+        const base = bases[(i * 7919 + k) % bases.length];
+        const delta = appending(base.bytes.length, bytes);
+        bytes = Buffer.concat([base.bytes, bytes]);
+        entry(w => (i % 2 ? w.ref(oidOf("blob", base.bytes), delta) : w.ofs(base.at, delta)));
+      }
+      if (bytes.length < 100) bases.push({ at: start, bytes });
+    }
+  }
+  assert.ok(at > 2 ** 31);
+  fs.writeSync(fd, sum.digest());
+  fs.closeSync(fd);
+  const source = (async function* () {
+    for await (const b of fs.createReadStream(file, { highWaterMark: 256 << 10 })) yield new Uint8Array(b);
+  })();
+  const { got } = await receive(undefined, { source, on: withShared(env, "/nowhere"), caches: SMALL });
+  assert.equal(got.objects, LARGE * (AFTER + 1));
+  git(tmp, ["index-pack", "--index-version=2", file]);
+  assert.ok(fs.readFileSync(`${got.path}.idx`).equals(fs.readFileSync(path.join(tmp, "large.idx"))), "the index");
+});
 
 test("an_index_made_through_files_is_gits", { timeout: 300_000 }, async () => {
   const opened = new Set();
