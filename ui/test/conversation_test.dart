@@ -1149,12 +1149,8 @@ void main() {
       );
       expect(find.byType(ApprovalCard), findsOneWidget);
       gateway.inboxController.add(
-        UiInbox(
-          questions: const [],
-          approvals: const [],
-          notices: const [],
+        inboxOf(
           reviews: [updateProposal(conversationId: '1', callId: 'gone')],
-          skills: const [],
         ),
       );
       await tester.pumpAndSettle();

@@ -767,13 +767,17 @@ class _ConversationPageState extends State<ConversationPage> {
     };
     return ChatRow(
       approvals: [
-        for (final a in _approvals)
-          if (a.conversationId == conv.conversationId && !taken.contains(a.id))
+        for (final ask in _asks)
+          if (ask.approval case final a?
+              when a.conversationId == conv.conversationId &&
+                  !taken.contains(a.id))
             a,
       ],
       reviews: [
-        for (final r in _reviews)
-          if (r.conversationId == conv.conversationId && !taken.contains(r.id))
+        for (final ask in _asks)
+          if (ask.review case final r?
+              when r.conversationId == conv.conversationId &&
+                  !taken.contains(r.id))
             r,
       ],
     );
