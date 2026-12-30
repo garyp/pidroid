@@ -1166,6 +1166,15 @@ impl Broker {
         aborts.early.push_back(id.to_owned());
     }
 
+    /// Whether the host call with abort id `id`, registered by [`Broker::watch_abort`], was
+    /// aborted: for a long operation to check while it runs.
+    pub(crate) fn host_call_aborted(&self, id: &str) -> bool {
+        self.lock_aborts()
+            .by_id
+            .get(id)
+            .is_some_and(|tx| *tx.borrow())
+    }
+
     /// Whether the runtime is closing: from just before the harness closes until the next
     /// runtime is built. While it is, an aborted wait keeps its card for the call's rerun.
     pub fn set_closing(&self, closing: bool) {

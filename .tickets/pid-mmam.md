@@ -1,6 +1,6 @@
 ---
 id: pid-mmam
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T16:22:34Z
@@ -16,3 +16,9 @@ runtime-js/src/builtins/fs-search/index.ts: grep and find list at most 50,000 en
 
 The text of grep and find says when the listing was cut, including when nothing was found.
 
+
+## Notes
+
+**2026-12-29T15:13:13Z**
+
+grep and find say in their text when the listing was cut.

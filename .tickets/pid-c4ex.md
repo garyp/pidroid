@@ -17,3 +17,9 @@ Silent or dead-end cuts other than review diff lines (pid-vx0r): own-code card c
 
 Each row marked SILENT that has no ticket of its own either shows everything or says what is missing.
 
+
+## Notes
+
+**2026-12-29T15:13:13Z**
+
+Also: the file listing of grep and find (core/pidroid-core/src/vfs/list.rs) leaves out unreadable directories and files, and names that are not UTF-8, without saying so.

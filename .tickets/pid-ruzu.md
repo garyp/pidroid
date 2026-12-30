@@ -16,3 +16,9 @@ Owner decision 40 (limits come from the environment). envFs reads and writes a f
 
 A file larger than 32 MiB can be read, written and copied by an extension on a disk mount and on /shared; git checks out and pushes a file over 32 MB; a file too large for memory fails readFile with a message that says so and works through a handle; a full phone ends with a plain message and no half-written file; the known limits entry for git is updated.
 
+
+## Notes
+
+**2026-12-29T15:13:13Z**
+
+grep reads a /shared file whole (core/pidroid-core/src/vfs/grep.rs, shared::MAX_SHARED_READ) and skips a larger one as skipped: "large", with a note in its output. When this ticket lifts the /shared limit, have grep read /shared in pieces and remove skipped: "large" (GrepFileResult, NotSearched's large reason, grep's structured output). Audit row 3 (/shared whole-file read).
