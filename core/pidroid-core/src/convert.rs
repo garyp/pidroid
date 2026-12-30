@@ -62,8 +62,11 @@ pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
 /// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`): the base tree, 16.8 MB of real code,
 /// needs between 24 and 28; builds with packages grew the converter's resident memory by 58 MB for
 /// 4.4 MB of input and by 180 MB for 18.3 MB, 10 to 13 a byte, and the limit counts about one and
-/// a half times the resident growth. So 28 covers real code with a fifth or more to spare. Densely
-/// generated code takes about 48: a set of it that is let through fails only its converter.
+/// a half times the resident growth. So 28 is 1.4 times or more what those packages need, with
+/// little to spare over the base tree, which alone is not limited. Densely generated code takes
+/// about 48: a set of it that is let through fails only its converter. The record of limited
+/// builds in Diagnostics ([`crate::jsbuild::packages::BuildMemory`]) gives a phone's own figures,
+/// which can correct this.
 const MEMORY_PER_BYTE: u64 = 28;
 
 /// What a build of `input_bytes` of input is expected to need of the converter's memory, beyond

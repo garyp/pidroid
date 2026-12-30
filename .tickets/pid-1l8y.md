@@ -1,6 +1,6 @@
 ---
 id: pid-1l8y
-status: in_progress
+status: closed
 deps: [pid-u2z3]
 links: [pid-ntft, pid-9lxn]
 created: 2026-12-28T12:56:21Z
@@ -50,3 +50,7 @@ Plan Tasks 6 to 13 built on claude/npm-loader. Left: Task 14 (docs, emulator run
 **2026-12-30T16:55:17Z**
 
 2026-12-30, architect and product notes: the estimate that refuses a build is 28 bytes per input byte, down from 48 per package byte (real packages grew the converter's resident memory by 10 to 13 per input byte on the emulator; spike, Real packages). The card's memory refusal says what to do, with GB above 1,024 MB; a refused propose_extension gives the assistant both numbers to pass on; the opened package list takes the place of the line under the named packages. Emulator screenshots 30 to 35 in the project files under pid-1l8y/. pid-9lxn (try anyway) and pid-4lxn (Release 2.6.0, waits on pid-vdfw) filed.
+
+**2026-12-30T18:41:30Z**
+
+Closed with PR #466. The limits audit lists the build memory estimate. The resolver (pid-vdfw) is not in this PR; release 2.6.0 (pid-4lxn) waits on it.

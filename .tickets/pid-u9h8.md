@@ -1,6 +1,6 @@
 ---
 id: pid-u9h8
-status: open
+status: closed
 deps: [pid-u2z3]
 links: []
 created: 2026-12-29T12:36:42Z
