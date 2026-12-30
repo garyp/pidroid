@@ -28,11 +28,11 @@ use test_support::{MockRegistry, Served};
 const CHILD: &str = env!("CARGO_BIN_EXE_pidroid-convert");
 
 /// A tarball being built, entry names put in the headers as they are.
-struct Tgz(tar::Builder<GzEncoder<Vec<u8>>>);
+pub(crate) struct Tgz(tar::Builder<GzEncoder<Vec<u8>>>);
 
 impl Tgz {
     /// One holding the `package.json` of `name` at `version` 1.0.0.
-    fn of(name: &str) -> Self {
+    pub(crate) fn of(name: &str) -> Self {
         let gz = GzEncoder::new(Vec::new(), Compression::fast());
         let manifest = format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
         Self(tar::Builder::new(gz)).file("package/package.json", manifest.as_bytes())
@@ -49,17 +49,17 @@ impl Tgz {
         self
     }
 
-    fn file(self, path: &str, data: &[u8]) -> Self {
+    pub(crate) fn file(self, path: &str, data: &[u8]) -> Self {
         self.entry(EntryType::Regular, path, data.len() as u64, data)
     }
 
-    fn build(self) -> Vec<u8> {
+    pub(crate) fn build(self) -> Vec<u8> {
         self.0.into_inner().unwrap().finish().unwrap()
     }
 }
 
 /// The checked lock entry of `name` 1.0.0 whose tarball is `bytes`.
-fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
+pub(crate) fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
     let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
     LockEntry {
         name: name.into(),
@@ -69,6 +69,31 @@ fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
     }
     .check()
     .unwrap()
+}
+
+/// Stores `packages` (each 1.0.0) in the store of data directory `dir`, over a mock registry that is stopped when this
+/// returns: whatever is done with them afterwards reaches no registry.
+pub(crate) async fn store_in(dir: &Path, packages: &[(&str, &[u8])]) {
+    let mock = registry(packages).await;
+    let policy_dir = tempfile::tempdir().unwrap();
+    let policy = PolicyStore::open(&policy_dir.path().join("policy.db")).unwrap();
+    let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
+    let egress = Arc::new(Egress::new(EgressConfig {
+        origin_rewrites: vec![(REGISTRY.into(), mock.origin())],
+        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker.clone())
+    }));
+    let env = FetchEnv {
+        broker,
+        fetch: egress.private_fetch(),
+        converter: Arc::new(ChildRunner::new(CHILD)),
+    };
+    let store =
+        Arc::new(PackageStore::open(dir.join("packages"), None, DiskSpace::default()).unwrap());
+    let entries: Vec<CheckedEntry> = packages
+        .iter()
+        .map(|(name, bytes)| entry(name, bytes))
+        .collect();
+    add(&store, &env, &entries, &|_| {}).await.unwrap();
 }
 
 /// The registry's path of `name` 1.0.0.
@@ -130,7 +155,7 @@ impl Fixture {
     }
 }
 
-async fn registry(files: &[(&str, &[u8])]) -> MockRegistry {
+pub(crate) async fn registry(files: &[(&str, &[u8])]) -> MockRegistry {
     let served = files
         .iter()
         .map(|(name, bytes)| (at(name), Served::Ok(bytes.to_vec())))

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
-use super::loader::{prepare, ExtModules};
+use super::loader::{prepare, ExtModules, Prepared};
 use super::{Snapshot, TranspileCache, TranspileError};
 use crate::runtime::{
     BundleCode, HostTable, Message, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime,
@@ -185,12 +185,6 @@ impl ExtTests {
         }
         let start = Instant::now();
         let wall = self.limits.wall;
-        let too_long = || {
-            TestError::Failed(format!(
-                "its tests did not finish within {} s",
-                wall.as_secs()
-            ))
-        };
         let (snap, cache) = (snap.clone(), self.cache.clone());
         let preparing = tokio::task::spawn_blocking(move || {
             let m = snap.manifest().map_err(|e| failed_to_load(&e))?;
@@ -211,9 +205,40 @@ impl ExtTests {
                 )))
             })?
             .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
+        self.run_prepared(prepared, &test, start).await
+    }
+
+    /// [`ExtTests::run`] of a version as built ([`crate::ext::bundle`]).
+    pub async fn run_built(&self, prepared: Prepared) -> Result<TestReport, TestError> {
+        let _permit = self
+            .one
+            .acquire()
+            .await
+            .expect("the semaphore is never closed");
+        let test = prepared
+            .test_module()
+            .ok_or_else(|| TestError::Failed("its test file registered no tests".into()))?;
+        self.run_prepared(prepared, &test, Instant::now()).await
+    }
+
+    /// Runs test module `test` of `prepared` in a fresh sandbox; `start` is when the run began, for its wall cap and
+    /// time. The caller holds the permit.
+    async fn run_prepared(
+        &self,
+        prepared: Prepared,
+        test: &str,
+        start: Instant,
+    ) -> Result<TestReport, TestError> {
+        let wall = self.limits.wall;
+        let too_long = || {
+            TestError::Failed(format!(
+                "its tests did not finish within {} s",
+                wall.as_secs()
+            ))
+        };
         let modules = ExtModules::sandbox();
         let module = modules
-            .add_test(prepared, &test)
+            .add_test(prepared, test)
             .map_err(|e| failed_to_load(&e))?;
         let job = SandboxJob {
             host: HostTable::new(),

@@ -117,7 +117,14 @@ fn user_job(broker: &Arc<Broker>, entries: &[&CheckedEntry]) -> Result<UserJob, 
 }
 
 /// Sets its flag when dropped.
-struct StopOnDrop(Arc<AtomicBool>);
+#[derive(Default)]
+pub(crate) struct StopOnDrop(Arc<AtomicBool>);
+
+impl StopOnDrop {
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
+}
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {

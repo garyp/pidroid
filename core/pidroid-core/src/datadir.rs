@@ -51,6 +51,9 @@
 //! <root>/diff-guard/<sha256>      a marker of a diff comparison under way (crate::review::diff); one left behind
 //!                                 keeps that pair from being compared unasked; cleared by a new build of the app,
 //!                                 not exported
+//! <root>/ext-builds/<name>/<version>/
+//!                                 an extension built with its packages (crate::ext::bundle);
+//!                                 derived, not exported
 //! <root>/backups/pre-durable-<v>/harness.db
 //!                                 harness.db as it was before Pi Durable <v> first opened it
 //!                                 (crate::backup); one generation, never exported, emptied by a
@@ -80,6 +83,7 @@
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
 //! | Package store entry | `packages/downloaded/<hex>/meta.json` (`format`) | [`crate::jsbuild::packages::STORE_FORMAT`] |
+//! | Extension build | `ext-builds/<name>/<version>/build.json` (`format`) | 1 ([`crate::ext::bundle`]); another is built again |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! `db/models.db` has no version: an entry the runtime cannot read counts as absent and is fetched
@@ -282,6 +286,12 @@ impl DataDir {
     /// [`DataDir::open`].
     pub fn backups_dir(&self) -> PathBuf {
         crate::backup::backups_dir(&self.root)
+    }
+
+    /// The builds of the extensions that run with packages ([`crate::ext::bundle`]); derived, made again when gone,
+    /// and created when the first is made.
+    pub fn ext_builds_dir(&self) -> PathBuf {
+        self.root.join("ext-builds")
     }
 
     /// The package store.

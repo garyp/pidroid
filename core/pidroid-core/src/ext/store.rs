@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use rusqlite::params;
 use tokio::sync::watch;
 
+use super::bundle::ExtBuilds;
 use super::manifest::{is_name, is_version, parse_manifest_any_name, Manifest};
 use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
@@ -177,6 +178,11 @@ impl ExtensionStore {
     }
 
     /// Where the spools of the cards' diffs are.
+    /// The builds of the versions that run with packages.
+    pub fn builds(&self) -> ExtBuilds {
+        ExtBuilds::new(self.dir.ext_builds_dir())
+    }
+
     pub(crate) fn diff_dir(&self) -> PathBuf {
         self.dir.diff_cache_dir()
     }
@@ -636,6 +642,14 @@ impl ExtensionStore {
         Ok(version)
     }
 
+    /// Test-only: [`ExtensionStore::install`], as a version that runs from a build with its packages.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_install_bundled(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+        let version = self.place(proposal, true)?;
+        self.finish(proposal, None)?;
+        Ok(version)
+    }
+
     /// Installs the files of proposal `proposal`, inactive: its staged files, whose digest must still be the
     /// proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row is added. The review stays,
     /// so a failure to load the version can put it back to waiting. `bundled` is recorded with the row.
@@ -860,6 +874,7 @@ impl ExtensionStore {
             }));
         }
         // Only a name and version that had a row reach the file system.
+        self.builds().remove(name, version.filter(|_| left));
         match version {
             Some(v) if left => remove_dir(&self.installed_dir(name, v)),
             _ => remove_dir(&self.dir.vfs_root().join("extensions").join(name)),
@@ -1105,7 +1120,7 @@ impl ExtensionStore {
         let _w = self.lock();
         // Every spool is made again when asked for.
         diff::clear(&self.diff_dir());
-        let (proposals, versions) = self.policy.with_tx(|tx| {
+        let (proposals, versions, bundled) = self.policy.with_tx(|tx| {
             let ids = review::all(tx)?
                 .into_iter()
                 .filter(|r| r.kind == REVIEW_KIND)
@@ -1115,8 +1130,13 @@ impl ExtensionStore {
                 .prepare("SELECT name, version FROM extensions")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<HashSet<_>>>()?;
-            Ok((ids, versions))
+            let bundled = tx
+                .prepare("SELECT name, version FROM extensions WHERE bundled = 1")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            Ok((ids, versions, bundled))
         })?;
+        self.builds().sweep(&bundled);
         let staging = self.dir.ext_staging_dir();
         for (entry, name) in entries(&staging)? {
             if !proposals.contains(&name) {

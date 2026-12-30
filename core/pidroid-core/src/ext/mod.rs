@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+pub mod bundle;
 pub mod loader;
 pub mod manifest;
 pub mod proposal;

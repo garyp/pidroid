@@ -82,6 +82,8 @@ struct Version {
     digest: [u8; 32],
     js: BTreeMap<String, String>,
     entries: Vec<String>,
+    /// The extension's own sources by path, where `js` is a build of them and its packages.
+    sources: Option<BTreeMap<String, String>>,
     /// The ids of the model providers the manifest declares: the entries must export exactly these.
     providers: Vec<String>,
     /// The manifest's `pidroid.declares`.
@@ -112,7 +114,9 @@ impl Prepared {
             .iter()
             .filter(|(former, _)| {
                 self.0
-                    .js
+                    .sources
+                    .as_ref()
+                    .unwrap_or(&self.0.js)
                     .iter()
                     .any(|(path, js)| !path.contains(".test.") && spells(js, former))
             })
@@ -166,10 +170,46 @@ pub fn prepare(
         digest: snap.digest(),
         js,
         entries,
+        sources: None,
         providers: m.providers.iter().map(|p| p.id.clone()).collect(),
         declares: m.declares.clone(),
         test: None,
     }))
+}
+
+/// The version of `snap`, whose manifest is `m`, as built: its modules `js` by file name, loaded in place of its files.
+/// `test` is the built test module, for [`ExtModules::add_test`].
+pub fn prepare_built(
+    snap: &Snapshot,
+    m: &Manifest,
+    js: BTreeMap<String, String>,
+    entries: Vec<String>,
+    test: Option<String>,
+) -> Prepared {
+    let sources = snap
+        .files
+        .iter()
+        .filter(|(path, _)| [".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e)))
+        .filter_map(|(path, bytes)| Some((path.clone(), String::from_utf8(bytes.clone()).ok()?)))
+        .collect();
+    Prepared(Version {
+        name: m.name.clone(),
+        version: m.version.clone(),
+        digest: snap.digest(),
+        js,
+        entries,
+        sources: Some(sources),
+        providers: m.providers.iter().map(|p| p.id.clone()).collect(),
+        declares: m.declares.clone(),
+        test,
+    })
+}
+
+impl Prepared {
+    /// The built test module, if it was built with one.
+    pub(crate) fn test_module(&self) -> Option<String> {
+        self.0.test.clone()
+    }
 }
 
 /// The [`ModuleSource`] of one runtime: the versions added to it, the generated modules, and
@@ -816,6 +856,7 @@ mod tests {
             .into_iter()
             .collect(),
             entries: vec!["index.ts".into()],
+            sources: None,
             providers: vec!["ext-greet".into()],
             declares: BTreeMap::from([("greet".into(), vec!["net".into()])]),
             test: None,
@@ -966,6 +1007,7 @@ mod tests {
                 version: "1.0.0".into(),
                 js: [js("index.ts"), js("test.ts")].into_iter().collect(),
                 entries: vec!["index.ts".into()],
+                sources: None,
                 providers: Vec::new(),
                 declares: BTreeMap::new(),
                 test: None,
