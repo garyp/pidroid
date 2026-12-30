@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use deno_semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
-use super::{package_of, Declared, Lock, PackageStore};
+use super::{package_of, Declared, Facts, Lock, PackageStore, RECENT_DAYS};
+
+const DAY_MS: u64 = 86_400_000;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct PackagesSummary {
@@ -19,8 +21,18 @@ pub struct PackagesSummary {
     pub stored_bytes: u64,
     /// How many packages are not stored.
     pub to_download: usize,
-    /// Lines the user must see: shared version mismatches.
+    /// Lines the user must see: shared version mismatches, new packages, what is left out and
+    /// what has an install script.
     pub warnings: Vec<String>,
+    /// What the registry said of the packages that were not stored when they were looked up.
+    #[serde(default)]
+    pub registry: Facts,
+    /// The bytes of the compressed files to download, of those the registry sized.
+    #[serde(default)]
+    pub download_bytes: u64,
+    /// How many of the packages to download have no size.
+    #[serde(default)]
+    pub unsized_count: usize,
 }
 
 /// Versions by package name.
@@ -101,20 +113,51 @@ pub fn summarize(
     previous: Option<(&Declared, &Lock)>,
     store: &PackageStore,
     running: &BTreeMap<String, String>,
+    facts: &Facts,
+    now_ms: u64,
 ) -> PackagesSummary {
     let (asked, others) = split(declared, lock);
     let before = previous.map(|(declared, lock)| split(declared, lock));
 
     let mut stored_bytes = 0;
     let mut to_download = 0;
+    let (mut download_bytes, mut unsized_count) = (0u64, 0);
+    let mut registry = Facts::new();
+    let mut recent = Vec::new();
     for entry in lock.entries() {
+        let package = format!("{}@{}", entry.name, entry.version);
+        let fact = facts.get(&package);
+        if let Some(fact) = fact {
+            registry.insert(package, fact.clone());
+        }
         match store.get(&entry.integrity) {
             Some(found) => {
                 // The compressed file is beside the folder of its files.
                 let tarball = found.files.with_file_name("pkg.tgz");
                 stored_bytes += std::fs::metadata(tarball).map_or(0, |m| m.len());
             }
-            None => to_download += 1,
+            None => {
+                to_download += 1;
+                let Some(fact) = fact else {
+                    unsized_count += 1;
+                    continue;
+                };
+                download_bytes = download_bytes.saturating_add(fact.bytes);
+                let days = fact
+                    .modified_ms
+                    .map(|at| now_ms.saturating_sub(at) / DAY_MS);
+                if let Some(days) = days.filter(|days| *days <= RECENT_DAYS) {
+                    let when = match days {
+                        0 => "today".to_string(),
+                        1 => "about 1 day ago".to_string(),
+                        n => format!("about {n} days ago"),
+                    };
+                    recent.push(format!(
+                        "{} {} was published {when}.",
+                        entry.name, entry.version
+                    ));
+                }
+            }
         }
     }
 
@@ -146,12 +189,32 @@ pub fn summarize(
         }
     }
 
+    recent.sort();
+    warnings.extend(recent);
+    warnings.extend(
+        lock.left_out
+            .iter()
+            .map(|name| format!("Left out: {name}, a native build for another system.")),
+    );
+    let scripted: BTreeSet<&str> = lock
+        .packages
+        .iter()
+        .filter(|p| p.install_script)
+        .map(|p| p.entry.name.as_str())
+        .collect();
+    warnings.extend(scripted.into_iter().map(|name| {
+        format!("{name} has an install script. PiDroid does not run install scripts.")
+    }));
+
     PackagesSummary {
         asked: lines(&asked, before.as_ref().map(|b| &b.0)),
         others: lines(&others, before.as_ref().map(|b| &b.1)),
         stored_bytes,
         to_download,
         warnings,
+        registry,
+        download_bytes,
+        unsized_count,
     }
 }
 

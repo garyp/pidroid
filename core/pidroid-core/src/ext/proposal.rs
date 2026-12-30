@@ -31,7 +31,7 @@ use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
-use crate::jsbuild::packages::{summarize, PackagesSummary, LOCK_FILE};
+use crate::jsbuild::packages::{summarize, Facts, PackagesSummary, LOCK_FILE};
 use crate::review::{diff, Origin};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
@@ -224,7 +224,7 @@ pub fn propose(
     report: &TestReport,
     anchor: Option<ProposalAnchor>,
 ) -> Result<(String, ProposalCard), String> {
-    stage_proposal(store, snap, report.card_text(), anchor)
+    stage_proposal(store, snap, report.card_text(), &Facts::new(), anchor)
 }
 
 /// [`propose`] with the card's test line `tests`.
@@ -232,9 +232,10 @@ fn stage_proposal(
     store: &ExtensionStore,
     snap: &Snapshot,
     tests: String,
+    facts: &Facts,
     anchor: Option<ProposalAnchor>,
 ) -> Result<(String, ProposalCard), String> {
-    let mut card = card(store, snap)?;
+    let mut card = card(store, snap, facts)?;
     card.tests = tests;
     // The review keeps where it was proposed: its card shows there too, and the conversation is told what became of
     // it.
@@ -343,6 +344,7 @@ fn packages_of(
     store: &ExtensionStore,
     before: Option<(&ExtensionVersion, &diff::Files)>,
     new: &diff::Files,
+    facts: &Facts,
 ) -> Result<Option<PackagesSummary>, String> {
     let Some((declared, lock)) = locked(new)? else {
         return Ok(None);
@@ -358,6 +360,8 @@ fn packages_of(
         previous.as_ref().map(|(d, l)| (d, l)),
         packages,
         &running_versions(),
+        facts,
+        u64::try_from(crate::policy::now_ms()).unwrap_or_default(),
     );
     for line in summary
         .asked
@@ -373,7 +377,11 @@ fn packages_of(
 /// The card of `snap` against the active version of its name in `store`, its `tests` empty.
 /// With the name turned off, the source diff is against the newest installed version, while
 /// everything it declares is listed as new: turning it on grants all of it.
-pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
+pub fn card(
+    store: &ExtensionStore,
+    snap: &Snapshot,
+    facts: &Facts,
+) -> Result<ProposalCard, String> {
     let m = snap.manifest()?;
     let Sides {
         previous,
@@ -399,7 +407,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .unwrap_or_default();
     let previous_version = previous.as_ref().map(|v| v.version.clone());
     let before = previous.as_ref().or(off.as_ref());
-    let packages = packages_of(store, before.map(|v| (v, &old_files)), &snap.files)?;
+    let packages = packages_of(store, before.map(|v| (v, &old_files)), &snap.files, facts)?;
     let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
     let (diff_old, diff_new) = diffed(&old_files, &snap.files);
@@ -956,7 +964,8 @@ pub(crate) fn host_fn(
                     report.card_text()
                 }
             };
-            let (id, card) = blocking(move || stage_proposal(&store, &snap, line, anchor)).await?;
+            let (id, card) =
+                blocking(move || stage_proposal(&store, &snap, line, &Facts::new(), anchor)).await?;
             Ok(
                 json!({"proposalId": id, "version": card.version, "digest": card.digest12})
                     .to_string(),

@@ -241,3 +241,24 @@ fn a_spec_belongs_to_its_package() {
         assert_eq!(package_of(spec), package);
     }
 }
+
+#[test]
+fn a_native_build_left_out_and_an_install_script_are_noted() {
+    let mut a = entry("a", "1.0.0", 1);
+    a["hasInstallScript"] = json!(true);
+    a["optionalDependencies"] = json!({"native-linux": "1", "native-mac": "1"});
+    let native = |name: &str, n| {
+        let mut e = entry(name, "1.0.0", n);
+        e["optional"] = json!(true);
+        e["os"] = json!(["linux"]);
+        e
+    };
+    let lock = one(json!({
+        "node_modules/a": a,
+        "node_modules/native-linux": native("native-linux", 2),
+        "node_modules/native-mac": native("native-mac", 3),
+    }))
+    .unwrap();
+    assert!(lock.packages[0].install_script);
+    assert_eq!(lock.left_out, ["native-linux", "native-mac"]);
+}

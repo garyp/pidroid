@@ -161,12 +161,16 @@ pub struct LockedPackage {
     pub entry: CheckedEntry,
     pub dependencies: BTreeMap<String, String>,
     pub peer_dependencies: BTreeMap<String, String>,
+    /// It has a script npm would run when installing it, which PiDroid does not.
+    pub install_script: bool,
 }
 
 /// Every package the consumer needs, by place.
 #[derive(Debug, Clone, Default)]
 pub struct Lock {
     pub packages: Vec<LockedPackage>,
+    /// The names of the native builds for one platform that are not used.
+    pub left_out: Vec<String>,
 }
 
 /// The place a package at `from` (`""`: the consumer) finds `name` at, as Node looks for it.
@@ -238,6 +242,7 @@ impl Lock {
         let mut reached: BTreeMap<String, LockedPackage> = BTreeMap::new();
         // Skipped places are remembered too, so a cycle through one ends.
         let mut seen = BTreeSet::new();
+        let mut left_out = BTreeSet::new();
         let mut queue: Vec<(String, String, bool)> = declared
             .wanted()
             .map(|(name, required)| (String::new(), name.clone(), required))
@@ -278,6 +283,7 @@ impl Lock {
             }
             // A native build for one platform.
             if set(entry, "optional") && (entry.contains_key("os") || entry.contains_key("cpu")) {
+                left_out.insert(name);
                 continue;
             }
             let real = match entry.get("name") {
@@ -313,11 +319,13 @@ impl Lock {
                     entry: checked,
                     dependencies: entry_ranges.dependencies,
                     peer_dependencies: entry_ranges.peer_dependencies,
+                    install_script: set(entry, "hasInstallScript"),
                 },
             );
         }
         Ok(Self {
             packages: reached.into_values().collect(),
+            left_out: left_out.into_iter().collect(),
         })
     }
 

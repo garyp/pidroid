@@ -4987,6 +4987,7 @@ dependencies = [
  "globset",
  "h2",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "ignore",
