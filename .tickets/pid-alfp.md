@@ -39,3 +39,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-29T23:58:49Z**
 
 2026-12-29: the trial build (2.5.0 plus only the idle trusted process, version 2.5.0-trial1, code 20501) is built, reviewed and checked on an emulator, on branch claude/trusted-trial-2.5.0 (bundle: project files pid-ln4k/trial.bundle). Waiting for the owner's yes to push it and run the release workflow on it, asked on a card in the pid-ln4k thread.
+
+**2026-12-30T02:13:09Z**
+
+2026-12-30: the npm loader plan's memory figures are not measured on a phone. One real package build (install an extension with an npm dependency) belongs in this phone visit, so the owner is asked once.
