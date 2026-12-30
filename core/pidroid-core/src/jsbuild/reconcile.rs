@@ -42,7 +42,8 @@
 //! [`CandidateReport::retryable`]; the store could not be read from disk) says nothing about the code, so it parks
 //! nothing and files no item: the original code boots for this start (`active` is cleared, and a record names the
 //! generation, [`DEFERRED_FILE`]), and the next start puts the generation back and checks again. A failed start
-//! counts as a try when the last counted one is at least [`DEFERRED_SPACING_MS`] old and storage is not low. At
+//! counts as a try when the last counted one is at least [`DEFERRED_SPACING_MS`] old and storage is not low; one
+//! whose build was refused for want of memory was never tried and never counts. At
 //! [`DEFERRED_TRIES`] tries the
 //! check is given up: the generation is parked and the Inbox says so
 //! ([`UpdateNotice::Unchecked`]), so a phone that can never run it does not build a candidate at every start.
@@ -213,6 +214,9 @@ pub struct Reconciled {
     pub candidate: Option<CandidateReport>,
     /// The record of the replayed version's changes ([`GenMeta::changes`]). Empty unless `replayed` has commits.
     pub changes: Vec<Change>,
+    /// A `Deferred` check that was never tried (no memory for its build): it does not count
+    /// towards giving the check up.
+    pub untried: bool,
 }
 
 /// What a replay in the store came to, before any check.
@@ -409,6 +413,7 @@ pub async fn reconcile(
             .collect(),
         candidate: None,
         changes: Vec::new(),
+        untried: false,
     };
     let (store_path, meta, manifest) = (
         repo::store_dir(&env.root),
@@ -461,6 +466,11 @@ pub async fn reconcile(
         };
         match evaluate(env, old, proposed, new_base).await {
             Ok(report) => rec.candidate = Some(report),
+            Err(Failure::NoMemory(why)) => {
+                rec.outcome = Outcome::Deferred(why);
+                rec.untried = true;
+                return rec;
+            }
             Err(Failure::Transient(why)) => {
                 rec.outcome = Outcome::Deferred(why);
                 return rec;
@@ -483,6 +493,8 @@ enum Failure {
     Code(String),
     /// The check could not run.
     Transient(String),
+    /// The check's build was not started, for want of memory.
+    NoMemory(String),
 }
 
 /// The evaluation of `proposed` on `new_base`: the passing report, or the failure in plain words.
@@ -520,7 +532,9 @@ async fn evaluate(
             .failure_text()
             .unwrap_or_else(|| "the check did not pass".to_string());
         let text = cut_chars(&text, 300);
-        Err(if report.retryable {
+        Err(if report.memory_refused {
+            Failure::NoMemory(text)
+        } else if report.retryable {
             Failure::Transient(text)
         } else {
             Failure::Code(text)
@@ -830,11 +844,12 @@ pub(super) fn persist(
                     base: repo_commit.clone(),
                     ..Deferred::default()
                 });
-            // A check that did not run for want of room is no try at it.
-            if !low {
+            // A check that did not run for want of room, on storage or in memory, is no try at it.
+            let tried = !low && !rec.untried;
+            if tried {
                 record.count(now_ms);
             }
-            if !low && record.attempts >= DEFERRED_TRIES {
+            if tried && record.attempts >= DEFERRED_TRIES {
                 let report = set_aside(
                     UpdateNotice::Unchecked {
                         base: repo_commit,
@@ -1187,6 +1202,8 @@ pub(super) mod tests {
     /// Evaluates without building: the candidate passes unless `fail_if` says the tree's overlay fails.
     pub(crate) struct Fake {
         seen: Mutex<Vec<Vec<String>>>,
+        /// The next evaluations are refused for want of memory.
+        no_memory: std::sync::atomic::AtomicBool,
         /// The next evaluations fail for a reason that is not the code's (a fault hook: a converter timeout).
         transient: std::sync::atomic::AtomicBool,
         fail_if: Box<dyn Fn(&Overlay) -> bool + Send + Sync>,
@@ -1203,6 +1220,7 @@ pub(super) mod tests {
             Arc::new(Self {
                 seen: Mutex::new(Vec::new()),
                 transient: std::sync::atomic::AtomicBool::new(false),
+                no_memory: Default::default(),
                 fail_if: Box::new(f),
             })
         }
@@ -1210,6 +1228,13 @@ pub(super) mod tests {
         pub(crate) fn transient(self: Arc<Self>, on: bool) -> Arc<Self> {
             self.transient
                 .store(on, std::sync::atomic::Ordering::SeqCst);
+            self
+        }
+
+        /// Checks are refused for want of memory.
+        pub(crate) fn out_of_memory(self: Arc<Self>) -> Arc<Self> {
+            self.no_memory
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             self
         }
 
@@ -1234,7 +1259,13 @@ pub(super) mod tests {
                 .lock()
                 .unwrap()
                 .push(o.files.keys().cloned().collect());
-            if self.transient.load(std::sync::atomic::Ordering::SeqCst) {
+            if self.no_memory.load(std::sync::atomic::Ordering::SeqCst) {
+                let mut failed = CandidateReport::for_test(staged, false, Vec::new());
+                failed.build = Err("the JS build needs more memory than is free".into());
+                failed.retryable = true;
+                failed.memory_refused = true;
+                failed
+            } else if self.transient.load(std::sync::atomic::Ordering::SeqCst) {
                 let step = crate::jsbuild::SmokeStep {
                     name: "boot".into(),
                     ok: false,
@@ -1497,6 +1528,26 @@ pub(super) mod tests {
             .await
             .unwrap();
         assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 2);
+    }
+
+    /// A build refused for memory was never tried: it does not count towards giving the check up.
+    #[tokio::test]
+    async fn starts_refused_for_memory_never_give_the_check_up() {
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            &[("edit a", &[("src/a.ts", Some(A_EDIT))])],
+            &[("src/a.ts", A0)],
+            IV,
+        );
+        for start in 1..3 * u64::from(DEFERRED_TRIES) {
+            let mut env = env_at(&f, start * DEFERRED_SPACING_MS);
+            env.evaluator = Fake::passing().out_of_memory();
+            reconcile_with(&env).await.unwrap();
+            assert_eq!(read_deferred(f.dir.path()).unwrap().attempts, 0);
+            assert_eq!(env.store.list()[0].parked, None);
+            assert_eq!(env.store.active_generation(), None);
+        }
+        assert_eq!(check_waiting(f.dir.path()), Some(f.old_id));
     }
 
     /// The generation is deactivated only once the record that brings it back is written.

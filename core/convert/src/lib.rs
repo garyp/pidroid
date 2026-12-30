@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 pub mod bundle;
 pub mod html;
 pub mod image;
+#[cfg(unix)]
+pub mod memory;
 pub mod transpile;
+pub mod unpack;
 
 pub use pidroid_convert_wire::{
-    decode, encode, encode_image, ImageLimits, Op, Text, WireError, COMPLETE, CUT,
+    decode, encode, encode_image, ImageLimits, Op, Text, WireError, COMPLETE, CUT, UNCAPPED,
 };
 
 #[cfg(all(target_os = "android", feature = "jni"))]
@@ -28,6 +31,9 @@ mod android;
 /// The most input `op` reads.
 pub fn max_input(op: Op) -> usize {
     match op {
+        Op::Bundle {
+            max_out: UNCAPPED, ..
+        } => UNCAPPED,
         Op::Html { .. } => html::MAX_INPUT_BYTES as usize,
         Op::Image { .. } => image::MAX_INPUT_BYTES,
         Op::Transpile { .. } => {
@@ -36,6 +42,7 @@ pub fn max_input(op: Op) -> usize {
                 + pidroid_convert_wire::MAX_TRANSPILE_SOURCE
         }
         Op::Bundle { .. } => bundle::MAX_INPUT_BYTES,
+        Op::Unpack => UNCAPPED,
     }
 }
 
@@ -72,60 +79,147 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
             });
             Ok(pidroid_convert_wire::encode_transpiled(&outcome))
         }
-        Op::Bundle { max_out } => bundle::bundle(input, max_out),
+        Op::Bundle { max_out, .. } => bundle::bundle(input, max_out),
+        Op::Unpack => Err("unpacking is streamed".into()),
     }
+}
+
+/// Sets the process up for `op` with `limit` ([`memory::limit_op`]). A failure is no fault of
+/// the input and no lack of memory for it, so `out` is told what it was, in the form the op's
+/// reader takes; the op is not to be run.
+pub fn set_up(
+    op: Op,
+    limit: impl FnOnce(Op) -> Result<(), String>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Err(e) = limit(op) else { return Ok(()) };
+    let why = format!("the converter could not set itself up: {e}");
+    let told = match op {
+        Op::Bundle { .. } => out.write_all(&pidroid_convert_wire::encode_not_run(&why)),
+        Op::Unpack => pidroid_convert_wire::write_record(
+            out,
+            &pidroid_convert_wire::UnpackRecord::Refused(why.clone()),
+        )
+        .and_then(|_| out.write_all(&[COMPLETE])),
+        _ => Ok(()),
+    };
+    // The reader may be gone; the message is returned all the same.
+    let _ = told.and_then(|_| out.flush());
+    Err(why)
+}
+
+/// Why [`run_stream`] wrote no output.
+#[derive(Debug)]
+pub enum StreamError {
+    /// The input could not be read or the output could not be written.
+    Io(&'static str, std::io::Error),
+    /// The converter refused the input ([`run`]'s error, or an input over its cap).
+    Refused(String),
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(what, e) => write!(f, "{what}: {e}"),
+            Self::Refused(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Runs `op` on what `input` gives up to its end, and writes the wire format to `output`. The
+/// input is at most [`max_input`]: a bundle of a cut tar would be a wrong build and a transpile
+/// of a cut source wrong code, so those are refused over it; the other ops convert what fits
+/// (their outputs say they were cut).
+pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<(), StreamError> {
+    // Read and written piece by piece: a package is never held.
+    if op == Op::Unpack {
+        return unpack::unpack(input, &mut output).map_err(|e| StreamError::Io("unpacking", e));
+    }
+    let mut data = Vec::new();
+    // One byte past the cap tells a cut input from one that fits.
+    if let Err(e) = input
+        .take((max_input(op) as u64).saturating_add(1))
+        .read_to_end(&mut data)
+    {
+        // Running out of memory under a cap on the process is a crash, as it is anywhere else
+        // in it (the allocator aborts), not an error in the input.
+        if e.kind() == std::io::ErrorKind::OutOfMemory {
+            eprintln!("reading input: {e}");
+            std::process::abort();
+        }
+        return Err(StreamError::Io("reading input", e));
+    }
+    if data.len() > max_input(op) {
+        if matches!(op, Op::Transpile { .. } | Op::Bundle { .. }) {
+            return Err(StreamError::Refused(format!(
+                "input over {} bytes",
+                max_input(op)
+            )));
+        }
+        data.truncate(max_input(op));
+    }
+    let out = run(op, &data).map_err(StreamError::Refused)?;
+    drop(data);
+    output
+        .write_all(&out)
+        .and_then(|_| output.flush())
+        .map_err(|e| StreamError::Io("writing output", e))
 }
 
 /// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image
 /// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` or `pidroid-convert
-/// transpile <max_out>` or `pidroid-convert bundle <max_out>` reads its input from stdin (at most
-/// [`max_input`]) and writes the wire format to stdout. Exits 0 on success, 2 on bad
-/// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline and
-/// caps its memory; nothing here limits either.
+/// transpile <max_out>`, `pidroid-convert bundle <max_out> <memory>` or `pidroid-convert unpack` reads its input from stdin and
+/// writes the wire format to stdout ([`run_stream`]). Exits 0 on success, 2 on bad
+/// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline; a
+/// bundle that states its memory limits itself to it ([`memory::limit_op`]).
 pub fn child_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = args.first().map_or(0, |a| Op::code_of(a));
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out>");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> <memory> | unpack");
         return ExitCode::from(2);
     };
-    let mut input = Vec::new();
-    // One byte past the cap tells a cut input from one that fits.
-    if let Err(e) = std::io::stdin()
-        .take(max_input(op) as u64 + 1)
-        .read_to_end(&mut input)
-    {
-        eprintln!("reading input: {e}");
-        // Running out of memory under the parent's cap is a crash, as it is anywhere else in this
-        // process (the allocator aborts), not an error in the input.
-        if e.kind() == std::io::ErrorKind::OutOfMemory {
-            std::process::abort();
-        }
-        return ExitCode::from(3);
+    #[cfg(unix)]
+    if let Err(e) = set_up(op, memory::limit_op, &mut std::io::stdout().lock()) {
+        // Its output says so, which a failed exit would hide.
+        eprintln!("{e}");
+        return ExitCode::SUCCESS;
     }
-    if input.len() > max_input(op) {
-        // A transpile of a cut source would be wrong code, and a build of a cut tar a wrong
-        // build: refused. The other ops convert
-        // what fits (their outputs say they were cut).
-        if matches!(op, Op::Transpile { .. } | Op::Bundle { .. }) {
-            eprintln!("input over {} bytes", max_input(op));
-            return ExitCode::from(3);
-        }
-        input.truncate(max_input(op));
-    }
-    let out = match run(op, &input) {
-        Ok(out) => out,
+    match run_stream(op, std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
-            return ExitCode::from(3);
+            ExitCode::from(3)
         }
-    };
-    drop(input);
-    let mut stdout = std::io::stdout().lock();
-    if let Err(e) = stdout.write_all(&out).and_then(|_| stdout.flush()) {
-        eprintln!("writing output: {e}");
-        return ExitCode::from(3);
     }
-    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pidroid_convert_wire::{decode_bundle, read_record, UnpackRecord};
+
+    #[test]
+    fn a_setup_failure_is_reported_as_what_it_is() {
+        let fails = |_| Err("cannot limit VmData".to_string());
+        let op = Op::Bundle {
+            max_out: UNCAPPED,
+            memory: 1,
+        };
+        let mut out = Vec::new();
+        assert!(set_up(op, fails, &mut out).is_err());
+        let why = "the converter could not set itself up: cannot limit VmData";
+        assert_eq!(decode_bundle(out, 1000), Err(WireError::NotRun(why.into())));
+        let mut out = Vec::new();
+        assert!(set_up(Op::Unpack, fails, &mut out).is_err());
+        assert_eq!(out.pop(), Some(COMPLETE));
+        assert_eq!(
+            read_record(&mut out.as_slice()).unwrap(),
+            UnpackRecord::Refused(why.into())
+        );
+        let mut out = Vec::new();
+        assert_eq!(set_up(op, |_| Ok(()), &mut out), Ok(()));
+        assert!(out.is_empty());
+    }
 }

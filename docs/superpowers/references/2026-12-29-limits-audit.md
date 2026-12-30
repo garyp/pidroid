@@ -46,6 +46,12 @@ These override the verdict in the area rows below. Do not design them again.
 - The 32 MiB whole-file limit and git's two 32 MB limits: files in pieces (pid-ruzu), see
   `docs/superpowers/specs/2026-12-29-files-in-pieces.md`.
 
+## Added since the audit
+
+| Limit (what) | Value | Where | When hit | Origin | Protects | Verdict | Note | Ticket |
+|---|---|---|---|---|---|---|---|---|
+| Storage charged for each file or folder written to the package store, beyond its bytes | 4,096 bytes | `core/pidroid-core/src/staged.rs` (`ENTRY_BYTES`) | Counts against free storage less the reserve; a package of many small files can be refused as storage full | estimate of one file system block per entry; unmeasured | free storage | MEASURE | Measure on a phone's file system | - |
+
 ## Area details
 
 ---

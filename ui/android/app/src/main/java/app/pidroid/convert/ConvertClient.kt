@@ -15,14 +15,18 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
+import app.pidroid.DebugHooks
 import app.pidroid.trusted.ProcessFacts
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.concurrent.thread
@@ -68,11 +72,17 @@ object ConvertClient {
     private const val STATUS_COMPLETE: Byte = 0xFE.toByte()
     private const val STATUS_CUT: Byte = 0xFF.toByte()
 
+    /** How long a streamed conversion's service may take to connect. */
+    private const val BIND_TIMEOUT_MS = 10_000L
+
     /** How long a warm binding is kept without a call. */
     const val IDLE_UNBIND_MS = 60_000L
 
-    /** One binding to one service instance. */
-    private class Binding(val instance: String) : ServiceConnection {
+    /** A streamed conversion: [handle] ends it, [output] is the read end of its pipe. */
+    class Stream(val handle: Int, val output: ParcelFileDescriptor)
+
+    /** One binding to one service instance; [onDead] is told when its process is gone. */
+    private class Binding(val instance: String, private val onDead: (Binding, String) -> Unit) : ServiceConnection {
         val service = CompletableFuture<IConvert>()
 
         @Volatile
@@ -92,7 +102,7 @@ object ConvertClient {
         private fun died(why: String) {
             dead = true
             service.completeExceptionally(RemoteException("$instance: $why"))
-            unbindDead(this, why)
+            onDead(this, why)
         }
     }
 
@@ -100,7 +110,7 @@ object ConvertClient {
     private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "convert-binding") }
     private val main = Handler(Looper.getMainLooper())
     private var binding: Binding? = null
-    private var instances = 0
+    private val instances = AtomicInteger()
     private lateinit var app: Context
 
     /** Measurements for the self-tests: the last call's bind wait (0 when warm), in ms. */
@@ -274,8 +284,13 @@ object ConvertClient {
     private fun bind(context: Context): Binding {
         unbind("rebind")
         app = context.applicationContext
-        val b = Binding("convert${++instances}")
-        val intent = Intent(app, ConvertService::class.java)
+        val b = bindService("convert${instances.incrementAndGet()}", Intent(app, ConvertService::class.java), ::unbindDead)
+        binding = b
+        return b
+    }
+
+    private fun bindService(instance: String, intent: Intent, onDead: (Binding, String) -> Unit): Binding {
+        val b = Binding(instance, onDead)
         // BIND_NOT_PERCEPTIBLE: below the app's importance, so the low-memory killer reclaims a
         // ballooning converter before the app (option a: no cap of our own).
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_NOT_PERCEPTIBLE
@@ -283,8 +298,58 @@ object ConvertClient {
             app.unbindService(b)
             throw IllegalStateException("bindIsolatedService(${b.instance}) refused")
         }
-        binding = b
         return b
+    }
+
+    /** The bindings of the streamed conversions not yet closed, by handle. */
+    private val streams = ConcurrentHashMap<Int, Binding>()
+
+    /** Test evidence: opened when the process of the last closed stream has died. */
+    @Volatile
+    var lastStreamDeath: CountDownLatch? = null
+        private set
+
+    /**
+     * Starts [op] with [params] on what [input] gives, in a service process of its own, beside
+     * [convert]'s one-at-a-time calls. The caller keeps [input] and closes it. Ends with
+     * [streamClose], which the caller owes for every stream returned. Blocks while the service
+     * binds; throws when it cannot start.
+     */
+    fun stream(context: Context, op: Int, params: LongArray, input: ParcelFileDescriptor): Stream {
+        app = context.applicationContext
+        val handle = instances.incrementAndGet()
+        val intent = Intent(app, ConvertService::class.java)
+        DebugHooks.convertStreamIntent(intent)
+        // A dead process is unbound at once, so the system does not restart it for nobody.
+        val b = bindService("convert$handle", intent) { _, why -> Log.i(TAG, "stream $handle: $why"); streamClose(handle) }
+        streams[handle] = b
+        try {
+            val output = b.service.get(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS).stream(op, params, input)
+                ?: throw IllegalStateException("the service returned no pipe")
+            return Stream(handle, output)
+        } catch (e: Exception) {
+            streamClose(handle)
+            throw e
+        }
+    }
+
+    /** Ends stream [handle] by unbinding it, which kills its process; a closed one is ignored. */
+    fun streamClose(handle: Int) {
+        val b = streams.remove(handle) ?: return
+        val died = CountDownLatch(1)
+        lastStreamDeath = died
+        try {
+            val service = if (b.service.isDone) b.service.get() else null
+            service?.asBinder()?.linkToDeath({ died.countDown() }, 0) ?: died.countDown()
+        } catch (e: Exception) {
+            // Already dead.
+            died.countDown()
+        }
+        try {
+            app.unbindService(b)
+        } catch (e: IllegalArgumentException) {
+            // Already unbound by the system.
+        }
     }
 
     /** Unbinds the current binding, if any; the system then kills its isolated process. */

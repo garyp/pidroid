@@ -54,6 +54,9 @@ pub enum PipelineError {
     Compile(String),
     /// The converter died (a signal, running out of memory). Retryable.
     ConverterKilled,
+    /// The build does not fit in the memory that is free ([`BundleError::Memory`], in its words;
+    /// `started` as there). Retryable.
+    Memory { why: String, started: bool },
     /// The converter gave no answer this time (a timeout, busy, could not start). Retryable.
     Unavailable(String),
     /// The cache or the tree could not be read. Retryable.
@@ -67,8 +70,13 @@ impl PipelineError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::ConverterKilled | Self::Unavailable(_) | Self::Disk(_)
+            Self::ConverterKilled | Self::Memory { .. } | Self::Unavailable(_) | Self::Disk(_)
         )
+    }
+
+    /// Whether the build was refused before it started, for want of memory: nothing was tried.
+    pub fn refused_for_memory(&self) -> bool {
+        matches!(self, Self::Memory { started: false, .. })
     }
 }
 
@@ -79,6 +87,10 @@ impl std::fmt::Display for PipelineError {
             Self::Compile(m) => write!(f, "PiDroid's JavaScript did not compile: {m}"),
             Self::ConverterKilled => f.write_str(
                 "Preparing PiDroid was stopped (the build ran out of memory or crashed). Try again.",
+            ),
+            Self::Memory { why, .. } => write!(
+                f,
+                "Preparing PiDroid needs more memory: {why}. Close other apps and try again."
             ),
             Self::Unavailable(m) => write!(f, "Preparing PiDroid did not run: {m}. Try again."),
             Self::Disk(m) => write!(f, "PiDroid could not read its code ({m}). Try again."),
@@ -93,6 +105,10 @@ impl From<BundleError> for PipelineError {
             BundleError::Refused(m) => Self::Build(m),
             BundleError::Unavailable(m) => Self::Unavailable(m),
             BundleError::Killed => Self::ConverterKilled,
+            e @ BundleError::Memory { started, .. } => Self::Memory {
+                why: e.to_string(),
+                started,
+            },
         }
     }
 }
@@ -993,6 +1009,20 @@ mod tests {
         let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
         assert!(err.retryable(), "{err}");
         load_effective(&r.env, &t, no_progress).await.unwrap();
+    }
+
+    /// Only a build that was never started says nothing was tried.
+    #[test]
+    fn a_memory_refusal_is_told_from_a_build_stopped_for_memory() {
+        for started in [false, true] {
+            let e = PipelineError::from(BundleError::Memory {
+                needed: 2,
+                free: 1,
+                started,
+            });
+            assert_eq!(e.refused_for_memory(), !started);
+            assert!(e.retryable());
+        }
     }
 
     /// A deterministic Rolldown failure is not retryable, however the converter reports it: a

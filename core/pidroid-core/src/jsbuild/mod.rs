@@ -12,6 +12,7 @@ pub mod history;
 mod host_compat;
 pub mod install;
 pub mod overlay;
+pub mod packages;
 pub mod pipeline;
 /// The host tool that prefills the base's cache entry: Rolldown and the engine, so never in a release library.
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]

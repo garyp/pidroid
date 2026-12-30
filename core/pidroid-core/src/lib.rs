@@ -42,6 +42,8 @@ frb_hidden! {
     pub mod datadir;
     pub mod device;
     pub mod convert;
+#[cfg(feature = "test-hooks")]
+pub mod convert_probe;
     pub mod diag;
     pub mod disk_space;
     pub mod egress;
@@ -68,6 +70,7 @@ frb_hidden! {
     mod rename;
     pub mod resources;
     pub mod review;
+    mod staged;
     pub mod runtime_child;
     pub mod secrets;
     pub mod signin;

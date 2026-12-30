@@ -2516,11 +2516,11 @@ pub struct FetchHead {
 }
 
 /// Rust's own fetcher over an [`Egress`] ([`Egress::private_fetch`]): the runtime's policy,
-/// SSRF and redirect checks, with a body table of its own. It names no tool call (never a
-/// lease), and its audit rows and refusals carry `ext: "media"` ([`PrivateFetch::open`]) or the
-/// caller's own reserved name ([`PrivateFetch::open_with`]). Dropping it aborts every body
-/// still open, so a read left running on the I/O thread by a dropped caller (a media stage
-/// given up) ends instead of waiting on a stalled server.
+/// SSRF and redirect checks, with a body table of its own. It names no tool call (only a user
+/// job's lease, [`PrivateFetch::open_for_job`]), and its audit rows and refusals carry
+/// `ext: "media"` ([`PrivateFetch::open`]), `"package-store"` (a user job's) or the caller's own
+/// reserved name ([`PrivateFetch::open_with`]). Dropping the future of a call ends its request,
+/// and dropping the fetcher closes every body still open.
 pub struct PrivateFetch {
     egress: Arc<Egress>,
     bodies: Arc<Bodies>,
@@ -2534,6 +2534,9 @@ impl Drop for PrivateFetch {
 
 /// The `ext` of every [`PrivateFetch`] audit row.
 pub(crate) const PRIVATE_EXT: &str = "media";
+
+/// The `ext` of a user job's request for a package ([`PrivateFetch::open_for_job`]).
+pub(crate) const PACKAGE_STORE_EXT: &str = "package-store";
 
 impl PrivateFetch {
     /// Sends `method url` (no headers, no body), following redirects, and waits for the
@@ -2558,6 +2561,20 @@ impl PrivateFetch {
         follow_redirects: bool,
         ext: &'static str,
     ) -> Result<FetchHead, EgressError> {
+        self.send_one(url, method, headers, follow_redirects, None, ext)
+            .await
+    }
+
+    /// [`Self::open_with`], naming the lease `call` when the request is a user job's.
+    async fn send_one(
+        &self,
+        url: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        follow_redirects: bool,
+        call: Option<String>,
+        ext: &'static str,
+    ) -> Result<FetchHead, EgressError> {
         let a = OpenArgs {
             method: Some(method.to_owned()),
             url: url.to_owned(),
@@ -2571,7 +2588,7 @@ impl PrivateFetch {
         let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
         self.on_io(async move {
             let who = Who {
-                call: None,
+                call: call.as_deref(),
                 ext: Some(ext),
             };
             let (head, resp, budget, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
@@ -2589,6 +2606,20 @@ impl PrivateFetch {
         .await
     }
 
+    /// One GET of `url` under user job lease `lease`, redirects not followed: a 3xx comes back
+    /// as it is. Audited as [`PACKAGE_STORE_EXT`].
+    pub async fn open_for_job(&self, lease: &str, url: &str) -> Result<FetchHead, EgressError> {
+        self.send_one(
+            url,
+            "GET",
+            Vec::new(),
+            false,
+            Some(lease.to_owned()),
+            PACKAGE_STORE_EXT,
+        )
+        .await
+    }
+
     /// The next chunk of body `id`; `None` at its end.
     pub async fn read(&self, id: u64) -> Result<Option<Vec<u8>>, EgressError> {
         let bodies = self.bodies.clone();
@@ -2601,15 +2632,26 @@ impl PrivateFetch {
         self.bodies.abort(id);
     }
 
-    /// Runs `f` on the egress's I/O thread, where its connections live.
+    /// Runs `f` on the egress's I/O thread, where its connections live. Dropping the future
+    /// aborts `f`.
     async fn on_io<T: Send + 'static>(
         &self,
         f: impl Future<Output = Result<T, EgressError>> + Send + 'static,
     ) -> Result<T, EgressError> {
-        match self.egress.io.spawn(f).await {
+        let mut task = AbortOnDrop(self.egress.io.spawn(f));
+        match (&mut task.0).await {
             Ok(r) => r,
             Err(e) => Err(EgressError::Network(format!("egress task failed: {e}"))),
         }
+    }
+}
+
+/// A spawned task that ends when its caller stops waiting for it.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

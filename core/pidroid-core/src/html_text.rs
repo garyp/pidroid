@@ -68,7 +68,7 @@ pub fn convert(
 pub fn decode(out: Vec<u8>, max_out: usize) -> Result<Text, ConvertError> {
     pidroid_convert_wire::decode(out, max_out).map_err(|e| match e {
         WireError::Incomplete => ConvertError::Crashed(e.to_string()),
-        WireError::Invalid(_) => ConvertError::Failed(e.to_string()),
+        WireError::Invalid(_) | WireError::NotRun(_) => ConvertError::Failed(e.to_string()),
     })
 }
 

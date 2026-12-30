@@ -16,7 +16,8 @@
 //! [`upcall`], and nowhere else (ruling Q14).
 
 use std::fs::File;
-use std::os::fd::FromRawFd;
+use std::io::Read;
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -31,7 +32,7 @@ use serde_json::{json, Value};
 
 use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::codemode::{ChildProcess, CodemodeSpawner};
-use crate::convert::{ConvertError, Converter, Op};
+use crate::convert::{ConvertError, Converter, Op, StallReader};
 use crate::device::Device;
 use crate::runtime_child::{ChildKind, RuntimeSpawner};
 use crate::secrets::{KeyWrapper, SecretError};
@@ -422,6 +423,26 @@ impl SharedFs for AndroidBridge {
 /// caller), 1 timeout, 2 crashed, 3 failed (`message`), 4 busy (an earlier call held the
 /// converter until the deadline).
 impl Converter for AndroidBridge {
+    /// `HostBridge.freeMemory()`: what Android has free before it starts killing. A phone that
+    /// does not answer is an error, so no build runs unlimited.
+    fn free_memory(&self) -> Result<Option<u64>, String> {
+        let free = upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("freeMemory"),
+                jni_sig!("()J"),
+                &[],
+            )
+            .and_then(|v| v.j())
+            .map_err(|e| caught(env, e))
+        });
+        free.map(|bytes| Some(u64::try_from(bytes).unwrap_or(0)))
+            .map_err(|e| {
+                log::warn!("freeMemory: {e}");
+                e
+            })
+    }
+
     fn run(
         &self,
         op: Op,
@@ -493,6 +514,96 @@ impl Converter for AndroidBridge {
             2 => Err(ConvertError::Crashed(message)),
             4 => Err(ConvertError::Busy),
             _ => Err(ConvertError::Failed(message)),
+        }
+    }
+
+    /// `HostBridge.convertStream(op, params, inputFd)`: `[handle, readFd]`, in a service process
+    /// of the call's own. A failure of the converter shows as output without its status byte.
+    fn open(
+        &self,
+        op: Op,
+        mut input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        let failed = |e: String| ConvertError::Failed(format!("convert: {e}"));
+        let (code, params) = op.encode();
+        let (read, mut write) = std::io::pipe().map_err(|e| failed(e.to_string()))?;
+        let ids = upcall(&self.vm, move |env| {
+            let p = env
+                .new_long_array(params.len())
+                .map_err(|e| caught(env, e))?;
+            p.set_region(env, 0, &params).map_err(|e| caught(env, e))?;
+            // Kotlin adopts the descriptor and closes it.
+            let fd = OwnedFd::from(read).into_raw_fd();
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("convertStream"),
+                    jni_sig!("(I[JI)[I"),
+                    &[JValue::Int(code), JValue::Object(&p), JValue::Int(fd)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("convertStream returned null".to_string());
+            }
+            let ids = JIntArray::cast_local(env, out).map_err(|e| caught(env, e))?;
+            let mut out = [0i32; 2];
+            ids.get_region(env, 0, &mut out)
+                .map_err(|e| caught(env, e))?;
+            Ok(out)
+        })
+        .map_err(failed)?;
+        let [handle, read_fd] = ids;
+        // SAFETY: Kotlin detached the descriptor for this call and keeps no copy.
+        let output = unsafe { File::from_raw_fd(read_fd) };
+        let stream = AndroidStream {
+            out: StallReader::new(output, stall),
+            vm: self.vm.clone(),
+            bridge: self.bridge.clone(),
+            handle,
+        };
+        // A dead service closes its end: the copy fails and the thread ends. What cannot be
+        // read is for the reader given to note.
+        std::thread::Builder::new()
+            .name("convert-write".into())
+            .spawn(move || {
+                let _ = std::io::copy(&mut input, &mut write);
+            })
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(Box::new(stream))
+    }
+}
+
+/// A streamed conversion's output. Dropping it unbinds its service, which kills the process.
+struct AndroidStream {
+    out: StallReader<File>,
+    vm: JavaVM,
+    bridge: Arc<Global<JObject<'static>>>,
+    handle: i32,
+}
+
+impl Read for AndroidStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.out.read(buf)
+    }
+}
+
+impl Drop for AndroidStream {
+    fn drop(&mut self) {
+        let handle = self.handle;
+        let closed = upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("convertStreamClose"),
+                jni_sig!("(I)V"),
+                &[JValue::Int(handle)],
+            )
+            .map(drop)
+            .map_err(|e| caught(env, e))
+        });
+        if let Err(e) = closed {
+            log::warn!("convertStreamClose({handle}): {e}");
         }
     }
 }

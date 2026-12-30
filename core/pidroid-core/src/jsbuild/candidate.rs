@@ -120,6 +120,8 @@ pub struct CandidateReport {
     /// The candidate failed for a reason that is not its code (the converter was killed or timed out, the disk is full, the
     /// sandbox could not start): asking again can succeed. Never set on a report that passed.
     pub retryable: bool,
+    /// The build was refused before it started, for want of memory: nothing was tried.
+    pub memory_refused: bool,
     /// The candidate's bytecode. Private: see [`CandidateReport::bundle`].
     bundle: Option<Arc<BundleCode>>,
 }
@@ -136,6 +138,7 @@ impl CandidateReport {
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
             retryable: false,
+            memory_refused: false,
             bundle: None,
         }
     }
@@ -153,6 +156,7 @@ impl CandidateReport {
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
             retryable: false,
+            memory_refused: false,
             bundle: None,
         }
     }
@@ -390,6 +394,7 @@ pub async fn evaluate_candidate(
             Err(e) => {
                 let mut report = CandidateReport::failed_build(staged, e.to_string());
                 report.retryable = e.retryable();
+                report.memory_refused = e.refused_for_memory();
                 return report;
             }
         };
@@ -404,6 +409,7 @@ pub async fn evaluate_candidate(
         based_on: staged.based_on,
         base_commit: staged.base_commit.clone(),
         retryable: false,
+        memory_refused: false,
         bundle: Some(bundle.clone()),
     };
     // 3. What the tree says: each built-in directory is named as its package.json.

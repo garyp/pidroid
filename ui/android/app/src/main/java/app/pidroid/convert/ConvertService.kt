@@ -37,7 +37,10 @@ import kotlin.concurrent.thread
  * that kills this process [WATCHDOG_MARGIN_MS] after the call's deadline. Memory has no cap of
  * its own (owner decision 2026-11-27, option a): an allocation that fails kills this process,
  * and the low-memory killer reclaims it before the app (the client binds it
- * `BIND_NOT_PERCEPTIBLE`).
+ * `BIND_NOT_PERCEPTIBLE`). The exceptions run streamed, in a process of their own, which limits
+ * its memory ([ConvertNative.stream]): a bundle of a set of packages to what the phone has free,
+ * so that a set too large fails there and takes nothing else with it, and a package's unpacking
+ * to a fixed amount.
  */
 class ConvertService : Service() {
     private val binder = object : IConvert.Stub() {
@@ -49,6 +52,27 @@ class ConvertService : Service() {
             // default stack on Android is about 1 MB.
             Thread(null, { run(op, params, input, size, write, timeoutMs) }, "convert", CONVERT_STACK_BYTES).start()
             return read
+        }
+
+        override fun stream(op: Int, params: LongArray, input: ParcelFileDescriptor): ParcelFileDescriptor {
+            val (read, write) = ParcelFileDescriptor.createPipe()
+            // Rust owns both from here.
+            val inFd = input.detachFd()
+            val outFd = write.detachFd()
+            Thread(null, { runStream(op, params, inFd, outFd) }, "convert-stream", CONVERT_STACK_BYTES).start()
+            return read
+        }
+    }
+
+    /** Runs [op] from [inFd] to [outFd] ([IConvert.stream]); both are closed by the converter. */
+    private fun runStream(op: Int, params: LongArray, inFd: Int, outFd: Int) {
+        val started = SystemClock.uptimeMillis()
+        try {
+            ConvertNative.stream(op, params, inFd, outFd)
+            Log.i(TAG, "op $op streamed in ${SystemClock.uptimeMillis() - started} ms; ${peakRss()}")
+        } catch (e: RuntimeException) {
+            // The output ends without its status byte, which the reader takes as a failure.
+            Log.w(TAG, "streamed op $op failed: ${e.message}")
         }
     }
 
@@ -97,7 +121,10 @@ class ConvertService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder = binder
+    override fun onBind(intent: Intent): IBinder {
+        DebugHooks.convertServiceBound(intent)
+        return binder
+    }
 
     /** This process's peak resident set (`VmHWM` in /proc/self/status). */
     private fun peakRss(): String = try {

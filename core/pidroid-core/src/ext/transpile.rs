@@ -105,7 +105,7 @@ pub fn transpile(
         .and_then(|out| {
             pidroid_convert_wire::decode_transpiled(out, MAX_JS_BYTES).map_err(|e| match e {
                 WireError::Incomplete => ConvertError::Crashed(e.to_string()),
-                WireError::Invalid(_) => ConvertError::Failed(e.to_string()),
+                WireError::Invalid(_) | WireError::NotRun(_) => ConvertError::Failed(e.to_string()),
             })
         });
     let unavailable = |message: String, busy: bool| TranspileError::Unavailable { message, busy };

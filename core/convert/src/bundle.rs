@@ -18,8 +18,8 @@
 //! - the isolated process peaks at +228 MB of resident memory;
 //! - on desktop, `RLIMIT_AS` of 768 MiB fails the build and 1 GiB passes with little room, so
 //!   `Op::Bundle` gets 2 GiB (`pidroid-core`'s `BUNDLE_CHILD_MEMORY_BYTES`);
-//! - on Android no extra cap is needed: the service process is already isolated, and its
-//!   watchdog and the system's low-memory killer bound it.
+//! - on Android each build's process limits its own memory to what the phone has free
+//!   ([`crate::memory`]), so a set that does not fit fails there and nowhere else.
 
 use pidroid_bundle::{build_agent, Tree};
 use pidroid_convert_wire::encode_bundle;
@@ -61,6 +61,7 @@ pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
 fn init_threads() {
     static BUILT: std::sync::Once = std::sync::Once::new();
     BUILT.call_once(|| {
+        abort_on_out_of_memory();
         if let Err(e) = rayon::ThreadPoolBuilder::new().build_global() {
             if std::error::Error::source(&e).is_some() {
                 eprintln!("building the thread pool: {e}");
@@ -72,4 +73,23 @@ fn init_threads() {
             std::process::abort();
         }
     });
+}
+
+/// Makes a panic that is for lack of memory abort as a failed allocation does: the build tool's
+/// own allocator panics, which would read as a fault in the source.
+fn abort_on_out_of_memory() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let said = info.payload();
+        let said = said
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| said.downcast_ref::<String>().map(String::as_str));
+        if said.is_some_and(|s| {
+            s.starts_with("out of memory") || s.starts_with("failed to spawn thread")
+        }) {
+            std::process::abort();
+        }
+    }));
 }

@@ -15,7 +15,14 @@
 //!   [`TRANSPILED`] and the JavaScript, or [`REFUSED`] and the error, then [`COMPLETE`].
 //! - **The JS build** ([`encode_bundle`], [`decode_bundle`]): the input is a tree's tar
 //!   (`pidroid_bundle::Tree::to_tar`); the output is [`BUNDLED`] and the build's files and report
-//!   (length-prefixed), or [`REFUSED`] and the error, then [`COMPLETE`].
+//!   (length-prefixed), or [`REFUSED`] and the error, or [`NOT_RUN`] and why the converter could
+//!   not start on it ([`encode_not_run`]), then [`COMPLETE`].
+//! - **Unpacking a package** ([`write_record`], [`read_record`]): the input is an npm tarball
+//!   (gzip tar); the output is one [`UnpackRecord::File`] per file, each followed by its bytes,
+//!   then [`UnpackRecord::Done`] or [`UnpackRecord::Refused`], then [`COMPLETE`]. It is read
+//!   as it is made, so neither side holds a package.
+
+use std::io::{self, Read, Write};
 
 use pidroid_bundle::{BuildOutput, ChunkReport};
 
@@ -40,6 +47,8 @@ pub enum WireError {
     Incomplete,
     /// A finished stream that breaks the format (too long, or not UTF-8).
     Invalid(String),
+    /// The converter did not run the op, for this reason: it could not set itself up.
+    NotRun(String),
 }
 
 impl std::fmt::Display for WireError {
@@ -47,6 +56,7 @@ impl std::fmt::Display for WireError {
         match self {
             Self::Incomplete => write!(f, "the converter's output ended without a status byte"),
             Self::Invalid(e) => write!(f, "bad converter output: {e}"),
+            Self::NotRun(e) => f.write_str(e),
         }
     }
 }
@@ -85,6 +95,96 @@ pub struct ImageLimits {
     pub max_bytes: usize,
 }
 
+/// The `max_out` of a streamed [`Op::Bundle`] that lifts the converter's caps on its input and its
+/// output, leaving the process's memory as the limit. The value survives [`Op::encode`] and
+/// [`Op::decode`].
+pub const UNCAPPED: usize = usize::MAX >> 1;
+
+/// The longest path or message in an unpack record.
+pub const MAX_RECORD_PATH: usize = 4096;
+/// The longest package name or version in an unpack record.
+pub const MAX_RECORD_NAME: usize = 256;
+
+const RECORD_FILE: u8 = 1;
+const RECORD_DONE: u8 = 2;
+const RECORD_REFUSED: u8 = 3;
+
+/// One record of [`Op::Unpack`]'s output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnpackRecord {
+    /// A file at `path` within the package; its `size` bytes follow.
+    File { path: String, size: u64 },
+    /// Every file was written: the package's own name and version.
+    Done { name: String, version: String },
+    /// Why the tarball is not taken.
+    Refused(String),
+}
+
+/// Writes `r`: a tag byte, each string as its length (u32, little-endian) and its bytes, a size
+/// as a u64. A string over its limit is refused.
+pub fn write_record(w: &mut impl Write, r: &UnpackRecord) -> io::Result<()> {
+    fn text(w: &mut impl Write, s: &str, max: usize) -> io::Result<()> {
+        if s.len() > max {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a record's text is too long",
+            ));
+        }
+        w.write_all(&(s.len() as u32).to_le_bytes())?;
+        w.write_all(s.as_bytes())
+    }
+    match r {
+        UnpackRecord::File { path, size } => {
+            w.write_all(&[RECORD_FILE])?;
+            text(w, path, MAX_RECORD_PATH)?;
+            w.write_all(&size.to_le_bytes())
+        }
+        UnpackRecord::Done { name, version } => {
+            w.write_all(&[RECORD_DONE])?;
+            text(w, name, MAX_RECORD_NAME)?;
+            text(w, version, MAX_RECORD_NAME)
+        }
+        UnpackRecord::Refused(message) => {
+            w.write_all(&[RECORD_REFUSED])?;
+            text(w, message, MAX_RECORD_PATH)
+        }
+    }
+}
+
+/// Reads one record of [`write_record`]'s. The bytes are untrusted: a text over its limit is
+/// refused before it is read.
+pub fn read_record(r: &mut impl Read) -> io::Result<UnpackRecord> {
+    fn array<const N: usize>(r: &mut impl Read) -> io::Result<[u8; N]> {
+        let mut b = [0; N];
+        r.read_exact(&mut b)?;
+        Ok(b)
+    }
+    fn invalid(why: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, why.to_string())
+    }
+    fn text(r: &mut impl Read, max: usize) -> io::Result<String> {
+        let len = u32::from_le_bytes(array(r)?) as usize;
+        if len > max {
+            return Err(invalid("a record's text is too long"));
+        }
+        let mut b = vec![0; len];
+        r.read_exact(&mut b)?;
+        String::from_utf8(b).map_err(|_| invalid("a record's text is not UTF-8"))
+    }
+    Ok(match array::<1>(r)?[0] {
+        RECORD_FILE => UnpackRecord::File {
+            path: text(r, MAX_RECORD_PATH)?,
+            size: u64::from_le_bytes(array(r)?),
+        },
+        RECORD_DONE => UnpackRecord::Done {
+            name: text(r, MAX_RECORD_NAME)?,
+            version: text(r, MAX_RECORD_NAME)?,
+        },
+        RECORD_REFUSED => UnpackRecord::Refused(text(r, MAX_RECORD_PATH)?),
+        _ => return Err(invalid("an unknown record")),
+    })
+}
+
 /// What a converter is asked to do; its code and numbers are the child's arguments and the
 /// Android service's `op` and `params`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +203,16 @@ pub enum Op {
     /// `max_out` bytes of it.
     Transpile { max_out: usize },
     /// A tree's tar built into PiDroid's agent bundle (Rolldown), at most `max_out` bytes
-    /// of encoded output.
-    Bundle { max_out: usize },
+    /// of encoded output. The input is at most [`BUNDLE_MAX_INPUT`], unless `max_out` is
+    /// [`UNCAPPED`].
+    Bundle {
+        max_out: usize,
+        /// The bytes of memory the converter may take beyond what it holds when it starts, which
+        /// it limits itself to before a streamed build; 0 sets no limit.
+        memory: u64,
+    },
+    /// An npm tarball unpacked into [`UnpackRecord`]s, as it is read. Streamed only.
+    Unpack,
 }
 
 impl Op {
@@ -112,6 +220,7 @@ impl Op {
     pub const IMAGE: i32 = 2;
     pub const TRANSPILE: i32 = 3;
     pub const BUNDLE: i32 = 4;
+    pub const UNPACK: i32 = 5;
 
     /// The op's name as the desktop child's first argument.
     pub fn name(self) -> &'static str {
@@ -120,6 +229,7 @@ impl Op {
             Self::Image { .. } => "image",
             Self::Transpile { .. } => "transpile",
             Self::Bundle { .. } => "bundle",
+            Self::Unpack => "unpack",
         }
     }
 
@@ -130,6 +240,7 @@ impl Op {
             "image" => Self::IMAGE,
             "transpile" => Self::TRANSPILE,
             "bundle" => Self::BUNDLE,
+            "unpack" => Self::UNPACK,
             _ => 0,
         }
     }
@@ -154,7 +265,8 @@ impl Op {
                 ],
             ),
             Self::Transpile { max_out } => (Self::TRANSPILE, vec![n(max_out as u64)]),
-            Self::Bundle { max_out } => (Self::BUNDLE, vec![n(max_out as u64)]),
+            Self::Bundle { max_out, memory } => (Self::BUNDLE, vec![n(max_out as u64), n(memory)]),
+            Self::Unpack => (Self::UNPACK, Vec::new()),
         }
     }
 
@@ -168,9 +280,11 @@ impl Op {
             (Self::TRANSPILE, 1) => Some(Self::Transpile {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
-            (Self::BUNDLE, 1) => Some(Self::Bundle {
+            (Self::BUNDLE, 2) => Some(Self::Bundle {
                 max_out: usize::try_from(u(0)?).ok()?,
+                memory: u(1)?,
             }),
+            (Self::UNPACK, 0) => Some(Self::Unpack),
             (Self::IMAGE, 5) => Some(Self::Image {
                 limits: ImageLimits {
                     max_width: u32::try_from(u(0)?).ok()?,
@@ -474,6 +588,17 @@ pub const BUNDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
 
 /// The first byte of a bundle's output that holds the build ([`REFUSED`] holds the error).
 pub const BUNDLED: u8 = 2;
+/// The first byte of a bundle's output that says why it was not run.
+pub const NOT_RUN: u8 = 3;
+
+/// The output of a build the converter could not start on: nothing was built, and nothing is
+/// known about the tree.
+pub fn encode_not_run(why: &str) -> Vec<u8> {
+    let mut out = vec![NOT_RUN];
+    out.extend_from_slice(why.as_bytes());
+    out.push(COMPLETE);
+    out
+}
 
 fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -696,6 +821,7 @@ pub fn decode_bundle(
         REFUSED => String::from_utf8(r.0.to_vec())
             .map(Err)
             .map_err(|e| WireError::Invalid(e.to_string())),
+        NOT_RUN => Err(WireError::NotRun(String::from_utf8_lossy(r.0).into_owned())),
         BUNDLED => {
             let entry = r.string()?;
             let entry_source = r.bytes()?;
@@ -772,7 +898,10 @@ mod tests {
                 reencode: true,
             },
             Op::Transpile { max_out: 1 << 21 },
-            Op::Bundle { max_out: 32 << 20 },
+            Op::Bundle {
+                max_out: 32 << 20,
+                memory: 1 << 30,
+            },
         ] {
             let (code, params) = op.encode();
             assert_eq!(Op::decode(code, &params), Some(op));
@@ -1038,5 +1167,45 @@ mod tests {
                 Ok(_) => panic!("{what}: accepted {b:?}"),
             }
         }
+    }
+    #[test]
+    fn unpack_records_read_back_as_written() {
+        let records = [
+            UnpackRecord::File {
+                path: "lib/a.js".into(),
+                size: u64::MAX,
+            },
+            UnpackRecord::Done {
+                name: "@s/p".into(),
+                version: "1.0.0".into(),
+            },
+            UnpackRecord::Refused("no".into()),
+        ];
+        let mut wire = Vec::new();
+        for r in &records {
+            write_record(&mut wire, r).unwrap();
+        }
+        let mut wire = wire.as_slice();
+        for r in &records {
+            assert_eq!(read_record(&mut wire).unwrap(), *r);
+        }
+        let end = read_record(&mut wire).unwrap_err();
+        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(Op::decode(Op::UNPACK, &[]), Some(Op::Unpack));
+        assert_eq!(Op::code_of("unpack"), Op::UNPACK);
+    }
+
+    #[test]
+    fn a_hostile_unpack_record_is_refused() {
+        let kind = |wire: &[u8]| read_record(&mut { wire }).unwrap_err().kind();
+        // An unknown tag, a path of 4097 bytes, a name of 257, text that is not UTF-8.
+        assert_eq!(kind(&[9]), io::ErrorKind::InvalidData);
+        let long = |tag: u8, len: u32| [&[tag][..], &len.to_le_bytes()].concat();
+        assert_eq!(kind(&long(1, 4097)), io::ErrorKind::InvalidData);
+        assert_eq!(kind(&long(2, 257)), io::ErrorKind::InvalidData);
+        assert_eq!(kind(&long(3, u32::MAX)), io::ErrorKind::InvalidData);
+        assert_eq!(kind(&[3, 1, 0, 0, 0, 0xFF]), io::ErrorKind::InvalidData);
+        let too_long = UnpackRecord::Refused("x".repeat(4097));
+        assert!(write_record(&mut Vec::new(), &too_long).is_err());
     }
 }

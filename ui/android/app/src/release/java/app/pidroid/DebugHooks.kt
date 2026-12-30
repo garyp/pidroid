@@ -42,6 +42,12 @@ object DebugHooks {
     /** The isolated converter never fails on purpose. */
     fun convertCrashMidCall(input: ByteArray): Boolean = false
 
+    /** A streamed conversion's bind carries nothing extra. */
+    fun convertStreamIntent(intent: Intent) {}
+
+    /** The converter's process has no test limits. */
+    fun convertServiceBound(intent: Intent) {}
+
     /** No kill evidence: nothing keeps a spawned runtime child. */
     fun runtimeSpawned(handle: Int, kind: Int, pid: Int, service: IRuntime) {}
 

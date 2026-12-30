@@ -24,6 +24,7 @@ import android.util.Base64
 import android.util.Log
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
+import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeService
 import app.pidroid.codemode.ICodemode
 import app.pidroid.core.Core
@@ -193,6 +194,24 @@ object SelfTest {
         // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
         HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
+        // Not part of `all`: it needs the network. The debug build's origin rewrites do not list the npm
+        // registry, so these downloads reach the real one.
+        PACKAGES to listOf(
+            "packages_real_download" to ::packagesRealDownload,
+            "packages_real_wrong_hash" to ::packagesRealWrongHash,
+            "packages_real_set" to ::packagesRealSet,
+            "packages_real_bundle" to ::packagesRealBundle,
+            "bundle_base_unlimited" to ::bundleBaseUnlimited,
+            "bundle_set_too_large_refused" to ::bundleSetRefused,
+            "bundle_set_over_limit_fails_alone" to ::bundleSetOverLimit,
+            "convert_stream_bundle" to ::convertStreamBundle,
+            "convert_stream_kill" to ::convertStreamKill,
+        ),
+        // Measurements, not part of `all`: bundling sets far over the converter's caps, with the
+        // app in front.
+        PACKAGES_PERF to bundleProbes(),
+        // The same with the app in the background and a turn running; the driver presses Home.
+        PACKAGES_PERF_BACKGROUND to listOf("bundle_probes_background" to ::bundleProbesInBackground),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
         // A probe, not part of `all` (report only): which other formats MediaMetadataRetriever
         // decodes, and PNG vs JPEG for the decoded HEIF pixels.
@@ -318,6 +337,16 @@ object SelfTest {
     private const val SPLIT_LIFECYCLE = "splitlifecycle"
     private const val UPDATE_SEED = "update_seed"
     private const val UPDATE_CHECK = "update_check"
+    private const val PACKAGES = "packages"
+    private const val SETTLE_MS = 60_000L
+    private const val PACKAGES_PERF = "packagesperf"
+    private const val PACKAGES_PERF_BACKGROUND = "packagesperf_bg"
+    /** The integrity of the registry's `yaml-2.9.1.tgz`, and the file's length. */
+    private const val YAML_INTEGRITY =
+        "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="
+    private const val YAML_BYTES = 112114L
+    private const val GIT_INTEGRITY =
+        "sha512-Hze1WieQMOuvVsrG1EIo8KP1XJvhQSTvoSLPLSQTK9ySgBzWfQcOTvvZA/DLeTtKPp5uAfUwSmZJZxWsqBQ3cg=="
     /** The upgrade test's conversation title (`mockSeedConversation`). */
     private const val UPDATE_TITLE = "update-check"
 
@@ -325,11 +354,30 @@ object SelfTest {
         if (suite == "all") {
             suites.filterKeys {
                 it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE && it != SPLIT_LIFECYCLE &&
-                    it != UPDATE_SEED && it != UPDATE_CHECK
+                    it != UPDATE_SEED && it != UPDATE_CHECK && it != PACKAGES &&
+                    it != PACKAGES_PERF && it != PACKAGES_PERF_BACKGROUND
             }.values.flatten()
         } else {
-            suites[suite]
+            suites[suite] ?: singleProbe(suite)
         }
+
+    /**
+     * Suite `probe_<mode>_<megabytes>`: one bundling measurement on its own, for the app's memory
+     * in a process that has made no other. With `_data<MiB>`, the converter's memory is capped
+     * (`RLIMIT_DATA`) at that much over what it holds at its start.
+     */
+    private fun singleProbe(suite: String): List<Pair<String, (Ctx) -> Unit>>? {
+        val (mode, megabytes, data) =
+            Regex("probe_(stream|whole)_([0-9]{1,3})(?:_data([0-9]{1,4}))?").matchEntire(suite)?.destructured ?: return null
+        val p = Probe(megabytes.toInt(), modules(megabytes.toInt()), mode, data.toIntOrNull()?.let { 1 to it })
+        return listOf(
+            p.name to { _: Ctx ->
+                // What the app's start allocated is given back first.
+                Thread.sleep(SETTLE_MS)
+                bundleProbe(p, turnAfter = true)
+            },
+        )
+    }
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -398,6 +446,215 @@ object SelfTest {
 
     private fun info(name: String, detail: String) {
         Log.i(TAG, "INFO $name: $detail")
+    }
+
+    private fun locked(name: String, version: String, integrity: String) =
+        JSONObject().put("name", name).put("version", version).put("integrity", integrity)
+
+    private fun yaml(integrity: String = YAML_INTEGRITY) = locked("yaml", "2.9.1", integrity)
+
+    private fun addArgs(vararg packages: JSONObject) = JSONObject().put("packages", JSONArray(packages.toList()))
+
+    /** Checks what `packageAdd` says of a stored package, and returns the line to record. */
+    private fun checkStored(p: JSONObject, name: String, version: String): String {
+        val meta = p.getJSONObject("meta")
+        val manifest = p.getJSONObject("manifest")
+        check(meta.getString("name") == name && meta.getString("version") == version && meta.getInt("format") == 1) { "$meta" }
+        check(manifest.getString("name") == name && manifest.getString("version") == version) { "$p" }
+        check(meta.getLong("bytes") == p.getLong("bytes") && p.getLong("bytes") > 0) { "$p" }
+        return "$name@$version: ${p.getLong("tarballBytes")} bytes downloaded, ${p.getLong("bytes")} unpacked"
+    }
+
+    private fun packagesRealDownload(ctx: Ctx) {
+        val out = call("packageAdd", addArgs(yaml()))
+        val p = out.getJSONArray("packages").getJSONObject(0)
+        check(p.getLong("tarballBytes") == YAML_BYTES) { "$p" }
+        info("packages_real_download", "${checkStored(p, "yaml", "2.9.1")} in ${out.getLong("ms")} ms")
+    }
+
+    private fun packagesRealWrongHash(ctx: Ctx) {
+        val wrong = YAML_INTEGRITY.replace("sha512-3", "sha512-4")
+        val out = JSONObject(DebugNative.debugCall("packageAdd", addArgs(yaml(wrong)).toString()))
+        check(out.optString("error") == "Could not add yaml@2.9.1: the download did not match what was expected.") { "$out" }
+    }
+
+    private fun packagesRealSet(ctx: Ctx) {
+        val git = locked("isomorphic-git", "1.46.0", GIT_INTEGRITY)
+        val out = call("packageAdd", addArgs(yaml(), git))
+        val stored = out.getJSONArray("packages")
+        val lines = listOf(
+            checkStored(stored.getJSONObject(0), "yaml", "2.9.1"),
+            checkStored(stored.getJSONObject(1), "isomorphic-git", "1.46.0"),
+        )
+        info("packages_real_set", "${lines.joinToString("; ")}; ${out.getLong("ms")} ms")
+    }
+
+    private fun setArgs(megabytes: Int, estimate: Boolean, stored: JSONObject? = null) = JSONObject()
+        .put("megabytes", megabytes)
+        .put("files", modules(megabytes))
+        .put("estimate", estimate)
+        .put("stored", stored ?: JSONObject.NULL)
+
+    /** A downloaded package bundled from the store with the base tree, under the memory limit. */
+    private fun packagesRealBundle(ctx: Ctx) {
+        call("packageAdd", addArgs(yaml()))
+        val out = call("packageBundle", setArgs(0, estimate = true, stored = yaml()))
+        check(out.getBoolean("ok") && out.getLong("setBytes") > 100_000) { "$out" }
+        info("packages_real_bundle", "$out")
+    }
+
+    /** PiDroid's own code builds with no memory limit on its converter. */
+    private fun bundleBaseUnlimited(ctx: Ctx) {
+        val out = call("packageBundleBase")
+        check(out.getBoolean("ok")) { "$out" }
+        info("bundle_base_unlimited", "$out")
+    }
+
+    private fun bundleSetRefused(ctx: Ctx) {
+        val out = call("packageBundle", setArgs(64, estimate = true))
+        val why = out.optString("why")
+        check(!out.getBoolean("ok") && Regex("needs about \\d+ MB of memory and \\d+ MB is free").containsMatchIn(why)) { "$out" }
+        info("bundle_set_too_large_refused", "$out")
+    }
+
+    /** A set the estimate does not stop: the converter's limit stops it, and nothing else is hurt. */
+    private fun bundleSetOverLimit(ctx: Ctx) {
+        val app = Process.myPid()
+        val runtime = RuntimeEvidence.runtimePids()
+        val out = call("packageBundle", setArgs(64, estimate = false))
+        check(!out.getBoolean("ok") && out.getString("why").contains("ran out of memory")) { "$out" }
+        val after = RuntimeEvidence.runtimePids()
+        check(Process.myPid() == app && after == runtime) { "runtime $runtime to $after" }
+        storeTestKey()
+        val turn = call("turn", JSONObject().put("text", "hello after the limit"))
+        check(turn.getString("outcome") == "answered") { "turn: ${turn.getString("outcome")}" }
+        info("bundle_set_over_limit_fails_alone", "$out; app $app, runtime $after unchanged")
+    }
+
+    private fun convertStreamBundle(ctx: Ctx) {
+        val out = call("convertStreamBundle")
+        check(out.getBoolean("same") && out.getInt("bytes") > 0) { "$out" }
+    }
+
+    /** Closing a stream while its converter builds ends the converter's process. */
+    private fun convertStreamKill(ctx: Ctx) {
+        val out = call("convertStreamKill")
+        val died = checkNotNull(ConvertClient.lastStreamDeath) { "no stream was closed" }
+        val t0 = SystemClock.uptimeMillis()
+        check(died.await(10, TimeUnit.SECONDS)) { "the converter's process is still there: $out" }
+        info("convert_stream_kill", "$out; dead ${SystemClock.uptimeMillis() - t0} ms after the check began")
+    }
+
+    /**
+     * One measurement: [megabytes] of generated modules in [files] files bundled with the base
+     * tree, [mode] `stream` or `whole`, with the converter's memory capped by [limit]
+     * (`ConvertNative.limitMemory`'s kind and headroom in MiB) if given.
+     */
+    private class Probe(val megabytes: Int, val files: Int, val mode: String, val limit: Pair<Int, Int>? = null) {
+        val name = "bundle_${mode}_${megabytes}m_${files}f" +
+            (limit?.let { "_" + (if (it.first == 0) "as" else "data") + "${it.second}m" } ?: "")
+    }
+
+    /** A module of 100 KiB, the usual size of the generated ones. */
+    private fun modules(megabytes: Int) = megabytes * 1024 / 100
+
+    // A function: the suites' table is built before the object's later properties.
+    private fun frontProbes() = listOf(
+        // One module far over the 512 KiB the transpiler takes.
+        Probe(1, 1, "stream"),
+        // Held whole by the app, as a bundle is today: under the service's 64 MiB input cap, the
+        // base tree's 16 MiB included.
+        Probe(0, 0, "whole"),
+        Probe(8, modules(8), "whole"),
+        Probe(16, modules(16), "whole"),
+        Probe(32, modules(32), "whole"),
+        Probe(46, modules(46), "whole"),
+        // Streamed: the app holds neither.
+        Probe(0, 0, "stream"),
+        Probe(8, modules(8), "stream"),
+        Probe(16, modules(16), "stream"),
+        Probe(20, modules(20), "stream"),
+        Probe(24, modules(24), "stream"),
+        Probe(28, modules(28), "stream"),
+        Probe(32, modules(32), "stream"),
+        Probe(64, modules(64), "stream"),
+        Probe(64, 5000, "stream"),
+        // Whether a limit on the converter's own memory stops it: RLIMIT_AS (kind 0), then
+        // RLIMIT_DATA (kind 1), each with room for a small set and too little for a larger one.
+        Probe(8, modules(8), "stream", 0 to 3072),
+        Probe(32, modules(32), "stream", 0 to 768),
+        Probe(8, modules(8), "stream", 1 to 3072),
+        Probe(32, modules(32), "stream", 1 to 768),
+        Probe(128, modules(128), "stream"),
+        Probe(256, modules(256), "stream"),
+        // The most under the 512 MiB tree cap, with the base tree.
+        Probe(494, modules(494), "stream"),
+    )
+
+    private fun bundleProbes(): List<Pair<String, (Ctx) -> Unit>> =
+        frontProbes().map { p -> p.name to { _: Ctx -> bundleProbe(p, turnAfter = true) } }
+
+    /** Runs [p] and checks that only the converter could have suffered: the app and its runtime live on. */
+    private fun bundleProbe(p: Probe, turnAfter: Boolean) {
+        val app = Process.myPid()
+        val runtime = RuntimeEvidence.runtimePids()
+        DebugHooks.convertMemoryLimit = p.limit?.let { it.first to (it.second.toLong() shl 20) }
+        val out = try {
+            call("packageBundleProbe", JSONObject().put("megabytes", p.megabytes).put("files", p.files).put("mode", p.mode))
+        } finally {
+            DebugHooks.convertMemoryLimit = null
+        }
+        val memory = File("/proc/meminfo").readLines()
+            .filter { it.substringBefore(':') in setOf("MemTotal", "MemAvailable", "SwapFree") }
+            .joinToString(" ") { it.replace(Regex("\\s+"), " ") }
+        val after = RuntimeEvidence.runtimePids()
+        val importance = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance
+        info(p.name, "$out; app importance $importance, runtime $runtime to $after; $memory")
+        check(Process.myPid() == app) { "the app process changed" }
+        // In the background the system may take the runtime for its memory, and the core starts
+        // another: that is recorded above, not required.
+        if (turnAfter) {
+            check(after == runtime) { "the runtime processes changed: $runtime to $after" }
+            storeTestKey()
+            val turn = call("turn", JSONObject().put("text", "hello after ${p.name}"))
+            check(turn.getString("outcome") == "answered") { "turn: ${turn.getString("outcome")}" }
+        }
+    }
+
+    private fun bundleProbesInBackground(ctx: Ctx) {
+        // A turn held open keeps the foreground service, as when the agent builds during a turn.
+        storeTestKey()
+        call("mockArmStall", JSONObject().put("ms", 1_200_000))
+        val turn = thread(name = "selftest-background-turn") {
+            runCatching { call("turn", JSONObject().put("text", MockProvider.STALL_MARKER)) }
+                .onSuccess { info("bundle_probes_background", "the held turn ended: ${it.getString("outcome")}") }
+                .onFailure { info("bundle_probes_background", "the held turn failed: ${oneLine(it)}") }
+        }
+        waitFor(10_000, "AgentService in the foreground during the turn") { AgentService.running }
+        info("bundle_probes_background", "waiting for Home")
+        val waitUntil = SystemClock.uptimeMillis() + 120_000
+        while (ResumedActivity.any()) {
+            check(SystemClock.uptimeMillis() < waitUntil) { "the app stayed in front" }
+            Thread.sleep(500)
+        }
+        Thread.sleep(15_000)
+        try {
+            for (p in listOf(
+                Probe(16, modules(16), "whole"),
+                Probe(8, modules(8), "stream"),
+                Probe(16, modules(16), "stream"),
+                Probe(64, modules(64), "stream"),
+                Probe(256, modules(256), "stream"),
+                Probe(494, modules(494), "stream"),
+            )) {
+                check(!ResumedActivity.any()) { "the app came to the front" }
+                check(AgentService.running && turn.isAlive) { "the turn that holds the service ended" }
+                bundleProbe(p, turnAfter = false)
+            }
+        } finally {
+            call("mockReleaseStall")
+            turn.join(60_000)
+        }
     }
 
     /** `debugCall(op, args)`; an `{"error"}` result throws. */

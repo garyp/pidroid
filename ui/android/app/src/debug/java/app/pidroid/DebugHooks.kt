@@ -19,6 +19,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import org.json.JSONObject
+import app.pidroid.convert.ConvertNative
 import app.pidroid.debug.CalendarSeeder
 import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockProvider
@@ -270,6 +271,50 @@ object DebugHooks {
     fun convertCrashMidCall(input: ByteArray): Boolean =
         input.size >= HTML_CRASH_MARKER.length &&
             String(input, 0, HTML_CRASH_MARKER.length, Charsets.ISO_8859_1) == HTML_CRASH_MARKER
+
+    /**
+     * Set by a measurement (suite `packagesperf`): the memory cap the next streamed conversions
+     * put on their own process, `ConvertNative.limitMemory`'s kind and headroom in bytes.
+     */
+    @Volatile
+    var convertMemoryLimit: Pair<Int, Long>? = null
+
+    private const val CONVERT_LIMIT_KIND = "app.pidroid.debug.convertLimitKind"
+    private const val CONVERT_LIMIT_BYTES = "app.pidroid.debug.convertLimitBytes"
+    private const val CONVERT_SAMPLE = "app.pidroid.debug.convertSample"
+
+    /** `ConvertClient.stream`: what the bind tells the converter's process to do. */
+    fun convertStreamIntent(intent: Intent) {
+        intent.putExtra(CONVERT_SAMPLE, true)
+        convertMemoryLimit?.let { (kind, bytes) ->
+            intent.putExtra(CONVERT_LIMIT_KIND, kind).putExtra(CONVERT_LIMIT_BYTES, bytes)
+        }
+    }
+
+    /**
+     * `ConvertService.onBind`, in the converter's process: puts the asked memory cap on it, and
+     * logs its memory every half second, so that what a killed process had reached is known.
+     */
+    fun convertServiceBound(intent: Intent) {
+        if (intent.hasExtra(CONVERT_LIMIT_KIND)) {
+            val set = ConvertNative.limitMemory(
+                intent.getIntExtra(CONVERT_LIMIT_KIND, 0),
+                intent.getLongExtra(CONVERT_LIMIT_BYTES, 0),
+            )
+            Log.i("PidroidConvert", "debug: memory limit: $set")
+        }
+        if (intent.getBooleanExtra(CONVERT_SAMPLE, false)) {
+            thread(name = "convert-sample", isDaemon = true) {
+                while (true) {
+                    val memory = File("/proc/self/status").readLines()
+                        .filter { it.startsWith("Vm") && it.substringBefore(':') in setOf("VmSize", "VmData", "VmRSS", "VmHWM", "VmSwap") }
+                        .joinToString(" ") { it.replace(Regex("\\s+"), " ") }
+                    Log.i("PidroidConvert", "debug: pid ${Process.myPid()} $memory")
+                    Thread.sleep(500)
+                }
+            }
+        }
+    }
 
     /** `RuntimeClient.spawn`: the self-tests' kill evidence keeps the child ([RuntimeEvidence]). */
     fun runtimeSpawned(handle: Int, kind: Int, pid: Int, service: IRuntime) =
