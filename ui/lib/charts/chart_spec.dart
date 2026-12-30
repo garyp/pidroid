@@ -187,8 +187,12 @@ class ChartSpec {
     }
     final series = <ChartSeries>[];
     var cut = 0;
-    for (final (i, raw) in rawSeries.take(limit).indexed) {
-      final m = raw is Map ? raw : const {};
+    final drawn = [
+      for (final raw in rawSeries.take(limit)) raw is Map ? raw : const {},
+    ];
+    // The series of a bar chart share their categories, so they are thinned together.
+    final categories = kind == ChartKind.bar ? _barCategories(drawn) : null;
+    for (final (i, m) in drawn.indexed) {
       final label = m['label'] is String && (m['label']! as String).isNotEmpty
           ? m['label']! as String
           : 'series ${i + 1}';
@@ -201,6 +205,16 @@ class ChartSpec {
       }.contains(kind);
       if (thinned && rawPoints.length > maxSamples) {
         cut = math.max(cut, rawPoints.length);
+        if (categories == null) rawPoints = _evenly(rawPoints, maxSamples);
+      }
+      if (categories != null) {
+        rawPoints = [
+          for (final p in rawPoints)
+            if (categories.contains(_category(p))) p,
+        ];
+      }
+      // A category given twice can leave a thinned bar series still too long.
+      if (categories != null && rawPoints.length > maxSamples) {
         rawPoints = _evenly(rawPoints, maxSamples);
       }
       var points = [
@@ -251,6 +265,26 @@ class ChartSpec {
     for (var i = 0; i < count; i++) all[i * (all.length - 1) ~/ (count - 1)],
   ];
 
+  /// The category a bar point falls in, as its axis names it.
+  static String _category(Object? raw) {
+    final c = _point(ChartKind.bar, raw)[0];
+    return c is double ? fmt(c) : (c as String?) ?? '';
+  }
+
+  /// The categories to draw when a bar series holds too many points: [maxSamples] of those of
+  /// all series, evenly spaced. `null` when no series does, or when there are no more
+  /// categories than that.
+  static Set<String>? _barCategories(List<Map<dynamic, dynamic>> series) {
+    final points = [
+      for (final m in series)
+        if (m['points'] is List) m['points'] as List,
+    ];
+    if (!points.any((p) => p.length > maxSamples)) return null;
+    final all = <String>{for (final p in points) ...p.map(_category)};
+    if (all.length <= maxSamples) return null;
+    return {..._evenly(all.toList(), maxSamples).cast<String>()};
+  }
+
   /// The slices of a pie that have a positive value, at most [maxSlices]: past that, the last
   /// is the sum of those left, so that every share is of the whole.
   static List<List<Object?>> _slices(List<List<Object?>> points) {
@@ -264,7 +298,11 @@ class ChartSpec {
       ...positive.take(maxSlices - 1),
       [
         'Other (${rest.length} slices)',
-        rest.fold<double>(0, (a, p) => a + (p[1]! as double)),
+        // Finite, so that its share is a number.
+        math.min(
+          rest.fold<double>(0, (a, p) => a + (p[1]! as double)),
+          double.maxFinite,
+        ),
       ],
     ];
   }
@@ -386,7 +424,8 @@ class ChartSpec {
           rows.add([
             cell(p[0]),
             cell(p[1]),
-            '${(100 * (p[1]! as double) / total).round()}%',
+            // Divided first: 100 times a huge value is infinite.
+            '${((p[1]! as double) / total * 100).round()}%',
           ]);
         }
       case ChartKind.candlestick:

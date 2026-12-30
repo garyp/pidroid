@@ -45,6 +45,19 @@ void main() {
     expect(d.sections.map((s) => s.title), ['Rent', 'Food']);
   });
 
+  testWidgets('pie_other_slice_label_is_two_lines', (tester) async {
+    await pump(
+      tester,
+      spec('pie', [
+        one('costs', [
+          for (var i = 0; i < 16; i++) ['c$i', 1],
+        ]),
+      ]),
+    );
+    final d = tester.widget<PieChart>(find.byType(PieChart)).data;
+    expect(d.sections.last.title, 'Other\n(5 slices)');
+  });
+
   testWidgets('radar_pads_short_series_to_the_axes', (tester) async {
     await pump(
       tester,

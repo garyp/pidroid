@@ -83,6 +83,45 @@ void main() {
     expect(pie.notes, isEmpty);
   });
 
+  test(
+    'bar_series_of_different_lengths_are_thinned_over_one_set_of_categories',
+    () {
+      List<Object?> bars(int n) => [
+        for (var i = 0; i < n; i++) ['d$i', i],
+      ];
+      final chart = ChartSpec.parse({
+        'kind': 'bar',
+        'description': 'Two series',
+        'series': [
+          {'label': 'a', 'points': bars(600)},
+          {'label': 'b', 'points': bars(400)},
+        ],
+      })!;
+      final a = [for (final p in chart.series[0].points) p[0]! as String];
+      final b = [for (final p in chart.series[1].points) p[0]! as String];
+      expect(a.length, 500);
+      expect([a.first, a.last], ['d0', 'd599']);
+      expect(b, a.where((c) => int.parse(c.substring(1)) < 400));
+    },
+  );
+
+  test('a_pie_whose_other_slice_overflows_still_has_a_table', () {
+    final pie = ChartSpec.parse({
+      'kind': 'pie',
+      'description': 'Huge',
+      'series': [
+        {
+          'label': 'a',
+          'points': [
+            for (var i = 0; i < 20; i++) ['c$i', 1e308],
+          ],
+        },
+      ],
+    })!;
+    expect((pie.series.first.points.last[1]! as double).isFinite, isTrue);
+    expect(pie.table.rows, hasLength(12));
+  });
+
   test('bad_shapes_become_gaps_never_throw', () {
     final s = spec([
       {
