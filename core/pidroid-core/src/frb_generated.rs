@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1539232276;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -769025034;
 
 // Section: executor
 
@@ -3857,6 +3857,35 @@ fn wire__crate__ui__api__tool_views_impl(
         },
     )
 }
+fn wire__crate__ui__api__trusted_process_enabled_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "trusted_process_enabled",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::ui::api::trusted_process_enabled())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__ui__api__types__ui_conversation_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5727,6 +5756,19 @@ impl SseDecode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiTrustedProcess> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiTrustedProcess>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::ui::api::types::UiWider> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6179,6 +6221,8 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
         let mut var_deviceManufacturer = <Option<String>>::sse_decode(deserializer);
         let mut var_deviceModel = <Option<String>>::sse_decode(deserializer);
         let mut var_buildFingerprint = <Option<String>>::sse_decode(deserializer);
+        let mut var_trustedProcess =
+            <Option<crate::ui::api::types::UiTrustedProcess>>::sse_decode(deserializer);
         return crate::ui::api::types::UiDebugInfo {
             app_version_name: var_appVersionName,
             app_version_code: var_appVersionCode,
@@ -6196,6 +6240,7 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
             device_manufacturer: var_deviceManufacturer,
             device_model: var_deviceModel,
             build_fingerprint: var_buildFingerprint,
+            trusted_process: var_trustedProcess,
         };
     }
 }
@@ -7783,6 +7828,60 @@ impl SseDecode for crate::ui::api::types::UiToolView {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiTrustedProcess {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_sinceMs = <i64>::sse_decode(deserializer);
+        let mut var_running = <bool>::sse_decode(deserializer);
+        let mut var_appStarts = <u32>::sse_decode(deserializer);
+        let mut var_restarts = <u32>::sse_decode(deserializer);
+        let mut var_lastRestartMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_spawnFailures = <u32>::sse_decode(deserializer);
+        let mut var_unanswered = <u32>::sse_decode(deserializer);
+        let mut var_otherStops = <u32>::sse_decode(deserializer);
+        let mut var_otherCrashes = <u32>::sse_decode(deserializer);
+        let mut var_startMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_startHighestMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_readyAfterReturnMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_readyAfterReturnHighestMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pingUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pingHighestUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_bigPingUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_bigPingHighestUs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pssKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_pssHighestKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_privateKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_privateHighestKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_swapPssKb = <Option<i64>>::sse_decode(deserializer);
+        let mut var_swapPssHighestKb = <Option<i64>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiTrustedProcess {
+            since_ms: var_sinceMs,
+            running: var_running,
+            app_starts: var_appStarts,
+            restarts: var_restarts,
+            last_restart_ms: var_lastRestartMs,
+            spawn_failures: var_spawnFailures,
+            unanswered: var_unanswered,
+            other_stops: var_otherStops,
+            other_crashes: var_otherCrashes,
+            start_ms: var_startMs,
+            start_highest_ms: var_startHighestMs,
+            ready_after_return_ms: var_readyAfterReturnMs,
+            ready_after_return_highest_ms: var_readyAfterReturnHighestMs,
+            ping_us: var_pingUs,
+            ping_highest_us: var_pingHighestUs,
+            big_ping_us: var_bigPingUs,
+            big_ping_highest_us: var_bigPingHighestUs,
+            pss_kb: var_pssKb,
+            pss_highest_kb: var_pssHighestKb,
+            private_kb: var_privateKb,
+            private_highest_kb: var_privateHighestKb,
+            swap_pss_kb: var_swapPssKb,
+            swap_pss_highest_kb: var_swapPssHighestKb,
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiWaiting {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7951,43 +8050,43 @@ fn pde_ffi_dispatcher_primary_impl(
         101 => wire__crate__ui__api__take_back_impl(port, ptr, rust_vec_len, data_len),
         102 => wire__crate__ui__api__take_returned_impl(port, ptr, rust_vec_len, data_len),
         103 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        104 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        105 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        105 => {
+        106 => {
             wire__crate__ui__api__types__ui_draft_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        106 => {
+        107 => {
             wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        107 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__ui__api__types__ui_skill_fetch_default_impl(
+        108 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__ui__api__types__ui_skill_fetch_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        109 => {
+        110 => {
             wire__crate__ui__api__types__ui_slots_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        111 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8003,7 +8102,8 @@ fn pde_ffi_dispatcher_sync_impl(
         15 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
         16 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
         20 => wire__crate__ui__api__debug_info_impl(ptr, rust_vec_len, data_len),
-        110 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        104 => wire__crate__ui__api__trusted_process_enabled_impl(ptr, rust_vec_len, data_len),
+        111 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -8523,6 +8623,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiDebugInfo {
             self.device_manufacturer.into_into_dart().into_dart(),
             self.device_model.into_into_dart().into_dart(),
             self.build_fingerprint.into_into_dart().into_dart(),
+            self.trusted_process.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10498,6 +10599,50 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiToolView>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiTrustedProcess {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.since_ms.into_into_dart().into_dart(),
+            self.running.into_into_dart().into_dart(),
+            self.app_starts.into_into_dart().into_dart(),
+            self.restarts.into_into_dart().into_dart(),
+            self.last_restart_ms.into_into_dart().into_dart(),
+            self.spawn_failures.into_into_dart().into_dart(),
+            self.unanswered.into_into_dart().into_dart(),
+            self.other_stops.into_into_dart().into_dart(),
+            self.other_crashes.into_into_dart().into_dart(),
+            self.start_ms.into_into_dart().into_dart(),
+            self.start_highest_ms.into_into_dart().into_dart(),
+            self.ready_after_return_ms.into_into_dart().into_dart(),
+            self.ready_after_return_highest_ms
+                .into_into_dart()
+                .into_dart(),
+            self.ping_us.into_into_dart().into_dart(),
+            self.ping_highest_us.into_into_dart().into_dart(),
+            self.big_ping_us.into_into_dart().into_dart(),
+            self.big_ping_highest_us.into_into_dart().into_dart(),
+            self.pss_kb.into_into_dart().into_dart(),
+            self.pss_highest_kb.into_into_dart().into_dart(),
+            self.private_kb.into_into_dart().into_dart(),
+            self.private_highest_kb.into_into_dart().into_dart(),
+            self.swap_pss_kb.into_into_dart().into_dart(),
+            self.swap_pss_highest_kb.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiTrustedProcess
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiTrustedProcess>
+    for crate::ui::api::types::UiTrustedProcess
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiTrustedProcess {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiWaiting {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11446,6 +11591,16 @@ impl SseEncode for Option<crate::ui::api::types::UiToolSays> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiTrustedProcess> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiTrustedProcess>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiWider> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -11747,6 +11902,10 @@ impl SseEncode for crate::ui::api::types::UiDebugInfo {
         <Option<String>>::sse_encode(self.device_manufacturer, serializer);
         <Option<String>>::sse_encode(self.device_model, serializer);
         <Option<String>>::sse_encode(self.build_fingerprint, serializer);
+        <Option<crate::ui::api::types::UiTrustedProcess>>::sse_encode(
+            self.trusted_process,
+            serializer,
+        );
     }
 }
 
@@ -12770,6 +12929,35 @@ impl SseEncode for crate::ui::api::types::UiToolView {
         <String>::sse_encode(self.summary, serializer);
         <Option<String>>::sse_encode(self.components_json, serializer);
         <bool>::sse_encode(self.builtin, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiTrustedProcess {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.since_ms, serializer);
+        <bool>::sse_encode(self.running, serializer);
+        <u32>::sse_encode(self.app_starts, serializer);
+        <u32>::sse_encode(self.restarts, serializer);
+        <Option<i64>>::sse_encode(self.last_restart_ms, serializer);
+        <u32>::sse_encode(self.spawn_failures, serializer);
+        <u32>::sse_encode(self.unanswered, serializer);
+        <u32>::sse_encode(self.other_stops, serializer);
+        <u32>::sse_encode(self.other_crashes, serializer);
+        <Option<i64>>::sse_encode(self.start_ms, serializer);
+        <Option<i64>>::sse_encode(self.start_highest_ms, serializer);
+        <Option<i64>>::sse_encode(self.ready_after_return_ms, serializer);
+        <Option<i64>>::sse_encode(self.ready_after_return_highest_ms, serializer);
+        <Option<i64>>::sse_encode(self.ping_us, serializer);
+        <Option<i64>>::sse_encode(self.ping_highest_us, serializer);
+        <Option<i64>>::sse_encode(self.big_ping_us, serializer);
+        <Option<i64>>::sse_encode(self.big_ping_highest_us, serializer);
+        <Option<i64>>::sse_encode(self.pss_kb, serializer);
+        <Option<i64>>::sse_encode(self.pss_highest_kb, serializer);
+        <Option<i64>>::sse_encode(self.private_kb, serializer);
+        <Option<i64>>::sse_encode(self.private_highest_kb, serializer);
+        <Option<i64>>::sse_encode(self.swap_pss_kb, serializer);
+        <Option<i64>>::sse_encode(self.swap_pss_highest_kb, serializer);
     }
 }
 
