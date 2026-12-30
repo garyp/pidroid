@@ -16,3 +16,9 @@ Seen in Node tests of the git tool (isomorphic-git 1.46.0, same code in 1.47.2; 
 
 push then pop restores every change and mode, or push refuses before changing anything; real git lists the tool's stashes.
 
+
+## Notes
+
+**2026-12-30T21:27:05Z**
+
+2026-12-30, review of pid-m0sq (Node tests): pop and apply of the tool's own stash fail partway, keeping the stash, when it removes a folder (ENOTEMPTY: rmdir runs before the files are removed) or turns a file into a folder or back (EEXIST, EISDIR). The same for a real git stash of staged changes of these kinds.

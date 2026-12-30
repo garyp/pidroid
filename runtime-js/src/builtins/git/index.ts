@@ -643,6 +643,8 @@ const tool = defineTool({
           };
         }
         const run = async () => {
+          // isomorphic-git looks `args.op` up as a property name, which `["pop"]` is too.
+          if (op === "stash" && options.op !== undefined && typeof options.op !== "string") throw new Refused("args.op must be a string.");
           if (op === "stash" && (options.op === "pop" || options.op === "apply")) {
             const why = await stashRefusal(fs, dir, gitdir, options.refIdx);
             if (why !== undefined) throw new Refused(why);

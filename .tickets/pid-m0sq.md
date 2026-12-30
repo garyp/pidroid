@@ -2,7 +2,7 @@
 id: pid-m0sq
 status: closed
 deps: []
-links: []
+links: [pid-rgqp, pid-ncm5]
 created: 2026-12-30T16:58:47Z
 type: bug
 priority: 2

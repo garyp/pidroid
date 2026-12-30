@@ -80,6 +80,36 @@ const UNAPPLIABLE = {
     write(dir, "a.txt", "changed\n");
     write(dir, "new.txt", "new\n");
   },
+  a_mode_change: dir => {
+    fs.chmodSync(path.join(dir, "a.txt"), 0o755);
+    git(dir, "add", "a.txt");
+  },
+  a_mode_and_content_change: dir => {
+    write(dir, "a.txt", "changed\n");
+    fs.chmodSync(path.join(dir, "a.txt"), 0o755);
+    git(dir, "add", "a.txt");
+  },
+  a_new_executable: dir => {
+    write(dir, "run.sh", "true\n");
+    fs.chmodSync(path.join(dir, "run.sh"), 0o755);
+    git(dir, "add", "run.sh");
+  },
+  a_new_symlink: dir => {
+    fs.symlinkSync("a.txt", path.join(dir, "link"));
+    git(dir, "add", "link");
+  },
+  the_removal_of_an_ignored_file: dir => {
+    write(dir, ".git/info/exclude", "a.txt\n");
+    git(dir, "rm", "-q", "a.txt");
+  },
+  the_removal_of_a_folder_with_an_ignored_file: dir => {
+    fs.mkdirSync(path.join(dir, "d"));
+    write(dir, "d/kept.log", "kept\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "two");
+    write(dir, ".git/info/exclude", "*.log\n");
+    git(dir, "rm", "-q", "-r", "d");
+  },
   a_staged_file_that_is_ignored: dir => {
     write(dir, ".git/info/exclude", "kept.log\n");
     write(dir, "kept.log", "kept\n");
@@ -164,6 +194,15 @@ const OWN = {
     { "a.txt": "changed\n", "other.txt": "untracked\n" },
   ],
   a_deleted_file: [dir => git(dir, "rm", "-q", "b.txt"), { "b.txt": undefined }],
+  // The tool's stash says 100644 for every file, also for those that are executable in the commit.
+  a_change_beside_an_executable_file: [
+    dir => {
+      fs.chmodSync(path.join(dir, "b.txt"), 0o755);
+      git(dir, "commit", "-q", "-a", "-m", "executable");
+      write(dir, "a.txt", "changed\n");
+    },
+    { "a.txt": "changed\n", "b.txt": "b\n" },
+  ],
 };
 
 for (const [name, [change, files]] of Object.entries(OWN)) {
@@ -196,6 +235,16 @@ test("the_stash_that_ref_index_names_is_the_one_checked", async () => {
   const r = await run(dir, { op: "pop" });
   assert.equal(r.isError, false, r.text);
   assert.equal(read(dir, "b.txt"), "from the tool\n");
+  assert.equal(stashes(dir), 1);
+});
+
+test("a_stash_op_that_is_not_a_string_is_refused", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "changed\n");
+  git(dir, "stash", "push", "-q");
+  // isomorphic-git would take it for "pop".
+  const r = await run(dir, { op: ["pop"] });
+  assert.equal(r.isError, true, r.text);
   assert.equal(stashes(dir), 1);
 });
 
