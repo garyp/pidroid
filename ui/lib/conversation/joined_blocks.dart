@@ -4,15 +4,19 @@ import 'package:material_ui/material_ui.dart';
 /// The most UTF-16 units of one block of [JoinedText].
 const joinedBlockUnits = 4096;
 
-/// A run of a long text, drawn as one paragraph.
-typedef TextBlock = ({String text, bool newline});
+/// A run of a long text, drawn as one paragraph, and the line break it ends at (empty if it
+/// ends where the text wraps).
+typedef TextBlock = ({String text, String end});
+
+/// The characters after which a paragraph starts another line, whatever its width.
+const _lineBreaks = '\n\u000b\u000c\u2028\u2029';
 
 /// A long text cut into [blocks] that, stacked, look like the whole: each ends where a line of
 /// the whole ends at the width and style it was cut for, at a line break if it has one and
 /// otherwise where the text wraps. So a list lays out only the blocks in view.
 class JoinedText {
-  /// The blocks cut so far. One with [TextBlock.newline] ends at a line break of the text,
-  /// which is not in its own text: the next block starting a new line stands for it.
+  /// The blocks cut so far. The line break one ends at, [TextBlock.end], is not in its own
+  /// text: the next block starting a new line stands for it.
   final blocks = <TextBlock>[];
 
   /// The text after the last cut, at most [joinedBlockUnits] long once [fit] has run.
@@ -27,7 +31,7 @@ class JoinedText {
   int get length => blocks.length + (tail.isEmpty ? 0 : 1);
 
   TextBlock operator [](int i) =>
-      i < blocks.length ? blocks[i] : (text: tail, newline: false);
+      i < blocks.length ? blocks[i] : (text: tail, end: '');
 
   /// Cuts everything again if [width] or how text is drawn has changed.
   void fit({
@@ -39,8 +43,9 @@ class JoinedText {
     if (layout == _layout && width == _width) return;
     final whole = StringBuffer();
     for (final block in blocks) {
-      whole.write(block.text);
-      if (block.newline) whole.write('\n');
+      whole
+        ..write(block.text)
+        ..write(block.end);
     }
     whole.write(tail);
     _layout = layout;
@@ -62,14 +67,17 @@ class JoinedText {
       var end = from + joinedBlockUnits;
       // Not between the two halves of a surrogate pair.
       if (_isHighSurrogate(rest.codeUnitAt(end - 1))) end -= 1;
-      var cut = rest.lastIndexOf('\n', end - 1) + 1;
-      if (cut <= from) cut = from + _lastLineStart(rest.substring(from, end));
-      final newline = rest.codeUnitAt(cut - 1) == 0x0a;
+      // Searched alone: a search of [rest] would run back through all of it.
+      final window = rest.substring(from, end);
+      var cut = window.lastIndexOf('\n') + 1;
+      // A block of a line break alone would have nothing to select, so would not be copied.
+      if (cut <= 1) cut = _lastLineStart(window);
+      final broken = _lineBreaks.contains(window[cut - 1]);
       blocks.add((
-        text: rest.substring(from, newline ? cut - 1 : cut),
-        newline: newline,
+        text: window.substring(0, broken ? cut - 1 : cut),
+        end: broken ? window[cut - 1] : '',
       ));
-      from = cut;
+      from += cut;
     }
     tail = rest.substring(from);
   }
@@ -111,7 +119,7 @@ class _JoinedBlockState extends State<JoinedBlock> {
 
   @override
   Widget build(BuildContext context) {
-    _selection.newline = widget.block.newline;
+    _selection.end = widget.block.end;
     return SelectionContainer(
       delegate: _selection,
       child: Text(widget.block.text, style: widget.style),
@@ -120,17 +128,17 @@ class _JoinedBlockState extends State<JoinedBlock> {
 }
 
 class _LineBreakSelection extends StaticSelectionContainerDelegate {
-  bool newline = false;
+  String end = '';
 
   @override
   SelectedContent? getSelectedContent() {
     final content = super.getSelectedContent();
     final range = getSelection();
-    if (!newline || content == null || range == null) return content;
+    if (end.isEmpty || content == null || range == null) return content;
     final toEnd =
         range.startOffset == contentLength || range.endOffset == contentLength;
     return toEnd
-        ? SelectedContent(plainText: '${content.plainText}\n')
+        ? SelectedContent(plainText: '${content.plainText}$end')
         : content;
   }
 }

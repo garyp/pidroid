@@ -19,11 +19,11 @@ List<String> _lines(String text) {
     final line = painter.getLineBoundary(TextPosition(offset: at));
     lines.add(text.substring(line.start, line.end).trimRight());
     at = line.end;
-    if (at < text.length && text[at] == '\n') at += 1;
+    if (at < text.length && '\n\u2028'.contains(text[at])) at += 1;
   }
   painter.dispose();
   // The empty line a last line break leaves.
-  if (text.endsWith('\n')) lines.add('');
+  if (text.endsWith('\n') || text.endsWith('\u2028')) lines.add('');
   return lines;
 }
 
@@ -36,10 +36,8 @@ JoinedText _joined(List<String> pieces, {double width = _width}) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  String whole(JoinedText j) => [
-    for (var i = 0; i < j.length; i++)
-      '${j[i].text}${j[i].newline ? '\n' : ''}',
-  ].join();
+  String whole(JoinedText j) =>
+      [for (var i = 0; i < j.length; i++) '${j[i].text}${j[i].end}'].join();
 
   final texts = {
     'one long line of words': List.filled(3000, 'some words').join(' '),
@@ -47,6 +45,8 @@ void main() {
     'short lines and blank ones': 'a line\n\n' * 2000,
     'a blank line before a long one': '\n${'word ' * 2000}',
     'surrogate pairs': '😀' * 5000,
+    'line separators': '${'some words ' * 7}\u2028' * 300,
+    'right-to-left': 'שלום עולם abc ' * 1000,
   };
 
   for (final MapEntry(:key, value: text) in texts.entries) {
@@ -59,11 +59,12 @@ void main() {
       expect(joined.length, greaterThan(1));
       expect(whole(joined), text);
       expect([
-        for (var i = 0; i < joined.length; i++)
-          ...joined[i].text.isEmpty ? [''] : _lines(joined[i].text),
+        for (var i = 0; i < joined.length; i++) ..._lines(joined[i].text),
       ], _lines(text));
       for (var i = 0; i < joined.length; i++) {
         expect(joined[i].text.length, lessThanOrEqualTo(joinedBlockUnits));
+        // An empty paragraph has nothing to select, so its line break would not be copied.
+        expect(joined[i].text, isNotEmpty);
       }
     });
   }
