@@ -346,7 +346,10 @@ impl App {
         if of.kind == "js_version" {
             return self.version_spool(of, digest).await;
         }
-        if matches!(of.kind.as_str(), "skill_proposal" | "skill_import") {
+        if matches!(
+            of.kind.as_str(),
+            "skill_proposal" | "skill_import" | "package_import"
+        ) {
             return self.skill_spool(of, digest).await;
         }
         if of.kind != "review" {
@@ -373,13 +376,15 @@ impl App {
             .map_err(|e| AppError::Failed(e.to_string()))?
     }
 
-    /// [`App::diff_spool`] for a skill proposal or a fetched skill's review.
+    /// [`App::diff_spool`] for a skill proposal or a skill's or package's review: its diff, or a text of it.
     async fn skill_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
         let skills = self.running_skills().await?;
         let (of, digest) = (of.clone(), digest.map(str::to_owned));
         tokio::task::spawn_blocking(move || {
             let digest = digest.as_deref();
-            let found = if of.kind == "skill_proposal" {
+            let found = if of.path.is_some() || of.kind == "package_import" {
+                skills.text_spool(&of, digest)
+            } else if of.kind == "skill_proposal" {
                 skills.proposal_spool(&of.id, digest)
             } else {
                 skills.import_spool(&of.id, digest)

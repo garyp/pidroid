@@ -2,13 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/skill_text.dart';
 import 'settings_page.dart';
 
 /// The review screen of a Pi package (plan 2f Task 8; spec "Pi package import → Review
 /// screen"): 2d's `SkillReviewPage` grown to a list. A header names the package, then each
-/// skill as the 2d review shows one (name, description, full `SKILL.md`, every file), each
-/// prompt (name and full text), and the items Rust skipped with its reasons. **Import**
+/// skill as the 2d review shows one (name, description, `SKILL.md`, every file), each
+/// prompt (name and text), both texts as a [SkillTextPreview], and the items Rust skipped with its reasons. **Import**
 /// ([Gateway.approvePackage]) writes exactly the staged items; each then shows `Imported` or
 /// `Failed: <reason>` and the buttons become **Done**. **Not now** leaves everything as it is.
 /// Pops `true` after an Import, `false` otherwise.
@@ -21,10 +23,14 @@ class PackageReviewPage extends StatefulWidget {
   const PackageReviewPage({
     super.key,
     required this.gateway,
+    required this.host,
     required this.review,
   });
 
   final Gateway gateway;
+
+  /// Holds the overlay shield while a whole text shows.
+  final Host host;
   final UiPackageReview review;
 
   @override
@@ -81,6 +87,15 @@ class _PackageReviewPageState extends State<PackageReviewPage> {
     );
   }
 
+  Widget _text(UiTextPreview text, String path, String title) =>
+      SkillTextPreview(
+        preview: text,
+        of: UiDiffOf(kind: 'package_import', id: widget.review.id, path: path),
+        title: title,
+        gateway: widget.gateway,
+        host: widget.host,
+      );
+
   Widget _skill(UiPackageSkill s) {
     final theme = Theme.of(context);
     return Card(
@@ -103,7 +118,7 @@ class _PackageReviewPageState extends State<PackageReviewPage> {
             const SizedBox(height: 12),
             Text('SKILL.md', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
-            AgentContentFrame(child: Text(s.skillMd)),
+            _text(s.skillMd, 'skills/${s.name}', 'SKILL.md'),
             const SizedBox(height: 12),
             Text('Files', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
@@ -143,7 +158,7 @@ class _PackageReviewPageState extends State<PackageReviewPage> {
               child: Text(p.name, style: theme.textTheme.titleMedium),
             ),
             const SizedBox(height: 8),
-            AgentContentFrame(child: Text(p.text)),
+            _text(p.text, 'prompts/${p.name}', 'Prompt'),
             ?_result('prompt', p.name),
           ],
         ),

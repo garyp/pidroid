@@ -47,7 +47,6 @@ UiSkillReview fetched({String? changes, int rows = 1, int unreadable = 0}) {
     name: r.name,
     description: r.description,
     skillMd: r.skillMd,
-    skillMdMoreBytes: r.skillMdMoreBytes,
     files: r.files,
     scripts: r.scripts,
     replaces: r.replaces,

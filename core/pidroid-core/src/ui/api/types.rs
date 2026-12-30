@@ -899,13 +899,15 @@ pub struct UiDiffLine {
 /// Which diff to page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiDiffOf {
-    /// `review`, `skill_proposal`, `skill_import` or `js_version`.
+    /// `review`, `skill_proposal`, `skill_import`, `package_import` or `js_version`.
     pub kind: String,
-    /// The review's, proposal's or staged skill review's id, or the version's number.
+    /// The review's, proposal's or staged skill or package review's id, or the version's number.
     pub id: String,
     /// For `js_version`: the change, one of its `commit` or `approved`; `None` for the whole version.
     pub commit: Option<String>,
-    /// For `js_version`: the file (`UiJsFile::path`), which the diff is restricted to.
+    /// For `js_version`: the file (`UiJsFile::path`), which the diff is restricted to. For a skill or package kind:
+    /// the text of this file as it is, in place of a diff (`SKILL.md`; for `package_import`, `skills/<name>` for that
+    /// skill's `SKILL.md`, or `prompts/<name>`).
     pub path: Option<String>,
 }
 
@@ -942,6 +944,17 @@ pub struct UiSmokeStep {
     pub detail: String,
 }
 
+/// The start of a text of untrusted content, cleaned, and what reads all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiTextPreview {
+    /// The first 4 KiB of the text.
+    pub text: String,
+    /// The text goes on past `text`.
+    pub more: bool,
+    /// Names the whole text (`diff_summary` of its [`UiDiffOf`]).
+    pub digest: String,
+}
+
 /// `policy.db` keeps this and [`UiSkillFile`] (`skill_proposals.view_json`), so a field added to either needs
 /// `#[serde(default)]` to read a released build's row.
 ///
@@ -956,10 +969,10 @@ pub struct UiSkillProposal {
     /// The skill's name, which is also its folder: `/files/skills/<name>`.
     pub name: String,
     pub description: String,
-    /// `SKILL.md` as plain text, at most 256 KiB of it.
-    pub skill_md: String,
-    /// How many bytes of `SKILL.md` were left out of `skill_md`.
-    pub skill_md_more_bytes: i64,
+    /// The start of `SKILL.md`.
+    // Not stored: each start makes it from the stored files.
+    #[serde(skip)]
+    pub skill_md: UiTextPreview,
     /// Every file, in path order.
     pub files: Vec<UiSkillFile>,
     /// The first rows of the diff from the skill now at `/files/skills/<name>` (or of the new files, whole).
@@ -1652,10 +1665,8 @@ pub struct UiSkillReview {
     pub key: String,
     pub name: String,
     pub description: String,
-    /// `SKILL.md` as plain text, at most 256 KiB of it.
-    pub skill_md: String,
-    /// How many bytes of `SKILL.md` were left out of `skill_md`.
-    pub skill_md_more_bytes: i64,
+    /// The start of `SKILL.md`.
+    pub skill_md: UiTextPreview,
     /// Every file, in path order.
     pub files: Vec<UiSkillFile>,
     /// Files under `scripts/` that PiDroid cannot run (not `.js`).
@@ -1712,8 +1723,8 @@ pub struct UiPackageReview {
 pub struct UiPackageSkill {
     pub name: String,
     pub description: String,
-    /// `SKILL.md` in full, as plain text.
-    pub skill_md: String,
+    /// The start of `SKILL.md`.
+    pub skill_md: UiTextPreview,
     /// Every file, in path order.
     pub files: Vec<UiSkillFile>,
 }
@@ -1722,8 +1733,8 @@ pub struct UiPackageSkill {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiPackagePrompt {
     pub name: String,
-    /// The file in full, as plain text.
-    pub text: String,
+    /// The start of the file.
+    pub text: UiTextPreview,
 }
 
 /// An item of a package that is not imported, and why (Rust's text).

@@ -4,6 +4,7 @@ import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/settings/package_review_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/diff_screen.dart';
 
 import 'fake_gateway.dart';
 
@@ -24,14 +25,19 @@ UiPackageReview packageReview({
     UiPackageSkill(
       name: 'trip-notes',
       description: 'Notes for trips.',
-      skillMd: _skillMd,
+      skillMd: UiTextPreview(text: _skillMd, more: true, digest: 'md1'),
       files: [
         UiSkillFile(path: 'SKILL.md', bytes: 64),
         UiSkillFile(path: 'refs/list.txt', bytes: 9),
       ],
     ),
   ],
-  prompts: const [UiPackagePrompt(name: 'review', text: _promptText)],
+  prompts: const [
+    UiPackagePrompt(
+      name: 'review',
+      text: UiTextPreview(text: _promptText, more: true, digest: 'md2'),
+    ),
+  ],
   skipped: skipped,
 );
 
@@ -52,8 +58,11 @@ Future<(FakeGateway, bool? Function())> pumpReview(
           onPressed: () async {
             answer = await Navigator.of(context).push<bool>(
               MaterialPageRoute(
-                builder: (_) =>
-                    PackageReviewPage(gateway: gateway, review: review),
+                builder: (_) => PackageReviewPage(
+                  gateway: gateway,
+                  host: FakeHost(),
+                  review: review,
+                ),
               ),
             );
           },
@@ -116,6 +125,23 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('show_all_opens_each_text_whole', (tester) async {
+    final (gateway, _) = await pumpReview(tester, packageReview());
+    for (final (i, path, title, digest) in [
+      (0, 'skills/trip-notes', 'SKILL.md', 'md1'),
+      (1, 'prompts/review', 'Prompt', 'md2'),
+    ]) {
+      gateway.nextDiffDigest = digest;
+      await tester.tap(find.text('Show all').at(i));
+      await tester.pumpAndSettle();
+      final screen = tester.widget<DiffScreen>(find.byType(DiffScreen));
+      expect(screen.of, UiDiffOf(kind: 'package_import', id: 'p1', path: path));
+      expect((screen.title, screen.digest), (title, digest));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('skipped_items_with_reasons', (tester) async {

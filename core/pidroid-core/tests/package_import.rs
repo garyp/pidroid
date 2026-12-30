@@ -205,7 +205,7 @@ fn package_review_lists_items_and_skips() {
     assert_eq!(names, ["trip-a", "trip-b"]);
     let a = &review.skills[0];
     assert_eq!(a.description, "Plans trip A.");
-    assert_eq!(a.skill_md, a_md);
+    assert_eq!(a.skill_md.text, a_md);
     let files: Vec<(&str, i64)> = a.files.iter().map(|f| (f.path.as_str(), f.bytes)).collect();
     assert_eq!(
         files,
@@ -214,7 +214,7 @@ fn package_review_lists_items_and_skips() {
     let prompts: Vec<(&str, &str)> = review
         .prompts
         .iter()
-        .map(|p| (p.name.as_str(), p.text.as_str()))
+        .map(|p| (p.name.as_str(), p.text.text.as_str()))
         .collect();
     assert_eq!(
         prompts,
@@ -532,7 +532,7 @@ fn review_text_cap_2_mib() {
     let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, d)| (p.as_str(), d.clone())).collect();
     let review = package(&skills, &pack(&refs));
     assert_eq!(review.skills.len(), 8);
-    assert!(review.skills.iter().all(|s| s.skill_md.len() == 250 * 1024));
+    assert!(review.skills.iter().all(|s| s.skill_md.more));
     // Items are taken in path order until the limit is hit; the rest are not shown.
     assert_eq!(
         skipped(&review),
@@ -655,12 +655,18 @@ fn review_text_cleaned() {
     let all: Vec<String> = review
         .skills
         .iter()
-        .flat_map(|s| [s.name.clone(), s.description.clone(), s.skill_md.clone()])
+        .flat_map(|s| {
+            [
+                s.name.clone(),
+                s.description.clone(),
+                s.skill_md.text.clone(),
+            ]
+        })
         .chain(
             review
                 .prompts
                 .iter()
-                .flat_map(|p| [p.name.clone(), p.text.clone()]),
+                .flat_map(|p| [p.name.clone(), p.text.text.clone()]),
         )
         .chain(
             review
@@ -672,8 +678,11 @@ fn review_text_cleaned() {
         .collect();
     assert!(all.iter().all(|t| !t.contains(rlo)), "{all:?}");
     assert_eq!(review.skills[0].description, "Safe\u{FFFD}gnp.exe");
-    assert!(review.skills[0].skill_md.contains("Body \u{FFFD} here."));
-    assert_eq!(review.prompts[0].text, "Prompt \u{FFFD} text");
+    assert!(review.skills[0]
+        .skill_md
+        .text
+        .contains("Body \u{FFFD} here."));
+    assert_eq!(review.prompts[0].text.text, "Prompt \u{FFFD} text");
     // The skipped items: the manifest entries and the folder, cleaned and cut.
     assert!(review.skipped.len() >= 4, "{:?}", review.skipped);
     assert!(review.skipped.iter().any(

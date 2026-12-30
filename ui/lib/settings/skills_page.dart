@@ -130,8 +130,11 @@ class _SkillsPageState extends State<SkillsPage> {
     } else if (import.package case final review?) {
       await Navigator.of(context).push<bool>(
         MaterialPageRoute(
-          builder: (_) =>
-              PackageReviewPage(gateway: widget.gateway, review: review),
+          builder: (_) => PackageReviewPage(
+            gateway: widget.gateway,
+            host: widget.host,
+            review: review,
+          ),
         ),
       );
     }

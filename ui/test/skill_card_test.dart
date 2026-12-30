@@ -22,12 +22,13 @@ UiSkillProposal _proposal({
   String description = 'Plans a trip.',
   int diffUnreadable = 0,
   int diffRows = 4,
+  String md = _md,
+  bool more = false,
 }) => UiSkillProposal(
   id: 'sk_1',
   name: 'trip',
   description: description,
-  skillMd: _md,
-  skillMdMoreBytes: 0,
+  skillMd: UiTextPreview(text: md, more: more, digest: 'md1'),
   files: const [
     UiSkillFile(path: 'SKILL.md', bytes: 60),
     UiSkillFile(path: 'scripts/pack.py', bytes: 14),
@@ -129,6 +130,75 @@ void main() {
     gateway.hold!.complete();
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerSkillProposal(sk_1, true)']);
+  });
+
+  // A swipe over SKILL.md or the diff moves the page; the whole text is on its own screen.
+  testWidgets('skill_md_is_a_preview_that_does_not_scroll', (tester) async {
+    final long = [for (var i = 0; i < 200; i++) 'line $i'].join('\n');
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        const [
+          UiDiffLine(kind: 'context', text: 'the last line', continued: false),
+        ],
+      ]
+      ..nextDiffDigest = 'md1';
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await _pump(
+      tester,
+      SingleChildScrollView(
+        controller: scroll,
+        child: Column(
+          children: [
+            SkillCard(
+              proposal: _proposal(md: long),
+              gateway: gateway,
+              host: FakeHost(),
+            ),
+            const SizedBox(height: 1400),
+          ],
+        ),
+      ),
+    );
+    final card = find.byType(SkillCard);
+    expect(
+      find.descendant(of: card, matching: find.byType(Scrollable)),
+      findsNothing,
+    );
+    final md = _inCard(find.text(long));
+    final line = tester.widget<Text>(md).maxLines!;
+    expect(line, 12);
+    expect(tester.getSize(md).height, lessThan(400));
+    await tester.drag(md, const Offset(0, -100));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(0));
+
+    await tester.ensureVisible(find.text('Show all'));
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    expect(find.text('the last line'), findsOneWidget);
+    final screen = tester.widget<DiffScreen>(find.byType(DiffScreen));
+    expect(
+      screen.of,
+      const UiDiffOf(kind: 'skill_proposal', id: 'sk_1', path: 'SKILL.md'),
+    );
+    expect(screen.digest, 'md1');
+    expect(screen.title, 'Add skill trip?');
+    expect(gateway.calls, isNot(contains(startsWith('answer'))));
+  });
+
+  testWidgets('show_all_stands_only_when_skill_md_is_cut', (tester) async {
+    Widget card({bool more = false}) => SingleChildScrollView(
+      child: SkillCard(
+        proposal: _proposal(more: more),
+        gateway: FakeGateway(),
+        host: FakeHost(),
+      ),
+    );
+    await _pump(tester, card());
+    expect(find.text('Show all'), findsNothing);
+    await _pump(tester, card(more: true));
+    expect(find.text('Show all'), findsOneWidget);
   });
 
   testWidgets('skill_card_update_dismiss_and_error', (tester) async {

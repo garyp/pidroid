@@ -1,8 +1,8 @@
 ---
 id: pid-vzsn
-status: in_progress
+status: closed
 deps: [pid-vx0r]
-links: []
+links: [pid-69u8]
 created: 2026-12-29T13:46:06Z
 type: feature
 priority: 2
@@ -30,3 +30,7 @@ Diff screen follow-ups from review: jump-to-file lands on the first line of the 
 **2026-12-30T02:04:59Z**
 
 Limits audit: the paged diff's memory share and its row and chunk sizes are not measured on a phone (architect, PR 438).
+
+**2026-12-30T07:22:34Z**
+
+Closed with pid-jcjc. Own-code cards still cut their diffs: that is pid-c5au. Chunk heights going stale on rotation and the unmeasured sizes are pid-69u8.

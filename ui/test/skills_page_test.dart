@@ -50,8 +50,11 @@ UiSkillReview review({String name = 'trip-notes', bool replaces = false}) =>
       key: 'user/$name',
       name: name,
       description: 'Notes for trips.',
-      skillMd: '---\nname: $name\n---\n# Heading\n**bold** [link](http://e)\n',
-      skillMdMoreBytes: 12,
+      skillMd: UiTextPreview(
+        text: '---\nname: $name\n---\n# Heading\n**bold** [link](http://e)\n',
+        more: true,
+        digest: 'md1',
+      ),
       files: const [
         UiSkillFile(path: 'SKILL.md', bytes: 64),
         UiSkillFile(path: 'scripts/pack.py', bytes: 9),
@@ -274,13 +277,13 @@ void main() {
       );
     }
     // SKILL.md as plain text in a frame: the Markdown is shown as typed, never rendered.
-    final md = find.text(review().skillMd);
+    final md = find.text(review().skillMd.text);
     expect(md, findsOneWidget);
     expect(
       find.ancestor(of: md, matching: find.byType(AgentContentFrame)),
       findsOneWidget,
     );
-    expect(find.text('12 more bytes not shown'), findsOneWidget);
+    expect(find.text('Show all'), findsOneWidget);
     // The files with their sizes, the scripts note, and what Turn on replaces.
     expect(find.text('SKILL.md'), findsWidgets);
     expect(find.text('scripts/pack.py'), findsOneWidget);
@@ -366,7 +369,12 @@ void main() {
         version: '1.0.0',
         ignoredParts: false,
         skills: [],
-        prompts: [UiPackagePrompt(name: 'review', text: 'Review it.')],
+        prompts: [
+          UiPackagePrompt(
+            name: 'review',
+            text: UiTextPreview(text: 'Review it.', more: false, digest: 'md'),
+          ),
+        ],
         skipped: [],
       ),
     );
