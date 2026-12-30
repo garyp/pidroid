@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use crate::disk_space::{Claim, DiskSpace};
 
-/// What a file or folder is charged beyond its bytes: one block of the file system, for its
-/// index node and its name. An estimate: not measured on a phone.
+/// What a file or folder is charged beyond its bytes. It stands for one file system block per
+/// entry, for its index node and its name: an estimate, not measured on a phone.
 pub(crate) const ENTRY_BYTES: u64 = 4096;
 
 #[derive(Debug)]

@@ -1011,8 +1011,6 @@ mod tests {
         load_effective(&r.env, &t, no_progress).await.unwrap();
     }
 
-    /// A deterministic Rolldown failure is not retryable, however the converter reports it: a
-    /// panic (exit 101) and the build's own error are refusals; a signal or another exit is a kill.
     /// Only a build that was never started says nothing was tried.
     #[test]
     fn a_memory_refusal_is_told_from_a_build_stopped_for_memory() {
@@ -1027,6 +1025,8 @@ mod tests {
         }
     }
 
+    /// A deterministic Rolldown failure is not retryable, however the converter reports it: a
+    /// panic (exit 101) and the build's own error are refusals; a signal or another exit is a kill.
     #[test]
     fn deterministic_rolldown_failures_are_not_retryable() {
         struct Fails(ConvertError);

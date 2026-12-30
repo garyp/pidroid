@@ -1,6 +1,6 @@
 ---
 id: pid-u2z3
-status: in_progress
+status: closed
 deps: [pid-98fe, pid-brni, pid-qabj]
 links: []
 created: 2026-12-28T12:56:21Z
@@ -43,3 +43,7 @@ On claude/project-thread-1nvyk3: the converter's memory limit (amendment item 3)
 **2026-12-30T00:50:00Z**
 
 Rebased onto main (b97be290). On 11097660 scripts/pr-checks.sh passed (rustfmt, rust, rust-affected, flutter, kotlin), the package integration tests passed (62 of 62) and `scripts/emulator-selftest.sh packages` passed 9 of 9 on a run.cloud x86_64 emulator. PR opened against main; it merges after the 2.5.0 release, once the architect has answered on the New surface. Close this ticket with the merge. disk_space.rs matches 862c5f2e (pid-ruzu, not yet on main).
+
+**2026-12-30T01:03:22Z**
+
+Closed with the merge of PR 435. v2.5.0 is published; the branch is rebased on 1845474f, where main has no disk_space.rs of its own.

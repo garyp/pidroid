@@ -424,7 +424,7 @@ impl SharedFs for AndroidBridge {
 /// converter until the deadline).
 impl Converter for AndroidBridge {
     /// `HostBridge.freeMemory()`: what Android has free before it starts killing. A phone that
-    /// does not answer counts as one with none, so no build runs unlimited.
+    /// does not answer is an error, so no build runs unlimited.
     fn free_memory(&self) -> Result<Option<u64>, String> {
         let free = upcall(&self.vm, |env| {
             env.call_method(

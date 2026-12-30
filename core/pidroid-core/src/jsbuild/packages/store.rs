@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use super::Integrity;
 use crate::disk_space::DiskSpace;
 
-/// The format of `meta.json`. An entry with another, or one that cannot be read, is absent.
+/// The format of `meta.json`. An entry with another, or one that cannot be read, is absent. Once
+/// a release has written a format, a later one must migrate the stored packages rather than treat
+/// them as absent.
 pub const STORE_FORMAT: u32 = 1;
 
 pub struct PackageStore {

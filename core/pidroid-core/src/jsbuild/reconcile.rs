@@ -1202,8 +1202,9 @@ pub(super) mod tests {
     /// Evaluates without building: the candidate passes unless `fail_if` says the tree's overlay fails.
     pub(crate) struct Fake {
         seen: Mutex<Vec<Vec<String>>>,
-        /// The next evaluations fail for a reason that is not the code's (a fault hook: a converter timeout).
+        /// The next evaluations are refused for want of memory.
         no_memory: std::sync::atomic::AtomicBool,
+        /// The next evaluations fail for a reason that is not the code's (a fault hook: a converter timeout).
         transient: std::sync::atomic::AtomicBool,
         fail_if: Box<dyn Fn(&Overlay) -> bool + Send + Sync>,
     }
