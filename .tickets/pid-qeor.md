@@ -1,6 +1,6 @@
 ---
 id: pid-qeor
-status: open
+status: in_progress
 deps: []
 links: [pid-6fcr, pid-xc34]
 created: 2026-12-30T05:08:10Z
