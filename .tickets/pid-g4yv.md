@@ -2,7 +2,7 @@
 id: pid-g4yv
 status: in_progress
 deps: []
-links: []
+links: [pid-17pe]
 created: 2026-12-29T12:36:42Z
 type: feature
 priority: 2

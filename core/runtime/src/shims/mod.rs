@@ -14,6 +14,7 @@
 
 mod bytes;
 mod natives;
+mod timezone;
 mod webcrypto;
 
 use std::sync::Arc;

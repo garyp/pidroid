@@ -52,6 +52,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     install_url(ctx, &n)?;
     super::webcrypto::install(ctx, &n)?;
     super::bytes::install(ctx, &n)?;
+    super::timezone::install(ctx, &n)?;
     #[cfg(feature = "test-hooks")]
     ctx.globals().set(
         "__test_cpu_ms",

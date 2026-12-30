@@ -17,7 +17,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["engine"]
 # QuickJS, the shims, and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
-engine = ["dep:rquickjs", "dep:sha2", "dep:sha1", "dep:flate2", "dep:crc32fast", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc", "dep:aws-lc-rs"]
+engine = ["dep:rquickjs", "dep:sha2", "dep:sha1", "dep:flate2", "dep:crc32fast", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc", "dep:aws-lc-rs", "dep:jiff"]
 # Debug and test builds only: the probes pidroid-core's test hooks load and the source-serving
 # `AgentChunks`. They are the engine's to run, so it turns the engine on.
 test-hooks = ["engine"]
@@ -51,6 +51,8 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 async-trait = { workspace = true }
 log = { workspace = true }
+# The time-zone natives (shims/timezone.rs).
+jiff = { workspace = true, optional = true }
 rustix = { workspace = true }
 sha2 = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }

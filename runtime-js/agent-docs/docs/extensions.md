@@ -123,7 +123,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:html` | Convert an HTML page to plain text |
 | `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
 | `pidroid:bytes` | `Inflater`: inflates a stream in pieces and says how much input it took; `Hasher`: SHA-1 and SHA-256 in pieces; `crc32(data, start?, end?, seed?)` |
-| `pidroid:time` | `now()`, `local(ms)`, `resolve(local, zone?)`: the phone's date, time and time zone |
+| `pidroid:time` | `resolve(local, zone?)`: the instant of a wall time in a zone; `now()`, `local(ms)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
 | `pidroid:conversations` | `list(api, context)`: the id, title and last activity of the conversations the Chats list shows; `said(entry)`: the words of the user or the assistant in a transcript entry, as `{who, text}` items, without what an extension sent as the user, thinking or tool calls; `isSpoken(entry)`: whether the entry is such a message at all; `search(api, words, context, {limit, pick: "first"|"latest", clean?, bound?, superseded?})`: the conversations whose title, or one message, holds every word, as `{matches, more, unsearched}`; a match by a message has `said: {who, excerpt, entryId}`, the transcript entry that holds it. Types `ListedConversation` (what `list` gives) and `Said` (what `said` gives). A tool that searches asks for [its own permission](#your-own-permissions), since what it finds reaches the model |
 | `pidroid:secrets` | `redactSecrets(text, { cut? })`: the text with every saved secret value replaced by `[redacted]`; `cut: true` says the text was cut off (a title, an excerpt), so the start of a key at its very end is replaced too. It catches mistakes and is no security boundary |
@@ -269,7 +269,9 @@ The Web APIs do the rest: use `DecompressionStream` for a whole stream and `cryp
 - An extension can have 64 inflaters open, and all extensions together 256; past that the constructor throws a `RangeError`. `close()` gives one back at once, and so does dropping it. A `push` or `reset` after `close`, and an `update` or `finish` after `finish`, throw `TypeError: closed`.
 - A range outside the array, a `max` of 0 or a fraction throws `RangeError: bad range`. Anything but a `Uint8Array` (a string too, for `update`, which counts as its UTF-8) throws a `TypeError`.
 
-`pidroid:time`:
+Dates and time zones: use the web APIs. `Date`'s local-time methods and `Intl` are in the phone's time zone, as date libraries from npm expect. `Intl.DateTimeFormat` takes any IANA `timeZone` (an unknown one throws `RangeError`), and `toLocaleString` and its two siblings take the same options. `Intl` is en-US only and has no table of zone abbreviations, so a `timeZoneName` is an offset such as `GMT+1`. A durable run that is replayed can be in another zone than the first time, so when a local date or time steers what a tool does next, work it out inside a recorded step. (Codemode scripts are different: they run in UTC.)
+
+`pidroid:time` adds what `Date` and `Intl` lack, turning a wall time in a zone into an instant:
 
 ```typescript
 import { local, now, resolve } from "pidroid:time";
@@ -279,7 +281,7 @@ const then = await local(today.ms + 3_600_000); // { ms, local, zone, offset }
 const due = await resolve("2027-03-28T02:30"); // the phone's zone; resolve(local, "Asia/Tokyo") for another
 ```
 
-The runtime has no time zone data, so use these instead of `Date`'s local-time methods. `now()`, `local(ms: number)` and `resolve(local: string, zone?: string)` resolve with `{ ms, local, zone, offset }`: the instant in epoch milliseconds, its wall time as `YYYY-MM-DDTHH:MM`, the IANA zone name and the offset as `+HH:MM`; `now()` adds `date` and the English `weekday`. A wall time the clocks skip is shifted forward by the length of the gap (02:30 becomes 03:30 where they jump from 02:00 to 03:00), so the result's `local` differs from the one asked for; one that happens twice resolves to the first. `resolve` rejects with `BadHandle: ...` for another format or an unknown zone, and `local` for an `ms` that is not an integer or is out of range.
+`now()`, `local(ms: number)` and `resolve(local: string, zone?: string)` resolve with `{ ms, local, zone, offset }`: the instant in epoch milliseconds, its wall time as `YYYY-MM-DDTHH:MM`, the IANA zone name and the offset as `+HH:MM`; `now()` adds `date` and the English `weekday`. A wall time the clocks skip is shifted forward by the length of the gap (02:30 becomes 03:30 where they jump from 02:00 to 03:00), so the result's `local` differs from the one asked for; one that happens twice resolves to the first. `resolve` rejects with `BadHandle: ...` for another format or an unknown zone, and `local` for an `ms` that is not an integer or is out of range.
 
 `pidroid:images`:
 

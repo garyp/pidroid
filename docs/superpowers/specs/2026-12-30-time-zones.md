@@ -40,9 +40,11 @@ core or a permission):
 The nearest existing mechanism is `time_local`/`time_resolve` (`core/pidroid-core/src/zone.rs`). Not reused: they
 are asynchronous host calls to the core, and `Intl`'s methods are synchronous.
 
-**How the polyfill reaches them.** It is bundled in the agent bundle, which can't see `globals.js`'s natives
-object, so `globals.js` publishes the three functions, frozen, under `Symbol.for("pidroid.timeZone")`. Any
-JavaScript can call them; they reveal what `Date` and `pidroid:time` already do.
+**How the polyfill reaches them.** They are on the natives object `globals.js` uses (`globalThis.__native`, which any
+JavaScript can read). The polyfill takes them when the agent bundle starts, keeps them to itself and deletes them from
+that object, before any extension loads, so no extension can come to depend on them: the new surface is `Intl` alone.
+
+The bundle needs natives the engine provides, so `INTERFACE_VERSION` goes to 13.
 
 **Polyfill** (`intl-polyfill.ts`), still en-US only:
 
@@ -68,18 +70,19 @@ what holds for `pidroid:time` today, whose host calls are also not recorded.
 - `pidroid:time` stays in 2.6.0. `resolve(local, zone)` (wall time to instant) has no standard equivalent
   without `Temporal`, and quickjs-ng has none. The guide stops saying that the runtime has no zone data, and
   points to `Date` and `Intl` for everything but `resolve`.
-- `Temporal` is a later ticket, with removing `pidroid:time`: take it from quickjs-ng if upstream adds it, else
+- `Temporal` is a later ticket, with removing `pidroid:time` (a deprecated alias first): take it from quickjs-ng if upstream adds it, else
   size a polyfill (it needs this `Intl`).
 
 ## 5. Tests
 
-- Runtime tests with `TZ` set: the polyfill against fixed instants on both sides of daylight-saving changes, and
-  luxon, date-fns-tz and dayjs (dev dependencies) converting into a named zone.
+- Node tests of the polyfill against Node's own `Intl` on both sides of daylight-saving changes, with
+  luxon, date-fns-tz and dayjs (dev dependencies) converting into a named zone, and one runtime test with `TZ` set.
 - Emulator: the table in section 1 again, plus a zone change in Android's settings while the app runs.
 
 ## New surface
 
-- The global `Symbol.for("pidroid.timeZone")` with `systemZone`, `zoneInfo`, `zoneNames` (engine natives).
+- Three engine natives, `systemZone`, `zoneInfo` and `zoneNames`, taken by the `Intl` polyfill and removed.
 - `jiff` as a dependency of `pidroid-runtime` (already in the workspace).
+- `INTERFACE_VERSION` 13.
 
-No stored format, permission, manifest key or `pidroid:*` export changes.
+No stored format, permission, manifest key, host function or `pidroid:*` export changes.
