@@ -201,6 +201,28 @@ void main() {
     expect(find.text('Show all'), findsOneWidget);
   });
 
+  testWidgets('show_all_follows_the_text_as_it_is_drawn', (tester) async {
+    // Ten short lines: whole as they are, but not with the spacing the user asked the system for.
+    final md = List.filled(10, 'a few words here').join('\n');
+    Widget card({double? letterSpacing}) => MediaQuery.applyTextStyleOverrides(
+      lineHeightScaleFactorOverride: null,
+      letterSpacingOverride: letterSpacing,
+      wordSpacingOverride: null,
+      paragraphSpacingOverride: null,
+      child: SingleChildScrollView(
+        child: SkillCard(
+          proposal: _proposal(md: md),
+          gateway: FakeGateway(),
+          host: FakeHost(),
+        ),
+      ),
+    );
+    await _pump(tester, card());
+    expect(find.text('Show all'), findsNothing);
+    await _pump(tester, card(letterSpacing: 20));
+    expect(find.text('Show all'), findsOneWidget);
+  });
+
   testWidgets('skill_card_update_dismiss_and_error', (tester) async {
     final gateway = FakeGateway()
       ..failWith = UiError(

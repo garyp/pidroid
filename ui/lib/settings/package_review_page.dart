@@ -94,6 +94,8 @@ class _PackageReviewPageState extends State<PackageReviewPage> {
         title: title,
         gateway: widget.gateway,
         host: widget.host,
+        // Import takes the fetched files with it.
+        openable: _results == null,
       );
 
   Widget _skill(UiPackageSkill s) {

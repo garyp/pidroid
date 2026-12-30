@@ -22,6 +22,7 @@ class SkillTextPreview extends StatelessWidget {
     required this.gateway,
     required this.host,
     this.style,
+    this.openable = true,
   });
 
   final UiTextPreview preview;
@@ -36,6 +37,9 @@ class SkillTextPreview extends StatelessWidget {
   /// Holds the overlay shield while the whole text shows.
   final Host host;
   final TextStyle? style;
+
+  /// Whether the whole text can still be read; without it there is no **Show all**.
+  final bool openable;
 
   void _open(BuildContext context) => Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -52,14 +56,28 @@ class SkillTextPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      // Measured as [Text] draws it, with the system's bold and spacing settings, or text could
+      // be cut with no button under it.
+      final defaults = DefaultTextStyle.of(context);
+      var drawn = defaults.style.merge(style);
+      if (MediaQuery.boldTextOf(context)) {
+        drawn = drawn.merge(const TextStyle(fontWeight: FontWeight.bold));
+      }
+      drawn = drawn.copyWith(
+        height: MediaQuery.maybeLineHeightScaleFactorOverrideOf(context),
+        letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+        wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+      );
       final painter =
           TextPainter(
-            text: TextSpan(
-              text: preview.text,
-              style: DefaultTextStyle.of(context).style.merge(style),
-            ),
+            text: TextSpan(text: preview.text, style: drawn),
             textDirection: TextDirection.ltr,
             textScaler: MediaQuery.textScalerOf(context),
+            locale: Localizations.maybeLocaleOf(context),
+            textWidthBasis: defaults.textWidthBasis,
+            textHeightBehavior:
+                defaults.textHeightBehavior ??
+                DefaultTextHeightBehavior.maybeOf(context),
             maxLines: skillTextPreviewLines,
           )..layout(
             maxWidth:
@@ -83,7 +101,7 @@ class SkillTextPreview extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (cut)
+          if (cut && openable)
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton(
