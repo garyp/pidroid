@@ -927,9 +927,7 @@ pub(crate) fn host_fn(
                 Ok(Tested::AfterDownload) => None,
                 Err(BuildFail::Version(e)) => return Err(e),
                 Err(BuildFail::Later(e)) => {
-                    return Err(format!(
-                        "The extension could not be built right now ({e}); propose again."
-                    ))
+                    return Err(not_right_now("The extension could not be built", &e))
                 }
             };
             let line = match run {
@@ -940,7 +938,7 @@ pub(crate) fn host_fn(
                             format!("The tests could not run, so nothing was proposed: {r}")
                         }
                         TestError::Unavailable(r) => {
-                            format!("The tests could not run right now ({r}); propose again.")
+                            not_right_now("The tests could not run", &r)
                         }
                     })?;
                     if !report.ok() {
@@ -968,6 +966,15 @@ struct EditArgs {
     name: String,
     #[serde(default)]
     replace: bool,
+}
+
+/// The refusal for a proposal that may succeed on another try: `what` did not happen
+/// because of `why`, a phrase or a whole sentence.
+fn not_right_now(what: &str, why: &str) -> String {
+    format!(
+        "{what} right now ({}); propose again.",
+        why.trim_end_matches('.')
+    )
 }
 
 /// Host function `ext_edit {ext, call, name, replace?}` -> `{draft, version}` (plan 2d Task 7,
@@ -1227,6 +1234,15 @@ pub(crate) fn proposal_origin(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A cause that is a whole sentence reads as one inside the parentheses.
+    #[test]
+    fn a_cause_ending_in_a_full_stop_is_punctuated_once() {
+        assert_eq!(
+            not_right_now("The tests could not run", "600 MB is free."),
+            "The tests could not run right now (600 MB is free); propose again."
+        );
+    }
 
     /// The counts are the report's, not its lists' lengths (capped at 50); at most ten
     /// failures are listed.
