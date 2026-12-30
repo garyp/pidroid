@@ -457,13 +457,12 @@ export type GrepFileOptions = {
 export type GrepFileLine = { line: number; text: string; match: boolean; cut: boolean; cutStart?: boolean };
 
 /**
- * What `vfs_grep_file` found: the file skipped (`binary`; `large`, a `/shared` file over 32 MiB; or `busy`, a `/shared`
- * file there was no room to read beside other reads), or the lines, the
- * match count, whether more matches follow, whether lines past `maxBytes` were left out, and `longLine`, the first
- * line over 32 MiB, which was not searched (the rest of the file was).
+ * What `vfs_grep_file` found: the file skipped (`binary`), or the lines, the match count, whether more matches follow,
+ * whether lines past `maxBytes` were left out, and `longLine`, the first line over 32 MiB, which was not searched (the
+ * rest of the file was).
  */
 export type GrepFileResult =
-  | { skipped: "large" | "binary" | "busy" }
+  | { skipped: "binary" }
   | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean; longLine?: number };
 
 /**
@@ -716,8 +715,8 @@ export class VfsExecutionEnv implements ExecutionEnv {
 
   /**
    * Searches one file in Rust (`vfs_grep_file`, the fs-search built-in's `grep`): the `regex` crate runs the
-   * agent's pattern in linear time on whole lines, reading a file of any size line by line. Binary files are skipped,
-   * as are `/shared` files over 32 MiB. An abort stops the search inside the file.
+   * agent's pattern in linear time on whole lines, reading a file of any size line by line. Binary files are skipped.
+   * An abort stops the search inside the file.
    */
   async grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>> {
     const p = this.resolve(path);

@@ -26,3 +26,7 @@ grep reads a /shared file whole (core/pidroid-core/src/vfs/grep.rs, shared::MAX_
 **2026-12-29T17:27:37Z**
 
 Part A (files in pieces) is built on branch claude/project-thread-ho193m, not merged: write handles, FileHandle, the 128 MiB storage reserve, git in /shared. The rest of the plan's parts B to D is open.
+
+**2026-12-30T05:12:54Z**
+
+grep reads a /shared file of any size from its descriptor, so skipped: "large" and "busy" are gone from GrepFileResult, NotSearched and grep's structured output.

@@ -55,13 +55,11 @@ export function leftOutLine(count: number, names: readonly string[]): string {
 }
 
 /** Why `grep` left a file, or a line of it, unsearched; the order of their notes. */
-export const NOT_SEARCHED_REASONS = ["binary", "large", "busy", "longLine"] as const;
+export const NOT_SEARCHED_REASONS = ["binary", "longLine"] as const;
 export type NotSearchedReason = (typeof NOT_SEARCHED_REASONS)[number];
 
 const NOTE_OF: Record<NotSearchedReason, string> = {
   binary: "binary",
-  large: "over 32MB in a shared folder",
-  busy: "no room beside other shared-folder reads (can be searched again)",
   longLine: "lines over 32MB",
 };
 
@@ -74,8 +72,6 @@ export class NotSearched {
   count = 0;
   private readonly found: Record<NotSearchedReason, { count: number; bytes: number; files: { path: string; name: string }[] }> = {
     binary: { count: 0, bytes: 0, files: [] },
-    large: { count: 0, bytes: 0, files: [] },
-    busy: { count: 0, bytes: 0, files: [] },
     longLine: { count: 0, bytes: 0, files: [] },
   };
 
@@ -95,14 +91,14 @@ export class NotSearched {
 
   /** Whether matches may be missing for a reason other than a file being binary. */
   get textLeft(): boolean {
-    return this.found.large.count + this.found.busy.count + this.found.longLine.count > 0;
+    return this.found.longLine.count > 0;
   }
 
   /** One note per reason, and the files named. The note names at most `NOTED_BINARY_FILES` of the binary ones. */
   report(): { notes: string[]; files: { path: string; reason: NotSearchedReason }[] } {
     let room = NOT_SEARCHED_NAME_BYTES;
     const named: Partial<Record<NotSearchedReason, { path: string; name: string }[]>> = {};
-    for (const reason of ["longLine", "busy", "large", "binary"] as const) {
+    for (const reason of ["longLine", "binary"] as const) {
       const files = (named[reason] = [] as { path: string; name: string }[]);
       for (const f of this.found[reason].files) {
         const bytes = utf8Length(f.name) + 2;

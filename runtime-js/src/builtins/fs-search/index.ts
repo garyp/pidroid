@@ -11,10 +11,10 @@
 // search]`; grep prints absolute VFS paths. Each file is searched in Rust (`vfs_grep_file`,
 // `VfsExecutionEnv.grepFile`) with the `regex` crate, linear in its input, line by line, so a file may be of any size
 // (F15). The pattern runs on the whole line and the line shown is cut to 500 characters, around the match when the
-// head does not reach it. What is not searched (binary files, a `/shared` file or a line over 32 MiB, a `/shared` file
-// there is no room to read beside other reads, files past the listing's bounds, folders and files the listing left out
-// as unreadable or not UTF-8 names) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
-// (`OutputBuffer`), so the closing notes survive Durable's `outputLimits` truncation (README "Tools").
+// head does not reach it. What is not searched (binary files, a line over 32 MiB, files past the listing's bounds,
+// folders and files the listing left out as unreadable or not UTF-8 names) is said in the text. Output is kept within
+// Durable's caps as upstream's `pushLine` does (`OutputBuffer`), so the closing notes survive Durable's `outputLimits`
+// truncation (README "Tools").
 //
 // Where `listFiles` is `not_supported` (`/shared`, which the provider serves without git), the tools walk with
 // `listDir` instead: the same 50,000-entry bound, no gitignore.
@@ -158,11 +158,11 @@ const grepOutput = obj({
   ),
   truncated: bool({
     description:
-      "The list was capped (limit, output size or a very large tree) or a file or line was too large to search: matches may be missing.",
+      "The list was capped (limit, output size or a very large tree) or a line was too long to search: matches may be missing.",
   }),
   notSearched: notSearched(
     [...NOT_SEARCHED_REASONS, ...LEFT_OUT_REASONS],
-    "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads; they can be searched again), files with a `longLine` (over 32MB), and folders and files that are `unreadable` or whose `name` is not UTF-8.",
+    "What was not searched: binary files, files with a `longLine` (over 32MB), and folders and files that are `unreadable` or whose `name` is not UTF-8.",
   ),
 });
 const findOutput = obj({

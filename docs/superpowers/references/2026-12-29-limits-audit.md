@@ -79,7 +79,9 @@ What stands where a limit below was removed or changed, copied here from section
 
 Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone,
 and so is its 32 MB for one push (row 8). Its 10,000 files, 3,000 in one folder and 2.5 MB of index (rows 5 to 7) and
-32 MB for a file that is checked out (row 11) stand only where the table says so.
+32 MB for a file that is checked out (row 11) stand only where the table says so. The 32 MiB for one file in `/shared`
+and the 64 MiB for all of its open readers together (files rows 3 and 4) are gone too, and with them the `/shared` files
+that `grep` left out.
 
 ## Area details
 
