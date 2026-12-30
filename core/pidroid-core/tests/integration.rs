@@ -83,6 +83,8 @@ mod egress_push;
 #[cfg(feature = "test-hooks")]
 mod egress_routes;
 #[cfg(feature = "test-hooks")]
+mod egress_upload;
+#[cfg(feature = "test-hooks")]
 mod env_conformance;
 #[cfg(feature = "test-hooks")]
 mod export;

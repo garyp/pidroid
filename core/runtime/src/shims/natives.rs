@@ -13,7 +13,7 @@ use sha2::Digest;
 use tokio::sync::oneshot;
 use url::{quirks, Url};
 
-use super::ResumeHook;
+use super::{HeapRoom, ResumeHook};
 
 /// Upper bound for one `randomFill` (the Web Crypto `getRandomValues` quota).
 const RANDOM_FILL_MAX: usize = 65_536;
@@ -43,6 +43,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         "now",
         Function::new(ctx.clone(), move || base.elapsed().as_secs_f64() * 1000.0)?,
     )?;
+    n.set("heapHasRoom", Function::new(ctx.clone(), heap_has_room)?)?;
     n.set("randomFill", Function::new(ctx.clone(), random_fill)?)?;
     n.set("sha", Function::new(ctx.clone(), sha)?)?;
     install_zlib(ctx, &n)?;
@@ -61,6 +62,23 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         })?,
     )?;
     ctx.globals().set("__native", n)
+}
+
+/// Whether the heap has room for `bytes` more, with an eighth of it left to go on with: asked before
+/// a large allocation, as one that the heap refuses ends the runtime. Garbage is collected only when
+/// there would be no room with it.
+fn heap_has_room(ctx: Ctx<'_>, bytes: f64) -> bool {
+    let Some(room) = ctx.userdata::<HeapRoom>().map(|r| r.0.clone()) else {
+        return true;
+    };
+    let fits = || {
+        let (free, cap) = room();
+        bytes <= free.saturating_sub(cap / 8) as f64
+    };
+    fits() || {
+        ctx.run_gc();
+        fits()
+    }
 }
 
 /// A copy of the bytes of `arr`.

@@ -1226,6 +1226,306 @@ async fn fetch_sends_a_blob_body() {
     );
 }
 
+/// What [`streaming_fetch`] was told.
+#[derive(Default)]
+struct Told {
+    opened: Vec<Value>,
+    /// The size of each `fetch_write`, and whether it was the last.
+    written: Vec<(usize, bool)>,
+    aborted: Vec<Value>,
+}
+
+type Opens = tokio::sync::watch::Sender<Option<Result<Value, String>>>;
+
+/// A host that takes a request's body as `fetch_write` gives it, `room` chunks at once (a permit is a chunk that the
+/// connection takes). `fetch_open` waits for what `answer` says, the last chunk (then 200) or an abort.
+fn streaming_fetch(
+    room: usize,
+) -> (
+    RuntimeHandle,
+    std::sync::Arc<std::sync::Mutex<Told>>,
+    std::sync::Arc<tokio::sync::Semaphore>,
+    std::sync::Arc<Opens>,
+) {
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Told::default()));
+    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(room));
+    let answer: std::sync::Arc<Opens> = std::sync::Arc::new(tokio::sync::watch::Sender::new(None));
+    let head = |status: u16| json!({"id": 7, "status": status, "statusText": "", "url": "http://a.test/", "headers": []});
+    let (t, a) = (told.clone(), answer.clone());
+    let open: HostFn = std::sync::Arc::new(move |m: Message| {
+        t.lock()
+            .unwrap()
+            .opened
+            .push(serde_json::from_str(&m.json).unwrap());
+        let mut rx = a.subscribe();
+        async move {
+            let answer = rx.wait_for(|v| v.is_some()).await.unwrap().clone().unwrap();
+            answer.map(|v| Message::json(v.to_string()))
+        }
+        .boxed()
+    });
+    let (t, a, r) = (told.clone(), answer.clone(), room.clone());
+    let write: HostFn = std::sync::Arc::new(move |m: Message| {
+        let args: Value = serde_json::from_str(&m.json).unwrap();
+        let size = m.bufs.first().map_or(0, Vec::len);
+        let done = args["done"] == json!(true);
+        let (t, a, r) = (t.clone(), a.clone(), r.clone());
+        async move {
+            let mut rx = a.subscribe();
+            tokio::select! {
+                biased;
+                _ = rx.wait_for(|v| v.is_some()) => return Ok(Message::json(r#"{"open":false}"#)),
+                p = r.acquire() => p.unwrap().forget(),
+            }
+            t.lock().unwrap().written.push((size, done));
+            if done {
+                a.send_replace(Some(Ok(head(200))));
+            }
+            Ok(Message::json(r#"{"open":true}"#))
+        }
+        .boxed()
+    });
+    let (t, a) = (told.clone(), answer.clone());
+    let abort: HostFn = std::sync::Arc::new(move |m: Message| {
+        t.lock()
+            .unwrap()
+            .aborted
+            .push(serde_json::from_str(&m.json).unwrap());
+        a.send_if_modified(|v| {
+            let first = v.is_none();
+            v.get_or_insert(Err("Aborted: fetch was aborted".into()));
+            first
+        });
+        async move { Ok(Message::json("{}")) }.boxed()
+    });
+    let host = HashMap::from([
+        ("fetch_open".to_string(), open),
+        ("fetch_write".to_string(), write),
+        ("fetch_abort".to_string(), abort),
+    ]);
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    (rt, told, room, answer)
+}
+
+/// JS: a stream of `n` chunks of `size` bytes that counts how many were asked for, and says when it is cancelled.
+const CHUNKS: &str = r#"globalThis.asked = 0; globalThis.cancelled = undefined;
+    const source = (n, size) => new ReadableStream({
+      pull(c) {
+        if (asked === n) return c.close();
+        asked++;
+        c.enqueue(new Uint8Array(size).fill(asked));
+      },
+      cancel(reason) { globalThis.cancelled = String(reason?.message ?? reason); },
+    }, { highWaterMark: 0 });
+    const sleep = ms => new Promise(r => setTimeout(r, ms));"#;
+
+#[tokio::test]
+async fn a_stream_is_read_only_as_fast_as_it_is_sent() {
+    let (rt, told, room, _) = streaming_fetch(0);
+    let asked = async |rt: &RuntimeHandle| {
+        run_in(
+            rt,
+            "await new Promise(r => setTimeout(r, 50)); return asked;",
+        )
+        .await
+    };
+    run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               globalThis.sent = fetch("http://a.test/", {{ method: "POST", body: source(6, 1000), duplex: "half" }});
+               return true;"#
+        ),
+    )
+    .await;
+    // Nothing before the connection wants something: the first call has no bytes.
+    assert_eq!(asked(&rt).await, json!(0));
+    for n in 1..=4 {
+        room.add_permits(1);
+        assert_eq!(asked(&rt).await, json!(n));
+    }
+    room.add_permits(4);
+    let v = run_in(&rt, "return (await sent).status;").await;
+    assert_eq!(v, json!(200));
+    let told = told.lock().unwrap();
+    assert_eq!(told.opened[0]["body"], json!({"stream": true}));
+    let mut want = vec![(0, false)];
+    want.extend([(1000, false); 6]);
+    want.push((0, true));
+    assert_eq!(told.written, want);
+}
+
+#[tokio::test]
+async fn duplex_full_throws() {
+    let v = run(r#"const names = [];
+                   for (const duplex of ["full", null, ""]) {
+                     try { new Request("http://a.test/", { method: "POST", body: "x", duplex }); names.push("no"); }
+                     catch (e) { names.push(e.name); }
+                   }
+                   return [...names, new Request("http://a.test/").duplex];"#)
+    .await;
+    assert_eq!(v, json!(["TypeError", "TypeError", "TypeError", "half"]));
+}
+
+#[tokio::test]
+async fn a_stream_without_duplex_is_sent_whole() {
+    let (rt, opened, _) = answering_fetch(200, vec![]);
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               return (await fetch("http://a.test/", {{ method: "POST", body: source(3, 2) }})).status;"#
+        ),
+    )
+    .await;
+    assert_eq!(v, json!(200));
+    let opened = opened.lock().unwrap();
+    assert_eq!(opened[0].0["body"], json!({"$buf": 0}));
+    assert_eq!(opened[0].1, vec![vec![1, 1, 2, 2, 3, 3]]);
+}
+
+/// A body that is no stream has nothing to be sent as it is read.
+#[tokio::test]
+async fn duplex_half_with_bytes_is_sent_whole() {
+    let (rt, opened, _) = answering_fetch(200, vec![]);
+    run_in(
+        &rt,
+        r#"await fetch("http://a.test/", { method: "POST", body: "abc", duplex: "half" }); return true;"#,
+    )
+    .await;
+    assert_eq!(opened.lock().unwrap()[0].1, vec![b"abc".to_vec()]);
+}
+
+#[tokio::test]
+async fn one_that_does_not_fit_in_memory_names_duplex_half() {
+    let (rt, opened, _) = answering_fetch(200, vec![]);
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               try {{ await fetch("http://a.test/", {{ method: "POST", body: source(1000, 1 << 20) }}); return "sent"; }}
+               catch (e) {{ return [e.name, e.message, asked < 40, cancelled !== undefined]; }}"#
+        ),
+    )
+    .await;
+    assert_eq!(v[0], json!("TypeError"), "{v}");
+    assert!(v[1].as_str().unwrap().contains(r#"duplex: "half""#), "{v}");
+    assert_eq!((&v[2], &v[3]), (&json!(true), &json!(true)), "{v}");
+    assert!(opened.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_error_in_the_stream_aborts_the_request() {
+    for (pull, error) in [
+        (
+            r#"() => { throw new Error("disk gone"); }"#,
+            "Error: disk gone",
+        ),
+        (r#"c => c.enqueue("text")"#, "TypeError: body chunk"),
+    ] {
+        let (rt, told, _, _) = streaming_fetch(100);
+        let v = run_in(
+            &rt,
+            &format!(
+                r#"const body = new ReadableStream({{ pull: {pull} }});
+                   try {{ await fetch("http://a.test/", {{ method: "POST", body, duplex: "half" }}); return "sent"; }}
+                   catch (e) {{ return `${{e.name}}: ${{e.message}}`; }}"#
+            ),
+        )
+        .await;
+        assert!(v.as_str().unwrap().starts_with(error), "{v}");
+        let told = told.lock().unwrap();
+        assert_eq!(told.aborted[0]["requestId"], told.opened[0]["requestId"]);
+        assert!(told.written.iter().all(|(_, done)| !done));
+    }
+}
+
+#[tokio::test]
+async fn abort_cancels_the_stream() {
+    let (rt, told, _, _) = streaming_fetch(3);
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               const c = new AbortController();
+               const sent = fetch("http://a.test/", {{ method: "POST", body: source(100, 10), duplex: "half", signal: c.signal }})
+                 .then(() => "sent", e => e.message);
+               await sleep(50);
+               c.abort(new Error("stopped"));
+               const got = await sent;
+               await sleep(20);
+               return [got, cancelled, asked < 10];"#
+        ),
+    )
+    .await;
+    assert_eq!(v, json!(["stopped", "stopped", true]));
+    assert_eq!(told.lock().unwrap().aborted.len(), 1);
+}
+
+#[tokio::test]
+async fn an_early_answer_cancels_the_stream() {
+    let (rt, _, _, answer) = streaming_fetch(3);
+    run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               globalThis.sent = fetch("http://a.test/", {{ method: "POST", body: source(100, 10), duplex: "half" }});
+               await sleep(50); return true;"#
+        ),
+    )
+    .await;
+    answer.send_replace(Some(Ok(
+        json!({"id": 7, "status": 401, "statusText": "", "url": "http://a.test/", "headers": []}),
+    )));
+    let v = run_in(&rt, "const r = await sent; await new Promise(r => setTimeout(r, 20)); return [r.status, cancelled !== undefined, asked < 10];").await;
+    assert_eq!(v, json!([401, true, true]));
+}
+
+#[tokio::test]
+async fn a_4_mib_chunk_is_split() {
+    let (rt, told, _, _) = streaming_fetch(100);
+    run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               await fetch("http://a.test/", {{ method: "POST", body: source(1, (4 << 20) + 1), duplex: "half" }}); return true;"#
+        ),
+    )
+    .await;
+    let mib = 1 << 20;
+    assert_eq!(
+        told.lock().unwrap().written,
+        [
+            (0, false),
+            (mib, false),
+            (mib, false),
+            (mib, false),
+            (mib, false),
+            (1, false),
+            (0, true)
+        ]
+    );
+}
+
+/// The body of a `Request` goes with it, and is not kept for the one that was given.
+#[tokio::test]
+async fn a_request_hands_its_stream_over() {
+    let (rt, told, _, _) = streaming_fetch(100);
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"{CHUNKS}
+               const r = new Request("http://a.test/", {{ method: "POST", body: source(3, 10), duplex: "half" }});
+               const status = (await fetch(r)).status;
+               const again = await fetch(r).then(() => "sent", e => e.name);
+               return [status, r.bodyUsed, again];"#
+        ),
+    )
+    .await;
+    assert_eq!(v, json!([200, true, "TypeError"]));
+    assert_eq!(told.lock().unwrap().written.len(), 5);
+}
+
 #[tokio::test]
 async fn fetch_redirect_error_rejects_on_a_3xx() {
     let (rt, opened, aborted) = answering_fetch(302, vec![]);

@@ -22,3 +22,7 @@ A call now removes what it created without asking (disk mounts only, forgotten o
 **2026-12-26T14:49:46Z**
 
 Moved out of the released 2.2.0 epic (pid-40lr) on 2026-12-26, unfinished; it has no parent until it is prioritised.
+
+**2026-12-30T03:13:09Z**
+
+Seen on a phone build on 2026-12-30 with Linux (about 95,000 files) in /files: switching to a merge's other parent asked once for each removed file, 20 cards at a time, which nobody can answer. 'Always' on 'delete or move everything in /files/repos' did not stop them. Whole-tree switches now work at any size, so this is what limits them in /files. In /workspace, which allows writing by default, the same switch asked nothing. The Rust scale tests grant /files, so they do not show it.

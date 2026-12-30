@@ -229,9 +229,15 @@ test("a_40_mb_file_is_added", async () => {
   fs.utimesSync(path.join(dir, "forty"), now, now);
   assert.equal(await good("status", dir, { filepath: "forty" }), "unmodified");
   fs.appendFileSync(path.join(dir, "forty"), "more");
-  assert.match((await run("status", dir, { filepath: "forty" })).text, /^forty is over 32 MB and has changed since it was added\./);
+  assert.equal(await good("status", dir, { filepath: "forty" }), "*modified");
   await good("add", dir, { filepath: "forty" });
   assert.equal(await good("status", dir, { filepath: "forty" }), "modified");
+  // Changed back: as in the last commit, and not as staged.
+  fs.truncateSync(path.join(dir, "forty"), 40e6);
+  assert.equal(await good("status", dir, { filepath: "forty" }), "*unmodified");
+  fs.appendFileSync(path.join(dir, "hundred"), "more");
+  assert.equal(await good("status", dir, { filepath: "hundred" }), "*modified");
+  assert.deepEqual(await good("statusMatrix", dir), [["forty", 1, 1, 3], ["hundred", 1, 2, 1]]);
 });
 
 test("index_version_3_and_4", async () => {
@@ -407,15 +413,13 @@ test("in_shared", async () => {
   assert.deepEqual(fs.readdirSync(path.join(dir, ".git")).filter(f => f.includes("lock")), []);
   // An index over 32 MiB.
   const long = "n".repeat(200);
-  const before = Buffer.concat([Buffer.from(`100644 ${"1".repeat(40)}\t`)]);
-  git(dir, ["update-index", "--index-info"], Array.from({ length: 123_000 }, (_, i) => `${before}${long}${i}\n`).join(""));
-  const size = fs.statSync(path.join(dir, ".git/index")).size;
-  assert.ok(size < 32 << 20 && size > 30 << 20, `${size}`);
-  git(dir, ["update-index", "--index-info"], Array.from({ length: 4_000 }, (_, i) => `${before}${long}x${i}\n`).join(""));
-  const index = fs.readFileSync(path.join(dir, ".git/index"));
-  const r = await run("add", "/shared/r", { filepath: "a" }, { on });
-  assert.deepEqual([r.isError, r.text], [true, "This repository's index is over 32 MB, too large for a folder in /shared. Clone it into /files."]);
-  assert.ok(fs.readFileSync(path.join(dir, ".git/index")).equals(index));
+  const before = `100644 ${"1".repeat(40)}\t`;
+  git(dir, ["update-index", "--index-info"], Array.from({ length: 127_000 }, (_, i) => `${before}${long}${i}\n`).join(""));
+  assert.ok(fs.statSync(path.join(dir, ".git/index")).size > 32 << 20);
+  write(dir, { a: "again" });
+  await good("add", "/shared/r", { filepath: "a" }, { on });
+  assert.equal(text(dir, "show", ":a"), "again");
+  assert.equal(staged(dir).length, 127_002);
 });
 
 test("conflicts_past_the_first_100_are_counted", async () => {

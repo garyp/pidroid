@@ -6,13 +6,15 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { env, fresh, good, run, tmp } from "./git-harness.mjs";
+import { env, fresh, good, m, run, tmp } from "./git-harness.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
 import { git, withShared } from "./packs.mjs";
 
 /** The packs the server was sent, as `git index-pack` lists their objects: [type, id]. */
 const sent = [];
 const bare = {};
+/** While it is set, a fetch waits for what it gives before it is answered. */
+let hold;
 const server = await startGitServer({
   repos: ["demo"],
   seed(work) {
@@ -26,6 +28,16 @@ const server = await startGitServer({
     bare[path.basename(dir, ".git")] = dir;
   },
   answer(req) {
+    if (hold !== undefined && req.method === "POST" && req.url.endsWith("/git-upload-pack")) {
+      const wait = hold();
+      const { pipe } = req;
+      // The rest of the server starts reading once it is let go.
+      req.pipe = (to, ...rest) => {
+        void wait.then(() => pipe.call(req, to, ...rest));
+        return to;
+      };
+      return false;
+    }
     if (req.method !== "POST" || !req.url.endsWith("/git-receive-pack")) return false;
     const parts = [];
     req.on("data", b => parts.push(b));
@@ -201,27 +213,116 @@ test("known_commits_missing_here_are_ignored", async () => {
   git(bare.demo, ["fsck", "--strict"]);
 });
 
-test("a_push_over_32_mb_is_refused_before_it_is_sent", async () => {
+test("a_push_over_32_mb", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  const progress = [];
+  const oid = await commit(dir, { "larger.bin": randomBytes(33 << 20), "d1/one.bin": randomBytes(20e6), "zeros.bin": Buffer.alloc(50e6) });
+  await good("push", dir, { url, ref: "main" }, { details: async v => void progress.push(v.progress) });
+  assert.equal(remote("demo", "main"), oid);
+  assert.deepEqual(lastSent(), { commit: 1, tree: 2, blob: 3 });
+  git(bare.demo, ["fsck", "--strict"]);
+  const { headers } = server.requests.findLast(r => r.method === "POST");
+  assert.equal(headers["content-length"], undefined);
+  // It moves within a file too: one of six objects is at most 17%.
+  const said = new Set(progress.filter(p => p.startsWith("· Sending")));
+  assert.ok(said.size > 5, [...said].join());
+});
+
+test("a_small_push_is_one_whole_request", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  await commit(dir, { "small.bin": randomBytes(900_000) });
+  await good("push", dir, { url, ref: "main" });
+  const { headers } = server.requests.findLast(r => r.method === "POST");
+  assert.ok(Number(headers["content-length"]) > 900_000, JSON.stringify(headers));
+});
+
+test("a_push_does_not_wait_for_a_clone", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  const oid = await commit(dir, { "large.bin": randomBytes(20e6) });
+  let release;
+  const reached = new Promise(resolve => {
+    hold = () => new Promise(go => {
+      release = go;
+      resolve();
+    });
+  });
+  const cloned = good("clone", fresh(), { url });
+  await reached;
+  hold = undefined;
+  await good("push", dir, { url, ref: "main" });
+  assert.equal(remote("demo", "main"), oid);
+  release();
+  await cloned;
+});
+
+test("stop_ends_a_push", async () => {
   const dir = fresh();
   await good("clone", dir, { url });
   const before = remote("demo", "main");
-  const phases = [];
-  // Over what is kept in memory beside another large job, and under the limit.
-  const oid = await commit(dir, { "large.bin": randomBytes(20e6) });
-  await good("push", dir, { url, ref: "main" }, { details: async v => void phases.push(v.phase) });
-  assert.equal(remote("demo", "main"), oid);
-  assert.ok(phases.includes("Compressing objects"), phases.join());
-  const requests = server.requests.filter(r => r.method === "POST").length;
-  for (const files of [{ "larger.bin": randomBytes(33 << 20) }, { "d1/one.bin": randomBytes(20e6), "d1/two.bin": randomBytes(20e6) }]) {
-    await commit(dir, files);
-    const r = await run("push", dir, { url, ref: "main" });
-    assert.deepEqual([r.isError, r.text], [true, "This push sends more than 32 MB. Push fewer commits at a time."]);
-    await real(dir, "reset", "-q", "--hard", oid);
-  }
-  assert.equal(server.requests.filter(r => r.method === "POST").length, requests);
-  assert.notEqual(remote("demo", "main"), before);
-  // A large file that packs well is sent.
-  await commit(dir, { "zeros.bin": Buffer.alloc(50e6) });
+  await commit(dir, { "large.bin": randomBytes(60e6) });
+  const stop = new AbortController();
+  let at;
+  const pushing = run("push", dir, { url, ref: "main" }, {
+    signal: stop.signal,
+    details: async v => {
+      if (!v.progress.startsWith("· Sending") || at !== undefined) return;
+      at = Date.now();
+      setTimeout(() => stop.abort(new Error("stopped")), 100);
+    },
+  });
+  await assert.rejects(pushing, /stopped/);
+  assert.ok(Date.now() - at < 2000);
+  assert.equal(remote("demo", "main"), before);
+  // The next one works.
   await good("push", dir, { url, ref: "main" });
   git(bare.demo, ["fsck", "--strict"]);
+});
+
+test("packObjects_over_32_mb", async () => {
+  const dir = fresh();
+  await good("init", dir, { defaultBranch: "main" });
+  await commit(dir, { "a.bin": randomBytes(20e6), "b.bin": randomBytes(20e6), c: "c" });
+  const oids = git(dir, ["rev-list", "--objects", "HEAD"]).toString().trim().split("\n").map(l => l.split(" ")[0]);
+  const refused = await run("packObjects", dir, { oids });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /write: true/);
+  const { filename } = await good("packObjects", dir, { oids, write: true });
+  const packs = path.join(dir, ".git/objects/pack");
+  assert.deepEqual(fs.readdirSync(packs), [filename]);
+  await good("indexPack", dir, { filepath: `.git/objects/pack/${filename}` });
+  git(packs, ["verify-pack", filename.replace(/pack$/, "idx")]);
+  // One that fits in the answer comes there.
+  const small = await good("packObjects", dir, { oids: [git(dir, ["rev-parse", "HEAD:c"]).toString().trim()] });
+  assert.match(small.filename, /^pack-[0-9a-f]{40}\.pack$/);
+  assert.equal(Buffer.from(small.packfile.base64, "base64").subarray(0, 4).toString(), "PACK");
+  // Nothing half-made stays.
+  assert.equal((await run("packObjects", dir, { oids: ["0".repeat(40)], write: true })).isError, true);
+  assert.equal(fs.readdirSync(packs).filter(n => n.startsWith("tmp_")).length, 0);
+});
+
+/** A repository of one commit whose tree has `folders` folders of `files` files each, as `newObjects` reads it. */
+function made(folders, files) {
+  const id = n => Buffer.from(n.toString(16).padStart(40, "0"), "hex");
+  const tree = (count, mode, first) => Buffer.concat(Array.from({ length: count }, (_, i) => Buffer.concat([Buffer.from(`${mode} ${String(i).padStart(6, "0")}\0`), id(first + i)])));
+  const objects = new Map([
+    [id(1).toString("hex"), { type: "commit", object: Buffer.from(`tree ${id(2).toString("hex")}\n\nm`) }],
+    [id(2).toString("hex"), { type: "tree", object: tree(folders, "40000", 1000) }],
+  ]);
+  for (let i = 0; i < folders; i++) objects.set(id(1000 + i).toString("hex"), { type: "tree", object: tree(files, "100644", 1e6 + i * files) });
+  return { store: { read: async oid => objects.get(oid), has: async oid => objects.has(oid) }, commit: id(1).toString("hex") };
+}
+
+test("over_500_000_objects_names_objects", async () => {
+  const pace = { due: () => false, pause: async () => {} };
+  let turns = 0;
+  const find = ({ store, commit }) => m.newObjects(store, [commit], [], new Set(), pace, async () => void turns++);
+  assert.equal((await find(made(10, 1000))).size, 10_012);
+  assert.equal(turns, 0);
+  // Its ids need room beside those of a clone.
+  assert.equal((await find(made(100, 1000))).size, 100_102);
+  assert.equal(turns, 1);
+  await assert.rejects(find(made(101, 5000)), /^Error: This push sends more than 500,000 objects.*PiDroid/);
 });

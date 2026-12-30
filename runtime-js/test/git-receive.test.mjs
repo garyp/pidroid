@@ -412,10 +412,10 @@ test("too_many_objects_is_refused_from_the_header", async () => {
 test("a_pack_in_shared", async () => {
   const root = fresh();
   fs.mkdirSync(root);
-  const on = withShared(env, root);
+  const written = [];
+  const on = withShared(env, root, (p, flag) => flag !== "r" && written.push(path.basename(p)));
   const names = () => fs.readdirSync(path.join(root, "r/objects/pack")).sort();
   const bytes = packed(sample(), "--depth=50", "--no-reuse-delta");
-  const written = [];
   const watched = Object.create(on);
   watched.writeFile = (p, ...rest) => (written.push(path.basename(p)), on.writeFile(p, ...rest));
   const { got } = await receive(bytes, { gitdir: "/shared/r", on: watched });
@@ -428,8 +428,12 @@ test("a_pack_in_shared", async () => {
   await assert.rejects(receive(bytes.subarray(0, -30), { gitdir: "/shared/r", on }), /damaged/);
   const w = new PackWriter();
   for (let i = 0; i < 9; i++) w.whole(3, randomBytes(4 << 20));
-  await assert.rejects(receive(w.finish(), { gitdir: "/shared/r", on }), { message: "A repository in /shared can be up to 32 MB. Clone it into /files." });
-  assert.deepEqual(names(), [`pack-${sum}.idx`, `pack-${sum}.pack`]);
+  const large = w.finish();
+  written.length = 0;
+  const { got: second } = await receive(large, { gitdir: "/shared/r", on: watched });
+  const name = path.basename(second.path);
+  assert.deepEqual(written, [`${name}.pack`, `${name}.idx`], "only whole files are saved there");
+  assert.ok(fs.readFileSync(path.join(root, `r/objects/pack/${name}.pack`)).equals(large));
 });
 
 test("a_failed_write_leaves_nothing", async () => {

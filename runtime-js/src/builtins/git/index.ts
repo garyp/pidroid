@@ -12,25 +12,29 @@
 // extension's own permission `/ext/git/force-push/<the repository's address>`: no other grant covers it, so the user
 // is asked, unless they chose on that card to allow such pushes to the repository. Only this tool's declaration asks:
 // code that makes its own requests needs no more than a permission to push.
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
-import { bool, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { bool, num, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
 import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
 import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
-import { checkoutNew } from "./checkout.ts";
+import { checkoutNew, type Skipped } from "./checkout.ts";
 import { must, Pages, TooLarge } from "./files.ts";
-import { emptyIndex, Entries, updateIndex } from "./git-index.ts";
+import { compareBytes, emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
-import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writes } from "./iso.ts";
+import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, Writes } from "./iso.ts";
 import type { Repo } from "./loose.ts";
-import { ObjectStore, ObjectTooLarge } from "./objects.ts";
-import { pack } from "./pack-write.ts";
+import { EMPTY_TREE, ObjectStore, ObjectTooLarge } from "./objects.ts";
+import { pack, packObjects } from "./pack-write.ts";
 import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
-import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
+import { checkFiles, checkMerged, checkTree, newObjects, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
+import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
+import { apply, blockedError, plan, type SwitchOptions } from "./switch.ts";
+import { Changes, MOVES_LAST } from "./stopped.ts";
+import { listPaths, Page, resetPaths, statusRows, type Row } from "./status.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -246,8 +250,6 @@ function longestBytes(value: unknown): number {
 /** How to call again for a result under the cap, by command. */
 const NARROW = new Map([
   ["log", "Pass a smaller `depth`, or `filepath`."],
-  ["statusMatrix", "Pass `filepaths`, the files or folders to report."],
-  ["listFiles", "Use `readTree` with `filepath` to list one folder at a time."],
   ["readTree", "Pass `filepath` to list a folder inside it."],
   ["listServerRefs", "Pass `prefix`."],
   ["listRefs", "Pass a longer `filepath`."],
@@ -275,16 +277,18 @@ function render(op: string, value: unknown): { text: string; json?: unknown } {
 
 const resultSchema = obj({
   result: opt(unknown({ description: "The command's return value (bytes as {text} or {base64}; null when it returns nothing). Absent when over 256 KiB." })),
-  truncated: bool({ description: "Something is left out: `result` as a whole, or all but the first entries of a list in it. Narrow the request." }),
+  truncated: bool({ description: "Something is left out: `result` as a whole, or all but some entries of a list in it. Narrow the request, or ask for the next page where the command has pages." }),
+  total: opt(num({ description: "statusMatrix and listFiles: how many entries the whole list has. For the next page pass `after`, the path of the last entry here." })),
+  checked: opt(num({ description: "statusMatrix: how many files were checked. Those that did not change are not listed." })),
 });
 
 /**
  * A successful call's result: the model reads `value` as JSON text, after `note`, and a script gets it as `result`.
  * `capped` says that `value` already holds only part of a list.
  */
-function success(op: string, value: unknown, { note, capped = false }: { note?: string; capped?: boolean } = {}) {
+function success(op: string, value: unknown, { note, capped = false, counts }: { note?: string; capped?: boolean; counts?: { total: number; checked?: number } } = {}) {
   const { text, json } = render(op, value);
-  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped };
+  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped, ...counts };
   return {
     // The note first, so that it stays when the text is cut; no newline after it (see `render`).
     output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note} ` }]), { type: "text" as const, text }],
@@ -303,6 +307,7 @@ const PLAIN_PHASES = new Map([
   ["Enumerating objects", "Preparing"],
   ["Counting objects", "Preparing"],
   ["Compressing objects", "Preparing"],
+  ["Writing objects", "Sending"],
   ["Receiving objects", "Receiving"],
   ["Resolving deltas", "Unpacking"],
   ["Writing the index", "Saving"],
@@ -396,10 +401,7 @@ async function intoNewFolder<T>(env: ExecutionEnv, context: Context, dir: string
 }
 
 /** The commands that write the files of a commit into the work tree. */
-const WRITES_FILES = new Set(["checkout", "merge", "pull", "fastForward", "cherryPick", "stash"]);
-
-/** The commands that move the branch to a commit whose files they load. */
-const MOVES_BRANCH = new Set(["merge", "pull", "fastForward", "cherryPick"]);
+const WRITES_FILES = new Set(["checkout", "stash"]);
 
 /** `e` with the path of the file it is about, looked for in the commits that a command with `options` may write. */
 async function named(e: ObjectTooLarge, fs: { promises: NodeFsPromises; objects: ObjectStore }, dir: string, options: Record<string, any>, pace: Pace): Promise<Error> {
@@ -436,33 +438,16 @@ async function treeOf(fs: IsoBase["fs"], dir: string, ref: string): Promise<stri
 }
 
 /**
- * What the commands that load every file of a commit take it from, for `checkTree`: refs, or ids. `HEAD` stands for the
- * index and the work tree. What `checkout` writes is looked at more closely, and what a merge or pull finds only as it
- * runs is checked then.
+ * Refuses a command that is isomorphic-git's when it would not have memory for the files it loads: those of the index and
+ * of the last commit, which stand for the work tree too, and those it goes to.
  */
-async function loadedRefs({ objects }: IsoBase["fs"], op: string, options: Record<string, any>): Promise<string[]> {
-  const head = "HEAD";
-  switch (op) {
-    case "statusMatrix":
-      return [options.ref ?? head, head];
-    case "listFiles":
-      return options.ref ? [options.ref] : [];
-    case "abortMerge":
-      return [options.commit ?? head, head];
-    case "stash":
-      return [head];
-    case "pull":
-    case "fastForward":
-      return [options.ref || head];
-    case "merge":
-      return [options.ours ?? head, options.theirs];
-    case "cherryPick": {
-      const parent = await parentOf(objects, options.oid).catch(() => undefined);
-      return parent === undefined ? [head, options.oid] : [head, options.oid, parent];
-    }
-    default:
-      return [];
-  }
+async function checkLoaded(repo: Repo, fs: IsoBase["fs"], op: string, options: Record<string, any>): Promise<void> {
+  const { dir } = repo;
+  if (op === "updateIndex" || (op === "checkout" && options.noCheckout)) return;
+  const only = options.filepaths === undefined || op === "stash" ? undefined : pathsInTree(dir, options.filepaths);
+  const ref = String(options.ref || options.commit || "HEAD");
+  const to = (await treeOf(fs, dir, ref)) ?? (op === "checkout" ? await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`) : undefined);
+  await checkForIso(repo, fs, to, only, op !== "statusMatrix");
 }
 
 /** The bytes of the file at `path`, in pieces. */
@@ -487,9 +472,11 @@ const tool = defineTool({
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
-    "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
-    "refuses a folder that already has files, and defaults to one branch and depth 1. In a repository of more than 10,000 " +
-    "files, or more than 3,000 in one folder, only clone, fetch, add, remove, status of one file, commit, log and push work. Commits are by " +
+    "commits unless `depth` asks for more, up to 10,000. `statusMatrix` lists only the files that changed, not every file: one it leaves out is " +
+    "unchanged. `clone` needs `url`, " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
+    "branch moves, and one that was stopped can be run again; with `abortOnConflict: false` `merge` and `cherryPick` write conflicts out, " +
+    "and `abortMerge` undoes that. When such a call was stopped, `abortMerge` leaves files the merge had already written: run the same call again first, then `abortMerge`. `stash` works up to 10,000 files. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +
@@ -517,12 +504,14 @@ const tool = defineTool({
     for (const key of RESERVED) {
       if (Object.hasOwn(raw, key)) return failure(`args.${key} is supplied by the tool and cannot be given.`);
     }
-    const env = api.env;
-    if (env === undefined) return failure("No execution environment is configured.");
+    const given = api.env;
+    if (given === undefined) return failure("No execution environment is configured.");
+    let env = given;
     const signal = context.abortSignal ?? new AbortController().signal;
     let pushesToGitHub = false;
     let store: ObjectStore | undefined;
     let ended = (): void => {};
+    const changes = MOVES_LAST.has(op) ? new Changes() : undefined;
     try {
       // The same folder the approval declaration names.
       const abs = await env.absolutePath(input.dir, context);
@@ -542,6 +531,7 @@ const tool = defineTool({
       }
       const { tell, onProgress } = progressTo(v => api.details(v, context));
       const gitdir = await gitFolder(env, context, dir);
+      if (changes !== undefined) env = changes.watch(env, dir, gitdir);
       const pace = new Pace(signal);
       const writes = new Writes();
       const objects = (store = await ObjectStore.open(env, context, gitdir, pace, () => writes.room()));
@@ -559,7 +549,7 @@ const tool = defineTool({
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
-      const waiting = () => tell("Waiting for another git download", 0);
+      const waiting = () => tell(WAITING, 0);
       if (op === "clone") {
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
@@ -575,13 +565,10 @@ const tool = defineTool({
           });
           if (head === undefined) return null;
           const { commit } = await git.readCommit({ fs, dir, oid: head });
-          const { skipped, count } = await largeJob(signal, () => checkoutNew(env, context, objects, dir, commit.tree, pace, tell), waiting);
-          if (count === 0) return null;
-          return count > skipped.length ? { skipped, count } : { skipped };
+          return leftOut(await largeJob(signal, () => checkoutNew(env, context, objects, dir, gitdir, commit.tree, pace, tell), waiting)) ?? null;
         };
         const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
-        // `count` is there when `skipped` names only some of the files left out.
-        return success(op, result, { capped: isObject(result) && result.count !== undefined });
+        return success(op, result, { capped: isCapped(result) });
       }
       if (await isUnfinished(env, context, gitdir)) {
         // One that is still under way ends first.
@@ -589,26 +576,13 @@ const tool = defineTool({
         if (await isUnfinished(env, context, gitdir)) return failure(`The clone in ${dir} did not finish. Clone it again.`);
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
-      const indexed = needsIndexFirst(op, options) && (await checkIndex(env, context, gitdir));
-      const filepaths = options.filepaths && list(options.filepaths).map(String);
-      if (op === "checkout" && !options.noCheckout && !options.restoreFromIndex) {
-        const ref = String(options.ref || "HEAD");
-        const next = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`));
-        if (next !== undefined) {
-          await checkTree(objects, next, pace, filepaths);
-          if (options.ref && options.filepaths === undefined) await checkFiles(objects, next, await treeOf(fs, dir, "HEAD"), pace);
-        }
+      const own = LEAVES_LINE_ENDINGS.has(op) && (await convertsLines(fs, dir)) ? undefined : OWN.get(op);
+      const repo: Repo = { env, context, dir, gitdir, store: objects, pace, changes };
+      if (own !== undefined) {
+        const result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
+        return result instanceof Listed ? listed(op, result) : success(op, result, { capped: isCapped(result) });
       }
-      /** The trees that are not too large. */
-      const checked = new Set<string | undefined>([undefined]);
-      const check = async (tree: string | undefined): Promise<void> => {
-        if (checked.has(tree)) return;
-        await checkTree(objects, tree as string, pace, op === "statusMatrix" || op === "checkout" ? filepaths : undefined);
-        checked.add(tree);
-      };
-      // It goes through the files of the index too, to delete those that the new commit lacks.
-      if (op === "checkout" && indexed) await check(await treeOf(fs, dir, "HEAD"));
-      for (const ref of await loadedRefs(fs, op, options)) if (typeof ref === "string") await check(await treeOf(fs, dir, ref));
+      if (LOADS_INDEX.has(op)) await checkLoaded(repo, fs, op, options);
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
         const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
@@ -616,12 +590,14 @@ const tool = defineTool({
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
         return success(op, result);
       }
+      if (op === "packObjects") {
+        if (!Array.isArray(options.oids)) return failure("packObjects needs args.oids, a list of object ids.");
+        const saving: Progress = (phase, loaded, total) => tell(phase === "Writing objects" ? "Compressing objects" : phase, loaded, total);
+        return success(op, await packObjects(env, context, gitdir, pack(objects, options.oids.map(String), pace, saving), options.write === true));
+      }
       let note: string | undefined;
       let result: unknown;
-      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
-      const own = OWN.get(op);
-      if (own !== undefined) result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
-      else if (op === "log") {
+      if (op === "log") {
         const most = typeof options.depth === "number" && options.depth > 0 ? Math.min(options.depth, LOG_MAX) : LOG_COMMITS;
         const commits = await git.log({ ...base, ...options, depth: most + 1 } as any);
         if (commits.length > most && most !== options.depth) {
@@ -629,71 +605,53 @@ const tool = defineTool({
         }
         result = commits.slice(0, most);
       } else {
-        let given: unknown = fs;
+        let files: unknown = fs;
         const reads = {
           read: (oid: string) => objects.read(oid),
           has: (oid: string) => objects.has(oid),
           expand: (prefix: string) => objects.expand(prefix),
         };
-        if (op === "push" || op === "packObjects") {
+        if (op === "push") {
           /** Waits for the turn of a large job, and keeps it until this call ends. */
           const enlarge = () => new Promise<void>((go, fail) => {
             const end = new Promise<void>(resolve => (ended = resolve));
             largeJob(signal, () => (go(), end), waiting).catch(fail);
           });
-          const tooLarge = op === "push" ? PUSH_TOO_LARGE : "These objects take more than 32 MB. Pack fewer at a time.";
-          given = {
+          files = {
             ...fs,
             objects: {
               ...reads,
-              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace),
-              pack: (oids: string[]) => pack(objects, oids, pace, enlarge, tooLarge, tell),
-            },
-          };
-        } else if (MOVES_BRANCH.has(op)) {
-          // The branch moves before the files are written, so they are checked first. The ref is locked by then, so `HEAD`
-          // is read here.
-          const head = await treeOf(fs, dir, "HEAD");
-          const { writeFile } = fs.promises;
-          const branches = `${gitdir}/refs/heads/`;
-          const promises: NodeFsPromises = {
-            ...fs.promises,
-            async writeFile(path, data, ...rest) {
-              const oid = path.startsWith(branches) ? (typeof data === "string" ? data : new TextDecoder().decode(data)).trim() : "";
-              const tree = /^[0-9a-f]{40}$/.test(oid) ? await treeAt(objects, oid) : undefined;
-              await check(tree);
-              // A merge leaves the files as they are.
-              if (tree !== undefined && op !== "merge") await checkFiles(objects, tree, head, pace);
-              return writeFile(path, data, ...rest);
-            },
-          };
-          given = {
-            promises,
-            objects: {
-              ...reads,
-              /** Is told what is about to be merged. */
-              async merging(...oids: string[]) {
-                for (const oid of oids) await check(await treeAt(objects, oid));
-              },
+              newObjects: async (commits: Set<string>, known: string[]) => newObjects(objects, commits, known, await shallowCommits(env, context, gitdir), pace, enlarge),
+              // One part of the request's body, which `http.ts` opens when it sends it.
+              pack: (oids: string[]) => [pack(objects, oids, pace, tell)],
             },
           };
         }
-        const command = () => (git as any)[op]({ ...base, ...options, fs: given });
-        const run = () => (FETCHES.has(op) ? fetchTurns.run(gitdir, signal, command, waiting) : command());
-        result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
+        const run = () => (git as any)[op]({ ...base, ...options, fs: files });
+        const inTurn = LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : op === "fetch" ? fetchTurns.run(gitdir, signal, run, waiting) : run();
+        result = await inTurn.catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
           const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
         });
       }
+      if (op === "statusMatrix") {
+        // As PiDroid's own gives it.
+        const rows = result as Row[];
+        const page = new Page<Row>(options.after);
+        const changed = rows.filter(([, ...has]) => has.some(n => n !== 1)).map(row => ({ row, path: new TextEncoder().encode(row[0]) }));
+        for (const { row, path } of changed.sort((a, b) => compareBytes(a.path, 0, a.path.length, b.path))) page.add(path, () => row);
+        return listed(op, statusList(page, rows.length));
+      }
       // A note here always says that the list in `result` is capped.
       return success(op, result, { note, capped: note !== undefined });
     } catch (e) {
       if (signal.aborted) throw e;
-      const why = e instanceof Error ? e.message : String(e);
+      const why = `${e instanceof Error ? e.message : String(e)}${e instanceof TooLargeForIso ? ` ${refusedFor(op)}` : ""}`;
       return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
     } finally {
       ended();
+      if (changes !== undefined && signal.aborted) stopped.set(String(api.taskId), changes.said);
       await store?.close().catch(() => {});
     }
   },
@@ -707,23 +665,116 @@ interface IsoBase {
 
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
 
+/** A command's list, of which `page` has as much as fits; `says` goes before it. */
+class Listed {
+  constructor(
+    readonly page: Page<unknown>,
+    readonly says?: string,
+    readonly checked?: number,
+  ) {}
+}
+
+/** The successful result of a call that gives a list. */
+function listed(op: string, { page, says, checked }: Listed) {
+  const note = [says, page.next].filter(Boolean).join(" ") || undefined;
+  return success(op, page.entries, { note, capped: page.next !== undefined, counts: { total: page.total, ...(checked === undefined ? {} : { checked }) } });
+}
+
+const statusList = (page: Page<Row>, checked: number): Listed =>
+  new Listed(page, `${grouped(checked)} files checked, ${page.total === 0 ? "none" : grouped(page.total)} changed.`, checked);
+
+/** Whether git's settings have it rewrite the line endings of files (`core.autocrlf`). */
+async function convertsLines(fs: IsoBase["fs"], dir: string): Promise<boolean> {
+  const value = await git.getConfig({ fs, dir, path: "core.autocrlf" });
+  return value !== undefined && String(value) !== "false";
+}
+
+/** The commands below that compare files as they are, and so are isomorphic-git's where line endings are rewritten. */
+const LEAVES_LINE_ENDINGS = new Set(["statusMatrix", "checkout", "abortMerge"]);
+
+/** The tree of the commit `ref`; `undefined` for a `HEAD` that has no commit yet. */
+async function treeFor(fs: IsoBase["fs"], dir: string, ref: unknown): Promise<string | undefined> {
+  const tree = await treeOf(fs, dir, ref === undefined ? "HEAD" : String(ref));
+  if (tree === undefined && ref !== undefined && ref !== "HEAD") throw new git.Errors.NotFoundError(String(ref));
+  return tree;
+}
+
+/** `v`, one path or a list of them, from the top of the work tree; without those in a git folder. */
+const pathsInTree = (dir: string, v: unknown): string[] => list(v).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+
+const grouped = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
+
 /** The commands on an index of any size, in place of isomorphic-git's or around it. Each runs in a turn on the repository. */
 const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress) => Promise<unknown>>([
   ["add", async (repo, base, options, report) => {
-    const autocrlf = await git.getConfig({ fs: base.fs, dir: repo.dir, path: "core.autocrlf" });
-    if (autocrlf !== undefined && String(autocrlf) !== "false") return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
+    if (await convertsLines(base.fs, repo.dir)) return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
     await addPaths(repo, base.fs.promises, list(options.filepath), { force: options.force === true }, report);
   }],
   ["remove", async ({ env, context, dir, gitdir, pace }, _base, options) => {
-    const paths = list(options.filepath).map(p => pathInTree(dir, p)).filter(p => p !== undefined);
+    const paths = pathsInTree(dir, options.filepath);
     await updateIndex(env, context, gitdir, pace, new Entries(), { files: paths, folders: paths });
   }],
   ["status", async (repo, base, options) => {
     const { dir, gitdir } = repo;
     const filepath = pathInTree(dir, options.filepath);
     if (!filepath) throw new Error("status needs args.filepath, a file in the repository.");
-    const index = await onlyPath(repo, filepath);
-    return git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+    const { index, changed } = await onlyPath(repo, filepath);
+    const status = await git.status({ ...base, ...options, filepath, fs: { ...base.fs, promises: withIndex(base.fs.promises, gitdir, index) }, refresh: false } as any);
+    // "*": the work tree has what is not staged.
+    return changed ? `*${status}` : status;
+  }],
+  ["statusMatrix", async (repo, { fs }, options, report) => {
+    const { page, checked } = await statusRows(repo, fs.promises, await treeFor(fs, repo.dir, options.ref), {
+      filepaths: options.filepaths && pathsInTree(repo.dir, options.filepaths),
+      ignored: options.ignored === true,
+      refresh: options.refresh !== false,
+      after: options.after,
+    }, report);
+    return statusList(page, checked);
+  }],
+  ["listFiles", async (repo, { fs }, options) =>
+    new Listed(await listPaths(repo, options.ref === undefined ? undefined : (await treeFor(fs, repo.dir, options.ref)) ?? EMPTY_TREE, options.after))],
+  ["checkout", async (repo, base, options, report) => {
+    const { fs } = base;
+    const { dir } = repo;
+    const move = () => git.checkout({ ...base, ...options, filepaths: undefined, noCheckout: true, noUpdateHead: options.noUpdateHead ?? options.ref === undefined } as any);
+    if (options.noCheckout) return move();
+    const ref = String(options.ref || "HEAD");
+    const tree = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`));
+    // It says what is missing.
+    if (tree === undefined) return move();
+    const filepaths = options.filepaths && pathsInTree(dir, options.filepaths);
+    const restores = options.ref === undefined && filepaths?.length > 0;
+    const left = await switchFiles(repo, fs, tree, { force: options.force === true, filepaths, kind: restores ? "restore" : "switch" }, report, options.dryRun === true);
+    if (options.dryRun !== true) await move();
+    return left;
+  }],
+  ["pull", (repo, base, options, report) => pull(repo, base, options, report)],
+  ["fastForward", (repo, base, options, report) => pull(repo, base, { ...options, fastForward: true, fastForwardOnly: true, author: AGENT, committer: AGENT }, report)],
+  ["merge", async (repo, base, options, report) => {
+    const { fs } = base;
+    const { dir } = repo;
+    const current = (await git.currentBranch({ fs, dir, fullname: true })) || undefined;
+    const ours = options.ours === undefined ? current : await git.expandRef({ fs, dir, ref: options.ours });
+    const { made, left } = await commitMerged("merge", repo, base, options, ours === current ? ours : undefined, given => git.merge(given as any), r => (r.alreadyMerged ? undefined : r.oid), report);
+    return left === undefined ? made : { ...made, ...left };
+  }],
+  ["cherryPick", async (repo, base, options, report) => {
+    const { fs } = base;
+    const { dir } = repo;
+    const ref = (await git.currentBranch({ fs, dir, fullname: true })) || "HEAD";
+    const { made, left } = await commitMerged("cherryPick", repo, base, options, ref, given => git.cherryPick(given as any), oid => oid, report);
+    return left === undefined ? made : { oid: made, ...left };
+  }],
+  ["abortMerge", async (repo, { fs }, options, report) => {
+    const tree = await treeFor(fs, repo.dir, options.commit);
+    const how: SwitchOptions = { kind: "abort" };
+    const planned = await plan(repo, tree, how, report);
+    if (planned.blockingCount > 0) throw new git.Errors.IndexResetError(planned.blocking[0]);
+    return leftOut(await apply(repo, tree, planned, how, report));
+  }],
+  ["resetIndex", async (repo, { fs }, options) => {
+    await resetPaths(repo, await treeFor(fs, repo.dir, options.ref), pathsInTree(repo.dir, options.filepath));
   }],
   ["commit", async (repo, base, options) => {
     await checkMerged(repo);
@@ -737,13 +788,161 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
   }],
 ]);
 
-/** isomorphic-git's commands that load the index. They take turns with the ones above. */
-const LOADS_INDEX = new Set([
-  "abortMerge", "checkout", "cherryPick", "fastForward", "listFiles", "merge", "pull", "resetIndex", "stash", "statusMatrix", "updateIndex",
-]);
+/** Whether `dir` has an index, or files beside its git folder. */
+async function hasFiles({ env, context, dir, gitdir }: Repo): Promise<boolean> {
+  return must(await env.exists(`${gitdir}/index`, context)) || must(await env.listDir(dir, context)).some(e => e.name !== ".git");
+}
 
-/** isomorphic-git's commands that fetch into a repository that is there. */
-const FETCHES = new Set(["fetch", "pull", "fastForward"]);
+/**
+ * Makes the files and the index those of `tree`, or throws before anything changes when a file is in the way. Gives the
+ * files whose names storage does not take, if there are any. With `dryRun` it only looks.
+ */
+async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options: SwitchOptions, report: Progress, dryRun = false): Promise<ReturnType<typeof leftOut>> {
+  const { env, context, dir, gitdir, store, pace } = repo;
+  let left: Skipped;
+  if (options.filepaths === undefined && options.conflicts === undefined && !dryRun && !(await hasFiles(repo))) {
+    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report("Waiting for another git download", 0));
+  } else {
+    const planned = await plan(repo, tree, options, report);
+    if (planned.blockingCount > 0) throw blockedError(planned);
+    if (dryRun) return undefined;
+    left = await apply(repo, tree, planned, options, report);
+  }
+  return leftOut(left);
+}
+
+/** What a result says of the files whose names storage does not take: `count` is there when only some are named. */
+const leftOut = ({ skipped, count }: Skipped): { skipped: string[]; count?: number } | undefined =>
+  count === 0 ? undefined : count > skipped.length ? { skipped, count } : { skipped };
+
+const isCapped = (result: unknown): boolean => isObject(result) && Array.isArray(result.skipped) && result.count !== undefined;
+
+/** The tree of the commit the work tree is at. */
+const headTree = (fs: IsoBase["fs"], dir: string): Promise<string | undefined> => treeOf(fs, dir, "HEAD");
+
+/** isomorphic-git's file system for a command that must not load the index, which can be too large for it. */
+const withoutIndex = (fs: IsoBase["fs"], gitdir: string, objects: object = fs.objects) => ({ promises: withIndex(fs.promises, gitdir, emptyIndex()), objects });
+
+/**
+ * Makes the files and the index those of the commit `oid`, and then moves the branch `ref` to it, which is the one checked
+ * out or is checked out by this. A stop before that leaves a command that can be run again, and a file in the way stops
+ * it before anything has changed.
+ */
+async function moveTo(repo: Repo, { fs, ...base }: IsoBase, ref: string, oid: string, converts: boolean, report: Progress): Promise<ReturnType<typeof leftOut>> {
+  const { dir, store } = repo;
+  const tree = (await treeAt(store, oid)) as string;
+  let left: ReturnType<typeof leftOut>;
+  if (converts) {
+    await checkForIso(repo, fs, tree);
+    // Its own cache, as the one before has the index of `withoutIndex`.
+    await git.checkout({ ...base, fs, dir, cache: {}, ref: oid, noUpdateHead: true } as any);
+  } else left = await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE }, report);
+  await git.writeRef({ fs, dir, ref, value: oid, force: true });
+  return left;
+}
+
+/** isomorphic-git's `pull`, but that the branch moves last. */
+async function pull(repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress): Promise<unknown> {
+  const { fs } = base;
+  const { dir, gitdir } = repo;
+  const converts = await convertsLines(fs, dir);
+  if (converts) await checkForIso(repo, fs, undefined);
+  await checkMerged(repo);
+  const ref: string | void = options.ref || (await git.currentBranch({ fs, dir }));
+  if (!ref) throw new git.Errors.MissingParameterError("ref");
+  const { url, remote, remoteRef, singleBranch, headers, prune, pruneTags, fastForward, fastForwardOnly, author, committer, signingKey } = options;
+  const fetch = () => git.fetch({ ...base, ref, url, remote, remoteRef, singleBranch, headers, prune, pruneTags } as any);
+  const { fetchHead, fetchHeadDescription } = await fetchTurns.run(gitdir, repo.pace.signal, fetch, () => report(WAITING, 0));
+  const { hook } = merging(repo);
+  const merged = await git.merge({
+    ...base,
+    fs: withoutIndex(fs, gitdir, hook(fs)),
+    ours: ref, theirs: fetchHead, message: `Merge ${fetchHeadDescription}`, fastForward, fastForwardOnly, author, committer, signingKey, noUpdateBranch: true,
+  } as any);
+  const left = await moveTo(repo, base, await git.expandRef({ fs, dir, ref }), merged.oid as string, converts, report);
+  await git.checkout({ ...base, ref, noCheckout: true } as any);
+  return left;
+}
+
+/**
+ * The hook for `mergeTree`, and what it says of a merge with conflicts that is to be written out, as with `writes`.
+ * isomorphic-git is not told of that, as it would write them itself.
+ */
+function merging(repo: Repo, writes = false): { hook(fs: IsoBase["fs"]): object; conflicted: Conflicted | undefined } {
+  const of = {
+    conflicted: undefined as Conflicted | undefined,
+    hook: ({ objects }: IsoBase["fs"]) => ({
+      read: (oid: string) => objects.read(oid),
+      has: (oid: string) => objects.has(oid),
+      expand: (prefix: string) => objects.expand(prefix),
+      mergeTree: (args: MergeArgs, mergeFile: MergeFile) => mergeTree(repo, { ...args, abortOnConflict: !writes }, mergeFile, merge => (of.conflicted = merge)),
+    }),
+  };
+  return of;
+}
+
+/** What `make` commits becomes the last commit, and its files those of the work tree; one with conflicts is written out. */
+async function commitMerged<T>(
+  op: "merge" | "cherryPick", repo: Repo, base: IsoBase, options: Record<string, any>, ref: string | undefined, make: (given: Record<string, unknown>) => Promise<T>, oidOf: (made: T) => string | undefined, report: Progress,
+): Promise<{ made: T; left?: ReturnType<typeof leftOut> }> {
+  const { fs } = base;
+  const { dir, gitdir } = repo;
+  const converts = ref !== undefined && (await convertsLines(fs, dir));
+  if (converts) await checkForIso(repo, fs, undefined);
+  await checkMerged(repo);
+  // Of a branch that is not checked out, the conflicts have no place to go.
+  const writes = options.abortOnConflict === false && ref !== undefined && !options.dryRun;
+  if (writes && converts) throw new Error("args.abortOnConflict: false does not work in a repository whose git settings have core.autocrlf.");
+  const of = merging(repo, writes);
+  let made: T;
+  try {
+    made = await make({ ...base, ...options, fs: withoutIndex(fs, gitdir, of.hook(fs)), abortOnConflict: true, ...(ref === undefined ? {} : { noUpdateBranch: true }) });
+  } catch (e) {
+    if (of.conflicted === undefined) throw e;
+    const { tree, conflicts } = of.conflicted;
+    if (repo.changes !== undefined) repo.changes.conflicts = true;
+    await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE, conflicts }, report).catch((why: unknown) => {
+      if (!(why instanceof Error) || why instanceof git.Errors.CheckoutConflictError) throw why;
+      // `abortMerge` goes by the index, which still has nothing of the merge. The cause stays last (`isStorageFull`).
+      why.message = `Some files of the ${op} may be written already. To undo them, run the same ${op} again and then abortMerge. ${why.message}`;
+      throw why;
+    });
+    throw e;
+  }
+  const oid = oidOf(made);
+  if (ref === undefined || options.dryRun || options.noUpdateBranch || oid === undefined) return { made };
+  return { made, left: await moveTo(repo, base, ref, oid, converts, report) };
+}
+
+/**
+ * Refuses what isomorphic-git's checkout of `tree`, and its reading of the index and the files of the last commit, would
+ * not have memory for.
+ */
+async function checkForIso(repo: Repo, fs: IsoBase["fs"], tree: string | undefined, filepaths?: string[] | undefined, writes = true): Promise<void> {
+  const { env, context, gitdir, store, pace, dir } = repo;
+  await checkIndex(env, context, gitdir);
+  const head = await headTree(fs, dir);
+  if (head !== undefined) await checkTree(store, head, pace, filepaths);
+  if (tree === undefined || tree === head) return;
+  await checkTree(store, tree, pace, filepaths);
+  if (filepaths === undefined && writes) await checkFiles(store, tree, head, pace);
+}
+
+/**
+ * The commands that load the index with isomorphic-git, `ALWAYS` or where line endings are rewritten. They take turns with
+ * the ones above.
+ */
+const ALWAYS = new Set(["stash", "updateIndex"]);
+const LOADS_INDEX = new Set([...ALWAYS, ...LEAVES_LINE_ENDINGS]);
+
+/** What there is to know when `op` is refused as too large for isomorphic-git. */
+const refusedFor = (op: string): string =>
+  ALWAYS.has(op)
+    ? `That is too large for git ${op} in PiDroid. Other git commands still work.`
+    : `That is too large for git ${op} in a repository whose git settings have core.autocrlf. Without that setting it works.`;
+
+/** The phase of a call that waits for its turn to download. */
+const WAITING = "Waiting for another git download";
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =
@@ -777,6 +976,28 @@ async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promi
   return { ok: true, value: undefined } as Result<void, FileError>;
 }
 
-export const Git = defineExtension({ name: "git", tools: [tool] });
+/** What the results of stopped calls have to say, by the call's task. */
+const stopped = new Map<string, string>();
+
+/**
+ * Adds it to the result, which Durable writes. The result of a script ends up saying it for the calls it made: of those the
+ * model sees nothing else.
+ */
+const tellStopped = hook(ToolTask, {
+  afterTool: (call, result, api) => {
+    const task = String(api.taskId);
+    const said = stopped.get(task);
+    if (said === undefined) return undefined;
+    stopped.delete(task);
+    if (call.parent !== undefined) {
+      const parent = String(call.parent.taskId);
+      const others = stopped.get(parent);
+      stopped.set(parent, others === undefined ? said : `${others}\n${said}`);
+    }
+    return { ...result, output: [...(result.output ?? []), { type: "text", text: said }] };
+  },
+});
+
+export const Git = defineExtension({ name: "git", tools: [tool], hooks: [tellStopped] });
 
 export default definePiDroidExtension({ ...Git, permissions });

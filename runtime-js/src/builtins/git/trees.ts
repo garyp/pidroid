@@ -3,16 +3,17 @@ import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
 import { eachEntry, ENTRY_HEAD, type IndexReader } from "./git-index.ts";
-import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES } from "./iso.ts";
+import { folderTooLarge, MAX_FOLDER_ENTRIES, MAX_INDEX_BYTES, MAX_INDEX_FILES, PATHS_TOO_LONG, TOO_MANY_FILES, TooLargeForIso } from "./iso.ts";
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
 import { MAX_READ, type ObjectStore } from "./objects.ts";
-import type { Pace } from "./pace.ts";
+import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
 
-/** The mode of a folder, and that of a submodule. */
+/** The mode of a folder, of a submodule and of a symbolic link. */
 export const FOLDER = 0o40000;
 export const MODULE = 0o160000;
+export const LINK = 0o120000;
 
 /**
  * Where the entry at `t[at]` has its name, and its mode. One object, as a commit has many entries: another call may
@@ -42,6 +43,69 @@ export function compareNames(a: Uint8Array, from: number, to: number, folder: bo
   const x = to - from > n ? a[from + n] : folder ? 47 : 0;
   const y = bto - bfrom > n ? b[bfrom + n] : bfolder ? 47 : 0;
   return x - y || to - from - (bto - bfrom);
+}
+
+/** The longest name of a file that storage takes, in bytes. */
+const NAME_MAX = 255;
+/**
+ * The longest path of a file that storage takes, in bytes. Each folder of a pack is stored once however often it is in
+ * the tree, so without a limit a small pack could have a million paths of any length.
+ */
+export const MAX_PATH = 4096;
+/** A tree up to this many entries is put in order when it is not. Git always writes them in order. */
+const MAX_UNORDERED = 10_000;
+
+const decoder = new TextDecoder();
+const strict = new TextDecoder("utf-8", { fatal: true });
+
+/** The tree `t` with its entries in order, each name once. */
+export async function ordered(t: Uint8Array, pace: Pace): Promise<Uint8Array> {
+  let good = true;
+  let count = 0;
+  for (let at = 0, from = 0, to = 0, folder = false; at < t.length; ) {
+    readEntry(t, at);
+    const isFolder = entry.mode === FOLDER;
+    if (count > 0 && compareNames(t, from, to, folder, t, entry.from, entry.to, isFolder) >= 0) good = false;
+    ({ from, to } = entry);
+    folder = isFolder;
+    at = to + 21;
+    if ((++count & (CHECK_ITEMS - 1)) === 0 && pace.due()) await pace.pause();
+  }
+  if (good) return t;
+  if (count > MAX_UNORDERED) throw new PackError("a folder's files are out of order");
+  const all: { at: number; from: number; to: number; folder: boolean }[] = [];
+  for (let at = 0; at < t.length; at = entry.to + 21) {
+    readEntry(t, at);
+    all.push({ at, from: entry.from, to: entry.to, folder: entry.mode === FOLDER });
+  }
+  all.sort((a, b) => compareNames(t, a.from, a.to, a.folder, t, b.from, b.to, b.folder));
+  const out = new Uint8Array(t.length);
+  let n = 0;
+  for (const [i, e] of all.entries()) {
+    const last = all[i - 1];
+    if (last !== undefined && compareNames(t, last.from, last.to, last.folder, t, e.from, e.to, e.folder) === 0) throw new PackError("a folder has two files with one name");
+    out.set(t.subarray(e.at, e.to + 21), n);
+    n += e.to + 21 - e.at;
+  }
+  return out;
+}
+
+/** Refuses a name that would lead out of its folder, or into the repository's own. */
+export function checkName(t: Uint8Array, from: number, to: number): void {
+  const unsafe = (): PackError => new PackError(`a file has the unsafe name ${JSON.stringify(decoder.decode(t.subarray(from, Math.min(to, from + 300))))}`);
+  if (from === to) throw unsafe();
+  for (let i = from; i < to; i++) if (t[i] === 47 || (t[i] === 92 && i >= from + 2 && t[i - 1] === 46 && t[i - 2] === 46)) throw unsafe();
+  if (to - from <= 4 && /^(\.|\.\.|\.git)$/i.test(decoder.decode(t.subarray(from, to)))) throw unsafe();
+}
+
+/** The name `t[from, to)` as text, or `undefined` when storage cannot have it. */
+export function storable(t: Uint8Array, from: number, to: number): string | undefined {
+  if (to - from > NAME_MAX) return undefined;
+  try {
+    return strict.decode(t.subarray(from, to));
+  } catch {
+    return undefined;
+  }
 }
 
 /** The path of a file with the id `oid` below one of the trees `roots`. */
@@ -78,12 +142,34 @@ export async function checkMerged({ env, context, gitdir, pace }: Repo): Promise
   throw e;
 }
 
-/** A tree under construction. */
-interface Making {
-  /** Where its folder's name starts in the path at hand. */
-  from: number;
+/** A tree under construction: the first `n` bytes of `b`. */
+export interface Making {
   b: Uint8Array;
   n: number;
+}
+
+/** Adds an entry to `t`; they have to come in the order of `compareNames`. */
+export function addEntry(t: Making, mode: number, name: Uint8Array, id: Uint8Array): void {
+  const digits = mode.toString(8);
+  const need = t.n + digits.length + name.length + 22;
+  if (need > t.b.length) {
+    const b = new Uint8Array(Math.max(need, t.b.length * 2));
+    b.set(t.b.subarray(0, t.n));
+    t.b = b;
+  }
+  for (let i = 0; i < digits.length; i++) t.b[t.n++] = digits.charCodeAt(i);
+  t.b[t.n++] = 32;
+  t.b.set(name, t.n);
+  t.n += name.length;
+  t.b[t.n++] = 0;
+  t.b.set(id, t.n);
+  t.n += 20;
+}
+
+/** The tree of a folder of the index under construction. */
+interface MakingFolder extends Making {
+  /** Where its folder's name starts in the path at hand. */
+  from: number;
   /** The id of the folder at the same path in the last commit, and the folders in it when they have been looked up. */
   was?: string;
   folders?: Map<string, string>;
@@ -112,25 +198,9 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
   /** The path of the folder at hand, each name with a slash after it. */
   let path = new Uint8Array(1024);
   let length = 0;
-  const stack: Making[] = [{ from: 0, b: new Uint8Array(4096), n: 0, was: head }];
+  const stack: MakingFolder[] = [{ from: 0, b: new Uint8Array(4096), n: 0, was: head }];
 
-  const add = (t: Making, mode: number, name: Uint8Array, id: Uint8Array): void => {
-    const digits = mode.toString(8);
-    const need = t.n + digits.length + name.length + 22;
-    if (need > t.b.length) {
-      const b = new Uint8Array(Math.max(need, t.b.length * 2));
-      b.set(t.b.subarray(0, t.n));
-      t.b = b;
-    }
-    for (let i = 0; i < digits.length; i++) t.b[t.n++] = digits.charCodeAt(i);
-    t.b[t.n++] = 32;
-    t.b.set(name, t.n);
-    t.n += name.length;
-    t.b[t.n++] = 0;
-    t.b.set(id, t.n);
-    t.n += 20;
-  };
-  const finish = async (t: Making): Promise<Uint8Array> => {
+  const finish = async (t: MakingFolder): Promise<Uint8Array> => {
     const bytes = t.b.subarray(0, t.n);
     const id = new Hasher("SHA-1").update(`tree ${t.n}\0`).update(bytes).finish();
     if (!dryRun && hex(id) !== t.was) await storeBytes(repo, "tree", bytes);
@@ -138,8 +208,8 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
   };
   /** Completes the folder at hand, and goes back to the one it is in. */
   const leave = async (): Promise<void> => {
-    const t = stack.pop() as Making;
-    add(stack[stack.length - 1], FOLDER, path.subarray(t.from, length - 1), await finish(t));
+    const t = stack.pop() as MakingFolder;
+    addEntry(stack[stack.length - 1], FOLDER, path.subarray(t.from, length - 1), await finish(t));
     length = t.from;
   };
   const isHere = (e: IndexReader): boolean => {
@@ -148,7 +218,7 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
     for (let i = length - 1; i >= 0; i--) if (e.b[e.from + i] !== path[i]) return false;
     return true;
   };
-  const file = (e: IndexReader): void => add(stack[stack.length - 1], e.mode, e.b.subarray(e.from + length, e.to), e.oid);
+  const file = (e: IndexReader): void => addEntry(stack[stack.length - 1], e.mode, e.b.subarray(e.from + length, e.to), e.oid);
   const folderEnd = (e: IndexReader): number => {
     const end = e.b.indexOf(47, e.from + length);
     return end < e.to ? end : -1;
@@ -182,7 +252,9 @@ export async function treeOfIndex(repo: Repo, head: string | undefined, dryRun: 
 
 /** The most objects one push sends. */
 const MAX_NEW = 500_000;
-export const PUSH_TOO_LARGE = "This push sends more than 32 MB. Push fewer commits at a time.";
+const PUSH_TOO_LARGE = "This push sends more than 500,000 objects (files, folders and commits), the most PiDroid sends at once. Push fewer commits at a time.";
+/** The most a push sends beside a clone that is being received. Their ids take up to 400 bytes each, so 20 MB. */
+const SMALL_PUSH = 50_000;
 
 /** A tree being compared: where its next entry is, and that entry. */
 interface Cursor {
@@ -218,8 +290,9 @@ interface Compared {
  * Calls `found` for each file and folder of the trees that is not in one of their bases at the same path. When it gives
  * `false` for a folder, that is not looked into. `readBase` is told of each base that is read.
  */
-async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found: (oid: string, folder: boolean) => boolean, readBase?: (oid: string) => void): Promise<void> {
-  const todo = trees.filter(({ tree, bases }) => !bases.includes(tree) && found(tree, true));
+async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found: (oid: string, folder: boolean) => boolean | Promise<boolean>, readBase?: (oid: string) => void): Promise<void> {
+  const todo: Compared[] = [];
+  for (const next of trees) if (!next.bases.includes(next.tree) && (await found(next.tree, true))) todo.push(next);
   let n = 0;
   for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
     const cursor = async (oid: string): Promise<Cursor> => ({ t: (await store.read(oid)).object, at: 0, mode: 0, from: 0, to: 0 });
@@ -252,7 +325,8 @@ async function compare(store: ObjectStore, trees: Compared[], pace: Pace, found:
       }
       if (same) continue;
       const oid = hex(tree.t.subarray(tree.to + 1, tree.to + 21));
-      if (found(oid, folder) && folder) todo.push({ tree: oid, bases: below });
+      const more = found(oid, folder);
+      if ((typeof more === "boolean" ? more : await more) && folder) todo.push({ tree: oid, bases: below });
     }
     if (pace.due()) await pace.pause();
   }
@@ -293,12 +367,12 @@ export async function checkTree(store: ObjectStore, root: string, pace: Pace, fi
     let entries = 0;
     for (let at = 0; at < t.length; at = entry.to + 21) {
       readEntry(t, at);
-      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLarge(folderTooLarge(folderPath(next.folder)));
+      if (++entries > MAX_FOLDER_ENTRIES) throw new TooLargeForIso(folderTooLarge(folderPath(next.folder)));
       const folder = entry.mode === FOLDER;
-      if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
+      if ((folder ? ++folders : ++files) > MAX_INDEX_FILES) throw new TooLargeForIso(TOO_MANY_FILES);
       const length = next.length + entry.to - entry.from + 1;
       bytes += ENTRY_HEAD + length;
-      if (bytes > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
+      if (bytes > MAX_INDEX_BYTES) throw new TooLargeForIso(PATHS_TOO_LONG);
       if (!folder) continue;
       let path: string | undefined;
       if (next.path !== undefined) {
@@ -325,11 +399,6 @@ export async function treeAt(store: ObjectStore, oid: string): Promise<string | 
   }
 }
 
-/** The first parent of the commit `oid`. */
-export async function parentOf(store: ObjectStore, oid: string): Promise<string | undefined> {
-  return (await named(store, oid)).parents[0];
-}
-
 /** Refuses the files of the tree `to` that a command would write over those of `from` when one is over `MAX_READ`. */
 export async function checkFiles(store: ObjectStore, to: string, from: string | undefined, pace: Pace): Promise<void> {
   const files = new Set<string>();
@@ -344,8 +413,7 @@ export async function checkFiles(store: ObjectStore, to: string, from: string | 
   }
 }
 
-export const tooLargeToWrite = (path: string): TooLarge =>
-  new TooLarge(`${path} is over 32 MB. PiDroid can clone a file that large but not check it out later.`);
+export const tooLargeToWrite = (path: string): TooLarge => new TooLargeForIso(`${path} is over 32 MB.`);
 
 /** What a commit or tag names (https://git-scm.com/docs/git-cat-file): a commit its tree and parents, a tag its object. */
 interface Named {
@@ -379,9 +447,10 @@ const COMPARED_WITH = 4;
 /**
  * The objects to send so that a remote with everything in the commits `known` gets `commits`, commits and tags. It may
  * be more than the remote lacks, and is never less. Commits of `known` that are missing here are ignored, and so are
- * the parents of the commits in `shallow`.
+ * the parents of the commits in `shallow`. `enlarge` is awaited once, before they are more than `SMALL_PUSH`.
  */
-export async function newObjects(store: ObjectStore, commits: Iterable<string>, known: string[], shallow: Set<string>, pace: Pace): Promise<Set<string>> {
+export async function newObjects(store: ObjectStore, commits: Iterable<string>, known: string[], shallow: Set<string>, pace: Pace, enlarge: () => Promise<void>): Promise<Set<string>> {
+  let large = false;
   const sent = new Map<string, Named>();
   const tags: string[] = [];
   for (const oid of commits) {
@@ -446,7 +515,9 @@ export async function newObjects(store: ObjectStore, commits: Iterable<string>, 
       if (found.has(oid) || except.has(oid)) return false;
       if (found.size === MAX_NEW) throw new TooLarge(PUSH_TOO_LARGE);
       found.add(oid);
-      return true;
+      if (large || found.size < SMALL_PUSH) return true;
+      large = true;
+      return enlarge().then(() => true);
     }, oid => bases.add(oid));
     return { found, bases };
   };

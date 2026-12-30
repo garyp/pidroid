@@ -216,16 +216,40 @@ try {
 
 `resolvePath(path, cwd)` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which `resolvePath` does not. It reads nothing, so computed `permissions` can use it.
 
-`envFs(env, context)` returns `{ promises }` with `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
+`envFs(env, context)` returns `{ promises }` with `open`, `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
 
 - `writeFile` and `symlink` create missing parent folders.
+- `open(path, flags)` takes `"r"` (the default), `"r+"`, `"w"`, `"wx"` or `"a"`, and gives a `FileHandle` with `read(buffer, offset, length, position)`, `write(buffer, offset, length, position)`, `stat()` and `close()`. The rest of Node's `FileHandle` is not there. `"r+"` needs both the read and the write permission.
+- An extension has at most 16 handles open; one more rejects with `EMFILE`. Close each in a `finally`.
+- In `/shared` what a handle writes is saved when it closes, so a full disk may show only then: await `close()`, and count the file as written when it resolves. If saving is cut off halfway, the document may be damaged and the whole new content is kept in `/workspace/recovered`: the error names the file, but after the app was killed nothing does, so look there. The folder is made when it is first needed, a file in it never replaces another, and PiDroid never deletes one: copy the content back, then remove it. It was meant for a folder the user shared and now lies under `/workspace`, which is readable without asking.
 - The one option read is `readFile`'s encoding, `"utf8"` or `"utf-8"` (anything else gives bytes). All others are ignored: `writeFile` replaces the file whatever its `flag` (`"a"` does not append, `"wx"` overwrites) or `encoding` (a string is written as UTF-8), `mkdir` with `recursive` still makes one directory and rejects an existing one, `rmdir` removes only an empty one, and `readdir` with `withFileTypes` returns names.
 - There are no callback or synchronous forms and no symbolic links (`symlink` writes a file holding the target, `readlink` rejects with `ENOTSUP`) or file modes (`chmod` does nothing, a file reports mode 0).
-- A file is read and written whole, at most 32 MiB. An extension reads at most 16 files at once; further reads wait, and a cancelled call's waiting reads reject with `ABORT_ERR`.
+- `readFile` rejects a file that does not fit in memory; read that one through a handle. `writeFile` of more than 32 MiB needs storage for the old and the new file until it is done. An extension reads at most 16 files at once; further reads wait, and a cancelled call's waiting reads reject with `ABORT_ERR`.
+
+A file of any size, in pieces:
+
+```typescript
+const from = await promises.open(source);
+try {
+  const to = await promises.open(target, "w");
+  try {
+    const buffer = new Uint8Array(1 << 20);
+    for (;;) {
+      const { bytesRead } = await from.read(buffer);
+      if (bytesRead === 0) break;
+      await to.write(buffer, 0, bytesRead);
+    }
+  } finally {
+    await to.close();
+  }
+} finally {
+  await from.close();
+}
+```
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
-A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. Match that ending to tell a full disk from other failures.
+A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. Match that ending to tell a full disk from other failures.
 
 Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
 
@@ -235,9 +259,9 @@ import type { SearchEnv } from "pidroid:files";
 const env = api.env as SearchEnv;
 ```
 
-- `grepFile(path, { pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes? }, context)` searches one file and resolves with a `Result<GrepFileResult, FileError>`. A disk file of any size is read line by line. The value is `{ skipped: "binary" }` for a binary file (a NUL byte in its first 8 KiB), `{ skipped: "large" }` for a `/shared` file over 32 MiB, `{ skipped: "busy" }` for a `/shared` file there is no room to read beside other shared-folder reads (try again once they end), and otherwise `{ lines: { line, text, match, cut, cutStart? }[], matches, more, bytesCut, longLine? }`. `longLine` is the number of the first line over 32 MiB: such a line is not searched, the rest of the file is. `pattern` is a Rust `regex` (no look-around or backreferences), or plain text with `literal`. The pattern runs on the whole line, and `text` holds at most 500 characters of it: the head, or a window around a match the head does not reach (`cutStart: true` when the line starts before `text`, `cut: true` when it goes on after it). `maxMatches` is 0 to 1,000, and `more` says another match follows those returned. With `maxMatches: 0` the search stops at the first match and returns no lines (`lines` is empty and `matches` is 0): `more: true` says a match exists. `context` at most 100 lines on each side, and `maxBytes` at most 64 KiB of line text, the default (`bytesCut` says lines were left out; they are still counted). An aborted `context` stops the search.
+- `grepFile(path, { pattern, ignoreCase?, literal?, context?, maxMatches, maxBytes? }, context)` searches one file and resolves with a `Result<GrepFileResult, FileError>`. A file of any size is read line by line. The value is `{ skipped: "binary" }` for a binary file (a NUL byte in its first 8 KiB), and otherwise `{ lines: { line, text, match, cut, cutStart? }[], matches, more, bytesCut, longLine? }`. `longLine` is the number of the first line over 32 MiB: such a line is not searched, the rest of the file is. `pattern` is a Rust `regex` (no look-around or backreferences), or plain text with `literal`. The pattern runs on the whole line, and `text` holds at most 500 characters of it: the head, or a window around a match the head does not reach (`cutStart: true` when the line starts before `text`, `cut: true` when it goes on after it). `maxMatches` is 0 to 1,000, and `more` says another match follows those returned. With `maxMatches: 0` the search stops at the first match and returns no lines (`lines` is empty and `matches` is 0): `more: true` says a match exists. `context` at most 100 lines on each side, and `maxBytes` at most 64 KiB of line text, the default (`bytesCut` says lines were left out; they are still counted). An aborted `context` stops the search.
 - `globMatch(glob, paths, context)` resolves with a `Result<boolean[], FileError>`: which of at most 50,000 relative, `/`-separated `paths` match `glob` (at most 1,024 bytes). A glob without `/` matches the file name at any depth. It reads no file.
-- `listFiles(path, options, context)` is Durable's, with `glob` as one more option: only entries whose path relative to `path` matches it are returned. The listing's bounds (by default 50,000 entries, 4 MiB of paths or 10 seconds; `truncated` says one ended it) count every entry walked, matching or not. It is `not_supported` on `/` and under `/shared`: walk those with `listDir`. When it left folders or files out, the value has `notSearched` (below).
+- `listFiles(path, options, context)` is Durable's, with `glob` as one more option: only entries whose path relative to `path` matches it are returned. The listing's bounds (by default 50,000 entries, 4 MiB of paths or 10 seconds; `truncated` says one ended it) count every entry walked, matching or not. It is `not_supported` on `/` and under `/shared`: walk those with `listDir`, which gives a folder of up to 200,000 entries and is `invalid` for a larger one. When it left folders or files out, the value has `notSearched` (below).
 
 Every file call says in its result what it left out. A bound that cut it is a flag: `truncated` (`listFiles` and the `grep`, `find` and `ls` tools), `more` and `bytesCut` (`grepFile`). A file or line that `grepFile` did not search is its `skipped` or `longLine`. Folders and files left out are `notSearched: { count, files: [{ path, reason }] }`, in `listFiles` and in the structured results of `grep` and `find`: `count` is how many, `files` names the first of them, and `reason` is `unreadable` or `name` (not UTF-8, shown with U+FFFD; `grep` adds its own, as `binary`). In `listFiles` and `find`, `path` is relative to the listed folder (`.` for that folder itself); in `grep` it is absolute. `listDir` is the exception: it leaves out names that are not UTF-8 and does not say so.
 
@@ -299,6 +323,27 @@ return { output: [{ type: "image", data: image.data, mimeType: image.mimeType }]
 `imageProcessor` is Pi Durable's `ImageProcessor`, so it also serves `createReadTool({ images: imageProcessor })` from `@earendil-works/pi-durable/tools`. `prepare(bytes: Uint8Array, mimeType: string, limits)` decodes, orients, shrinks and converts the image to fit the limits (`maxBytes` is of its base64) and resolves with `{ data, mimeType, resized?, convertedFrom? }`, `data` in base64. It resolves `undefined` when the image cannot be decoded, and rejects with a short reason when it cannot be prepared (too large, too complex, a type this device cannot convert). It also rejects limits that are not integers from 1 (up to 16384 for `maxWidth` and `maxHeight`, 64 MiB for `maxBytes`). Each extension's `prepare` calls run one at a time, and the rest wait their turn.
 
 Inside a tool, pass the call's `context` to every `pidroid:*` call that takes one, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
+
+To send a large body, give `fetch` a `ReadableStream` with `duplex: "half"`, as the Fetch standard has it: the body is read as the network takes it, so its size does not matter to memory.
+
+```ts
+const file = await envFs(api.env, context).promises.open(path);
+let at = 0;
+const body = new ReadableStream({
+  async pull(c) {
+    const { bytesRead, buffer } = await file.read(new Uint8Array(1 << 20), 0, 1 << 20, at);
+    at += bytesRead;
+    if (bytesRead === 0) c.close();
+    else c.enqueue(buffer.subarray(0, bytesRead));
+  },
+});
+const res = await fetch(url, { method: "PUT", body, duplex: "half", signal: context.abortSignal }).finally(() => file.close());
+```
+
+- Nothing of the stream is sent before the request is allowed. An answer that refuses the request, a failure and an abort cancel the stream; an error in the stream ends the request with that error.
+- Such a body is sent once. A redirect after it fails, except a 303, which asks for a `GET`; and it cannot go to an MCP server's address.
+- `fetch` also takes a stream without `duplex`, where the standard throws. That one is read whole before it is sent, so it is held in memory, and one over 32 MiB fails.
+- A request ends after a minute in which nothing moves: the server takes no more of the body, or does not start its answer. How long the whole body takes does not matter.
 
 ### Tool parameter schemas
 

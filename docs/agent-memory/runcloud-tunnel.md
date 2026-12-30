@@ -1,7 +1,7 @@
 ---
 name: Reaching a server on the dev machine from a run.cloud emulator
 description: scripts/emulator/tunnel.mjs puts a local port on the emulator's 127.0.0.1; mock-github.mjs stands in for GitHub
-last-checked: 2026-12-26
+last-checked: 2026-12-29
 ---
 
 - `scripts/emulator/tunnel.mjs <simulator id> <port>` (its header lists what it needs) uses `@run-cloud/sdk`'s
@@ -15,3 +15,7 @@ last-checked: 2026-12-26
   "connection closed before message completed" and logcat has "adbd: ... connection terminated: write failed" just
   before it. It is not the app. Keep uploads small: a push from the seeded working copy sends the whole tree (8 MB)
   until a `fetch` has set `origin/HEAD`, which `share_own_change` does first (2026-12-27).
+  A push of 64 files of 900 kB in one streamed request went through at the first try, in 34 s (2026-12-29): try a large one
+  before ruling it out.
+- `RUNCLOUD_SDK` has to be the SDK of its own in `~/.cache/pidroid-runcloud/sdk`: the one beside the CLI has no
+  `connectMetroTunnel` (2026-12-29).

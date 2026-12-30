@@ -17,7 +17,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,9 +34,10 @@ use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::convert::{ConvertError, Converter, Op, StallReader};
 use crate::device::Device;
+use crate::disk_space::Space;
 use crate::runtime_child::{ChildKind, RuntimeSpawner};
 use crate::secrets::{KeyWrapper, SecretError};
-use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
+use crate::vfs::{FsError, Prepared, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Alert, Platform, WakePlan};
 
 mod trusted;
@@ -256,36 +257,33 @@ impl AndroidBridge {
         serde_json::from_str(&json).map_err(|e| format!("safTrees: {e}"))
     }
 
-    /// `HostBridge.safCall(op, tree, args, data)`: the reply's `value` and bytes, or its error.
+    /// `HostBridge.safCall(op, tree, args, fd)`: the reply's `value` and descriptor, or its error.
     /// A JNI failure or an exception is `unknown`.
     fn saf_call(
         &self,
         op: &str,
         tree: &str,
         args: Value,
-        data: Option<&[u8]>,
-    ) -> Result<(Value, Option<Vec<u8>>), FsError> {
+        from: Option<&File>,
+    ) -> Result<(Value, Option<File>), FsError> {
         let shown = format!("/shared/{tree}");
+        let from = from.map_or(-1, |f| f.as_raw_fd());
         let reply = upcall(&self.vm, |env| {
             let op = env.new_string(op).map_err(|e| caught(env, e))?;
             let tree = env.new_string(tree).map_err(|e| caught(env, e))?;
             let args = env
                 .new_string(args.to_string())
                 .map_err(|e| caught(env, e))?;
-            let data = match data {
-                Some(d) => JObject::from(env.byte_array_from_slice(d).map_err(|e| caught(env, e))?),
-                None => JObject::null(),
-            };
             let res = env
                 .call_method(
                     self.bridge.as_ref(),
                     jni_str!("safCall"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Lapp/pidroid/core/SafResult;"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Lapp/pidroid/core/SafResult;"),
                     &[
                         JValue::Object(&op),
                         JValue::Object(&tree),
                         JValue::Object(&args),
-                        JValue::Object(&data),
+                        JValue::Int(from),
                     ],
                 )
                 .and_then(|v| v.l())
@@ -299,24 +297,21 @@ impl AndroidBridge {
                 .map_err(|e| caught(env, e))?;
             let json = env.cast_local::<JString>(json).map_err(|e| caught(env, e))?;
             let json = json.try_to_string(env).map_err(|e| caught(env, e))?;
-            let bytes = env
-                .get_field(&res, jni_str!("bytes"), jni_sig!("[B"))
-                .and_then(|v| v.l())
+            let fd = env
+                .get_field(&res, jni_str!("fd"), jni_sig!("I"))
+                .and_then(|v| v.i())
                 .map_err(|e| caught(env, e))?;
-            let bytes = if bytes.is_null() {
-                None
-            } else {
-                let arr = JByteArray::cast_local(env, bytes).map_err(|e| caught(env, e))?;
-                Some(env.convert_byte_array(&arr).map_err(|e| caught(env, e))?)
-            };
-            Ok((json, bytes))
+            // SAFETY: Kotlin detached the descriptor for this reply (`ParcelFileDescriptor.detachFd`) and keeps no
+            // copy, so this file owns it.
+            let file = (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) });
+            Ok((json, file))
         })
         .map_err(|e| FsError::new("unknown", format!("{shown}: SAF call failed: {e}")))?;
-        let (json, bytes) = reply;
+        let (json, file) = reply;
         let v: Value = serde_json::from_str(&json)
             .map_err(|e| FsError::new("unknown", format!("{shown}: bad SAF reply: {e}")))?;
         if v["ok"] == json!(true) {
-            return Ok((v["value"].clone(), bytes));
+            return Ok((v["value"].clone(), file));
         }
         let message = v["message"]
             .as_str()
@@ -394,15 +389,25 @@ impl SharedFs for AndroidBridge {
             .collect()
     }
 
-    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
-        let args = json!({ "rel": rel, "max": max });
-        let (_, bytes) = self.saf_call("read", tree, args, None)?;
-        // The VFS checks the length against its cap again.
-        bytes.ok_or_else(|| FsError::new("unknown", "SAF read returned no bytes"))
+    fn open(&self, tree: &str, rel: &[&str]) -> Result<File, FsError> {
+        let (_, file) = self.saf_call("open", tree, rel_json(rel), None)?;
+        file.ok_or_else(|| FsError::new("unknown", "SAF gave no descriptor"))
     }
 
-    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
-        self.saf_call("write", tree, rel_json(rel), Some(bytes))
+    fn prepare(&self, tree: &str, rel: &[&str]) -> Result<Prepared, FsError> {
+        let (v, storage) = self.saf_call("prepare", tree, rel_json(rel), None)?;
+        Ok(Prepared {
+            created: v["created"].as_bool().unwrap_or(false),
+            size: v["size"].as_u64().unwrap_or(0),
+            // A descriptor that is no file on a storage reports no size.
+            space: storage
+                .and_then(|f| Space::of(&f).ok())
+                .filter(|s| s.total > 0),
+        })
+    }
+
+    fn fill(&self, tree: &str, rel: &[&str], from: &File) -> Result<(), FsError> {
+        self.saf_call("fill", tree, rel_json(rel), Some(from))
             .map(|_| ())
     }
 

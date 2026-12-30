@@ -42,6 +42,8 @@ base64 = "=0.23.1"
 bytes = "=1.12.2"
 jni = "=0.22.5"
 hyper = { version = "=1.13.1", features = ["server", "http1"] }
+# The errors of a request the server refused unread (pidroid-core egress/upload.rs); reqwest's own version.
+h2 = "=0.4.21"
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 http-body-util = "=0.1.5"
 globset = "=0.4.22"

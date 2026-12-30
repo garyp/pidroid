@@ -1,10 +1,10 @@
 // The index of a repository (https://git-scm.com/docs/index-format), read and written as a stream, so that its size does
 // not matter.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Hasher } from "pidroid:bytes";
 import { PackError } from "./entries.ts";
-import { isShared, must, Output, Pages, TooLarge } from "./files.ts";
+import { must, Output, Pages, TooLarge } from "./files.ts";
 import type { Pace } from "./pace.ts";
 
 /** The bytes of an entry before its path, without the extended flags. */
@@ -19,7 +19,6 @@ const INTENT_TO_ADD = 0x2000;
 const MAX_CHANGES = 100 << 20;
 const TOO_MANY_CHANGES = "This adds more files than PiDroid can add at once. Add one folder at a time.";
 const UNKNOWN_FORMAT = "This repository's index is in a format PiDroid cannot read.";
-const SHARED_TOO_LARGE = "This repository's index is over 32 MB, too large for a folder in /shared. Clone it into /files.";
 
 /** What the index says of a file. */
 export interface EntryData {
@@ -29,6 +28,8 @@ export interface EntryData {
   mtimeMs: number;
   /** Not in the work tree. */
   skip?: boolean;
+  /** In a conflict: 1 for the base, 2 for ours, 3 for theirs. */
+  stage?: number;
 }
 
 /** The bytes an entry with a path of `path` bytes takes: a multiple of 8, with at least one zero byte at its end. */
@@ -38,7 +39,7 @@ const entrySize = (path: number, skip: boolean): number => Math.ceil((ENTRY_HEAD
  * Writes an entry for `path` at `b[at]`, where all is zero, and gives where it ends. Its other numbers are those the
  * file layer's `stat` gives (`envFs`), so isomorphic-git finds the file unchanged.
  */
-export function encodeEntry(b: Uint8Array, v: DataView, at: number, path: Uint8Array, { mode, size, mtimeMs, skip = false }: EntryData, oid: Uint8Array, oidAt = 0): number {
+export function encodeEntry(b: Uint8Array, v: DataView, at: number, path: Uint8Array, { mode, size, mtimeMs, skip = false, stage = 0 }: EntryData, oid: Uint8Array, oidAt = 0): number {
   const { seconds, nanos } = split(mtimeMs);
   v.setUint32(at, seconds);
   v.setUint32(at + 4, nanos);
@@ -50,7 +51,7 @@ export function encodeEntry(b: Uint8Array, v: DataView, at: number, path: Uint8A
   v.setUint32(at + 32, 1);
   v.setUint32(at + 36, size);
   for (let i = 0; i < 20; i++) b[at + 40 + i] = oid[oidAt + i];
-  v.setUint16(at + 60, Math.min(path.length, 0xfff) | (skip ? EXTENDED : 0));
+  v.setUint16(at + 60, Math.min(path.length, 0xfff) | (stage << 12) | (skip ? EXTENDED : 0));
   if (skip) v.setUint16(at + 62, SKIP_WORKTREE);
   b.set(path, at + ENTRY_HEAD + (skip ? 2 : 0));
   return at + entrySize(path.length, skip);
@@ -72,13 +73,13 @@ export class NewIndex {
 
   /** `extended` is whether an entry may have extended flags. */
   constructor(
-    private readonly env: ExecutionEnv,
-    private readonly context: Context,
+    env: ExecutionEnv,
+    context: Context,
     private readonly gitdir: string,
     count: number,
     extended: boolean,
   ) {
-    this.out = new Output(env, `${gitdir}/index.lock`, context, SHARED_TOO_LARGE);
+    this.out = new Output(env, `${gitdir}/index.lock`, context);
     this.view.setUint32(0, 0x44495243);
     this.view.setUint32(4, extended ? 3 : 2);
     this.view.setUint32(8, count);
@@ -91,6 +92,15 @@ export class NewIndex {
     if (size > BUFFER) throw new Error("A file's path is too long.");
     const full = size > BUFFER - this.n ? this.flush() : undefined;
     this.n = encodeEntry(this.buf, this.view, this.n, path, data, oid, oidAt);
+    return full;
+  }
+
+  /** Adds an entry as it is stored; for many that are together `raw` is faster. */
+  copy(b: Uint8Array): Promise<void> | undefined {
+    if (b.length > BUFFER) throw new Error("A file's path is too long.");
+    const full = b.length > BUFFER - this.n ? this.flush() : undefined;
+    this.buf.set(b, this.n);
+    this.n += b.length;
     return full;
   }
 
@@ -115,14 +125,12 @@ export class NewIndex {
   async finish(): Promise<void> {
     await this.flush();
     await this.out.add(this.sum.finish());
-    const { env, context, gitdir } = this;
-    await this.out.finish(`${gitdir}/index`);
-    if (!isShared(gitdir)) must(await env.renameFile(`${gitdir}/index.lock`, `${gitdir}/index`, context));
+    await this.out.place(`${this.gitdir}/index`);
   }
 
   /** Removes what was written, even after Stop. */
-  async abandon(): Promise<void> {
-    if (!isShared(this.gitdir)) await this.env.remove(`${this.gitdir}/index.lock`, { force: true }, withoutAbortSignal(this.context));
+  abandon(): Promise<void> {
+    return this.out.discard();
   }
 }
 
@@ -309,9 +317,8 @@ export class IndexReader {
   }
   /** The entry's bytes, with no time where the file is `racy`: so it is read again whenever it is looked at. */
   bytes(): Uint8Array {
-    const b = this.b.slice(this.at, this.end);
-    if (this.racy) b.fill(0, 8, 16);
-    return b;
+    const b = this.b.subarray(this.at, this.end);
+    return this.racy ? b.slice().fill(0, 8, 16) : b;
   }
 }
 
@@ -351,6 +358,11 @@ export class Entries {
     this.n = encodeEntry(this.b, this.v, this.n, path, data, oid);
     this.count++;
     if (data.skip) this.extended = true;
+  }
+
+  /** Whether one more entry is sure to fit. */
+  get hasRoom(): boolean {
+    return this.n < MAX_CHANGES - 8192;
   }
 
   /** Goes back to the first. */

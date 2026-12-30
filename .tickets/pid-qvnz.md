@@ -16,3 +16,9 @@ Every tool call that Stop aborts while it runs shows 'Failed' in red on its row 
 
 A direct tool call ended by Stop does not show Failed or the error colour, live and after a restart.
 
+
+## Notes
+
+**2026-12-30T09:35:59Z**
+
+2026-12-30, from PR #448: a git checkout, pull, merge, cherryPick or abortMerge that the user stops says in its result what it did ("Stopped. The branch has not moved, but some files were already changed. ...", runtime-js/src/builtins/git/stopped.ts), also in the result of the script that made it. Its row still says Failed: ui/lib/conversation/overlay.dart callStatus does that for every tool, so the fix belongs here.

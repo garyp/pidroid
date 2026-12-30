@@ -3,23 +3,18 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv, FileInfo } from "@earendil-works/pi-durable/env";
 import { PackError } from "./entries.ts";
-import { isShared, isStorageFull, must, Output, sizeText, TooLarge } from "./files.ts";
+import { isShared, isStorageFull, must, Output, removeStale, sizeText, temporaryFile, TooLarge } from "./files.ts";
 import { NewIndex } from "./git-index.ts";
 import type { ObjectStore } from "./objects.ts";
 import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { hex, type Progress } from "./receive.ts";
 import { sortByOid } from "./sort.ts";
-import { compareNames, entry, FOLDER, MODULE, readEntry } from "./trees.ts";
+import { checkName, entry, FOLDER, LINK, MAX_PATH, MODULE, ordered, readEntry, storable } from "./trees.ts";
 
 /** The most files a clone checks out, and the most folders. */
 export const MAX_FILES = 1_000_000;
 const TOO_MANY = "This repository has more than 1,000,000 files, the most PiDroid can check out.";
 const TOO_LONG = "The file names of this repository take more memory than PiDroid has. Clone it with noCheckout.";
-/**
- * The longest path of a file that storage takes, in bytes. Each folder of a pack is stored once however often it is in
- * the tree, so without a limit a small pack could have a million paths of any length.
- */
-const MAX_PATH = 4096;
 const PATH_TOO_LONG = "This repository has a file with a path longer than 4,096 bytes, more than storage takes. Clone it with noCheckout.";
 /** The most bytes of all paths together, which the index holds: 268 for each of `MAX_FILES`. */
 const MAX_PATHS = 256 << 20;
@@ -28,12 +23,8 @@ const MAX_KEPT_PATHS = 4 << 20;
 /** The most bytes the names take, and the folders being read at once: with the tables, less than `RECEIVE_BUDGET`. */
 const MAX_NAMES = 32 << 20;
 const MAX_OPEN_TREES = 32 << 20;
-/** The longest name of a file that storage takes. */
-const NAME_MAX = 255;
 /** The most names a result lists. */
 const MAX_LISTED = 100;
-/** A tree up to this many entries is put in order when it is not. Git always writes them in order. */
-const MAX_UNORDERED = 10_000;
 /** A file up to this size is written in one call, `WRITES` of them and `WRITE_BYTES` at once. */
 const SMALL = 1 << 20;
 const WRITES = 32;
@@ -44,11 +35,8 @@ const LIST_BYTES = 4 << 20;
 /** How long to look for the size of all files, for the message that storage is full. */
 const SIZE_MS = 2000;
 
-const LINK = 0o120000;
-
 const CHECK = CHECK_ITEMS - 1;
 const decoder = new TextDecoder();
-const strict = new TextDecoder("utf-8", { fatal: true });
 
 /** The files whose names could not be stored: up to `MAX_LISTED` of them, and how many there are. */
 export interface Skipped {
@@ -107,6 +95,9 @@ class Files {
   oid = new Uint8Array(0);
   /** 1 for a file that is not written: its name cannot be stored. */
   skip = new Uint8Array(0);
+  /** For the index, once the files are written: the size of each, and when its writing ended. */
+  size = new Float64Array(0);
+  time = new Float64Array(0);
 
   get count(): number {
     return this.names.count;
@@ -146,56 +137,6 @@ class Files {
 
   oidOf(i: number): string {
     return hex(this.oid.subarray(i * 20, i * 20 + 20));
-  }
-}
-
-/** The tree `t` with its entries in order, each name once. */
-async function ordered(t: Uint8Array, pace: Pace): Promise<Uint8Array> {
-  let good = true;
-  let count = 0;
-  for (let at = 0, from = 0, to = 0, folder = false; at < t.length; ) {
-    readEntry(t, at);
-    const isFolder = entry.mode === FOLDER;
-    if (count > 0 && compareNames(t, from, to, folder, t, entry.from, entry.to, isFolder) >= 0) good = false;
-    ({ from, to } = entry);
-    folder = isFolder;
-    at = to + 21;
-    if ((++count & CHECK) === 0 && pace.due()) await pace.pause();
-  }
-  if (good) return t;
-  if (count > MAX_UNORDERED) throw new PackError("a folder's files are out of order");
-  const all: { at: number; from: number; to: number; folder: boolean }[] = [];
-  for (let at = 0; at < t.length; at = entry.to + 21) {
-    readEntry(t, at);
-    all.push({ at, from: entry.from, to: entry.to, folder: entry.mode === FOLDER });
-  }
-  all.sort((a, b) => compareNames(t, a.from, a.to, a.folder, t, b.from, b.to, b.folder));
-  const out = new Uint8Array(t.length);
-  let n = 0;
-  for (const [i, e] of all.entries()) {
-    const last = all[i - 1];
-    if (last !== undefined && compareNames(t, last.from, last.to, last.folder, t, e.from, e.to, e.folder) === 0) throw new PackError("a folder has two files with one name");
-    out.set(t.subarray(e.at, e.to + 21), n);
-    n += e.to + 21 - e.at;
-  }
-  return out;
-}
-
-/** Refuses a name that would lead out of its folder, or into the repository's own. */
-function checkName(t: Uint8Array, from: number, to: number): void {
-  const unsafe = (): PackError => new PackError(`a file has the unsafe name ${JSON.stringify(decoder.decode(t.subarray(from, Math.min(to, from + 300))))}`);
-  if (from === to) throw unsafe();
-  for (let i = from; i < to; i++) if (t[i] === 47 || (t[i] === 92 && i >= from + 2 && t[i - 1] === 46 && t[i - 2] === 46)) throw unsafe();
-  if (to - from <= 4 && /^(\.|\.\.|\.git)$/i.test(decoder.decode(t.subarray(from, to)))) throw unsafe();
-}
-
-/** The name `t[from, to)` as text, or `undefined` when storage cannot have it. */
-function storable(t: Uint8Array, from: number, to: number): string | undefined {
-  if (to - from > NAME_MAX) return undefined;
-  try {
-    return strict.decode(t.subarray(from, to));
-  } catch {
-    return undefined;
   }
 }
 
@@ -293,9 +234,11 @@ async function packOrder(store: ObjectStore, files: Files, pace: Pace, report: P
 }
 
 /** Writes the files. One whose name the file layer does not take is marked to be skipped. */
-async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStore, dir: string, files: Files, pace: Pace, report: Progress): Promise<void> {
+async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStore, dir: string, gitdir: string, files: Files, pace: Pace, report: Progress): Promise<void> {
   const n = files.count;
   const { order, place } = await packOrder(store, files, pace, report);
+  files.size = new Float64Array(n);
+  files.time = new Float64Array(n);
   /** The paths of folders used lately. */
   const folders = new Map<number, string>();
   let kept = 0;
@@ -321,7 +264,7 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
     try {
       await write();
     } catch (error) {
-      if ((error as { code?: string }).code === "invalid") files.skip[i] = 1;
+      if ((error as { code?: string }).code === "invalid" || (error as { code?: string }).code === "EINVAL") files.skip[i] = 1;
       else failed ??= { error };
     }
   };
@@ -343,8 +286,9 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
         let large: Output | undefined;
         let at = 0;
         let refused = false;
-        await store.stream(files.oidOf(i), (type, size) => {
+        const streamed = store.stream(files.oidOf(i), (type, size) => {
           if (type !== "blob") throw new PackError("a file is not one");
+          files.size[i] = size;
           if (size <= SMALL) {
             const whole = (small = new Uint8Array(size));
             return b => {
@@ -353,18 +297,35 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
               return undefined;
             };
           }
-          const file = (large = new Output(env, path, context));
+          // It gets its name when it is whole: half of one would count as the user's change.
+          const file = (large = new Output(env, isShared(dir) ? path : temporaryFile(gitdir), context));
           return b => {
             const wait = refused ? undefined : file.add(b);
             return wait && settle(i, () => wait).then(() => void (refused = failed !== undefined || files.skip[i] === 1));
           };
         }, place(i));
+        try {
+          await streamed;
+        } catch (e) {
+          await (large as Output | undefined)?.discard();
+          throw e;
+        }
         const file = large as Output | undefined;
-        if (file !== undefined && !refused) await settle(i, () => file.finish());
+        if (file !== undefined && !refused) {
+          await settle(i, async () => {
+            if (!isShared(dir)) must(await env.createDir(path.slice(0, path.lastIndexOf("/")), { recursive: true }, context));
+            await file.place(path);
+            files.time[i] = Date.now();
+          });
+        }
+        if (file !== undefined && (failed !== undefined || files.skip[i] === 1)) await file.discard();
         const content = small as Uint8Array | undefined;
         if (content !== undefined) {
           bytes += content.length;
-          const write: Promise<void> = settle(i, async () => must(await env.writeFile(path, content, context))).then(() => {
+          const write: Promise<void> = settle(i, async () => {
+            must(await env.writeFile(path, content, context));
+            files.time[i] = Date.now();
+          }).then(() => {
             writing.delete(write);
             bytes -= content.length;
           });
@@ -398,12 +359,13 @@ async function sizeOfAll(store: ObjectStore, files: Files, order: Uint32Array, p
   return sizeText(size);
 }
 
-/** Writes the index, with the size and time of each file, so that a status need not read it. */
-async function writeIndex(env: ExecutionEnv, context: Context, dir: string, files: Files, pace: Pace, report: Progress): Promise<Skipped> {
+/**
+ * Writes the index, with the size and time of each file, so that a status need not read it. A file that something else
+ * may have changed since it was written is given no time: that has it read, and the change found.
+ */
+async function writeIndex(env: ExecutionEnv, context: Context, dir: string, gitdir: string, files: Files, pace: Pace, report: Progress): Promise<Skipped> {
   const n = files.count;
-  const { names, skip, mode } = files;
-  const sizes = new Float64Array(n);
-  const times = new Float64Array(n);
+  const { names, skip, mode, size, time } = files;
   /** The first file of each folder, the top being the last, and the next file of the same folder. 0 is none. */
   const first = new Uint32Array(files.folders.count + 1);
   const next = new Uint32Array(n);
@@ -421,10 +383,8 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
   }
   let seen = 0;
   const note = async (i: number, info: FileInfo | undefined): Promise<void> => {
-    if (info !== undefined) {
-      sizes[i] = info.size;
-      times[i] = info.mtimeMs;
-    }
+    // A time has parts of a millisecond where the file system gives them, and the clock here has none.
+    time[i] = info !== undefined && info.size === size[i] && Math.floor(info.mtimeMs) <= time[i] ? info.mtimeMs : 0;
     seen++;
     if (pace.due()) {
       report("Finishing", seen, 2 * n);
@@ -447,7 +407,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
   }
 
   const skipped: string[] = [];
-  const index = new NewIndex(env, context, `${dir}/.git`, n, skips > 0);
+  const index = new NewIndex(env, context, gitdir, n, skips > 0);
   try {
     let folder = TOP;
     let prefix = 0;
@@ -463,7 +423,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
       const name = names.of(i);
       path = grown(path, prefix + name.length);
       path.set(name, prefix);
-      const wait = index.entry(path.subarray(0, prefix + name.length), { mode: mode[i], size: sizes[i], mtimeMs: times[i], skip: skip[i] === 1 }, files.oid, i * 20);
+      const wait = index.entry(path.subarray(0, prefix + name.length), { mode: mode[i], size: size[i], mtimeMs: time[i], skip: skip[i] === 1 }, files.oid, i * 20);
       if (wait) await wait;
       if (skip[i] === 1 && skipped.length < MAX_LISTED) skipped.push(files.path(i));
       if (pace.due()) {
@@ -481,7 +441,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
 }
 
 /**
- * Writes the files of the tree `root` into `dir`, which has only `.git`, and the index of them. A file whose name cannot
+ * Writes the files of the tree `root` into `dir`, which has only `.git`, and the index of them into `gitdir`. A file whose name cannot
  * be stored is not written; the index says that it is not in the work tree, so that a commit keeps it. A symbolic link
  * becomes a file holding its target, a submodule an empty folder. Only one may run at a time (`largeJob` in `pace.ts`).
  */
@@ -490,12 +450,14 @@ export async function checkoutNew(
   context: Context,
   store: ObjectStore,
   dir: string,
+  gitdir: string,
   root: string,
   pace: Pace,
   report: Progress,
 ): Promise<Skipped> {
   report("Finding files", 0);
   const files = await listFiles(store, root, isShared(dir), pace, report);
-  await writeFiles(env, context, store, dir, files, pace, report);
-  return writeIndex(env, context, dir, files, pace, report);
+  await removeStale(env, context, gitdir);
+  await writeFiles(env, context, store, dir, gitdir, files, pace, report);
+  return writeIndex(env, context, dir, gitdir, files, pace, report);
 }

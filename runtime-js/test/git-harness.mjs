@@ -21,6 +21,7 @@ await bundleNode({
   entry: "src/builtins/git/probe.ts",
   contents: [
     'export { Git } from "./index.ts";',
+    'export { newObjects } from "./trees.ts";',
     'export { default as iso } from "isomorphic-git";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
@@ -34,7 +35,7 @@ let n = 0;
 /** A path where nothing is. */
 export const fresh = () => path.join(tmp, `d${n++}`);
 
-/** Runs the tool and gives its text, and what the text says when it is JSON. */
+/** Runs the tool and gives its text, its value, and what a script gets beside that. */
 export async function run(op, dir, args = {}, { on = env, signal, details = async () => {} } = {}) {
   const context = signal === undefined ? m.BACKGROUND_CONTEXT : m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
   const res = await tool.execute({ op, dir, args }, { env: on, details }, context);
@@ -43,7 +44,24 @@ export async function run(op, dir, args = {}, { on = env, signal, details = asyn
   try {
     value = JSON.parse(text);
   } catch {}
-  return { text, value, isError: res.isError === true };
+  // A list has a note before it in the text.
+  const { result, ...rest } = res.structuredOutput ?? {};
+  return { text, value: value ?? result, isError: res.isError === true, ...rest };
+}
+
+/** The text of the result of a call that `signal` stops: what Durable writes, and what the tool's hook makes of it. */
+export async function stoppedText(op, dir, args, { on = env, signal, parent }) {
+  const taskId = `t${n++}`;
+  const context = m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
+  await assert.rejects(tool.execute({ op, dir, args }, { env: on, details: async () => {}, taskId }, context), /stopped|aborted/);
+  const { afterTool } = m.Git.hooks[0].handlers;
+  const after = (call, id) => {
+    const result = { output: [], isError: true, diagnostics: [{ severity: "error", code: "aborted", message: "aborted" }] };
+    return ((afterTool(call, result, { taskId: id }, context)) ?? result).output.map(o => o.text).join("");
+  };
+  const text = after({ name: "git", id: "c", ...(parent === undefined ? {} : { parent: { taskId: parent, callId: "p" } }) }, taskId);
+  if (parent !== undefined) assert.equal(after({ name: "script", id: "p" }, parent), text);
+  return text;
 }
 
 /** `run` of a call that has to succeed; gives its value. */

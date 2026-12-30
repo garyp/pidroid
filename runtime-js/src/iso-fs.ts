@@ -15,6 +15,8 @@
 // so `mkdir` and `rmdir` check for them first.
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv, FileError, FileInfo, Result } from "@earendil-works/pi-durable/env";
+import type { OpenFlag, VfsExecutionEnv } from "./vfs-env.ts";
+import { openFile, type OpenFile } from "./open-file.ts";
 
 /** An `Error` with a POSIX `code`, as Node's `fs` raises. */
 export class FsError extends Error {
@@ -127,10 +129,146 @@ export class ReadSlots {
   }
 }
 
-/** The core's own reads. `pidroid:files` brings its own turns, so no extension can hold these. */
+/**
+ * Places for open `FileHandle`s: at most `max` at once. One more is refused with `EMFILE` and does not wait, as in Node:
+ * code that holds them all and opens another would wait for itself.
+ */
+export class OpenFiles {
+  private taken = 0;
+
+  constructor(
+    private readonly max: number,
+    private readonly within?: OpenFiles,
+  ) {}
+
+  /** Takes a place and gives what frees it, once. */
+  take(path: string): () => void {
+    if (this.taken >= this.max) throw new FsError("EMFILE", `too many open files (at most ${this.max}): close some first`, path);
+    const free = this.within?.take(path);
+    this.taken++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.taken--;
+      free?.();
+    };
+  }
+}
+
+/** The core's own reads and handles. `pidroid:files` brings its own turns, so no extension can hold these. */
 const coreReads = new ReadSlots(64);
+const coreHandles = new OpenFiles(16);
+
+const FLAGS: readonly string[] = ["r", "r+", "w", "wx", "a"] satisfies OpenFlag[];
+
+/** Frees the place of a handle that was collected without `close`. */
+const leakedPlaces = new FinalizationRegistry<() => void>(free => free());
+
+/** A length of 0 to 2^53 - 1, or the `RangeError` Node gives. */
+function inRange(name: string, n: number, max: number): number {
+  if (Number.isSafeInteger(n) && n >= 0 && n <= max) return n;
+  throw Object.assign(new RangeError(`The value of "${name}" is out of range. It must be >= 0 && <= ${max}. Received ${n}`), { code: "ERR_OUT_OF_RANGE" });
+}
+
+/** Node's `FileHandle`, over a file that takes reads and writes at an offset. */
+class EnvFileHandle implements FileHandle {
+  /** Where a read or write without a position goes. */
+  private position = 0;
+  private closing: Promise<void> | undefined;
+  /** Calls that have not settled: `close` waits for them. */
+  private readonly running = new Set<Promise<unknown>>();
+  /** The first write that failed. */
+  private failed: FsError | undefined;
+
+  constructor(
+    private readonly file: OpenFile,
+    private readonly path: string,
+    private readonly flag: OpenFlag,
+    private readonly context: Context,
+    private readonly free: () => void,
+  ) {
+    leakedPlaces.register(this, free, this);
+  }
+
+  private run<T>(can: boolean, call: () => Promise<T>): Promise<T> {
+    if (this.closing || !can) return Promise.reject(new FsError("EBADF", this.closing ? "the file is closed" : `the file is not open for this (flag ${this.flag})`, this.path));
+    const done = call();
+    this.running.add(done);
+    const settled = () => this.running.delete(done);
+    done.then(settled, settled);
+    return done;
+  }
+
+  async read(buffer: Uint8Array, offset = 0, length = buffer.byteLength - offset, position: number | null = null) {
+    // Node checks the buffer's range only for a read of some bytes.
+    if (length !== 0) {
+      inRange("offset", offset, buffer.byteLength);
+      inRange("length", length, buffer.byteLength - offset);
+    }
+    return this.run(this.flag === "r" || this.flag === "r+", async () => {
+      let at = position ?? this.position;
+      let bytesRead = 0;
+      while (bytesRead < length) {
+        const got = value(await this.file.read(at, length - bytesRead, this.context), this.path);
+        if (got.length === 0) break;
+        buffer.set(got, offset + bytesRead);
+        bytesRead += got.length;
+        at += got.length;
+      }
+      if (position === null) this.position = at;
+      return { bytesRead, buffer };
+    });
+  }
+
+  async write(buffer: Uint8Array, offset = 0, length = buffer.byteLength - offset, position: number | null = null) {
+    inRange("offset", offset, buffer.byteLength);
+    inRange("length", length, buffer.byteLength - offset);
+    return this.run(this.flag !== "r", async () => {
+      const at = position ?? this.position;
+      const done = await this.file.write(at, buffer.subarray(offset, offset + length), this.context);
+      if (!done.ok) throw (this.failed ??= fail(done.error, this.path));
+      if (position === null) this.position = at + length;
+      return { bytesWritten: length, buffer };
+    });
+  }
+
+  stat(): Promise<Stats> {
+    return this.run(true, async () => toStats(value(await this.file.info(this.context), this.path)));
+  }
+
+  close(): Promise<void> {
+    const first = this.closing === undefined;
+    this.closing ??= this.end();
+    // As in Node, closing again is no error, whatever the first close gave.
+    return first ? this.closing : this.closing.catch(() => {});
+  }
+
+  private async end(): Promise<void> {
+    await Promise.allSettled([...this.running]);
+    try {
+      const stopped = this.context.abortSignal?.aborted ? new FsError("ABORT_ERR", "aborted", this.path) : undefined;
+      const spoiled = this.file.staged ? (this.failed ?? stopped) : undefined;
+      const done = await this.file.close(spoiled === undefined, this.context);
+      if (spoiled) throw spoiled;
+      value(done, this.path);
+    } finally {
+      leakedPlaces.unregister(this);
+      this.free();
+    }
+  }
+}
+
+/** The members of Node's `fs.promises` `FileHandle` that `envFs` gives. A position of `null` is where the last call ended. */
+export interface FileHandle {
+  read(buffer: Uint8Array, offset?: number, length?: number, position?: number | null): Promise<{ bytesRead: number; buffer: Uint8Array }>;
+  write(buffer: Uint8Array, offset?: number, length?: number, position?: number | null): Promise<{ bytesWritten: number; buffer: Uint8Array }>;
+  stat(): Promise<Stats>;
+  close(): Promise<void>;
+}
 
 export interface IsoGitFsPromises {
+  open(path: string, flags?: OpenFlag): Promise<FileHandle>;
   readFile(path: string, options?: string | { encoding?: string }): Promise<Uint8Array | string>;
   writeFile(path: string, data: string | Uint8Array, options?: unknown): Promise<void>;
   unlink(path: string): Promise<void>;
@@ -146,15 +284,30 @@ export interface IsoGitFsPromises {
 
 /**
  * `env`'s files as isomorphic-git's `fs`; every call runs under `context` (its cancellation and approvals). `bounded`
- * gives each file read its turn.
+ * gives each file read its turn, and `handles` each open file its place.
  */
 export function envFs(
   env: ExecutionEnv,
   context: Context,
   bounded = <T>(path: string, read: () => Promise<T>): Promise<T> => coreReads.run(context.abortSignal, path, read),
+  handles = coreHandles,
 ): { promises: IsoGitFsPromises } {
   const stat = async (path: string): Promise<Stats> => toStats(value(await env.fileInfo(path, context), path));
   const promises: IsoGitFsPromises = {
+    async open(path, flags = "r") {
+      if (!FLAGS.includes(flags)) {
+        throw Object.assign(new TypeError(`The argument 'flags' must be one of ${FLAGS.join(", ")}. Received ${JSON.stringify(flags)}`), { code: "ERR_INVALID_ARG_VALUE" });
+      }
+      const free = handles.take(path);
+      try {
+        const opened = await openFile(env as ExecutionEnv & Partial<Pick<VfsExecutionEnv, "openFile">>, path, flags, context);
+        if (!opened.ok && flags === "wx" && opened.error.message.endsWith(": already exists")) throw new FsError("EEXIST", `${path} already exists`, path);
+        return new EnvFileHandle(value(opened, path), path, flags, context, free);
+      } catch (e) {
+        free();
+        throw e;
+      }
+    },
     async readFile(path, options) {
       const encoding = typeof options === "string" ? options : options?.encoding;
       if (encoding === "utf8" || encoding === "utf-8") {

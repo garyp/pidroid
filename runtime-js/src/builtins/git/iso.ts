@@ -22,13 +22,12 @@ export const MAX_INDEX_BYTES = 2_500_000;
  * with a slow phone's CPU slice, 4,000 stop the runtime.
  */
 export const MAX_FOLDER_ENTRIES = 3_000;
-export const TOO_MANY_FILES =
-  "This repository has more than 10,000 files. PiDroid cannot run git status, checkout, switch or pull on one that large yet. Clone, add, commit and push still work.";
+/** Something isomorphic-git would not have memory or time for. `index.ts` adds the command it was asked for. */
+export class TooLargeForIso extends TooLarge {}
+export const TOO_MANY_FILES = "This repository has more than 10,000 files.";
 /** `folder` is the path of the folder in the repository, empty for the top one. */
-export const folderTooLarge = (folder: string): string =>
-  `${folder === "" ? "The top folder of this repository" : `The folder ${folder}`} has more than 3,000 files. PiDroid cannot run git status, checkout, switch or pull on it yet. Clone, add, commit and push still work.`;
-export const PATHS_TOO_LONG =
-  "The paths of this repository's files are too long for PiDroid to run git status, checkout, switch or pull. Clone, add, commit and push still work.";
+export const folderTooLarge = (folder: string): string => `${folder === "" ? "The top folder of this repository" : `The folder ${folder}`} has more than 3,000 files.`;
+export const PATHS_TOO_LONG = "The paths of this repository's files take more than 2.5 MB.";
 /** The most bytes a server sends before a pack. A fetch from a very large repository has about 50 for each shallow commit. */
 const MAX_LINES = 8_000_000;
 
@@ -248,19 +247,19 @@ export async function checkIndex(env: ExecutionEnv, context: Context, gitdir: st
   const reader = must(opened);
   try {
     const b = must(await reader.read(0, 12, context));
-    if (b.length === 12 && new DataView(b.buffer, b.byteOffset, 12).getUint32(8) > MAX_INDEX_FILES) throw new TooLarge(TOO_MANY_FILES);
-    if (must(await reader.info(context)).size > MAX_INDEX_BYTES) throw new TooLarge(PATHS_TOO_LONG);
+    if (b.length === 12 && new DataView(b.buffer, b.byteOffset, 12).getUint32(8) > MAX_INDEX_FILES) throw new TooLargeForIso(TOO_MANY_FILES);
+    if (must(await reader.info(context)).size > MAX_INDEX_BYTES) throw new TooLargeForIso(PATHS_TOO_LONG);
     return true;
   } finally {
     await reader.close(context);
   }
 }
 
-/** Whether `op` with `options` changes the repository before it reads the index, which is then checked first. */
-export function needsIndexFirst(op: string, options: Record<string, unknown>): boolean {
-  if (op === "checkout") return !options.noCheckout;
-  return op === "pull" || op === "fastForward" || op === "cherryPick" || op === "stash";
-}
+/**
+ * The largest file isomorphic-git is given. It holds a file's content several times over, to hash, compress or merge it,
+ * and memory that runs out restarts the runtime.
+ */
+const MAX_FILE = 32 << 20;
 
 /**
  * `fs` for a command on `gitdir`. One that loads the index gets none that `checkIndex` refuses, and files are read only
@@ -273,6 +272,9 @@ export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Contex
     async readFile(path, options) {
       if (path === index) await checkIndex(env, context, gitdir);
       await writes.room();
+      // What is not there or cannot be read is `readFile`'s to tell.
+      const info = await env.fileInfo(path, context);
+      if (info.ok && info.value.size > MAX_FILE) throw new TooLarge(`${path} is over ${MAX_FILE >> 20} MB, too large for this git command in PiDroid.`);
       return fs.readFile(path, options);
     },
     writeFile(path, data, options) {

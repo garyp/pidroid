@@ -101,8 +101,22 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             Err(e) => return Err(FsError::io(&path, &e)),
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
+    listing(&r.vfs, out)
+}
+
+/// The most files and folders one listing gives. The runtime reads it whole: 200,000 pass and
+/// 300,000 exhaust its 256 MiB heap, which would restart it.
+const MAX_LISTED: usize = 200_000;
+
+/// The answer for the folder `at`: its entries, given with their names, in the order of these.
+pub(super) fn listing(at: &str, mut entries: Vec<(String, Value)>) -> Result<Value, FsError> {
+    if entries.len() > MAX_LISTED {
+        return Err(FsError::invalid(format!(
+            "The folder {at} has more than 200,000 files, more than PiDroid can list at once"
+        )));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Array(entries.into_iter().map(|(_, v)| v).collect()))
 }
 
 #[derive(Deserialize)]
@@ -113,8 +127,7 @@ struct WriteArgs {
     append: bool,
 }
 
-/// The whole content of one `writeFile`/`appendFile` (at most `MAX_CALL_BYTES`, the bridge's
-/// cap), written under one authorization. The buffer is read, not taken: a write that asks runs
+/// Up to `MAX_CALL_BYTES` (what one host call carries), written under one authorization. The buffer is read, not taken: a write that asks runs
 /// again once answered ([`Vfs::host_fns`]).
 pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let data = args
@@ -129,10 +142,9 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
-    if let (Some(parent), Some((above, _))) = (disk.parent(), r.vfs.rsplit_once('/')) {
-        vfs.make_folders(parent, above, call)
-            .map_err(|e| FsError::io(&r.vfs, &e))?;
-    }
+    let _room = vfs.claim(&r.vfs, data.len() as u64)?;
+    vfs.make_parents(disk, &r.vfs, call)
+        .map_err(|e| FsError::io(&r.vfs, &e))?;
     let mut opts = OpenOptions::new();
     if append {
         opts.append(true);
@@ -503,4 +515,26 @@ pub(super) fn temp(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         )?;
     }
     Ok(json!(r.vfs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_is_in_order_and_not_too_long() {
+        let entries = |n: usize| -> Vec<_> {
+            (0..n)
+                .rev()
+                .map(|i| (format!("{i:06}"), json!(i)))
+                .collect()
+        };
+        assert_eq!(listing("/files/a", entries(3)).unwrap(), json!([0, 1, 2]));
+        assert!(listing("/files/a", entries(MAX_LISTED)).is_ok());
+        let e = listing("/files/a", entries(MAX_LISTED + 1)).unwrap_err();
+        assert_eq!(
+            e.message,
+            "The folder /files/a has more than 200,000 files, more than PiDroid can list at once"
+        );
+    }
 }

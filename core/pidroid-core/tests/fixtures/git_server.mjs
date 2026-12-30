@@ -107,7 +107,7 @@ const option = name => process.argv.find(a => a.startsWith(`${name}=`))?.slice(n
 function finish(bare) {
   if (process.argv.includes("delta-bomb")) addDeltaBomb(bare);
   if (option("files")) addBranch(bare, "many", manyFiles(Number(option("files"))));
-  if (process.argv.includes("film")) addBranch(bare, "film", [["film.bin", crypto.randomBytes(300e6)]]);
+  if (process.argv.includes("film")) addBranch(bare, "film", [["media/film.bin", crypto.randomBytes(300e6)]]);
 }
 
 /**

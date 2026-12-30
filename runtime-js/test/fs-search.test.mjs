@@ -312,21 +312,19 @@ function envFinding(files, found) {
 const noMatch = { lines: [], matches: 0, more: false, bytesCut: false };
 
 test("what_grep_did_not_search_is_named", async () => {
-  const files = { "/files/a": "needle", "/files/b.bin": "\0", "/files/big": "", "/files/long": "" };
-  const found = { "/files/big": { skipped: "large" }, "/files/long": { ...noMatch, longLine: 3 } };
+  const files = { "/files/a": "needle", "/files/b.bin": "\0", "/files/long": "" };
+  const found = { "/files/long": { ...noMatch, longLine: 3 } };
   const env = envFinding(files, found);
   const notes = [
     "[not searched, binary: /files/b.bin]",
-    "[not searched, over 32MB in a shared folder: /files/big]",
     "[not searched, lines over 32MB (the first in each file): /files/long:3]",
   ];
   const r = await run("grep", { pattern: "needle" }, env);
   assert.equal(r.text, ["/files/a:1: needle", ...notes].join("\n"));
   assert.deepEqual(r.value.notSearched, {
-    count: 3,
+    count: 2,
     files: [
       { path: "/files/b.bin", reason: "binary" },
-      { path: "/files/big", reason: "large" },
       { path: "/files/long", reason: "longLine" },
     ],
   });
@@ -351,25 +349,17 @@ test("grep_past_its_limit_only_asks_whether_a_file_matches", async () => {
   assert.equal(r.details.truncated, true);
 });
 
-test("a_file_with_no_room_to_read_it_is_named", async () => {
-  const env = envFinding({ "/files/a": "needle", "/files/s": "" }, { "/files/s": { skipped: "busy" } });
-  const r = await run("grep", { pattern: "needle" }, env);
-  assert.equal(r.text, "/files/a:1: needle\n[not searched, no room beside other shared-folder reads (can be searched again): /files/s]");
-  assert.deepEqual(r.value.notSearched.files, [{ path: "/files/s", reason: "busy" }]);
-  assert.equal(r.value.truncated, true);
-});
-
 test("names_past_their_budget_are_counted", async () => {
   const files = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`/files/b${String(i).padStart(3, "0")}.bin`, "\0"]));
-  const r = await run("grep", { pattern: "needle" }, envFinding({ ...files, "/files/z": "" }, { "/files/z": { skipped: "large" } }));
-  const [first, binary, large] = r.text.split("\n");
+  const r = await run("grep", { pattern: "needle" }, envFinding({ ...files, "/files/z": "" }, { "/files/z": { ...noMatch, longLine: 3 } }));
+  const [first, binary, partly] = r.text.split("\n");
   assert.equal(first, "No matches found");
   assert.equal(binary, "[not searched, binary: /files/b000.bin, /files/b001.bin, /files/b002.bin and 197 more]");
-  // A file left out for its size is named before the binary ones take the room.
-  assert.equal(large, "[not searched, over 32MB in a shared folder: /files/z]");
+  // A file with a line left out is named before the binary ones take the room.
+  assert.equal(partly, "[not searched, lines over 32MB (the first in each file): /files/z:3]");
   assert.ok(m.utf8Length(r.text) < 1300, `${m.utf8Length(r.text)}`);
   assert.equal(r.value.notSearched.count, 201);
-  // A script gets the names the byte budget holds, the large file's among them.
+  // A script gets the names the byte budget holds, the partly searched file's among them.
   const { files: listed } = r.value.notSearched;
   assert.ok(listed.length > 4 && listed.length < 201, `${listed.length}`);
   assert.ok(listed.reduce((n, f) => n + m.utf8Length(f.path) + 2, 0) <= 1024);

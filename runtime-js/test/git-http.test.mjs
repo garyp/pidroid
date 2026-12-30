@@ -124,6 +124,77 @@ test("github_without_a_bound_token_is_retried_once_without_authorization", async
   }
 });
 
+/** A body as `_push` gives it: the lines before a pack, and what makes the pack. */
+function packBody(size, log = []) {
+  const make = async function* () {
+    log.push("open");
+    try {
+      for (let at = 0; at < size; at += 500_000) yield new Uint8Array(Math.min(500_000, size - at)).fill(7);
+      log.push("end");
+    } finally {
+      log.push("closed");
+    }
+  };
+  return [new Uint8Array([1, 2]), make];
+}
+const read = async body => (body instanceof ReadableStream ? new Uint8Array(await new Response(body).arrayBuffer()) : body);
+
+test("a_push_without_a_token_opens_the_pack_again", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    for (const size of [10, 5_000_000]) {
+      const log = [];
+      const seen = [];
+      globalThis.fetch = async (_url, init) => {
+        if (init.headers.authorization !== undefined) {
+          await init.body.cancel?.();
+          throw new Error("PlaceholderMisuse: pidroid-secret:github-token is only allowed as the whole value of its bound header");
+        }
+        seen.push(init.duplex, await read(init.body));
+        return new Response("ok", { status: 200 });
+      };
+      const http = m.fetchHttp(new AbortController().signal);
+      await http.request({ url: "https://github.com/o/r.git/git-receive-pack", method: "POST", headers: {}, body: packBody(size, log) });
+      assert.equal(seen[1].length, size + 2);
+      assert.deepEqual([...seen[1].subarray(0, 3)], [1, 2, 7]);
+      // A small one is sent whole, as git does it, and is at hand for the second try.
+      assert.equal(seen[0], size === 10 ? undefined : "half");
+      assert.deepEqual(log, size === 10 ? ["open", "end", "closed"] : ["open", "closed", "open", "end", "closed"]);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a_pack_that_cannot_be_made_or_sent", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    const http = m.fetchHttp(new AbortController().signal);
+    const request = body => http.request({ url: "http://x.test/r/git-receive-pack", method: "POST", headers: {}, body });
+    const says = {
+      "Network: request body timed out: the server takes no more of it": /The server stopped receiving/,
+      "Network: response headers timed out": /The server stopped sending/,
+      "Network: the server answered with a redirect (308), and a request body from a stream is sent only once": /has moved.*new address/,
+    };
+    for (const [message, text] of Object.entries(says)) {
+      const log = [];
+      globalThis.fetch = async (_url, init) => {
+        await init.body.cancel?.();
+        throw new Error(message);
+      };
+      await assert.rejects(request(packBody(3e6, log)), text);
+      assert.deepEqual(log, ["open", "closed"]);
+    }
+    globalThis.fetch = async (_url, init) => new Response(await read(init.body));
+    await assert.rejects(request([async function* () {
+      yield new Uint8Array(2e6);
+      throw new Error("an object is missing");
+    }]), /an object is missing/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 // What the agent is told about PiDroid's seeded source folder, which has a base tag and no remote-tracking refs: just
 // before pushing a new branch, fetch the remote's HEAD from that tag, or the whole tree is uploaded.
 test("a_new_branch_from_a_folder_with_no_tracking_refs_is_small_after_fetching_the_remotes_head", async () => {

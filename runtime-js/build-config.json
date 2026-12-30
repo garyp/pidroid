@@ -60,7 +60,17 @@
     {
       "file": "node_modules/isomorphic-git/index.js",
       "find": "const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });",
-      "replace": "await fs._original_unwrapped_fs?.objects?.merging?.(ourOid, baseOid, theirOid);\n  const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });"
+      "replace": "const hook = fs._original_unwrapped_fs?.objects?.mergeTree;\n  if (hook) return hook({ ourOid, baseOid, theirOid, dryRun, abortOnConflict }, contents => mergeFile({ branches: [baseName, ourName, theirName], contents }));\n  const ourTree = TREE({ ref: ourOid });\n  const baseTree = TREE({ ref: baseOid });"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "const tree = await GitIndexManager.acquire(\n      { fs, gitdir, cache, allowUnmerged: false },",
+      "replace": "const tree = await (fs._original_unwrapped_fs?.objects?.mergeTree ? (_, merge) => merge() : (...args) => GitIndexManager.acquire(...args))(\n      { fs, gitdir, cache, allowUnmerged: false },"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "const mergedTreeOid = await GitIndexManager.acquire(\n    { fs, gitdir, cache, allowUnmerged: false },",
+      "replace": "const mergedTreeOid = await (fs._original_unwrapped_fs?.objects?.mergeTree ? (_, merge) => merge() : (...args) => GitIndexManager.acquire(...args))(\n    { fs, gitdir, cache, allowUnmerged: false },"
     },
     {
       "file": "node_modules/isomorphic-git/index.js",

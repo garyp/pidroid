@@ -24,6 +24,8 @@
 //! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` and `vfs_move` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…`; a folder taken away with what it holds needs `write` on its contents (`/fs<folder>/`) |
 //! | `vfs_temp` | `write /fs/workspace/…` |
 //! | `vfs_glob_match` | none (touches no file) |
+//! | `vfs_open_writer` | `write /fs/…`; `read /fs/…` too for `r+` |
+//! | `vfs_writer_write`, `vfs_writer_close` with `commit`, `vfs_reader_read` of a writer | the writer's own, checked again without asking ([`writers`]) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
 //! Removing, or moving away, what the call itself created on a disk mount is a plain `write`,
@@ -43,7 +45,9 @@ mod ops;
 pub(crate) mod path;
 mod readers;
 mod shared;
+mod staging;
 mod watch;
+mod writers;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -58,16 +62,16 @@ use crate::broker::capability::{FsOp, Mode, Mount};
 use crate::broker::Request;
 use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
+use crate::disk_space::{Claim, DiskSpace, Space, RESERVE_BYTES};
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
-pub use readers::MAX_SHARED_READER_BYTES;
 #[cfg(feature = "test-hooks")]
 pub use shared::DirSharedFs;
 use shared::SharedAt;
-pub use shared::{SharedEntry, SharedFs, SharedKind, SharedStat};
+pub use shared::{Prepared, SharedEntry, SharedFs, SharedKind, SharedStat};
 pub use watch::MAX_WATCH_ENTRIES;
 
 /// Whether `name` can name a `/shared` tree: one VFS path segment (no `/`, not `.` or `..`, no
@@ -86,7 +90,7 @@ pub enum WatchBackend {
     Polling,
 }
 
-/// The shared cap of VFS handles: binary readers and watches together.
+/// The shared cap of VFS handles: readers, writers and watches together.
 pub const MAX_VFS_HANDLES: usize = 256;
 
 /// How the message of a write that found storage full ends.
@@ -205,6 +209,8 @@ pub struct Vfs {
     watch_backend: WatchBackend,
     /// The provider of `/shared`; without one `/shared` does not exist.
     shared: Option<Arc<dyn SharedFs>>,
+    /// The free storage that every write of a file takes its room from.
+    disk: DiskSpace,
     /// The data directory's lock, held until the last owner of this VFS (an in-flight
     /// blocking closure included) is gone.
     _data_dir: Option<Arc<DataDir>>,
@@ -226,31 +232,37 @@ impl Vfs {
             handles: Mutex::new(Handles::default()),
             watch_backend,
             shared: None,
+            disk: DiskSpace::default(),
             _data_dir: None,
         })
     }
 
     /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) and `/shared` over `shared`
-    /// (if any), that keeps the data directory (and its lock) open while it lives.
+    /// (if any), that keeps the data directory (and its lock) open while it lives and takes the
+    /// room of its writes from `disk`.
     pub fn in_data_dir(
         data_dir: Arc<DataDir>,
         broker: Arc<Broker>,
         watch_backend: WatchBackend,
         shared: Option<Arc<dyn SharedFs>>,
+        disk: DiskSpace,
     ) -> Arc<Self> {
         let vfs = Self::new(data_dir.vfs_root(), broker, watch_backend);
         let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
         vfs._data_dir = Some(data_dir);
         vfs.shared = shared;
+        vfs.disk = disk;
+        vfs.sweep_staging();
         Arc::new(vfs)
     }
 
     /// The `vfs_*` host functions.
     pub fn host_fns(self: Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
-        // The two byte paths take or attach buffers; every other op is JSON only and refuses
-        // a request that carries any.
+        // The byte paths take or attach buffers; every other op is JSON only and refuses a
+        // request that carries any.
         t.insert("vfs_write".to_string(), self.host_fn(ops::write));
+        t.insert("vfs_writer_write".to_string(), self.host_fn(writers::write));
         t.insert(
             "vfs_reader_read".to_string(),
             refuse_bufs(self.host_fn(readers::read)),
@@ -281,6 +293,8 @@ impl Vfs {
         add("vfs_open_reader", readers::open);
         add("vfs_reader_info", readers::info);
         add("vfs_reader_close", readers::close);
+        add("vfs_open_writer", writers::open);
+        add("vfs_writer_close", writers::close);
         add("vfs_watch", watch::watch);
         add("vfs_watch_stop", watch::stop);
         // `json_host_fn`: refuses buffers too.
@@ -450,6 +464,19 @@ impl Vfs {
         true
     }
 
+    /// [`Vfs::make_folders`] for the folder that holds `disk` (VFS path `vfs`).
+    pub(crate) fn make_parents(
+        &self,
+        disk: &Path,
+        vfs: &str,
+        call: Option<&str>,
+    ) -> std::io::Result<()> {
+        match (disk.parent(), vfs.rsplit_once('/')) {
+            (Some(parent), Some((above, _))) => self.make_folders(parent, above, call),
+            _ => Ok(()),
+        }
+    }
+
     /// Creates the folder `disk` (VFS path `vfs`) and its missing parents, recording for the
     /// call each one it creates, one at a time so that none made by another is claimed. An
     /// existing `disk` is left to the caller's next step.
@@ -556,12 +583,11 @@ impl Vfs {
                 r.vfs
             ))
         };
-        if r.shared().is_some() {
-            // Not counted against the reader budget (surface media has its own stage slots).
-            let (bytes, _, _) = shared::read(self, &r, max, false)?;
-            return Ok(bytes);
-        }
-        let file = ops::open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
+        let file = if r.shared().is_some() {
+            shared::open(self, &r)?.0
+        } else {
+            ops::open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?
+        };
         let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
         if !meta.is_file() {
             return Err(FsError::invalid(format!("{}: not a file", r.vfs)));
@@ -595,14 +621,34 @@ impl Vfs {
         Ok((mtime, meta.len()))
     }
 
+    /// Whether `space` is that of the storage this VFS is on. Android serves a picked folder on
+    /// the phone's storage through a file system of its own, which reports the same size.
+    pub(crate) fn is_own_storage(&self, space: Space) -> bool {
+        std::fs::File::open(&self.root)
+            .and_then(|f| Space::of(&f))
+            .is_ok_and(|own| own.total == space.total)
+    }
+
+    /// Room for writing `bytes` more to `what` (a VFS path), held while it is written: "storage
+    /// is full" when the write would take of the core's reserve ([`DiskSpace::claim`]).
+    pub(crate) fn claim(&self, what: &str, bytes: u64) -> Result<Claim, FsError> {
+        self.disk.claim(&self.root, bytes).map_err(|_| {
+            // Not the file system's own refusal: it says whose limit this is.
+            FsError::storage_full(&format!(
+                "{what}: PiDroid keeps {} MB free for its own data",
+                RESERVE_BYTES >> 20
+            ))
+        })
+    }
+
     fn mount_root(&self, m: Mount) -> PathBuf {
         self.root.join(&m.as_str()[1..])
     }
 
-    /// Closes every reader (its runtime is gone), freeing the `/shared` reader budget even
-    /// while something still holds this VFS.
-    pub(crate) fn close_readers(&self) {
-        self.handles().close_readers();
+    /// Closes every reader and writer (their runtime is gone), even while something still holds
+    /// this VFS.
+    pub(crate) fn close_files(&self) {
+        self.handles().close_files();
     }
 
     pub(crate) fn handles(&self) -> std::sync::MutexGuard<'_, Handles> {

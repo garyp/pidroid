@@ -25,6 +25,24 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
     Ok(s.f_bavail.saturating_mul(s.f_frsize))
 }
 
+/// Free and total bytes of a file system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+impl Space {
+    /// Those of the file system that holds the open `file` (`fstatvfs`).
+    pub fn of(file: &std::fs::File) -> io::Result<Self> {
+        let s = rustix::fs::fstatvfs(file)?;
+        Ok(Self {
+            free: s.f_bavail.saturating_mul(s.f_frsize),
+            total: s.f_blocks.saturating_mul(s.f_frsize),
+        })
+    }
+}
+
 /// Where free space is read from (the file system, or a test's answer), and what is claimed of it. Clones share both.
 #[derive(Clone)]
 pub struct DiskSpace(Arc<Inner>);

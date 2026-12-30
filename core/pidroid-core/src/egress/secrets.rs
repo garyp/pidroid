@@ -253,6 +253,8 @@ pub struct PreparedRequest {
     pub url: Url,
     pub headers: Vec<PreparedHeader>,
     pub body: Option<Vec<u8>>,
+    /// The body is made while it is sent, and `body` is empty. A hop whose body has to be read first refuses it.
+    pub streamed: bool,
     /// The provider the request names in its tag header ([`PROVIDER_TAG`]), removed from
     /// `headers` by the first hop's check ([`hop_claim`]); later hops keep it. Never sent.
     pub provider_tag: Option<String>,
@@ -261,7 +263,7 @@ pub struct PreparedRequest {
 /// The placeholder found at the first marker in `hay` (`pidroid-secret:` plus the name
 /// characters after it), for naming it in an error. Never contains anything but the
 /// placeholder itself, so a secret cannot end up in the message.
-fn placeholder_in(hay: &[u8]) -> Option<String> {
+pub(super) fn placeholder_in(hay: &[u8]) -> Option<String> {
     let marker = PLACEHOLDER_MARKER.as_bytes();
     let at = hay.windows(marker.len()).position(|w| w == marker)?;
     let name: String = hay[at + marker.len()..]
@@ -484,6 +486,15 @@ fn misuse(placeholder: String, place: impl Into<String>, where_: impl fmt::Displ
     }
 }
 
+/// The refusal of a streamed body in which `placeholder` was found after its first bytes had been sent.
+pub(super) fn body_misuse(placeholder: String) -> EgressError {
+    misuse(
+        placeholder,
+        "body",
+        "is not allowed in the request body. The request was ended there; the server may have acted on what it got",
+    )
+}
+
 /// Applies the placeholder rule to `req` for its current origin, substituting bound header
 /// placeholders in place. Headers already substituted (on an earlier hop) are left alone, so
 /// calling it again after a redirect re-scans everything else.
@@ -654,6 +665,7 @@ mod tests {
                 .map(|(n, v)| PreparedHeader::new(*n, *v))
                 .collect(),
             body: body.map(<[u8]>::to_vec),
+            streamed: false,
             provider_tag: None,
         }
     }

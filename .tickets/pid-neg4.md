@@ -1,6 +1,6 @@
 ---
 id: pid-neg4
-status: in_progress
+status: closed
 deps: []
 links: [pid-ruzu]
 created: 2026-12-28T20:55:52Z
@@ -22,3 +22,11 @@ A push of a 100 MB file succeeds without holding it in memory.
 **2026-12-29T13:53:43Z**
 
 Limits audit: the request body needs streaming and the 60 s header timeout needs to be idle-based, together. Now under epic-tag limits; see docs/superpowers/references/2026-12-29-limits-audit.md.
+
+**2026-12-29T21:32:27Z**
+
+Built on branch claude/project-thread-ho193m, not merged. Measured in a debug build: 100 MB pushed with the runtime's peak at 49 MiB; 90 MB over 2 Mbit/s in 366 s, peak 52 MiB; 64 files of 900 kB from an Android emulator to the mock GitHub in 34 s. Not checked against github.com: no token that can push was at hand.
+
+**2026-12-30T09:36:00Z**
+
+Done in PR #448.

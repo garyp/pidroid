@@ -1,12 +1,13 @@
 // Stores new objects as files of their own (https://git-scm.com/docs/gitrepository-layout, "objects"), in pieces.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { Hasher } from "pidroid:bytes";
 import { deflateTo } from "./entries.ts";
-import { isShared, must, Output, Pages } from "./files.ts";
+import { must, Output, Pages, TEMPORARY } from "./files.ts";
 import type { ObjectStore } from "./objects.ts";
 import type { Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
+import type { Changes } from "./stopped.ts";
 
 /** A repository at work: what most of the git tool's own commands need. */
 export interface Repo {
@@ -17,6 +18,8 @@ export interface Repo {
   gitdir: string;
   store: ObjectStore;
   pace: Pace;
+  /** What a command that moves the branch last has changed so far. */
+  changes?: Changes | undefined;
 }
 
 const PIECE = 256 << 10;
@@ -27,24 +30,24 @@ const SMALL = 1 << 20;
 async function store({ env, context, gitdir, pace }: Repo, oid: string, source: AsyncIterable<Uint8Array>): Promise<void> {
   const folder = `${gitdir}/objects/${oid.slice(0, 2)}`;
   const path = `${folder}/${oid.slice(2)}`;
-  const file = new Output(env, `${gitdir}/objects/tmp_obj_${Math.random().toString(36).slice(2, 12)}`, context);
+  const file = new Output(env, `${gitdir}/objects/${TEMPORARY}obj_${Math.random().toString(36).slice(2, 12)}`, context);
   try {
     await deflateTo(async write => {
       for await (const b of source) await write(b);
     }, b => file.add(b), pace);
     must(await env.createDir(folder, { recursive: true }, context));
-    await file.finish(path);
-    if (!isShared(gitdir)) must(await env.renameFile(file.path, path, context));
+    await file.place(path);
   } catch (e) {
-    await env.remove(file.path, { force: true }, withoutAbortSignal(context));
+    await file.discard();
     throw e;
   }
 }
 
 const header = (type: string, size: number): Uint8Array => new TextEncoder().encode(`${type} ${size}\0`);
 
+/** `parts` in pieces of up to `PIECE`: a large one by itself takes longer to deflate than a slow phone's CPU slice. */
 async function* pieces(...parts: Uint8Array[]): AsyncGenerator<Uint8Array> {
-  yield* parts;
+  for (const part of parts) for (let at = 0; at < part.length; at += PIECE) yield part.subarray(at, at + PIECE);
 }
 
 /** Stores an object held in memory, if the repository lacks it, and gives its id. */

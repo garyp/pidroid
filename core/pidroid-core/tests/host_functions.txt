@@ -16,6 +16,7 @@ ext_runtime_tools
 fetch_abort
 fetch_open
 fetch_read
+fetch_write
 html_text
 image_prepare
 mcp_config
@@ -65,6 +66,7 @@ vfs_list_files
 vfs_mkdir
 vfs_move
 vfs_open_reader
+vfs_open_writer
 vfs_reader_close
 vfs_reader_info
 vfs_reader_read
@@ -76,4 +78,6 @@ vfs_watch
 vfs_watch_next
 vfs_watch_stop
 vfs_write
+vfs_writer_close
+vfs_writer_write
 wake_changed

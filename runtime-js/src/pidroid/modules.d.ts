@@ -66,6 +66,7 @@ declare module "pidroid:files" {
   export const resolvePath: Files["resolvePath"];
   export const envFs: Files["envFs"];
   export type NodeFsPromises = import("./files.ts").NodeFsPromises;
+  export type FileHandle = import("./files.ts").FileHandle;
   export type GrepFileOptions = import("../vfs-env.ts").GrepFileOptions;
   export type GrepFileLine = import("../vfs-env.ts").GrepFileLine;
   export type GrepFileResult = import("../vfs-env.ts").GrepFileResult;

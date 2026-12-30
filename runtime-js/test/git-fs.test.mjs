@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
@@ -331,4 +333,228 @@ test("a_queued_read_rejects_when_its_call_is_aborted", async () => {
     await Promise.all(reads);
   }
   assert.equal(await settled(holding[4].readFile("/r")), "late");
+});
+
+// ---- `open` and its `FileHandle` ----
+
+/** `envFs` over the VFS's host functions, answered from a new directory with an empty `files/`. */
+function vfsSetup(ext = "git") {
+  const root = fs.mkdtempSync(path.join(tmp, "handles-"));
+  fs.mkdirSync(path.join(root, "files"));
+  const host = vfsHostOver(root);
+  useHost(host);
+  return { root, host, fs: m.bindFiles(ext).envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT).promises };
+}
+
+/** Runs `calls` with a handle and gives each call's result, or the code it failed with. */
+async function trace(open, calls) {
+  const out = [];
+  const note = async p => {
+    try {
+      const r = await p;
+      out.push(r?.buffer ? { ...r, buffer: Buffer.from(r.buffer).toString("latin1") } : r?.isFile ? { size: r.size, file: r.isFile(), dir: r.isDirectory() } : r);
+    } catch (e) {
+      out.push(e.code);
+    }
+  };
+  let h;
+  try {
+    h = await open();
+  } catch (e) {
+    return [e.code];
+  }
+  for (const call of calls) await note(call(h));
+  await h.close();
+  return out;
+}
+
+const text = s => new TextEncoder().encode(s);
+
+test("a_handle_matches_node", async () => {
+  const { root, fs: f } = vfsSetup();
+  const generic = setup();
+  const calls = {
+    reads: [
+      h => h.stat(),
+      h => h.read(new Uint8Array(4), 0, 4, null),
+      h => h.read(new Uint8Array(4)),
+      h => h.read(new Uint8Array(6), 1, 3, 2),
+      h => h.read(new Uint8Array(4), 2),
+      h => h.read(new Uint8Array(8), 0, 8, 6),
+      h => h.read(new Uint8Array(4), 0, 4, 100),
+      h => h.read(new Uint8Array(4), 0, 0),
+      h => h.read(new Uint8Array(4), 5),
+      h => h.read(new Uint8Array(4), 0, 5),
+      h => h.read(new Uint8Array(4), 0, -1),
+    ],
+    writes: [
+      h => h.write(text("abcd")),
+      h => h.write(text("wxyz"), 1, 2),
+      h => h.write(text("Q"), 0, 1, 1),
+      h => h.write(text("!")),
+      h => h.write(text("end"), 0, 3, 12),
+      h => h.write(text("no"), 3),
+      h => h.write(text("no"), 0, 3),
+      h => h.stat(),
+      h => h.read(new Uint8Array(4), 0, 4, 0),
+    ],
+  };
+  const cases = [["r", "reads"], ["r", "writes"], ["r+", "reads"], ["r+", "writes"], ["w", "writes"], ["wx", "writes"], ["a", "writes"], [undefined, "reads"]];
+  for (const before of ["0123456789", undefined]) {
+    for (const [flag, kind] of cases) {
+      const node = path.join(tmp, "node-file");
+      const ours = path.join(root, "files/a");
+      for (const at of [node, ours]) {
+        fs.rmSync(at, { force: true });
+        if (before !== undefined) fs.writeFileSync(at, before);
+      }
+      const want = await trace(() => fs.promises.open(node, flag), calls[kind]);
+      const got = await trace(() => f.open("/files/a", flag), calls[kind]);
+      const name = `${flag} ${kind} ${before === undefined ? "on nothing" : "on a file"}`;
+      assert.deepEqual(got, want, name);
+      assert.equal(fs.existsSync(ours), fs.existsSync(node), name);
+      if (fs.existsSync(node)) assert.equal(fs.readFileSync(ours, "latin1"), fs.readFileSync(node, "latin1"), name);
+    }
+  }
+  assert.equal(await code(f.open("/files", "r")), "EISDIR");
+  assert.equal(await code(f.open("/files", "w")), "EISDIR");
+  assert.equal(await code(f.open("/files/no/a", "w")), "ENOENT");
+  await assert.rejects(f.open("/files/a", "rw"), { code: "ERR_INVALID_ARG_VALUE" });
+
+  // Over an environment that is not PiDroid's, a handle writes only at its end.
+  const at = `${generic.root}/g`;
+  const h = await generic.fs.open(at, "w");
+  assert.deepEqual((await h.write(text("ab"))).bytesWritten, 2);
+  assert.deepEqual((await h.write(text("cd"), 0, 2, 2)).bytesWritten, 2);
+  assert.equal(await code(h.write(text("x"), 0, 1, 0)), "ENOTSUP");
+  assert.equal((await h.stat()).size, 4);
+  await h.close();
+  assert.equal(fs.readFileSync(at, "utf8"), "abcd");
+  const r = await generic.fs.open(at, "r+");
+  const got = await r.read(new Uint8Array(2), 0, 2, 2);
+  assert.equal(new TextDecoder().decode(got.buffer), "cd");
+  await r.write(text("e"), 0, 1, 4);
+  await r.close();
+  assert.equal(fs.readFileSync(at, "utf8"), "abcde");
+  assert.equal(await code(generic.fs.open(at, "wx")), "EEXIST");
+  assert.equal(await code(generic.fs.open(`${at}-no`, "r+")), "ENOENT");
+});
+
+test("a_closed_handle_is_ebadf_and_closes_twice", async () => {
+  const { host, fs: f } = vfsSetup();
+  const h = await f.open("/files/a", "w");
+  // A close waits for what was asked before it.
+  const written = h.write(text("abc"));
+  await h.close();
+  assert.equal((await written).bytesWritten, 3);
+  assert.equal((await f.stat("/files/a")).size, 3);
+  assert.equal(await code(h.write(text("x"))), "EBADF");
+  assert.equal(await code(h.read(new Uint8Array(1))), "EBADF");
+  assert.equal(await code(h.stat()), "EBADF");
+  await h.close();
+  assert.equal(host.openFiles, 0);
+});
+
+test("the_seventeenth_open_handle_is_emfile", async () => {
+  const { host, fs: f } = vfsSetup("handles16");
+  await f.writeFile("/files/a", "x");
+  const open = await Promise.all(Array.from({ length: 16 }, () => f.open("/files/a")));
+  assert.equal(await code(f.open("/files/a")), "EMFILE");
+  // Reads of whole files have turns of their own.
+  assert.equal(await f.readFile("/files/a", "utf8"), "x");
+  // A handle that could not be opened, or was closed, takes no place.
+  await open.pop().close();
+  assert.equal(await code(f.open("/files/none")), "ENOENT");
+  open.push(await f.open("/files/a"));
+  // All extensions together have 64.
+  const others = [];
+  for (let n = 0; n < 3; n++) {
+    const other = m.bindFiles(`other${n}`).envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT).promises;
+    others.push(...(await Promise.all(Array.from({ length: 16 }, () => other.open("/files/a")))));
+  }
+  const last = m.bindFiles("last").envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT).promises;
+  assert.equal(await code(last.open("/files/a")), "EMFILE");
+  await Promise.all([...open, ...others].map(h => h.close()));
+  await (await last.open("/files/a")).close();
+  assert.equal(host.openFiles, 0);
+});
+
+test("a_collected_handle_is_closed", async () => {
+  v8.setFlagsFromString("--expose_gc");
+  const gc = vm.runInNewContext("gc");
+  const { host, fs: f } = vfsSetup("collected");
+  await f.writeFile("/files/a", "x");
+  await (async () => {
+    for (let i = 0; i < 16; i++) await f.open("/files/a", i % 2 ? "r" : "r+");
+  })();
+  assert.equal(await code(f.open("/files/a")), "EMFILE");
+  for (let i = 0; i < 50 && host.openFiles > 0; i++) {
+    gc();
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.equal(host.openFiles, 0);
+  await (await f.open("/files/a")).close();
+});
+
+test("a_file_over_one_message_is_written_in_pieces_and_put_in_place_at_the_end", async () => {
+  const { root, host, fs: f } = vfsSetup();
+  const at = path.join(root, "files/big");
+  fs.writeFileSync(at, "old");
+  const size = (32 << 20) + 5;
+  const bytes = new Uint8Array(size).map((_, i) => i * 7);
+  const seen = [];
+  const write = host.vfs_writer_write;
+  host.vfs_writer_write = (json, bufs) => {
+    seen.push([bufs[0].length, fs.readFileSync(at, "utf8")]);
+    return write(json, bufs);
+  };
+  await f.writeFile("/files/big", bytes);
+  assert.ok(seen.length > 1 && seen.every(([n, old]) => n <= 32 << 20 && old === "old"));
+  assert.ok(Buffer.from(bytes).equals(fs.readFileSync(at)));
+  assert.ok(Buffer.from(bytes).equals(Buffer.from(await f.readFile("/files/big"))));
+  // Text too, with a pair of surrogates over a cut.
+  const long = `${"a".repeat((8 << 20) - 1)}\u{1F600}${"é".repeat(13 << 20)}`;
+  await f.writeFile("/files/big", long);
+  assert.ok(fs.readFileSync(at, "utf8") === long);
+  assert.ok((await f.readFile("/files/big", "utf8")) === long);
+  // A piece that fails leaves the file as it was, and nothing open.
+  host.vfs_writer_write = async () => [JSON.stringify({ ok: false, error: { code: "unknown", message: "/files/big: your phone's storage is full" } }), []];
+  await assert.rejects(f.writeFile("/files/big", bytes), /your phone's storage is full$/);
+  assert.ok(fs.readFileSync(at, "utf8") === long);
+  assert.equal(host.openFiles, 0);
+  assert.deepEqual(fs.readdirSync(root), ["files"]);
+  // An addition goes in pieces as well.
+  const { root: r2, fs: f2 } = vfsSetup();
+  const env = new m.VfsExecutionEnv("/files");
+  await f2.writeFile("/files/b", "x");
+  assert.ok((await env.appendFile("/files/b", bytes, m.BACKGROUND_CONTEXT)).ok);
+  assert.equal(fs.statSync(path.join(r2, "files/b")).size, size + 1);
+});
+
+// A document in `/shared` is saved when its handle closes. After a write that failed, or once the call was stopped, it
+// is left as it was, and the close says why.
+test("a_staged_handle_that_failed_is_not_put_in_place", async () => {
+  const { root, host } = vfsSetup();
+  const controller = new AbortController();
+  const ctx = { abortSignal: controller.signal, value: () => undefined };
+  const f = envFs(new m.VfsExecutionEnv("/files"), ctx).promises;
+  const at = path.join(root, "files/a");
+  fs.writeFileSync(at, "old");
+  const [openWriter, write] = [host.vfs_open_writer, host.vfs_writer_write];
+  // Every file is staged here, as in `/shared`.
+  host.vfs_open_writer = (json, bufs) => openWriter(json.replace('"flag":"w"', '"flag":"replace"'), bufs);
+  const h = await f.open("/files/a", "w");
+  await h.write(text("new"));
+  host.vfs_writer_write = async () => [JSON.stringify({ ok: false, error: { code: "unknown", message: "/files/a: your phone's storage is full" } }), []];
+  await assert.rejects(h.write(text("more")), /your phone's storage is full$/);
+  host.vfs_writer_write = write;
+  await assert.rejects(h.close(), /your phone's storage is full$/);
+  await h.close();
+  assert.equal(fs.readFileSync(at, "utf8"), "old");
+  const stopped = await f.open("/files/a", "w");
+  await stopped.write(text("new"));
+  controller.abort();
+  assert.equal(await code(stopped.close()), "ABORT_ERR");
+  assert.equal(fs.readFileSync(at, "utf8"), "old");
+  assert.equal(host.openFiles, 0);
 });

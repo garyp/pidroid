@@ -1916,6 +1916,8 @@
   const kSetBody = Symbol("setBody");
   const kConsume = Symbol("consume");
   const kCloneBody = Symbol("cloneBody");
+  const kTakeStream = Symbol("takeStream");
+  const kIsStream = Symbol("isStream");
   /** `{ src, type }` for a body init: src is null, a Uint8Array or a ReadableStream. */
   const extractBody = (body) => {
     if (body == null) return { src: null, type: null };
@@ -1928,7 +1930,8 @@
     if (body instanceof ReadableStream) return { src: body, type: null };
     throw new TypeError("Unsupported body type (FormData is not available)");
   };
-  const readAll = async (stream) => {
+  /** All of `stream`. `grown` is told the size after each chunk; what it throws cancels the stream. */
+  const readAll = async (stream, grown) => {
     const reader = stream.getReader();
     const parts = [];
     let n = 0;
@@ -1939,6 +1942,12 @@
         const bytes = value instanceof Uint8Array ? value : toBytes(value, "body chunk");
         parts.push(bytes);
         n += bytes.length;
+        try {
+          grown?.(n);
+        } catch (e) {
+          reader.cancel(e).catch(() => {});
+          throw e;
+        }
       }
     } finally {
       reader.releaseLock();
@@ -1973,16 +1982,28 @@
       }
       return this.#stream;
     }
+    /** Whether the body was given as a stream, and not as bytes. */
+    get [kIsStream]() {
+      return this.#src instanceof ReadableStream;
+    }
     get bodyUsed() {
       return this.#used || (this.#stream !== null && this.#stream[kDisturbed]);
     }
-    async [kConsume]() {
+    #use() {
       if (this.bodyUsed) throw new TypeError("Body has already been consumed");
       if (this.#stream?.locked) throw new TypeError("Body is locked");
       this.#used = true;
+    }
+    async [kConsume](grown) {
+      this.#use();
       if (this.#src === null) return new Uint8Array(0);
       if (this.#stream === null) return this.#src.slice();
-      return readAll(this.#stream);
+      return readAll(this.#stream, grown);
+    }
+    /** The stream that is this body, for its one reader. */
+    [kTakeStream]() {
+      this.#use();
+      return this.#stream;
     }
     /** A body source for a clone; a stream body is teed and this side keeps one branch. */
     [kCloneBody]() {
@@ -2019,6 +2040,8 @@
     return httpMethods.has(up) ? up : m;
   };
   const kSignal = Symbol("signal");
+  /** Set on a `Request` whose body is a stream that is sent as it is read (`duplex: "half"`). */
+  const kSendsStream = Symbol("sendsStream");
   class Request extends BodyBase {
     #method = "GET";
     #url;
@@ -2028,7 +2051,11 @@
     constructor(input, init) {
       super();
       init = init ?? {};
+      if (init.duplex !== undefined && init.duplex !== "half") {
+        throw new TypeError(`Request: duplex "${init.duplex}" is not supported; it is "half"`);
+      }
       let src = null;
+      let half = init.duplex === "half";
       this[kSignal] = null;
       if (input instanceof Request) {
         this.#url = input.url;
@@ -2036,7 +2063,11 @@
         this.#headers = new Headers(input.headers);
         this.#redirect = input.redirect;
         this[kSignal] = input[kSignal];
-        if (init.body === undefined) src = input[kCloneBody]();
+        if (init.body === undefined) {
+          half ||= input[kSendsStream];
+          // The standard's: the body goes over to this request. A whole body, or a stream read whole first, is copied.
+          src = half && input[kIsStream] ? input[kTakeStream]() : input[kCloneBody]();
+        }
       } else {
         this.#url = new URL(String(input)).href;
         this.#headers = new Headers();
@@ -2061,7 +2092,9 @@
         throw new TypeError("Request with GET/HEAD method cannot have body");
       }
       this[kSetBody](src);
+      this[kSendsStream] = half && src instanceof ReadableStream;
     }
+    get duplex() { return "half"; }
     get method() { return this.#method; }
     get url() { return this.#url; }
     get headers() { return this.#headers; }
@@ -2073,6 +2106,7 @@
     clone() {
       const r = new Request(this, { body: null });
       r[kSetBody](this[kCloneBody]());
+      r[kSendsStream] = this[kSendsStream];
       return r;
     }
     get [Symbol.toStringTag]() { return "Request"; }
@@ -2203,17 +2237,70 @@
 
   const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
+  /** The most bytes of a body sent whole: what one host call carries (`MAX_CALL_BYTES`). */
+  const MAX_WHOLE_BODY = 32 << 20;
+  /** The most bytes of one `fetch_write`. */
+  const MAX_BODY_CHUNK = 1 << 20;
+  const wholeBodyFits = (n) => {
+    // The whole is copied from its parts.
+    if (n <= MAX_WHOLE_BODY && (N.heapHasRoom?.(n) ?? true)) return;
+    const why = n > MAX_WHOLE_BODY ? "is over 32 MiB, the most that fetch sends whole" : "does not fit in memory";
+    throw new TypeError(`fetch: the request body ${why}. Pass duplex: "half" to send a stream as it is read.`);
+  };
+
+  /**
+   * Sends `stream` as the body of the request `requestId`, reading a chunk once the connection has taken the one
+   * before. `cancel(reason)` ends it. What the stream fails with goes to `failed`.
+   */
+  const sendStream = (stream, requestId, failed) => {
+    const reader = stream.getReader();
+    let over = false;
+    const cancel = (reason) => {
+      if (over) return;
+      over = true;
+      reader.cancel(reason).catch(() => {});
+    };
+    const write = async (bytes, done) => {
+      const [{ open }] = await hostCall("fetch_write", { requestId, done, data: bytes === null ? null : { $buf: 0 } }, bytes === null ? [] : [bytes]);
+      // The server has answered, or the request has failed.
+      if (!open) cancel(new TypeError("fetch: the request is over"));
+    };
+    const run = async () => {
+      // Without bytes: settles when the request is allowed and its connection wants the first ones.
+      await write(null, false);
+      while (!over) {
+        const { done, value } = await reader.read();
+        // A cancelled stream reads as one that has ended, and must not end the body.
+        if (over) return;
+        if (done) {
+          over = true;
+          await write(null, true);
+          return;
+        }
+        const bytes = value instanceof Uint8Array ? value : toBytes(value, "body chunk");
+        for (let at = 0; at < bytes.length && !over; at += MAX_BODY_CHUNK) await write(bytes.subarray(at, at + MAX_BODY_CHUNK), false);
+      }
+    };
+    run().catch((e) => {
+      cancel(e);
+      failed(e);
+    });
+    return cancel;
+  };
+
   async function fetch(input, init) {
     const req = new Request(input, init);
     const signal = req[kSignal];
     const call = callOf(signal);
     signal?.throwIfAborted();
-    const body = req.body === null ? null : await req[kConsume]();
+    const stream = req[kSendsStream] ? req[kTakeStream]() : null;
+    const body = stream !== null || req.body === null ? null : await req[kConsume](wholeBodyFits);
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
       let state = "pending"; // "open" once the response arrived, "done" once finished
       let id = null;
       let controller = null;
+      let cancelBody = () => {};
       const token = {};
       const requestId = crypto.randomUUID();
       const finish = () => {
@@ -2226,6 +2313,7 @@
           // fetch_open is still in flight: cancel it (a result that arrives anyway is released).
           state = "done";
           fetchAbortPending(requestId);
+          cancelBody(signal.reason);
           reject(signal.reason);
         } else if (state === "open") {
           finish();
@@ -2238,7 +2326,7 @@
         method: req.method,
         url: req.url,
         headers: req.headers[kHeaderList],
-        body: body === null ? null : { $buf: 0 },
+        body: stream !== null ? { stream: true } : body === null ? null : { $buf: 0 },
         requestId,
         ...(call === undefined ? {} : { call }),
         ...(req.redirect === "follow" ? {} : { redirect: "manual" }),
@@ -2304,6 +2392,14 @@
           reject(e);
         },
       );
+      if (stream === null) return;
+      cancelBody = sendStream(stream, requestId, (e) => {
+        if (state !== "pending") return;
+        state = "done";
+        signal?.removeEventListener("abort", onAbort);
+        fetchAbortPending(requestId);
+        reject(e);
+      });
     });
   }
   define("fetch", fetch);

@@ -83,6 +83,20 @@ test("move renames without replacing", async () => {
   assert.deepEqual(calls, [["vfs_move", { from: "/workspace/p/a.md", to: "/workspace/p/old/a.md", call: "lease" }]]);
 });
 
+test("edit refuses a file it could not hold", async () => {
+  const table = {};
+  let size = (32 << 20) + 1;
+  for (const [name, value] of Object.entries({
+    vfs_info: () => ({ name: "a.md", path: "/files/a.md", kind: "file", size, mtimeMs: 1 }),
+    vfs_canonical: () => "/files/a.md",
+    vfs_exists: () => true,
+    vfs_open_reader: () => assert.fail("it is not read"),
+  })) table[name] = async () => encode({ ok: true, value: value() });
+  useHost(table);
+  const edit = { path: "/files/a.md", edits: [{ oldText: "a", newText: "b" }] };
+  await assert.rejects(run("edit", edit), { message: "/files/a.md is 34 MB. PiDroid can edit files up to 32 MB." });
+});
+
 test("a refusal is the call's error", async () => {
   host({ code: "invalid", message: "/workspace/p/b: already exists" });
   await assert.rejects(run("move", { from: "a", to: "b" }), /already exists/);

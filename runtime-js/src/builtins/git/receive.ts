@@ -1,12 +1,12 @@
 // Receives a git pack of any size into a repository, and writes its index (https://git-scm.com/docs/pack-format), as
 // `git index-pack` does. The pack goes to storage as it arrives; what is held in memory is tables of about 50 bytes an
 // object, a page cache, and the bases of deltas still to come, all within one budget.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { crc32, Hasher, Inflater } from "pidroid:bytes";
 import { applyDelta, checkMade, deltaResult, streamDelta } from "./delta.ts";
 import { deflateTo, entryHeader, header, headerAt, HEADER_MAX, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, readHeader, REF_DELTA, TYPES, type Sink } from "./entries.ts";
-import { BASE_CACHE_MIN, baseCache, isShared, isStorageFull, must, openBase, Output, Pages, sizeText, TooLarge } from "./files.ts";
+import { BASE_CACHE_MIN, baseCache, isStorageFull, must, openBase, Output, Pages, removeStale, sizeText, TEMPORARY, TooLarge } from "./files.ts";
 import { CHECK_ITEMS, type Pace } from "./pace.ts";
 import { compareAt, lowerBound, sortByOid } from "./sort.ts";
 
@@ -29,13 +29,10 @@ const MAX_DEPTH = 4096;
  * can be far larger than what the server sends.
  */
 const MAX_TEMPORARY = 4 * 2 ** 30;
-/** How old a temporary file is when no receive can still be writing it. */
-const STALE_MS = 3_600_000;
 
 const TOO_MANY =
   "This repository's history has more than 1.5 million objects, which is more than PiDroid can clone yet. Clone it with less history, for example depth 1.";
 const TOO_MUCH_TEMPORARY = "Unpacking this repository takes more than 4 GB of temporary files, which is PiDroid's safety limit.";
-const SHARED_TOO_LARGE = "A repository in /shared can be up to 32 MB. Clone it into /files.";
 
 const CHECK = CHECK_ITEMS - 1;
 
@@ -121,7 +118,7 @@ interface Content {
   type: string;
   size: number;
   bytes?: Uint8Array;
-  path?: string;
+  file?: Output;
   /** How many deltas it is made from, one on the other. */
   depth: number;
 }
@@ -129,7 +126,7 @@ interface Content {
 /** What one receive works with. */
 class Job {
   /** The files it has made. They are removed at its end, but for those it says to `keep`. */
-  private readonly made = new Set<string>();
+  private readonly made = new Set<Output>();
   private next = 0;
   private open: { path: string; pages: Pages; cache: number } | undefined;
   readonly z = new Inflater();
@@ -145,28 +142,14 @@ class Job {
 
   /** A new temporary file. */
   output(what: string): Output {
-    const path = `${this.dir}/tmp_${what}_${Math.random().toString(36).slice(2, 10)}${this.next++}`;
-    this.made.add(path);
-    return new Output(this.env, path, this.context, SHARED_TOO_LARGE);
+    const path = `${this.dir}/${TEMPORARY}${what}_${Math.random().toString(36).slice(2, 10)}${this.next++}`;
+    const file = new Output(this.env, path, this.context);
+    this.made.add(file);
+    return file;
   }
 
-  /** Completes `file`, under the name `path` at once where a file cannot be renamed. */
-  async finish(file: Output, path: string): Promise<void> {
-    if (file.whole) this.made.add(path);
-    await file.finish(path);
-  }
-
-  /** Gives the finished `file` the name `path`. */
-  async place(file: Output, path: string): Promise<void> {
-    if (file.path === path) return;
-    must(await this.env.renameFile(file.path, path, this.context));
-    this.made.delete(file.path);
-    this.made.add(path);
-    file.path = path;
-  }
-
-  keep(...paths: string[]): void {
-    for (const path of paths) this.made.delete(path);
+  keep(...files: Output[]): void {
+    for (const file of files) this.made.delete(file);
   }
 
   /** The memory that the cache of the open file takes. */
@@ -179,7 +162,7 @@ class Job {
    * read.
    */
   async file(content: Content, room: number): Promise<Pages> {
-    const path = content.path as string;
+    const { path } = content.file as Output;
     if (this.open?.path === path) return this.open.pages;
     await this.closeFile();
     const cache = baseCache(content.size, room);
@@ -198,26 +181,18 @@ class Job {
     await open.pages.close();
   }
 
-  /** Removes `path`, which this job made. */
-  async remove(path: string): Promise<void> {
-    if (this.open?.path === path) await this.closeFile();
-    must(await this.env.remove(path, { force: true }, this.context));
-    this.made.delete(path);
+  /** Removes `file`, which this job made. */
+  async remove(file: Output): Promise<void> {
+    if (this.open?.path === file.path) await this.closeFile();
+    await file.discard();
+    this.made.delete(file);
   }
 
   /** Removes what it made and did not `keep`, even after Stop. */
   async close(): Promise<void> {
     this.z.close();
     await this.closeFile().catch(() => {});
-    const context = withoutAbortSignal(this.context);
-    for (const path of this.made) await this.env.remove(path, { force: true }, context);
-  }
-}
-
-/** Removes the temporary files that a killed receive left in `dir`. */
-async function removeStale(env: ExecutionEnv, context: Context, dir: string): Promise<void> {
-  for (const e of must(await env.listDir(dir, context))) {
-    if (e.name.startsWith("tmp_") && e.kind === "file" && Date.now() - e.mtimeMs > STALE_MS) await env.remove(e.path, { force: true }, context);
+    for (const file of this.made) await file.discard();
   }
 }
 
@@ -255,7 +230,7 @@ export async function receivePack(
     let path = `${dir}/pack-${hex(sum)}`;
     // The same pack again.
     if (must(await env.exists(`${path}.idx`, context)) && must(await env.exists(`${path}.pack`, context))) return { path, objects: n };
-    let file = await input.save(`${path}.pack`);
+    let file = await input.save();
     let packSum = sum;
     if (deltas > 0) {
       unpacking = true;
@@ -264,15 +239,15 @@ export async function receivePack(
       if (added !== undefined) {
         n += added.count;
         const whole = await complete(job, file.path, end, added, n);
-        await job.remove(file.path);
+        await job.remove(file);
         ({ file, sum: packSum } = whole);
         path = `${dir}/pack-${hex(packSum)}`;
       }
     }
-    const index = await writeIndex(job, `${path}.idx`, table, n, packSum);
-    await job.place(file, `${path}.pack`);
-    await job.place(index, `${path}.idx`);
-    job.keep(`${path}.pack`, `${path}.idx`);
+    const index = await writeIndex(job, table, n, packSum);
+    await file.place(`${path}.pack`);
+    await index.place(`${path}.idx`);
+    job.keep(file, index);
     return { path, objects: n };
   } catch (e) {
     if (isStorageFull(e)) throw new Error(`Your phone's storage is full. ${sizeText(input.size)} had arrived${unpacking ? ", and unpacking it takes more" : ""}.`);
@@ -296,7 +271,7 @@ class Input {
     private readonly job: Job,
   ) {
     // The window, and what an `Output` holds.
-    job.budget.take(3 * PIECE + (isShared(job.dir) ? 32 << 20 : 0));
+    job.budget.take(3 * PIECE);
   }
 
   /** The bytes of the pack so far. */
@@ -371,12 +346,12 @@ class Input {
     return sum;
   }
 
-  /** Writes the rest; the pack is on storage, as `path` where a file cannot be renamed. */
-  async save(path: string): Promise<Output> {
+  /** Writes the rest; the pack is on storage. */
+  async save(): Promise<Output> {
     await this.write(this.win.subarray(0, this.have));
     this.job.budget.give(this.win.length);
     this.win = new Uint8Array(0);
-    await this.job.finish(this.out as Output, path);
+    await this.out?.finish();
     return this.out as Output;
   }
 }
@@ -574,8 +549,8 @@ async function resolveDeltas(
   /** What the files of objects made from deltas take. */
   let inFiles = 0;
   const removeFile = async (c: Content): Promise<void> => {
-    if (c.path === undefined) return;
-    await job.remove(c.path);
+    if (c.file === undefined) return;
+    await job.remove(c.file);
     if (c.depth > 0) inFiles -= c.size;
   };
   const letGo = async (c: Content): Promise<void> => {
@@ -589,7 +564,7 @@ async function resolveDeltas(
     const file = job.output("object");
     await fill(b => file.add(b));
     await file.finish();
-    return { type, size, path: file.path, depth: 0 };
+    return { type, size, file, depth: 0 };
   };
 
   /** The object `oid` of the repository. */
@@ -608,7 +583,7 @@ async function resolveDeltas(
         };
       }
       const whole = (file = job.output("object"));
-      content = { type, size, path: whole.path, depth: 0 };
+      content = { type, size, file: whole, depth: 0 };
       return b => whole.add(b);
     });
     await (file as Output | undefined)?.finish();
@@ -664,7 +639,7 @@ async function resolveDeltas(
         made = { type: base.type, size, bytes, depth };
       } else {
         delta = undefined;
-        const file = base.path === undefined ? undefined : await job.file(base, (heldMax - held) / 2);
+        const file = base.file === undefined ? undefined : await job.file(base, (heldMax - held) / 2);
         const kept = needed ? job.output("object") : undefined;
         await streamDelta({ pack, at, end: dataEnd, size: deltaSize }, { ...base, file }, total => {
           size = total;
@@ -677,7 +652,7 @@ async function resolveDeltas(
         }, z, pace);
         if (kept !== undefined) {
           await kept.finish();
-          made = { type: base.type, size, path: kept.path, depth };
+          made = { type: base.type, size, file: kept, depth };
         }
       }
       t.oid.set(sum.finish(), k * 20);
@@ -778,12 +753,12 @@ async function complete(job: Job, path: string, end: number, added: Added, n: nu
   }
   const sum = hash.finish();
   await file.add(sum);
-  await job.finish(file, `${job.dir}/pack-${hex(sum)}.pack`);
+  await file.finish();
   return { file, sum };
 }
 
 /** Writes a version 2 index of the first `n` entries, for the pack with checksum `packSum`. */
-async function writeIndex(job: Job, path: string, t: Table, n: number, packSum: Uint8Array): Promise<Output> {
+async function writeIndex(job: Job, t: Table, n: number, packSum: Uint8Array): Promise<Output> {
   const { pace, budget, report } = job;
   report("Writing the index", 0, n);
   budget.take(n * 8);
@@ -838,7 +813,7 @@ async function writeIndex(job: Job, path: string, t: Table, n: number, packSum: 
   }
   await put(packSum);
   await file.add(sum.finish());
-  await job.finish(file, path);
+  await file.finish();
   budget.give(n * 4);
   report("Writing the index", n, n);
   return file;

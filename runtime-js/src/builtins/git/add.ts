@@ -3,16 +3,16 @@
 import type { FileInfo } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import type { NodeFsPromises } from "pidroid:files";
-import { must, TooLarge } from "./files.ts";
+import { must } from "./files.ts";
 import { eachEntry, Entries, IndexReader, smallIndex, split, updateIndex, type Removal } from "./git-index.ts";
 import { fileId, storeFile, type Repo } from "./loose.ts";
 import { MAX_READ } from "./objects.ts";
 import type { Pace } from "./pace.ts";
 import { hex, type Progress } from "./receive.ts";
-import { MODULE } from "./trees.ts";
+import { LINK, MODULE } from "./trees.ts";
+import { compareText, Ignored, LAST, Listing, type Work } from "./walk.ts";
 
 const encoder = new TextEncoder();
-const LINK = 0o120000;
 const PLAIN = 0o100644;
 
 /**
@@ -28,85 +28,6 @@ export function pathInTree(dir: string, path: unknown): string | undefined {
     else if (parts.pop() === undefined) throw new Error(`${path} is outside the repository.`);
   }
   return parts.includes(".git") ? undefined : parts.join("/");
-}
-
-/**
- * The file system for the ignore rules, which are read again for each file they are asked about. `plain` is whether no
- * rule read so far makes an exception or has a set of characters.
- */
-function rulesFs(fs: NodeFsPromises): { plain: boolean; promises: NodeFsPromises } {
-  const known = new Map<string, Promise<Uint8Array | string>>();
-  const rules = {
-    plain: true,
-    promises: {
-      ...fs,
-      readFile(path: string, options?: string | { encoding?: string }) {
-        if (path === undefined) return fs.readFile(path, options);
-        let read = known.get(path);
-        if (read === undefined) {
-          read = fs.readFile(path, options).then(text => {
-            if (typeof text === "string" && /^(?!#).*[![]/m.test(text)) rules.plain = false;
-            return text;
-          });
-          known.set(path, read);
-        }
-        return read;
-      },
-    },
-  };
-  return rules;
-}
-
-/** A name that no rule means. */
-const ANY_NAME = "\u0001".repeat(12);
-
-interface Item {
-  name: string;
-  /** What it is sorted by: a folder's name counts as ending in a slash. */
-  key: string;
-  info: FileInfo;
-}
-
-/** Orders text as its UTF-8 bytes are ordered. */
-function compareText(a: string, b: string): number {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    let x = a.charCodeAt(i);
-    let y = b.charCodeAt(i);
-    if (x === y) continue;
-    // A surrogate is part of a character past all others.
-    if (x >= 0xd800 && x < 0xe000) x += 0x10000;
-    if (y >= 0xd800 && y < 0xe000) y += 0x10000;
-    return x - y;
-  }
-  return a.length - b.length;
-}
-
-const RUN = 1024;
-
-/** Sorts `items` by their keys. */
-async function sorted(items: Item[], pace: Pace): Promise<Item[]> {
-  const compare = (a: Item, b: Item): number => compareText(a.key, b.key);
-  let runs: Item[][] = [];
-  for (let i = 0; i < items.length; i += RUN) {
-    runs.push(items.slice(i, i + RUN).sort(compare));
-    if (pace.due()) await pace.pause();
-  }
-  while (runs.length > 1) {
-    const merged: Item[][] = [];
-    for (let r = 0; r < runs.length; r += 2) {
-      const a = runs[r];
-      const b = runs[r + 1] ?? [];
-      const out: Item[] = [];
-      for (let i = 0, j = 0; i < a.length || j < b.length; ) {
-        out.push(j === b.length || (i < a.length && compare(a[i], b[j]) <= 0) ? a[i++] : b[j++]);
-        if ((out.length & (RUN - 1)) === 0 && pace.due()) await pace.pause();
-      }
-      merged.push(out);
-    }
-    runs = merged;
-  }
-  return runs[0] ?? [];
 }
 
 /** What the index has of a file. */
@@ -132,7 +53,7 @@ class Adding {
   /** The entry of the index at hand is the first that is not before the file at hand. */
   private more = false;
   private seen = 0;
-  private readonly rules: ReturnType<typeof rulesFs>;
+  readonly rules: Ignored;
 
   constructor(
     private readonly repo: Repo,
@@ -141,19 +62,13 @@ class Adding {
     private readonly report: Progress,
     private readonly index: IndexReader | undefined,
   ) {
-    this.rules = rulesFs(fs);
-  }
-
-  ignored(path: string): Promise<boolean> {
-    const { dir, gitdir } = this.repo;
-    return git.isIgnored({ fs: this.rules, dir, gitdir, filepath: path });
+    this.rules = new Ignored(repo, fs);
   }
 
   /** Whether all in the folder `path` is ignored, so that it need not be looked at. */
   private async ignoredFolder(path: string): Promise<boolean> {
     if (this.force || (this.more && this.index?.isBelow(encoder.encode(`${path}/`)))) return false;
-    // A rule for folders only is not found by the folder's name, but by that of a file in it.
-    return (await this.ignored(path)) || ((await this.ignored(`${path}/${ANY_NAME}`)) && this.rules.plain);
+    return this.rules.folder(path);
   }
 
   async start(): Promise<void> {
@@ -213,41 +128,35 @@ class Adding {
     }
   }
 
-  private async list(path: string): Promise<Item[]> {
-    const { env, context, dir, pace } = this.repo;
-    const all = must(await env.listDir(path === "" ? dir : `${dir}/${path}`, context));
-    return sorted(all.filter(e => e.name !== ".git").map(info => ({ name: info.name, key: info.kind === "directory" ? `${info.name}/` : info.name, info })), pace);
-  }
-
   private async folder(top: string): Promise<void> {
     const { pace } = this.repo;
-    const stack = [{ path: top === "" ? "" : `${top}/`, items: await this.list(top), at: 0 }];
+    const stack = [{ path: top === "" ? "" : `${top}/`, items: await Listing.of(this.repo, top), at: 0 }];
     for (let here = stack.at(-1); here !== undefined; here = stack.at(-1)) {
       if (pace.due()) {
         this.report("Looking for changes", this.seen);
         await pace.pause();
       }
-      const item = here.items[here.at++];
-      if (item === undefined) {
+      const i = here.at++;
+      if (i >= here.items.count) {
         stack.pop();
         // What is left of the folder in the index has no file: `0` is the byte after `/`.
         await this.skipTo(here.path === "" ? LAST : encoder.encode(`${here.path.slice(0, -1)}0`), true);
         continue;
       }
-      const path = here.path + item.name;
-      if (item.info.kind !== "directory") {
+      const path = here.path + new TextDecoder().decode(here.items.name(i));
+      if (!here.items.isFolder(i)) {
         this.seen++;
-        await this.file(path, item.info, true);
+        await this.file(path, here.items.work(i), true);
         continue;
       }
       await this.skipTo(encoder.encode(`${path}/`), true);
       if (this.modules.has(path) || (await this.ignoredFolder(path))) continue;
-      stack.push({ path: `${path}/`, items: await this.list(path), at: 0 });
+      stack.push({ path: `${path}/`, items: await Listing.of(this.repo, path), at: 0 });
     }
   }
 
   /** What the index has of `path`, moving past it. */
-  private async staged(path: Uint8Array, info: FileInfo): Promise<Staged | undefined> {
+  private async staged(path: Uint8Array, info: Pick<Work, "size" | "mtimeMs">): Promise<Staged | undefined> {
     const { index } = this;
     let found: Staged | undefined;
     while (index !== undefined && this.more && index.compare(path) === 0) {
@@ -269,12 +178,12 @@ class Adding {
     return found;
   }
 
-  private async file(path: string, info: FileInfo, within: boolean): Promise<void> {
+  private async file(path: string, info: Pick<Work, "size" | "mtimeMs">, within: boolean): Promise<void> {
     const bytes = encoder.encode(path);
     await this.skipTo(bytes, within);
     const old = await this.staged(bytes, info);
     if (old?.same && !old.racy) return;
-    if (old === undefined && !this.force && (await this.ignored(path))) return;
+    if (old === undefined && !this.force && (await this.rules.file(path))) return;
     const id = await storeFile(this.repo, `${this.repo.dir}/${path}`, info.size);
     if (old?.same && hex(id) === old.oid) return;
     const mode = old !== undefined && (old.mode === LINK || old.mode >> 12 === 0o10) ? old.mode : PLAIN;
@@ -291,9 +200,6 @@ class Adding {
     await updateIndex(env, context, gitdir, pace, set, { files, folders: set.count > 0 ? beside.folders : [] });
   }
 }
-
-/** After every path. */
-const LAST = new Uint8Array([0xff]);
 
 /**
  * Stages the files `paths` name, and what is in the folders they name. The mode a file is staged with stays, as this file
@@ -313,7 +219,7 @@ export async function addPaths(repo: Repo, fs: NodeFsPromises, paths: unknown[],
       const info = await env.fileInfo(path === "" ? dir : `${dir}/${path}`, context);
       if (info.ok) roots.push({ path, key: info.value.kind === "directory" && path !== "" ? `${path}/` : path, info: info.value });
       else if (info.error.code !== "not_found" && info.error.code !== "not_directory") must(info);
-      else if (options.force || !(await adding.ignored(path))) lost.push(path);
+      else if (options.force || !(await adding.rules.file(path))) lost.push(path);
     }
     if (lost.length > 0) throw new git.Errors.NotFoundError(lost.join(", "));
     roots.sort((a, b) => compareText(a.key, b.key));
@@ -333,35 +239,39 @@ export async function addPaths(repo: Repo, fs: NodeFsPromises, paths: unknown[],
 
 /**
  * An index that has only the file `path` of the repository's, if it does, for isomorphic-git's `status` of that file. It
- * reads a file whose time is not that of the index, up to `MAX_READ`: a larger one is looked at here.
+ * reads a file whose time is not that of the index into memory, so one over `MAX_READ` is looked at here, and the index
+ * says what it has. `changed` is whether that is not what is staged.
  */
-export async function onlyPath(repo: Repo, path: string): Promise<Uint8Array> {
+export async function onlyPath(repo: Repo, path: string): Promise<{ index: Uint8Array; changed: boolean }> {
   const { env, context, dir, gitdir, pace } = repo;
   const want = encoder.encode(path);
   const parts: Uint8Array[] = [];
   let extended = false;
   let whole = false;
   let same = false;
+  let changed = false;
   const info = await env.fileInfo(`${dir}/${path}`, context);
   await eachEntry(env, context, gitdir, pace, e => {
     if (e.compare(want) !== 0) return;
-    parts.push(e.bytes());
+    // A copy, as it is changed below.
+    parts.push(e.bytes().slice());
     if (e.extended) extended = true;
     if (e.stage === 0 && !e.intentToAdd) whole = true;
     same = info.ok && !e.racy && e.size === info.value.size % 2 ** 32 && e.isFrom(info.value.mtimeMs);
   });
-  if (info.ok && info.value.kind !== "directory" && info.value.size > MAX_READ && whole && !same) {
+  if (info.ok && info.value.kind !== "directory" && info.value.size > MAX_READ && whole) {
     const [entry] = parts;
-    const id = await fileId(repo, `${dir}/${path}`, info.value.size);
-    if (hex(id) !== hex(entry.subarray(40, 60))) throw new TooLarge(`${path} is over 32 MB and has changed since it was added. PiDroid cannot compare a file that large with the last commit. Add it to stage the change.`);
+    if (!same) {
+      const id = await fileId(repo, `${dir}/${path}`, info.value.size);
+      changed = hex(id) !== hex(entry.subarray(40, 60));
+      entry.set(id, 40);
+    }
+    // All it compares, as the file layer's `stat` gives it: another git leaves other numbers (`encodeEntry`).
     const v = new DataView(entry.buffer, entry.byteOffset);
     const { seconds, nanos } = split(info.value.mtimeMs);
-    for (const at of [0, 8]) {
-      v.setUint32(at, seconds);
-      v.setUint32(at + 4, nanos);
-    }
+    for (const [at, n] of [[0, seconds], [4, nanos], [8, seconds], [12, nanos], [20, 0], [28, 1], [32, 1], [36, info.value.size]]) v.setUint32(at, n);
   }
-  return smallIndex(parts, extended);
+  return { index: smallIndex(parts, extended), changed };
 }
 
 /** The functions of isomorphic-git that `addKeepingSymlinks` uses. */

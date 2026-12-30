@@ -102,11 +102,12 @@ class HostBridge(context: Context) {
     fun safTrees(): String = JSONArray(SafTrees.all(context).keys.toList()).toString()
 
     /**
-     * One `/shared` operation, already authorized by Rust: [op] (`stat|list|read|write|mkdir|remove`)
-     * on [tree], [argsJson] `{"rel":[…],"max"?:n,"recursive"?:b}`, [data] the bytes of a write.
+     * One `/shared` operation, already authorized by Rust: [op]
+     * (`stat|list|open|prepare|fill|mkdir|remove`) on [tree], [argsJson] `{"rel":[…],"recursive"?:b}`,
+     * [fd] the content of a `fill` ([SafFs.call]).
      */
-    fun safCall(op: String, tree: String, argsJson: String, data: ByteArray?): SafResult =
-        SafFs.call(context, op, tree, SafArgs.parse(argsJson), data)
+    fun safCall(op: String, tree: String, argsJson: String, fd: Int): SafResult =
+        SafFs.call(context, op, tree, SafArgs.parse(argsJson), fd)
 
     /**
      * Untrusted content conversion (HTML to text, image prepare) in the isolated
@@ -217,6 +218,10 @@ class HostBridge(context: Context) {
 
 /**
  * A [HostBridge.safCall] reply, read by Rust: [json] `{"ok":true,"value":…}` or
- * `{"ok":false,"code":"<FileErrorCode>","message":…}`; [bytes] a read's content.
+ * `{"ok":false,"code":"<FileErrorCode>","message":…}`; [fd] a detached descriptor, now Rust's, or [NO_FD].
  */
-class SafResult(@JvmField val json: String, @JvmField val bytes: ByteArray?)
+class SafResult(@JvmField val json: String, @JvmField val fd: Int) {
+    companion object {
+        const val NO_FD = -1
+    }
+}
