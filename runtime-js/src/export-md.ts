@@ -100,6 +100,25 @@ function inline(text: string): string {
     .replace(/[\\`*<[\]~]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?[A-Za-z0-9]+;)/g, c => `\\${c}`);
 }
 
+/** A line of plain text on its own: {@link inline}, and nothing at its start makes it a heading, a quote or a list. */
+function plainLine(text: string): string {
+  return inline(text).replace(/^(\d{0,9})([#>+\-.)=|])/, "$1\\$2");
+}
+
+/**
+ * Runtime text that is not Markdown (an answer's value), shown as written: each line {@link plainLine}, also where it
+ * would underline the line above it into a setext heading (CommonMark §4.3), with hard breaks (§6.7) between the lines
+ * of a paragraph.
+ */
+function plainText(text: string): string {
+  return text
+    .split(/\r\n?|\n/)
+    .map(plainLine)
+    .join("\n")
+    .replace(/(?<=[^\n])\n(?=[^\n])/g, "\\\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
 /** A heading's text: {@link inline}, with a trailing run of `#` escaped so it is not read as a closing sequence. */
 function headingText(text: string): string {
   return inline(text).replace(/#+$/, m => m.replace(/#/g, "\\#"));
@@ -133,6 +152,13 @@ const HTML_BLOCK_START = new RegExp(
  */
 const FENCE_OPEN = /^(?:((?: {0,3}(?:[-*+]|\d{1,9}[.)]) {1,4})+)|( {0,3}))(`{3,}|~{3,})(.*)$/;
 
+/** The indent, quote markers and list markers that can stand before a block on its line (CommonMark §5). */
+const CONTAINERS = "(?:[\\s>]|(?:[-*+]|\\d{1,9}[.)])\\s)*";
+/** An ATX heading (CommonMark §4.2), or a line that makes a setext heading of the one above it (§4.3). */
+const HEADING = new RegExp(`^(${CONTAINERS})(#{1,6}(?:\\s|$)|(?:=+|-+)\\s*$)`);
+/** The `<` of an HTML heading tag not yet escaped. */
+const HTML_HEADING = /(?<!\\)<(?=\/?h[1-6](?:[\s/>]|$))/gi;
+
 /**
  * Runtime text (Markdown as the transcript shows it) made safe to place inside the export, in one pass over its lines:
  * - a code fence left open at its end is closed, at its opening fence's indent, so a reply cut off inside a code block
@@ -144,11 +170,13 @@ const FENCE_OPEN = /^(?:((?: {0,3}(?:[-*+]|\d{1,9}[.)]) {1,4})+)|( {0,3}))(`{3,}
  * - outside fences, a line that would start an HTML block ({@link HTML_BLOCK_START}, also after list markers or `>`)
  *   gets its `<` backslash-escaped, so it shows as text (§2.4) and cannot open a block that never ends or close the
  *   export's own `<details>`.
+ * - with `headings` false, outside fences, nothing makes a heading: {@link HEADING} and {@link HTML_HEADING} are
+ *   escaped, so the text cannot pass for one of the export's own speaker headings.
  * Conservative where this tracker does not model the container (a fence inside a blockquote, or indented 4 or more
  * spaces under an item): such a line is not taken as a fence, so no closer is appended for it. A missing closer only
  * leaves the aborted reply's own tail as code; a wrong closer would open a code block that swallows the rest of the file.
  */
-function safeMarkdown(text: string): string {
+function safeMarkdown(text: string, { headings = true } = {}): string {
   let open: { ch: string; n: number; offset: number; indent: string } | undefined;
   const lines = text.split("\n").map(line => {
     if (open !== undefined) {
@@ -171,10 +199,23 @@ function safeMarkdown(text: string): string {
           : { ch: m[3]![0]!, n: m[3]!.length, offset: markers.length, indent: " ".repeat(markers.length) };
       return line;
     }
-    return line.replace(HTML_BLOCK_START, (_, prefix: string, tag: string) => `${prefix}\\${tag}`);
+    const safe = line.replace(HTML_BLOCK_START, (_, prefix: string, tag: string) => `${prefix}\\${tag}`);
+    if (headings) return safe;
+    return safe.replace(HEADING, "$1\\$2").replace(HTML_HEADING, "\\<");
   });
   const out = lines.join("\n");
   return open === undefined ? out : `${out}\n${open.indent}${open.ch.repeat(open.n)}`;
+}
+
+/**
+ * A question's Markdown, without headings and inside a blockquote (CommonMark §5.1), which also holds whatever
+ * {@link safeMarkdown}'s line tracking does not model.
+ */
+function quoted(question: string): string {
+  return safeMarkdown(question.replace(/\r\n?/g, "\n"), { headings: false })
+    .split("\n")
+    .map(line => (line === "" ? ">" : `> ${line}`))
+    .join("\n");
 }
 
 /** A collapsed `<details>` block with `summary` and Markdown `body`. */
@@ -222,6 +263,8 @@ class Writer {
   private afterHeading = false;
   /** The current assistant turn's tool call lines whose results have not come yet, in call order. */
   private calls: { id: string; line: string }[] = [];
+  /** The questions asked while those calls ran, with their answers: written after the calls, so that these keep their results. */
+  private exchanges: (FeedEntry & { role: "exchange" })[] = [];
 
   constructor(meta: ExportMeta) {
     const title = meta.title.trim() === "" ? "Conversation" : meta.title;
@@ -248,11 +291,33 @@ class Writer {
     this.afterHeading = true;
   }
 
-  /** The tool call lines still waiting for a result, in call order. */
+  /** The tool call lines still waiting for a result, in call order, then the questions held for them. */
   private flushCalls(): void {
     const calls = this.calls;
     this.calls = [];
     for (const c of calls) this.block(c.line);
+    this.flushExchanges();
+  }
+
+  /** The held questions and answers, once no call waits for its result. */
+  private flushExchanges(): void {
+    if (this.calls.length > 0) return;
+    const exchanges = this.exchanges;
+    this.exchanges = [];
+    for (const { asker, question, answer } of exchanges) {
+      this.heading("PiDroid");
+      if (asker !== undefined) this.block(`*${inline(asker)} asks:*`);
+      this.block(quoted(question));
+      if (answer === undefined) {
+        this.block("*You dismissed the question.*");
+        continue;
+      }
+      this.heading("You");
+      for (const { label, value } of answer.fields) {
+        this.block(label === undefined ? plainText(value) : `**${inline(label)}:** ${plainText(value)}`);
+      }
+      if (answer.button !== undefined) this.block(plainLine(answer.button));
+    }
   }
 
   entry(e: EntryRecord): void {
@@ -283,6 +348,11 @@ class Writer {
     // The export says what ran, not how it ended.
     if (f.role === "runEnd") return;
     if (f.role === "note") return;
+    if (f.role === "exchange") {
+      this.exchanges.push(f);
+      this.flushExchanges();
+      return;
+    }
     if (f.role === "run") {
       // An extension run's row: what ran, never what the extension did (that is not in the transcript).
       this.flushCalls();
@@ -322,6 +392,7 @@ class Writer {
     }
     const [call] = this.calls.splice(at, 1);
     this.block(`${call!.line}\n${result}`);
+    this.flushExchanges();
   }
 
   finish(): string {

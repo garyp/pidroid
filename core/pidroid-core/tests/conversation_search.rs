@@ -7,7 +7,7 @@ use common::{script, within};
 use common::{inline, install, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::UiRendererMessage;
+use pidroid_core::ui::api::types::{UiItemKind, UiRendererMessage};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
 use std::path::Path;
@@ -67,6 +67,47 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
             .unwrap();
         assert!(found.hits.is_empty(), "{none:?}: {found:?}");
     }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A question a tool asked is found as the assistant's words and its answer as the user's, both in
+/// the one entry the chat shows them in.
+#[tokio::test]
+async fn a_question_and_its_answer_are_found_in_their_entry() {
+    let call = common::tool_call_sse(
+        "ask_user",
+        &json!({"question": "Which colour?", "options": ["red", "green"]}),
+    );
+    let server =
+        ScriptedServer::start(vec![("/v1/messages", vec![script(&call), script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    common::ask_and_answer(&app, dir.path()).await;
+    let shown = app.watch_conversation().borrow().clone();
+    let entry = shown
+        .items
+        .iter()
+        .find(|i| i.kind == UiItemKind::Exchange)
+        .expect("the question is shown");
+    let exchange = entry.exchange.as_ref().unwrap();
+    assert_eq!(
+        (&exchange.asker, exchange.question.as_str()),
+        (&None, "Which colour?")
+    );
+    let answer = exchange.answer.as_ref().unwrap();
+    assert_eq!(answer.button.as_deref(), Some("green"));
+    assert!(entry.at_ms.is_some());
+    for (phrase, who) in [("which colour", "assistant"), ("green", "user")] {
+        let found = within("search", app.search_conversations(phrase))
+            .await
+            .unwrap();
+        assert_eq!(found.hits.len(), 1, "{phrase}: {found:?}");
+        assert_eq!(found.hits[0].who, who, "{phrase}");
+        assert_eq!(found.hits[0].entry_id, entry.key, "{phrase}");
+    }
+    assert!(within("show", app.show_entry(FIRST, &entry.key))
+        .await
+        .unwrap());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

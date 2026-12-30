@@ -217,6 +217,22 @@ test("read_pages_what_was_said_and_nothing_else", async () => {
   await s.harness.close(ctx);
 });
 
+test("a_question_and_its_answer_are_found_and_read", async () => {
+  const s = await setup();
+  const old = await s.open();
+  await s.say(old, "Paint the shed", "Fine.");
+  const data = { asker: "Assistant", question: "Which colour?", atMs: 5, answer: { fields: [], button: "verdigris" } };
+  await s.harness.commit(tx => tx.appendEntry(old.id, { kind: "pidroid.exchange", data }), ctx);
+  const now = await s.open();
+  for (const query of ["which colour", "verdigris"]) {
+    const r = await s.call(now, "search_conversations", { query });
+    assert.ok(r.text.includes(`id ${old.id}`), r.text);
+  }
+  const { text } = await s.call(now, "read_conversation", { id: String(old.id) });
+  assert.ok(text.includes("Assistant: Which colour?") && text.includes("User: verdigris"), text);
+  await s.harness.close(ctx);
+});
+
 test("read_refuses_what_the_chats_list_does_not_show", async () => {
   const s = await setup();
   const now = await s.open();

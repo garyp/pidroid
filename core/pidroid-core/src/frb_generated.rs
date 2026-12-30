@@ -5016,6 +5016,20 @@ impl SseDecode for Vec<crate::ui::api::types::UiDraftAttachment> {
     }
 }
 
+impl SseDecode for Vec<crate::ui::api::types::UiExchangeField> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::ui::api::types::UiExchangeField>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::ui::api::types::UiExtension> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5592,6 +5606,32 @@ impl SseDecode for Option<crate::ui::api::types::UiDraft> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::ui::api::types::UiDraft>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::ui::api::types::UiExchange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiExchange>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::ui::api::types::UiExchangeAnswer> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiExchangeAnswer>::sse_decode(
+                deserializer,
+            ));
         } else {
             return None;
         }
@@ -6462,6 +6502,46 @@ impl SseDecode for crate::ui::api::UiError {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiExchange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_asker = <Option<String>>::sse_decode(deserializer);
+        let mut var_question = <String>::sse_decode(deserializer);
+        let mut var_answer =
+            <Option<crate::ui::api::types::UiExchangeAnswer>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiExchange {
+            asker: var_asker,
+            question: var_question,
+            answer: var_answer,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiExchangeAnswer {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_fields =
+            <Vec<crate::ui::api::types::UiExchangeField>>::sse_decode(deserializer);
+        let mut var_button = <Option<String>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiExchangeAnswer {
+            fields: var_fields,
+            button: var_button,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiExchangeField {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_label = <Option<String>>::sse_decode(deserializer);
+        let mut var_value = <String>::sse_decode(deserializer);
+        return crate::ui::api::types::UiExchangeField {
+            label: var_label,
+            value: var_value,
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiExportFile {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6626,6 +6706,8 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_tool = <Option<crate::ui::api::types::UiToolCall>>::sse_decode(deserializer);
         let mut var_run = <Option<crate::ui::api::types::UiRunRow>>::sse_decode(deserializer);
+        let mut var_exchange =
+            <Option<crate::ui::api::types::UiExchange>>::sse_decode(deserializer);
         let mut var_origin = <Option<String>>::sse_decode(deserializer);
         let mut var_ext = <Option<String>>::sse_decode(deserializer);
         let mut var_skill = <Option<String>>::sse_decode(deserializer);
@@ -6640,6 +6722,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             error: var_error,
             tool: var_tool,
             run: var_run,
+            exchange: var_exchange,
             origin: var_origin,
             ext: var_ext,
             skill: var_skill,
@@ -6662,6 +6745,7 @@ impl SseDecode for crate::ui::api::types::UiItemKind {
             3 => crate::ui::api::types::UiItemKind::Thinking,
             4 => crate::ui::api::types::UiItemKind::Run,
             5 => crate::ui::api::types::UiItemKind::Note,
+            6 => crate::ui::api::types::UiItemKind::Exchange,
             _ => unreachable!("Invalid variant for UiItemKind: {}", inner),
         };
     }
@@ -9002,6 +9086,70 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::UiError> for crate::ui::a
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExchange {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.asker.into_into_dart().into_dart(),
+            self.question.into_into_dart().into_dart(),
+            self.answer.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiExchange
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiExchange>
+    for crate::ui::api::types::UiExchange
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiExchange {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExchangeAnswer {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.fields.into_into_dart().into_dart(),
+            self.button.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiExchangeAnswer
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiExchangeAnswer>
+    for crate::ui::api::types::UiExchangeAnswer
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiExchangeAnswer {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExchangeField {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.label.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiExchangeField
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiExchangeField>
+    for crate::ui::api::types::UiExchangeField
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiExchangeField {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExportFile {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -9221,6 +9369,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.error.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
             self.run.into_into_dart().into_dart(),
+            self.exchange.into_into_dart().into_dart(),
             self.origin.into_into_dart().into_dart(),
             self.ext.into_into_dart().into_dart(),
             self.skill.into_into_dart().into_dart(),
@@ -9250,6 +9399,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItemKind {
             Self::Thinking => 3.into_dart(),
             Self::Run => 4.into_dart(),
             Self::Note => 5.into_dart(),
+            Self::Exchange => 6.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -11199,6 +11349,16 @@ impl SseEncode for Vec<crate::ui::api::types::UiDraftAttachment> {
     }
 }
 
+impl SseEncode for Vec<crate::ui::api::types::UiExchangeField> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::ui::api::types::UiExchangeField>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::ui::api::types::UiExtension> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -11645,6 +11805,26 @@ impl SseEncode for Option<crate::ui::api::types::UiDraft> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::ui::api::types::UiDraft>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::ui::api::types::UiExchange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiExchange>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::ui::api::types::UiExchangeAnswer> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiExchangeAnswer>::sse_encode(value, serializer);
         }
     }
 }
@@ -12221,6 +12401,31 @@ impl SseEncode for crate::ui::api::UiError {
     }
 }
 
+impl SseEncode for crate::ui::api::types::UiExchange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.asker, serializer);
+        <String>::sse_encode(self.question, serializer);
+        <Option<crate::ui::api::types::UiExchangeAnswer>>::sse_encode(self.answer, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiExchangeAnswer {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::ui::api::types::UiExchangeField>>::sse_encode(self.fields, serializer);
+        <Option<String>>::sse_encode(self.button, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiExchangeField {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.label, serializer);
+        <String>::sse_encode(self.value, serializer);
+    }
+}
+
 impl SseEncode for crate::ui::api::types::UiExportFile {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12323,6 +12528,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<crate::ui::api::types::UiToolCall>>::sse_encode(self.tool, serializer);
         <Option<crate::ui::api::types::UiRunRow>>::sse_encode(self.run, serializer);
+        <Option<crate::ui::api::types::UiExchange>>::sse_encode(self.exchange, serializer);
         <Option<String>>::sse_encode(self.origin, serializer);
         <Option<String>>::sse_encode(self.ext, serializer);
         <Option<String>>::sse_encode(self.skill, serializer);
@@ -12344,6 +12550,7 @@ impl SseEncode for crate::ui::api::types::UiItemKind {
                 crate::ui::api::types::UiItemKind::Thinking => 3,
                 crate::ui::api::types::UiItemKind::Run => 4,
                 crate::ui::api::types::UiItemKind::Note => 5,
+                crate::ui::api::types::UiItemKind::Exchange => 6,
                 _ => {
                     unimplemented!("");
                 }

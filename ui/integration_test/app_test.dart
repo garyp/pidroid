@@ -46,6 +46,7 @@ import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/exchange_row.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
@@ -3712,6 +3713,17 @@ describe("$name", () => {
       find.descendant(of: dialog, matching: find.text('green')),
     );
     await waitAnswer(tester, before, 'The user answered: green');
+    // The chat keeps both: the question as the assistant's words, the answer as the user's.
+    final exchange = find.byType(ExchangeRow);
+    for (final text in ['Which colour should the shed be?', 'green']) {
+      await waitFor(
+        tester,
+        find.descendant(
+          of: exchange,
+          matching: find.text(text, findRichText: true),
+        ),
+      );
+    }
     await waitUntil(
       tester,
       () =>

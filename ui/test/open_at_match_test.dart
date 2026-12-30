@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/conversation/exchange_row.dart';
 import 'package:pidroid/conversation/feed_scroll.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -191,6 +192,29 @@ void main() {
       moreOrLessEquals(dragged - 300, epsilon: 1),
     );
   });
+
+  testWidgets(
+    'a match in a question or its answer goes to both and tints them',
+    (tester) async {
+      final (_, target) = await pumpFeed(tester, [
+        ...uneven(30),
+        exchangeItem('x', 'Which colour?', button: 'green'),
+        for (var i = 40; i < 70; i++) assistantItem('$i', 'Reply $i.'),
+      ]);
+      target.value = (conversationId: '1', entryId: 'x');
+      await tester.pumpAndSettle();
+      expect(find.byType(ExchangeRow), findsOneWidget);
+      expect(
+        fromTop(tester, find.byType(ExchangeRow)),
+        inInclusiveRange(20, 80),
+      );
+      final tint = find.ancestor(
+        of: find.byType(ExchangeRow),
+        matching: find.byType(MatchTint),
+      );
+      expect(tester.widget<MatchTint>(tint).on, isTrue);
+    },
+  );
 
   testWidgets('a search hit does not give the composer its focus back', (
     tester,

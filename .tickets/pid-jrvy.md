@@ -1,6 +1,6 @@
 ---
 id: pid-jrvy
-status: in_progress
+status: closed
 deps: [pid-fixt]
 links: [pid-fixt, pid-94ud]
 created: 2026-12-29T13:12:04Z
@@ -37,3 +37,7 @@ Product decisions (product manager, 2026-12-29): (1) Only questions asked by too
 **2026-12-30T04:36:45Z**
 
 2026-12-30: a date or time in the answer shows as 2026-12-31 14:30 (the picked time, in the phone's zone when the user answered), not the locale format the app's input shows. Design section 5 says so.
+
+**2026-12-30T06:17:47Z**
+
+2026-12-30: part 2 (feed, search, export, the chat's row, the flag removed) finishes it. The question is drawn as Markdown through the assistant's own SafeMarkdown, labels and values as plain text. question_from_notification passes on an emulator.

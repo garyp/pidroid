@@ -204,6 +204,8 @@ execute: async (args, api, context) => {
 
 - `surface` is what `ctx.ui.custom` takes. Never build its components from text the model wrote as JSON or markup: dialogs get the `pidroid-app` catalog, whose functions act on the app. Put the model's words only in texts of components you write yourself, or set `catalogId` to the basic catalog.
 - A call asks one question. `execute` runs again from the top, so make the tool `replay: "safe"` and keep what comes before `ask` safe to repeat.
+- The chat keeps the question and the answer, whichever tool asked and also when a script called it: the dialog's texts as the assistant's words, under your extension's name, and the fields the user filled in and the button they tapped as the user's own message. A dismissed question leaves a line that says so. PiDroid writes this from the dialog and the tap, so there is nothing to do for it, and your call's row folds with the other steps.
+- A text field with `variant: "obscured"` shows there only that something was entered. Your tool still gets the value, so do not repeat a secret in the tool's result: the model reads that, and the chat keeps it.
 - The built-in `ask_user` tool is a short example.
 
 ## Taps

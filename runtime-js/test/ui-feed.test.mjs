@@ -79,68 +79,55 @@ test("shapes_user_assistant_tool", () => {
   assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain", atMs: 1 }]);
 });
 
-// A result marked `_keepVisible` stays content even when its details are too large for the feed.
-test("keep_visible_survives_dropped_details", () => {
-  const [big] = shapeEntries([
-    {
-      id: "r",
-      conversationId: "c",
-      kind: "pi.tool-result",
-      model: [
-        {
-          role: "toolResult",
-          toolCallId: "t",
-          toolName: "write",
-          content: [],
-          details: { _keepVisible: true, blob: "x".repeat(70 * 1024) },
-          isError: false,
-          timestamp: 1,
-        },
-      ],
-    },
-  ]);
-  assert.deepEqual(big.details, { _keepVisible: true });
+// Details too large for the feed leave nothing behind, whatever they hold.
+test("oversized_details_are_dropped_whole", () => {
+  const details = { _keepVisible: true, blob: "x".repeat(70 * 1024) };
+  const [big] = shapeEntries([toolResult("r", [], { details })]);
+  assert.equal(big.details, undefined);
   assert.ok(big.truncatedBytes > 0);
+  const { slots } = shapeLive({ tools: [{ callId: "t", name: "write", status: "running", details }] });
+  assert.equal(slots[0].details, undefined);
+  assert.ok(slots[0].truncatedBytes > 0);
 });
 
-// A running call marked `_keepVisible` keeps the mark when its details are too large for the feed.
-test("keep_visible_survives_a_live_slot", () => {
-  const out = shapeLive({
-    tools: [{ callId: "t", name: "write", status: "running", details: { _keepVisible: true, blob: "x".repeat(70 * 1024) } }],
-  });
-  assert.deepEqual(out.slots[0].details, { _keepVisible: true });
-  assert.ok(out.slots[0].truncatedBytes > 0);
-});
-
-// A codemode result's fallback, its call count and drawn surfaces, carries the mark too.
-test("keep_visible_survives_a_codemode_fallback", () => {
+// A codemode result over the cap keeps its call count and the surfaces its script drew.
+test("an_oversized_codemode_result_keeps_its_count_and_surfaces", () => {
   for (const renders of [undefined, [{ surfaceId: "s" }]]) {
-    const [big] = shapeEntries([
-      {
-        id: "r",
-        conversationId: "c",
-        kind: "pi.tool-result",
-        model: [
-          {
-            role: "toolResult",
-            toolCallId: "t",
-            toolName: "codemode",
-            content: [],
-            details: {
-              _keepVisible: true,
-              calls: [{ name: "write", status: "done", args: "x".repeat(70 * 1024) }],
-              ...(renders && { renders }),
-            },
-            isError: false,
-            timestamp: 1,
-          },
-        ],
-      },
-    ]);
-    assert.equal(typeof big.details.callSummary, "string");
-    assert.deepEqual(big.details.renders, renders);
-    assert.equal(big.details._keepVisible, true);
+    const calls = [{ name: "write", status: "done", args: "x".repeat(70 * 1024) }];
+    const details = { _keepVisible: true, calls, note: "y".repeat(70 * 1024), ...(renders && { renders }) };
+    const [big] = shapeEntries([toolResult("r", [], { toolName: "codemode", details })]);
+    assert.deepEqual(big.details, { callSummary: "1 tool call", ...(renders && { renders }) });
   }
+});
+
+const exchange = (data, more = {}) => ({
+  id: "x",
+  conversationId: "c",
+  kind: "pidroid.exchange",
+  data: { asker: "Assistant", question: "Which colour?", atMs: 5, ...data },
+  ...more,
+});
+
+test("a_question_and_its_answer_are_one_entry", () => {
+  const answer = { fields: [{ label: "Shade", value: "dark" }, { value: "matt" }], button: "Send" };
+  const own = { id: "x", role: "exchange", question: "Which colour?", atMs: 5 };
+  assert.deepEqual(shapeEntries([exchange({ answer })]), [{ ...own, answer }]);
+  // A dismissal has no answer, and whoever is more than the assistant is named.
+  const asker = "Assistant (quiz extension)";
+  assert.deepEqual(shapeEntries([exchange({ asker })]), [{ ...own, asker }]);
+  // A tool's own append is not the user's answer.
+  assert.deepEqual(shapeEntries([exchange({ answer }, { byTaskId: 4 })]), []);
+});
+
+test("a_long_question_and_answer_are_cut_and_counted", () => {
+  const long = "x".repeat(MAX_UI_TEXT + 10);
+  const [cut] = shapeEntries([
+    exchange({ question: long, answer: { fields: [{ label: long, value: long }], button: long } }),
+  ]);
+  for (const text of [cut.question, cut.answer.fields[0].label, cut.answer.fields[0].value, cut.answer.button]) {
+    assert.equal(text.length, MAX_UI_TEXT);
+  }
+  assert.equal(cut.truncatedBytes, 40);
 });
 
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */

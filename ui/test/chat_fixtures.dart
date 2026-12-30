@@ -13,6 +13,37 @@ UiItem noteItem(String key, String text) => UiItem(
   truncatedBytes: 0,
 );
 
+/// A question a tool asked and its answer: [fields] as label and value, and the tapped [button];
+/// with neither, a dismissed question.
+UiItem exchangeItem(
+  String key,
+  String question, {
+  String? asker,
+  List<(String?, String)> fields = const [],
+  String? button,
+  int? atMs,
+}) => UiItem(
+  key: key,
+  kind: UiItemKind.exchange,
+  text: '',
+  exchange: UiExchange(
+    asker: asker,
+    question: question,
+    answer: fields.isEmpty && button == null
+        ? null
+        : UiExchangeAnswer(
+            fields: [
+              for (final (label, value) in fields)
+                UiExchangeField(label: label, value: value),
+            ],
+            button: button,
+          ),
+  ),
+  redacted: false,
+  atMs: atMs,
+  truncatedBytes: 0,
+);
+
 UiItem userItem(
   String key,
   String text, {

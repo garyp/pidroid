@@ -26,7 +26,7 @@ await bundleNode({
 const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 const ctx = m.BACKGROUND_CONTEXT;
-const { search } = m.bind("test");
+const { search, said, isSpoken } = m.bind("test");
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
 
 async function setup() {
@@ -58,8 +58,11 @@ async function setup() {
       stopReason: "stop",
       usage,
     });
+  /** The core's own entry of a question and its answer. */
+  const exchange = (c, data) =>
+    harness.commit(tx => tx.appendEntry(c.id, { kind: "pidroid.exchange", data: { asker: "Assistant", atMs: 5, ...data } }), ctx);
   const find = (words, options) => search(harness, words, ctx, { limit: 50, pick: "latest", ...options });
-  return { harness, faux, open, user, reply, write, find };
+  return { harness, faux, open, user, reply, write, exchange, find };
 }
 
 const excerpts = result => result.matches.map(match => match.said?.excerpt);
@@ -144,5 +147,57 @@ test("a_search_of_a_large_history_lets_a_running_turn_finish_first", async () =>
   assert.equal(done.status, "done");
   assert.equal(searched, false, "the turn waited for the whole search");
   await searching;
+  await s.harness.close(ctx);
+});
+
+const answered = {
+  question: "Plant the medlar?",
+  answer: { fields: [{ label: "Where", value: "by the quince" }, { value: "soon" }], button: "Approve" },
+};
+const entryOf = (data, more = {}) => ({
+  id: 9,
+  conversationId: 2,
+  kind: "pidroid.exchange",
+  data: { asker: "Assistant", atMs: 5, ...data },
+  ...more,
+});
+
+test("a_question_is_said_by_the_assistant_and_its_answer_by_the_user", () => {
+  assert.deepEqual(said(entryOf(answered)), [
+    { who: "assistant", text: "Plant the medlar?" },
+    { who: "user", text: "Where: by the quince\nsoon\nApprove" },
+  ]);
+  assert.deepEqual(said(entryOf({ question: "Plant it?" })), [{ who: "assistant", text: "Plant it?" }]);
+  assert.equal(isSpoken(entryOf(answered)), true);
+  // Appended by a tool, or of another shape: not the core's word.
+  for (const forged of [entryOf(answered, { byTaskId: 4 }), entryOf({ question: 1 })]) {
+    assert.deepEqual(said(forged), []);
+    assert.equal(isSpoken(forged), false);
+  }
+});
+
+test("a_search_finds_a_question_and_its_answer_in_their_entry", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  await s.user(c, "go");
+  await s.exchange(c, answered);
+  const page = await s.harness.commit(tx => tx.scanEntries({ conversationId: c.id, order: "descending" }, 1), ctx);
+  for (const [word, who] of [["medlar", "assistant"], ["quince", "user"], ["approve", "user"]]) {
+    const { matches } = await s.find([word]);
+    assert.equal(matches.length, 1, word);
+    assert.equal(matches[0].said.who, who, word);
+    assert.equal(matches[0].said.entryId, page.items[0].id, word);
+  }
+  await s.harness.close(ctx);
+});
+
+test("a_question_and_its_answer_count_against_the_search_budget", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  await s.user(c, "medlar");
+  const half = "x".repeat(m.SEARCH_BUDGET_CHARS / 2);
+  await s.exchange(c, { question: half, answer: { fields: [{ value: half }] } });
+  const r = await s.find(["medlar"]);
+  assert.deepEqual([r.matches.length, r.unsearched], [0, true]);
   await s.harness.close(ctx);
 });

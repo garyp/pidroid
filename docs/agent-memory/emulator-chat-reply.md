@@ -5,7 +5,8 @@ last-checked: 2026-12-30
 ---
 
 - The debug APK needs a stored key and a model before it sends: Settings, Providers, Anthropic, key `test-key`; the
-  first send then asks for a model and a thinking level (both, or Continue stays disabled).
+  first send then asks for a model and a thinking level (both, or Continue stays disabled). **Also make this the default** is
+  on already: a tap turns it off, and every new conversation asks again.
 - For chosen text in an assistant reply, send `pidroid-call:codemode {"code":"return '<text>'"}` (the mock's markers
   are documented in `core/test-support/src/mock_provider.rs`); the reply echoes the text after a preamble, with
   Markdown marks dropped, so a bare URL survives and `[label](url)` does not.

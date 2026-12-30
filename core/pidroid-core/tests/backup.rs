@@ -610,6 +610,57 @@ async fn backups_not_exported() {
     assert!(root.join("db").join(RESTORED_MARKER).exists());
 }
 
+/// A question and its answer come back with the conversations alone, and a search finds them.
+#[tokio::test]
+async fn a_question_and_its_answer_come_back_with_the_conversations() {
+    export::debug_set_work_factor(Some(10));
+    let call = common::tool_call_sse(
+        "ask_user",
+        &json!({"question": "Which colour?", "options": ["red", "green"]}),
+    );
+    let server =
+        ScriptedServer::start(vec![("/v1/messages", vec![script(&call), script(HELLO)])]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let app = app_on(&from, &server.origin());
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    common::ask_and_answer(&app, &from).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let archive = tmp.path().join("out.age");
+    export::export_dir(&from, &archive, "pass").unwrap();
+    let summary = export::inspect_archive(&archive, "pass").unwrap();
+    export::restore_with_keys(
+        &to,
+        &archive,
+        "pass",
+        RestoreConfirm::Digest(summary.digest),
+        &export::Parts::from([export::Part::Conversations]),
+        &|| unreachable!("the archive holds no keys"),
+    )
+    .unwrap();
+    let app = app_on(&to, &server.origin());
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let found = within("search", app.search_conversations("green"))
+        .await
+        .unwrap();
+    assert_eq!(found.hits.len(), 1, "{found:?}");
+    let hit = &found.hits[0];
+    assert_eq!((hit.who.as_str(), hit.excerpt.as_str()), ("user", "green"));
+    within("open", app.open_conversation(&hit.id))
+        .await
+        .unwrap();
+    assert!(within("show", app.show_entry(&hit.id, &hit.entry_id))
+        .await
+        .unwrap());
+    let shown = app.watch_conversation().borrow().clone();
+    let entry = shown.items.iter().find(|i| i.key == hit.entry_id).unwrap();
+    assert_eq!(entry.exchange.as_ref().unwrap().question, "Which colour?");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// The member names of an export.
 fn archive_names(archive: &Path, pass: &str) -> Vec<String> {
     let mut a = tar::Archive::new(decrypt(archive, pass));

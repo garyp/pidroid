@@ -30,3 +30,7 @@ Reviews (pid-qabj) post no notification yet. Phone notification for a waiting re
 **2026-12-30T02:29:35Z**
 
 Part 4 (one Inbox list and the names, design 5.1 and 5.6) is on claude/project-thread-sykkya; plan docs/superpowers/plans/2026-12-30-one-inbox-list.md. Stays open. Still to do from design section 12: the by-hand update check from 2.5.0 before the release (leave an approval, a question and an extension proposal waiting, change the Approvals channel's sound, update; all three are notified and answerable, and the sound is kept).
+
+**2026-12-30T06:17:47Z**
+
+2026-12-30: pid-jrvy is done. Only the by-hand update check from 2.5.0 is left.

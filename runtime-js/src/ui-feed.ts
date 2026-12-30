@@ -21,8 +21,8 @@ import type { Message } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
-import { EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND } from "./runs/index.ts";
-import type { RunEnd } from "./runs/index.ts";
+import { EXCHANGE_KIND, EXT_RUN_END_KIND, EXT_RUN_ENTRY_KIND, answerText, exchangeOf } from "./runs/index.ts";
+import type { Exchange, RunEnd } from "./runs/index.ts";
 import { afterSkillBlock } from "./core/skills/block.ts";
 
 /** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
@@ -89,6 +89,18 @@ export type FeedEntry =
       id: string;
       role: "note";
       text: string;
+      truncatedBytes?: number;
+    }
+  /** A tool's question and what the user did with it (`runs/exchange.ts`); without `answer`, they dismissed it. */
+  | {
+      id: string;
+      role: "exchange";
+      /** Who asked, when that is more than the assistant. */
+      asker?: string;
+      question: string;
+      answer?: Exchange["answer"];
+      /** When the user answered (Unix ms). */
+      atMs: number;
       truncatedBytes?: number;
     }
   | {
@@ -230,6 +242,35 @@ function runEndEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
   if (d === null || typeof d !== "object" || typeof d.taskId !== "string") return undefined;
   if (d.outcome !== "failed" && d.outcome !== "stopped") return undefined;
   return { id: String(e.id), role: "runEnd", taskId: cut.id(d.taskId), outcome: d.outcome, ...cut.field };
+}
+
+/** The asker of a question that no extension's tool asked (`ui_runs.rs`). */
+const ASSISTANT_ASKER = "Assistant";
+
+/** The question and answer `e` holds as a feed entry; `undefined` for anything `exchangeOf` refuses. */
+function exchangeEntry(e: EntryRecord, cut: Cut): FeedEntry | undefined {
+  const x = exchangeOf(e);
+  if (x === undefined) return undefined;
+  const { answer } = x;
+  return {
+    id: String(e.id),
+    role: "exchange",
+    ...(x.asker === ASSISTANT_ASKER ? {} : { asker: cut.id(x.asker) }),
+    question: cut.text(x.question),
+    ...(answer === undefined
+      ? {}
+      : {
+          answer: {
+            fields: answer.fields.map(f => ({
+              ...(f.label === undefined ? {} : { label: cut.text(f.label) }),
+              value: cut.text(f.value),
+            })),
+            ...(answer.button === undefined ? {} : { button: cut.text(answer.button) }),
+          },
+        }),
+    atMs: x.atMs,
+    ...cut.field,
+  };
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -673,6 +714,7 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
   const cut = new Cut(caps);
   if (e.kind === EXT_RUN_ENTRY_KIND) return runEntry(e, cut);
   if (e.kind === EXT_RUN_END_KIND) return runEndEntry(e, cut);
+  if (e.kind === EXCHANGE_KIND) return exchangeEntry(e, cut);
   if (e.kind === REVIEW_NOTE_KIND) {
     const line = (e.data as { line?: unknown } | undefined)?.line;
     return typeof line === "string" ? { id: String(e.id), role: "note", text: cut.text(line), ...cut.field } : undefined;
@@ -752,12 +794,10 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     // surfaces its script drew (`renders`, core/a2ui), which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
-    const keep = keepVisible(own);
     if (details === undefined && typeof summary === "string") {
-      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders, ...keep }) : undefined;
-      details = rows ?? { callSummary: summary, ...keep };
+      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined;
+      details = rows ?? { callSummary: summary };
     }
-    details ??= keep;
     return {
       id: String(e.id),
       role: "toolResult",
@@ -786,13 +826,8 @@ function listable(details: unknown, cut: Cut): unknown {
   return { ...rest, calls };
 }
 
-/** What is left of details too large for the feed, so that a call that stays in view in the chat still does. */
-function keepVisible(details: unknown): { _keepVisible: true } | undefined {
-  return (details as { _keepVisible?: unknown } | undefined)?._keepVisible === true ? { _keepVisible: true } : undefined;
-}
-
 /**
- * User, assistant, tool-result and run-row entries, shaped and capped; other kinds, other roles and stale waiting
+ * User, assistant, tool-result, question and run-row entries, shaped and capped; other kinds, other roles and stale waiting
  * lines are skipped.
  */
 export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
@@ -919,7 +954,7 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
     const own = s.details === undefined && s.name === CODEMODE;
     const children = own && s.taskId !== undefined ? nestedTools.filter(n => n.parentTaskId === s.taskId) : [];
     const shown = own ? codemodeDetails(children) : withoutStamp(s.details);
-    const details = cut.json(shown) ?? keepVisible(shown);
+    const details = cut.json(shown);
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });
   }
@@ -1005,6 +1040,7 @@ const MESSAGE_KINDS = new Set([
   TOOL_RESULT,
   EXT_RUN_ENTRY_KIND,
   EXT_RUN_END_KIND,
+  EXCHANGE_KIND,
 ]);
 
 /** Whether `e` shapes to a feed entry. */
@@ -1140,6 +1176,11 @@ function parts(entry: FeedEntry, callId: string | undefined): [string, string][]
       ];
     case "note":
       return [["Note", entry.text]];
+    case "exchange":
+      return [
+        ["Question", entry.question],
+        ["Answer", answerText(entry) ?? ""],
+      ];
     case "run":
       return [["Arguments", entry.args ?? ""]];
     case "runEnd":

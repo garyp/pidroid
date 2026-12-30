@@ -15,6 +15,7 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
+import 'exchange_row.dart';
 import 'feed_scroll.dart';
 import 'full_text_page.dart';
 import 'inline_surface.dart';
@@ -26,6 +27,7 @@ import 'step_group_line.dart';
 import 'thinking_row.dart';
 import 'tool_row.dart';
 import 'ui_slots.dart';
+import 'user_bubble.dart';
 
 /// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
 const _extentPerStep = 200.0;
@@ -534,6 +536,12 @@ class _ConversationPageState extends State<ConversationPage> {
         _Assistant(key: ValueKey(item.key), text: item.text, error: item.error),
       );
     }
+    if (item?.exchange case final exchange?) {
+      return _whole(
+        item!,
+        ExchangeRow(key: ValueKey(item.key), exchange: exchange),
+      );
+    }
     if (item?.run case final run?) {
       return Column(
         key: ValueKey(item!.key),
@@ -977,19 +985,22 @@ class _ConversationPageState extends State<ConversationPage> {
     return keys;
   }
 
-  /// [entry] with its time under it, for a prompt and for a reply in [timedReplies]. The time
-  /// is the runtime's report, drawn as a date, so it cannot word anything. Every prompt and
-  /// reply is wrapped, timed or not, so a row keeps its state when its time appears.
+  /// [entry] with its time under it, for a prompt, an answer to a question and a reply in
+  /// [timedReplies]. The time is the runtime's report, drawn as a date, so it cannot word
+  /// anything. Every prompt, question and reply is wrapped, timed or not, so a row keeps its
+  /// state when its time appears.
   Widget _timed(ChatRow row, Widget entry, Set<String> timedReplies) {
     final item = row.item;
     final alignment = switch (item?.kind) {
-      UiItemKind.user => AlignmentDirectional.centerEnd,
+      UiItemKind.user || UiItemKind.exchange => AlignmentDirectional.centerEnd,
       UiItemKind.assistant => AlignmentDirectional.centerStart,
       _ => null,
     };
     if (item == null || alignment == null) return entry;
     final timed =
-        item.kind == UiItemKind.user || timedReplies.contains(item.key);
+        item.kind == UiItemKind.user ||
+        item.exchange?.answer != null ||
+        timedReplies.contains(item.key);
     return Column(
       key: entry.key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1185,8 +1196,6 @@ class _UserBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     // PiDroid's own marker, outside the agent box: the text below was not typed by the user.
     final marker = switch (origin) {
       'action' => (Icons.touch_app_outlined, 'Action'),
@@ -1195,102 +1204,57 @@ class _UserBubble extends StatelessWidget {
       'extension' => (Icons.extension_outlined, 'via ${ext ?? 'an extension'}'),
       _ => null,
     };
-    return Align(
-      alignment: AlignmentDirectional.centerEnd,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * 0.8,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (marker case (final icon, final label))
-              Padding(
-                key: const ValueKey('origin'),
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+    return UserBubble(
+      mark: marker == null
+          ? null
+          : SenderMark(
+              key: const ValueKey('origin'),
+              icon: marker.$1,
+              label: marker.$2,
+            ),
+      child: skill == null && template == null
+          ? SafeMarkdown(text)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
                   children: [
-                    Icon(icon, size: 14, color: scheme.onSurfaceVariant),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        label,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
+                    if (template case final template?)
+                      Chip(
+                        key: const ValueKey('template'),
+                        avatar: const Icon(Icons.short_text, size: 16),
+                        label: Text(
+                          'Prompt: $template',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
+                        visualDensity: VisualDensity.compact,
                       ),
-                    ),
+                    if (skill case final skill?)
+                      Chip(
+                        key: const ValueKey('skill'),
+                        avatar: const Icon(
+                          Icons.auto_awesome_outlined,
+                          size: 16,
+                        ),
+                        label: Text(
+                          'Skill: $skill',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
                   ],
                 ),
-              ),
-            // Runtime-reported like every row: the bubble sits in the agent box too.
-            AgentContentFrame(
-              capped: false,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  child: skill == null && template == null
-                      ? SafeMarkdown(text)
-                      : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 4,
-                              runSpacing: 4,
-                              children: [
-                                if (template case final template?)
-                                  Chip(
-                                    key: const ValueKey('template'),
-                                    avatar: const Icon(
-                                      Icons.short_text,
-                                      size: 16,
-                                    ),
-                                    label: Text(
-                                      'Prompt: $template',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                if (skill case final skill?)
-                                  Chip(
-                                    key: const ValueKey('skill'),
-                                    avatar: const Icon(
-                                      Icons.auto_awesome_outlined,
-                                      size: 16,
-                                    ),
-                                    label: Text(
-                                      'Skill: $skill',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                              ],
-                            ),
-                            if (text.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              SafeMarkdown(text),
-                            ],
-                          ],
-                        ),
-                ),
-              ),
+                if (text.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  SafeMarkdown(text),
+                ],
+              ],
             ),
-          ],
-        ),
-      ),
     );
   }
 }
