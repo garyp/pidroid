@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2040148650;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1160771797;
 
 // Section: executor
 
@@ -4053,6 +4053,38 @@ fn wire__crate__ui__api__ui_status_impl(
         },
     )
 }
+fn wire__crate__ui__api__types__ui_text_preview_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "ui_text_preview_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::ui::api::types::UiTextPreview::default())?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__ui__api__unpin_surface_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -7096,7 +7128,7 @@ impl SseDecode for crate::ui::api::types::UiPackagePrompt {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_name = <String>::sse_decode(deserializer);
-        let mut var_text = <String>::sse_decode(deserializer);
+        let mut var_text = <crate::ui::api::types::UiTextPreview>::sse_decode(deserializer);
         return crate::ui::api::types::UiPackagePrompt {
             name: var_name,
             text: var_text,
@@ -7132,7 +7164,7 @@ impl SseDecode for crate::ui::api::types::UiPackageSkill {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_description = <String>::sse_decode(deserializer);
-        let mut var_skillMd = <String>::sse_decode(deserializer);
+        let mut var_skillMd = <crate::ui::api::types::UiTextPreview>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::ui::api::types::UiSkillFile>>::sse_decode(deserializer);
         return crate::ui::api::types::UiPackageSkill {
             name: var_name,
@@ -7577,8 +7609,7 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_description = <String>::sse_decode(deserializer);
-        let mut var_skillMd = <String>::sse_decode(deserializer);
-        let mut var_skillMdMoreBytes = <i64>::sse_decode(deserializer);
+        let mut var_skillMd = <crate::ui::api::types::UiTextPreview>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::ui::api::types::UiSkillFile>>::sse_decode(deserializer);
         let mut var_preview = <Vec<crate::ui::api::types::UiDiffLine>>::sse_decode(deserializer);
         let mut var_diffRows = <i64>::sse_decode(deserializer);
@@ -7592,7 +7623,6 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
             name: var_name,
             description: var_description,
             skill_md: var_skillMd,
-            skill_md_more_bytes: var_skillMdMoreBytes,
             files: var_files,
             preview: var_preview,
             diff_rows: var_diffRows,
@@ -7612,8 +7642,7 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
         let mut var_key = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_description = <String>::sse_decode(deserializer);
-        let mut var_skillMd = <String>::sse_decode(deserializer);
-        let mut var_skillMdMoreBytes = <i64>::sse_decode(deserializer);
+        let mut var_skillMd = <crate::ui::api::types::UiTextPreview>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::ui::api::types::UiSkillFile>>::sse_decode(deserializer);
         let mut var_scripts = <i64>::sse_decode(deserializer);
         let mut var_replaces = <bool>::sse_decode(deserializer);
@@ -7630,7 +7659,6 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
             name: var_name,
             description: var_description,
             skill_md: var_skillMd,
-            skill_md_more_bytes: var_skillMdMoreBytes,
             files: var_files,
             scripts: var_scripts,
             replaces: var_replaces,
@@ -7900,6 +7928,20 @@ impl SseDecode for crate::ui::api::types::UiTemplate {
             name: var_name,
             description: var_description,
             argument_hint: var_argumentHint,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiTextPreview {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_text = <String>::sse_decode(deserializer);
+        let mut var_more = <bool>::sse_decode(deserializer);
+        let mut var_digest = <String>::sse_decode(deserializer);
+        return crate::ui::api::types::UiTextPreview {
+            text: var_text,
+            more: var_more,
+            digest: var_digest,
         };
     }
 }
@@ -8206,21 +8248,27 @@ fn pde_ffi_dispatcher_primary_impl(
         109 => {
             wire__crate__ui__api__types__ui_slots_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        111 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        114 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        115 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        116 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__ui__api__types__ui_text_preview_default_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        112 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10434,7 +10482,6 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillProposal {
             self.name.into_into_dart().into_dart(),
             self.description.into_into_dart().into_dart(),
             self.skill_md.into_into_dart().into_dart(),
-            self.skill_md_more_bytes.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
             self.preview.into_into_dart().into_dart(),
             self.diff_rows.into_into_dart().into_dart(),
@@ -10467,7 +10514,6 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillReview {
             self.name.into_into_dart().into_dart(),
             self.description.into_into_dart().into_dart(),
             self.skill_md.into_into_dart().into_dart(),
-            self.skill_md_more_bytes.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
             self.scripts.into_into_dart().into_dart(),
             self.replaces.into_into_dart().into_dart(),
@@ -10805,6 +10851,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiTemplate>
     for crate::ui::api::types::UiTemplate
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiTemplate {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiTextPreview {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.text.into_into_dart().into_dart(),
+            self.more.into_into_dart().into_dart(),
+            self.digest.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiTextPreview
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiTextPreview>
+    for crate::ui::api::types::UiTextPreview
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiTextPreview {
         self
     }
 }
@@ -12781,7 +12849,7 @@ impl SseEncode for crate::ui::api::types::UiPackagePrompt {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.name, serializer);
-        <String>::sse_encode(self.text, serializer);
+        <crate::ui::api::types::UiTextPreview>::sse_encode(self.text, serializer);
     }
 }
 
@@ -12803,7 +12871,7 @@ impl SseEncode for crate::ui::api::types::UiPackageSkill {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.description, serializer);
-        <String>::sse_encode(self.skill_md, serializer);
+        <crate::ui::api::types::UiTextPreview>::sse_encode(self.skill_md, serializer);
         <Vec<crate::ui::api::types::UiSkillFile>>::sse_encode(self.files, serializer);
     }
 }
@@ -13116,8 +13184,7 @@ impl SseEncode for crate::ui::api::types::UiSkillProposal {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.description, serializer);
-        <String>::sse_encode(self.skill_md, serializer);
-        <i64>::sse_encode(self.skill_md_more_bytes, serializer);
+        <crate::ui::api::types::UiTextPreview>::sse_encode(self.skill_md, serializer);
         <Vec<crate::ui::api::types::UiSkillFile>>::sse_encode(self.files, serializer);
         <Vec<crate::ui::api::types::UiDiffLine>>::sse_encode(self.preview, serializer);
         <i64>::sse_encode(self.diff_rows, serializer);
@@ -13136,8 +13203,7 @@ impl SseEncode for crate::ui::api::types::UiSkillReview {
         <String>::sse_encode(self.key, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.description, serializer);
-        <String>::sse_encode(self.skill_md, serializer);
-        <i64>::sse_encode(self.skill_md_more_bytes, serializer);
+        <crate::ui::api::types::UiTextPreview>::sse_encode(self.skill_md, serializer);
         <Vec<crate::ui::api::types::UiSkillFile>>::sse_encode(self.files, serializer);
         <i64>::sse_encode(self.scripts, serializer);
         <bool>::sse_encode(self.replaces, serializer);
@@ -13310,6 +13376,15 @@ impl SseEncode for crate::ui::api::types::UiTemplate {
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.description, serializer);
         <Option<String>>::sse_encode(self.argument_hint, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiTextPreview {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.text, serializer);
+        <bool>::sse_encode(self.more, serializer);
+        <String>::sse_encode(self.digest, serializer);
     }
 }
 

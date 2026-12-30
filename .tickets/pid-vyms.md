@@ -22,3 +22,7 @@ The whole badge is visible on an emulator.
 **2026-12-29T13:46:06Z**
 
 Owner screenshot 2026-12-29 also shows the badge's icon hard to see.
+
+**2026-12-30T08:09:17Z**
+
+Seen again at large font on an emulator (pid-jcjc check): the 1 is clipped at the top. Screenshots in /mnt/project-files/pid-jcjc/.

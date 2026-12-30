@@ -13,13 +13,15 @@ import 'arming.dart';
 import 'diff_screen.dart';
 import 'review_card.dart'
     show CutInstall, cutInstallAgain, unreadableInstallLabel, unreadableNote;
+import 'skill_text.dart';
 import 'trusted_frame.dart';
 
 /// The Inbox card of a skill the agent proposed (`propose_skill`, plan 2d Task 6), drawn in a
 /// [TrustedFrame]. Rust staged a snapshot of the draft and built every field from it. The title
 /// and buttons are the app's own (the name passed the Agent Skills name rule in Rust); the
 /// description, `SKILL.md`, file paths and the diff come from the skill's files, which the agent
-/// wrote, so they sit in [AgentContentFrame]s as plain text: no Markdown, no links. **Add** (or
+/// wrote, so they sit in [AgentContentFrame]s as plain text: no Markdown, no links. Nothing on the
+/// card scrolls on its own; `SKILL.md` is a [SkillTextPreview]. **Add** (or
 /// **Update**) and **Dismiss** answer this proposal's id through the trusted
 /// [Gateway.answerSkillProposal]; a double tap sends one call.
 ///
@@ -55,8 +57,7 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     p.id,
     p.name,
     p.description,
-    p.skillMd,
-    p.skillMdMoreBytes.toString(),
+    [p.skillMd.text, p.skillMd.more, p.skillMd.digest],
     [
       for (final f in p.files) [f.path, f.bytes.toString()],
     ],
@@ -129,7 +130,6 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     final title = p.replaces
         ? 'Update skill ${p.name}?'
         : 'Add skill ${p.name}?';
-    final more = p.skillMdMoreBytes.toInt();
     final scripts = p.scripts.toInt();
     final rows = p.diffRows.toInt();
     final unreadable = p.diffUnreadable.toInt();
@@ -157,11 +157,21 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
             const SizedBox(height: 12),
             Text('SKILL.md', style: label),
             const SizedBox(height: 4),
-            AgentContentFrame(
-              key: const ValueKey('skill-md'),
-              child: SelectionArea(child: Text(p.skillMd, style: body)),
+            SelectionArea(
+              child: SkillTextPreview(
+                key: const ValueKey('skill-md'),
+                preview: p.skillMd,
+                of: UiDiffOf(
+                  kind: 'skill_proposal',
+                  id: p.id,
+                  path: 'SKILL.md',
+                ),
+                title: title,
+                gateway: widget.gateway,
+                host: widget.host,
+                style: body,
+              ),
             ),
-            if (more > 0) Text('$more more bytes not shown', style: body),
             const SizedBox(height: 12),
             Text('Files: ${p.files.length}', style: label),
             const SizedBox(height: 4),
@@ -181,6 +191,7 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
             const SizedBox(height: 4),
             AgentContentFrame(
               key: const ValueKey('skill-diff-frame'),
+              capped: false,
               child: SelectionArea(
                 // Left to right whatever the app's direction: a right-to-left character in the
                 // files cannot reorder the lines around it.

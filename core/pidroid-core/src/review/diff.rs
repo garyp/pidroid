@@ -2,6 +2,9 @@
 //! a chunk at a time (`docs/superpowers/specs/2026-12-29-diffs-of-any-length.md` 4.1). It reads files and decides
 //! nothing. Every row's text is untrusted and cleaned with [`clean`].
 //!
+//! A text is spooled the same way ([`Spool::open_text`]), for a reader of one file as it is: its lines as `context`
+//! rows with no mark.
+//!
 //! A spool is a cache, named by the digest of what it was made from. It holds the rows (a kind byte, a byte that is `>`
 //! for a row continuing a line, the text and a newline each), then the index as JSON, then the index's offset and [`MAGIC`]: a file that was not written whole does not end
 //! in them.
@@ -184,6 +187,29 @@ impl Spool {
         memory: u64,
     ) -> io::Result<Spool> {
         let digest = digest(FORMAT, note, old, new);
+        Spool::made(dir, digest, |file| {
+            write_spool(file, note, old, new, memory)
+        })
+    }
+
+    /// Opens the spool of `text`'s lines under `dir`, making it first when it is missing or not whole.
+    pub fn open_text(dir: &Path, text: &str) -> io::Result<Spool> {
+        Spool::made(dir, text_digest(text), |file| {
+            write_rows(file, |w| {
+                for line in text.split_terminator('\n') {
+                    w.line("context", "", line)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// The spool named `digest` under `dir`, written with `write` when it is not there whole.
+    fn made(
+        dir: &Path,
+        digest: String,
+        write: impl FnOnce(&mut File) -> io::Result<Index>,
+    ) -> io::Result<Spool> {
         if let Ok(spool) = Spool::at(dir, &digest) {
             return Ok(spool);
         }
@@ -195,7 +221,7 @@ impl Spool {
         std::fs::create_dir_all(dir)?;
         // Renamed into place when whole; dropped, and so removed, on a failure.
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        let index = write_spool(temp.as_file_mut(), note, old, new, memory)?;
+        let index = write(temp.as_file_mut())?;
         let file = temp.persist(dir.join(&digest)).map_err(|e| e.error)?;
         Ok(Spool::of(file, digest, index))
     }
@@ -341,6 +367,13 @@ pub(crate) fn digest_of(note: Option<&str>, old: &Files, new: &Files) -> String 
     digest(FORMAT, note, old, new)
 }
 
+/// The name [`Spool::open_text`] gives the spool of `text`.
+pub(crate) fn text_digest(text: &str) -> String {
+    // The top bit keeps a text's name apart from every diff's.
+    let none = Files::new();
+    digest(FORMAT | 1 << 31, Some(text), &none, &none)
+}
+
 /// SHA-256, in hex, over `format`, the note, then each path with its old and new side, each length-prefixed. A missing
 /// note, or a side that has no such file, has a length nothing has.
 fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
@@ -388,6 +421,25 @@ fn write_spool(
     new: &Files,
     memory: u64,
 ) -> io::Result<Index> {
+    write_rows(file, |w| {
+        if let Some(note) = note {
+            w.line("context", "", note)?;
+        }
+        for path in paths(old, new) {
+            let (o, n) = (old.get(path), new.get(path));
+            if o != n {
+                write_file(w, path, o, n, memory)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A spool of the rows `rows` writes.
+fn write_rows(
+    file: &mut File,
+    rows: impl FnOnce(&mut Writer<BufWriter<&mut File>>) -> io::Result<()>,
+) -> io::Result<Index> {
     let mut w = Writer {
         out: BufWriter::new(file),
         offset: 0,
@@ -399,15 +451,7 @@ fn write_spool(
         run_bytes: 0,
         long_run: false,
     };
-    if let Some(note) = note {
-        w.line("context", "", note)?;
-    }
-    for path in paths(old, new) {
-        let (o, n) = (old.get(path), new.get(path));
-        if o != n {
-            write_file(&mut w, path, o, n, memory)?;
-        }
-    }
+    rows(&mut w)?;
     w.end_run()?;
     w.close_chunk();
     let index = w.index;
@@ -871,6 +915,35 @@ mod tests {
             // A file starts its chunk, so a jump to the chunk lands on the file.
             assert_eq!(chunks[entry.first_chunk as usize][0], header);
         }
+    }
+
+    #[test]
+    fn a_text_is_its_lines_cleaned_and_paged() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "\u{e9}".repeat(MAX_ROW_CHARS * 3);
+        let text = format!("# a\tb\n\n-x\u{202E}y\n{long}\n{}last", "l\n".repeat(500));
+        let spool = Spool::open_text(dir.path(), &text).unwrap();
+        let got = rows(&spool);
+        assert!(got.iter().all(|r| r.kind == "context"));
+        assert_eq!(
+            got[..3],
+            [
+                row("context", "# a b"),
+                row("context", ""),
+                row("context", "-x\u{FFFD}y")
+            ]
+        );
+        assert_eq!(got[3..6].iter().filter(|r| r.continued).count(), 2);
+        assert_eq!(got.last().unwrap().text, "last");
+        assert_eq!(got.len(), 3 + 3 + 501);
+        assert!(spool.summary().chunks > 1);
+        assert!(spool.files(0).is_empty());
+        assert_eq!(spool.summary().digest, text_digest(&text));
+        // Not the name of a diff of anything.
+        assert_ne!(
+            text_digest(""),
+            digest_of(Some(""), &Files::new(), &Files::new())
+        );
     }
 
     #[test]

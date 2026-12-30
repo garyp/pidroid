@@ -8,11 +8,12 @@ import '../trusted/diff_screen.dart';
 import '../trusted/diff_text.dart';
 import '../trusted/review_card.dart'
     show CutInstall, cutInstallAgain, unreadableInstallLabel, unreadableNote;
+import '../trusted/skill_text.dart';
 import 'settings_page.dart';
 
 /// The review screen of Settings → Skills (plan 2d Task 5, owner answers 1 and 2): a skill
 /// Rust staged ([Gateway.reviewSkill] or [Gateway.importSkill]) with the name and description
-/// Rust parsed, its `SKILL.md` as plain text and every file with its size. **Turn on**
+/// Rust parsed, its `SKILL.md` as plain text ([SkillTextPreview]) and every file with its size. **Turn on**
 /// ([Gateway.approveSkill]) records exactly these files; **Not now** leaves it as it is. Pops
 /// `true` once it is on.
 ///
@@ -88,7 +89,6 @@ class _SkillReviewPageState extends State<SkillReviewPage>
     final theme = Theme.of(context);
     // `user/<dir>`: Rust checked `<dir>` (letters, digits, `.`, `_`, `-`).
     final dir = r.key.substring(r.key.indexOf('/') + 1);
-    final more = r.skillMdMoreBytes.toInt();
     final scripts = r.scripts.toInt();
     final rows = r.diffRows.toInt();
     final unreadable = r.diffUnreadable.toInt();
@@ -127,6 +127,7 @@ class _SkillReviewPageState extends State<SkillReviewPage>
                   const SizedBox(height: 4),
                   AgentContentFrame(
                     key: const ValueKey('skill-review-changes'),
+                    capped: false,
                     child: rows == 0
                         ? const Text('No files differ.')
                         // Left to right whatever the app's direction: a right-to-left character in the files cannot
@@ -153,8 +154,17 @@ class _SkillReviewPageState extends State<SkillReviewPage>
                 const SizedBox(height: 16),
                 Text('SKILL.md', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 4),
-                AgentContentFrame(child: Text(r.skillMd)),
-                if (more > 0) Text('$more more bytes not shown'),
+                SkillTextPreview(
+                  preview: r.skillMd,
+                  of: UiDiffOf(
+                    kind: 'skill_import',
+                    id: r.id,
+                    path: 'SKILL.md',
+                  ),
+                  title: r.name,
+                  gateway: widget.gateway,
+                  host: widget.host,
+                ),
                 const SizedBox(height: 16),
                 Text('Files', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 4),

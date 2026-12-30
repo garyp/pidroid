@@ -7,10 +7,10 @@ use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use super::{lock, read_with, Skills, Snapshot, StagedReview, LOG, SKILL_RULES};
+use super::{lock, plain_text, read_with, Skills, Snapshot, StagedReview, LOG, SKILL_RULES};
 use crate::ext::proposal::{card_diff, unshown, CardDiff};
 use crate::review::diff::{self, Files, Spool};
-use crate::ui::api::types::UiDiffLine;
+use crate::ui::api::types::{UiDiffLine, UiDiffOf};
 
 /// What a proposal compares with the installed files.
 struct Proposal {
@@ -268,13 +268,71 @@ impl Skills {
         Spool::at(&dir, &shown).map(Some)
     }
 
-    /// Removes the spool of a staged review that ends.
-    pub(super) fn drop_review_spool(&self, review: &StagedReview) {
-        if let StagedReview::Skill(s) = review {
-            if let Some(digest) = &s.diff {
-                self.remove_spool(digest);
-            }
+    /// The spool of the text `of` names ([`UiDiffOf::path`]) of a waiting proposal or a staged review, which has to
+    /// be `digest` when given. `None` when that text is not there any more.
+    pub(crate) fn text_spool(
+        &self,
+        of: &UiDiffOf,
+        digest: Option<&str>,
+    ) -> io::Result<Option<Spool>> {
+        let Some(text) = self.shown_text(of) else {
+            return Ok(None);
+        };
+        if digest.is_some_and(|d| d != diff::text_digest(&text)) {
+            return Ok(None);
         }
+        Spool::open_text(&self.diff_place().0, &text).map(Some)
+    }
+
+    fn shown_text(&self, of: &UiDiffOf) -> Option<String> {
+        let path = of.path.as_deref()?;
+        if of.kind == "skill_proposal" {
+            let list = lock(&self.proposals);
+            let (_, staged) = list.iter().find(|(p, _)| p.id == of.id)?;
+            return (path == "SKILL.md")
+                .then(|| staged.skill_md().map(plain_text))
+                .flatten();
+        }
+        let list = lock(&self.staged);
+        let (_, review) = list.iter().find(|(i, _)| *i == of.id)?;
+        match review {
+            StagedReview::Skill(s) if of.kind == "skill_import" && path == "SKILL.md" => {
+                s.skill_md().map(plain_text)
+            }
+            StagedReview::Package(p) if of.kind == "package_import" => {
+                if let Some(name) = path.strip_prefix("skills/") {
+                    let (_, snapshot, _) = p.skills.iter().find(|(n, _, _)| n == name)?;
+                    snapshot.files.get("SKILL.md").map(|b| plain_text(b))
+                } else {
+                    let name = path.strip_prefix("prompts/")?;
+                    let (_, text) = p.prompts.iter().find(|(n, _)| n == name)?;
+                    Some(plain_text(text.as_bytes()))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Removes the spools of a staged review that ends.
+    pub(super) fn drop_review_spool(&self, review: &StagedReview) {
+        for digest in spools_of(review) {
+            self.remove_spool(&digest);
+        }
+    }
+}
+
+/// Every spool that may have been made for `review`.
+pub(super) fn spools_of(review: &StagedReview) -> Vec<String> {
+    let text = |bytes: &[u8]| diff::text_digest(&plain_text(bytes));
+    match review {
+        StagedReview::Skill(s) => (s.diff.clone().into_iter())
+            .chain(s.skill_md().map(text))
+            .collect(),
+        StagedReview::Package(p) => (p.skills.iter())
+            .filter_map(|(_, snapshot, _)| snapshot.files.get("SKILL.md"))
+            .map(|b| text(b))
+            .chain(p.prompts.iter().map(|(_, t)| text(t.as_bytes())))
+            .collect(),
     }
 }
 

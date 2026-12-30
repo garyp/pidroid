@@ -38,7 +38,7 @@ use types::{
     UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
     UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
     UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiTextPreview, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.

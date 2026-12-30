@@ -298,8 +298,8 @@ fn import_writes_reviewed_bytes() {
     assert_eq!(review.key, "user/checklist");
     assert_eq!(review.name, "checklist");
     assert_eq!(review.description, "A checklist for trips.");
-    assert_eq!(review.skill_md, std::str::from_utf8(SKILL_MD).unwrap());
-    assert_eq!(review.skill_md_more_bytes, 0);
+    assert_eq!(review.skill_md.text, std::str::from_utf8(SKILL_MD).unwrap());
+    assert!(!review.skill_md.more);
     assert!(!review.replaces);
     assert_eq!(review.scripts, 1);
     let files: Vec<(String, i64)> = review
@@ -437,9 +437,9 @@ fn approve_refuses_change_during_review() {
     assert_eq!(review.description, "Folded text.");
     // The text is shown as plain text, with card-unsafe characters replaced.
     assert!(
-        review.skill_md.ends_with("Body\u{fffd}.\n"),
+        review.skill_md.text.ends_with("Body\u{fffd}.\n"),
         "{:?}",
-        review.skill_md
+        review.skill_md.text
     );
 
     // Extension skills are not reviewed here (yet); unknown keys are refused.
@@ -449,17 +449,6 @@ fn approve_refuses_change_during_review() {
     };
     assert!(skills.review(&ext).is_err());
     assert!(skills.review(&SkillKey::User("missing".into())).is_err());
-}
-
-#[test]
-fn review_shows_at_most_256_kib_of_skill_md() {
-    let data = Data::new();
-    let skills = data.skills();
-    let mut md = b"---\nname: long\ndescription: Long.\n---\n".to_vec();
-    md.extend(std::iter::repeat_n(b'a', 300 * 1024));
-    let review = import_one(&skills, &zip_of(&[("long/SKILL.md", &md)]));
-    assert_eq!(review.skill_md.len(), 256 * 1024);
-    assert_eq!(review.skill_md_more_bytes, (md.len() - 256 * 1024) as i64);
 }
 
 #[test]

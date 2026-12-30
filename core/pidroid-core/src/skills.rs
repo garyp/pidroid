@@ -87,7 +87,7 @@ use crate::runtime::{json_host_fn, HostFn, HostTable};
 use crate::templates::{user_template_count, write_new_template, MAX_TEMPLATES};
 use crate::ui::api::types::{
     UiImportResult, UiPackagePrompt, UiPackageReview, UiPackageSkill, UiSkill, UiSkillFile,
-    UiSkillProposal, UiSkillReview, UiSkippedItem,
+    UiSkillProposal, UiSkillReview, UiSkippedItem, UiTextPreview,
 };
 use crate::vfs::Vfs;
 use source::SkillSource;
@@ -143,8 +143,11 @@ pub const MAX_INVOKE_BYTES: usize = 128 * 1024;
 pub const MAX_IMPORT_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
 /// Most entries (files and directories) an imported archive may list.
 pub const MAX_ARCHIVE_ENTRIES: usize = SKILL_RULES.max_files * 4;
-/// Most `SKILL.md` text a review shows (plan 2d Caps: the install card's `MAX_DIFF_BYTES`); the
-/// rest is counted ([`UiSkillReview::skill_md_more_bytes`]).
+/// Most bytes of text a review card or screen carries of `SKILL.md` or a prompt ([`UiTextPreview`]); the reader pages
+/// the whole. It protects the size of a waiting card's message, sent again on every change: a preview draws 12 lines,
+/// which on a tablet in landscape are under this. Not measured.
+pub const PREVIEW_TEXT_BYTES: usize = 4 * 1024;
+/// Largest `SKILL.md` a package's skill may have (plan 2d Caps: the install card's `MAX_DIFF_BYTES`).
 pub const MAX_REVIEW_TEXT_BYTES: usize = crate::ext::proposal::MAX_DIFF_BYTES;
 /// Most reviews staged at once, of either kind (a skill's or a package's; plan 2f Decision 3);
 /// past it the oldest is dropped.
@@ -701,20 +704,36 @@ fn clean_text(s: &str, max: usize) -> (String, usize) {
     (cleaned[..end].to_string(), more)
 }
 
+/// `bytes` as text: lossy UTF-8, no byte order mark, line breaks `\n`.
+fn plain_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// The preview of the file `bytes`.
+fn text_preview(bytes: &[u8]) -> UiTextPreview {
+    let text = plain_text(bytes);
+    let digest = crate::review::diff::text_digest(&text);
+    let (text, more) = clean_text(&text, PREVIEW_TEXT_BYTES);
+    UiTextPreview {
+        text,
+        more: more > 0,
+        digest,
+    }
+}
+
 /// What the review screen shows of `snapshot`, a skill for `/files/skills/<dir>` hashing to
 /// `hash` (its id set by [`Skills::stage`]): the name and description Rust parsed (the name
-/// falls back to `dir`, as upstream's does to the directory), `SKILL.md` as plain text (at most
-/// [`MAX_REVIEW_TEXT_BYTES`]), every file with its size, and the scripts count (files under
+/// falls back to `dir`, as upstream's does to the directory), the start of `SKILL.md`, every file with its size, and the scripts count (files under
 /// `scripts/` not ending `.js`, as the built-in counts them).
 fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -> UiSkillReview {
-    let md = snapshot
+    let bytes = snapshot
         .files
         .get("SKILL.md")
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
-    let md = md.strip_prefix('\u{feff}').unwrap_or(&md);
-    let fm = frontmatter(md);
-    let (skill_md, more) = clean_text(md, MAX_REVIEW_TEXT_BYTES);
+        .map_or(&[][..], Vec::as_slice);
+    let md = String::from_utf8_lossy(bytes);
+    let fm = frontmatter(md.strip_prefix('\u{feff}').unwrap_or(&md));
     let name = fm
         .name
         .filter(|n| !n.trim().is_empty())
@@ -727,8 +746,7 @@ fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -
             fm.description.unwrap_or_default().trim(),
             MAX_DESCRIPTION_CHARS,
         ),
-        skill_md,
-        skill_md_more_bytes: more as i64,
+        skill_md: text_preview(bytes),
         files: snapshot
             .files
             .iter()
@@ -1240,6 +1258,17 @@ struct Staged {
     base: Option<[u8; 32]>,
     /// The diff an import's review shows (`review::diff`), when it shows one.
     diff: Option<String>,
+    /// The `SKILL.md` a folder's review showed; an import's is in `snapshot`.
+    md: Option<Vec<u8>>,
+}
+
+impl Staged {
+    /// The `SKILL.md` the review or card shows.
+    fn skill_md(&self) -> Option<&[u8]> {
+        let files = self.snapshot.as_ref().map(|s| &s.files);
+        let held = || files.and_then(|f| f.get("SKILL.md"));
+        self.md.as_ref().or_else(held).map(Vec::as_slice)
+    }
 }
 
 /// A staged review of either kind (plan 2f Decision 3).
@@ -1344,6 +1373,11 @@ impl Skills {
             // Compared again, so the card shows what this build shows of a diff. A skill already written would compare
             // equal to itself: its card shows every file.
             view.diff_digest.clear();
+            let md = snapshot
+                .files
+                .get("SKILL.md")
+                .map_or(&[][..], Vec::as_slice);
+            view.skill_md = text_preview(md);
             to_compare.push((view.id.clone(), !written));
             let staged = Staged {
                 key,
@@ -1354,6 +1388,7 @@ impl Skills {
                 source: None,
                 base: None,
                 diff: None,
+                md: None,
             };
             list.push((view, staged));
         }
@@ -1598,7 +1633,20 @@ impl Skills {
         let dir = shown.rsplit('/').next().unwrap_or("").to_owned();
         let mut review = review_view(&dir, &snapshot, hash, true);
         review.key = key.to_string();
-        self.stage_skill(review, key.clone(), version, None, hash, true)
+        let md = snapshot.files.get("SKILL.md").cloned();
+        let id = self.stage(StagedReview::Skill(Staged {
+            key: key.clone(),
+            version,
+            snapshot: None,
+            hash,
+            replaces: true,
+            source: None,
+            base: None,
+            diff: None,
+            md,
+        }))?;
+        review.id = id;
+        Ok(review)
     }
 
     /// Reads `archive` (a picked file's bytes) as a single skill or a Pi package
@@ -1624,15 +1672,19 @@ impl Skills {
         let name = self.checked_name(&snapshot)?;
         let hash = snapshot.digest();
         let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
-        let review = review_view(&name, &snapshot, hash, replaces);
-        self.stage_skill(
-            review,
-            SkillKey::User(name.clone()),
-            USER_VERSION.into(),
-            Some(snapshot),
+        let mut review = review_view(&name, &snapshot, hash, replaces);
+        review.id = self.stage(StagedReview::Skill(Staged {
+            key: SkillKey::User(name),
+            version: USER_VERSION.into(),
+            snapshot: Some(snapshot),
             hash,
             replaces,
-        )
+            source: None,
+            base: None,
+            diff: None,
+            md: None,
+        }))?;
+        Ok(review)
     }
 
     /// The `name` of a single skill's files that come from outside `/files`: a `SKILL.md` in
@@ -1733,6 +1785,7 @@ impl Skills {
             source: Some(source),
             base,
             diff: shown,
+            md: None,
         }))?;
         Ok(Some(review))
     }
@@ -1806,11 +1859,10 @@ impl Skills {
                 continue;
             }
             // Task 6 checked it is UTF-8 (`Not UTF-8: SKILL.md` otherwise).
-            let md = String::from_utf8_lossy(md);
             shown_skills.push(UiPackageSkill {
                 name: item_text(&s.name),
                 description: clean(s.description.trim(), MAX_DESCRIPTION_CHARS),
-                skill_md: clean_text(&md, usize::MAX).0,
+                skill_md: text_preview(md),
                 files: s
                     .snapshot
                     .files
@@ -1853,7 +1905,7 @@ impl Skills {
             }
             shown_prompts.push(UiPackagePrompt {
                 name: item_text(&p.name),
-                text: clean_text(&p.text, usize::MAX).0,
+                text: text_preview(p.text.as_bytes()),
             });
             prompts.push((p.name, p.text));
         }
@@ -1905,29 +1957,6 @@ impl Skills {
         .is_ok()
     }
 
-    /// Keeps a skill review under a fresh id ([`Skills::stage`]).
-    fn stage_skill(
-        &self,
-        mut review: UiSkillReview,
-        key: SkillKey,
-        version: String,
-        snapshot: Option<Snapshot>,
-        hash: [u8; 32],
-        replaces: bool,
-    ) -> Result<UiSkillReview, SkillsError> {
-        review.id = self.stage(StagedReview::Skill(Staged {
-            key,
-            version,
-            snapshot,
-            hash,
-            replaces,
-            source: None,
-            base: None,
-            diff: None,
-        }))?;
-        Ok(review)
-    }
-
     /// Keeps a review under a fresh id, returned (dropping the oldest of either kind past
     /// [`MAX_STAGED_REVIEWS`]).
     fn stage(&self, review: StagedReview) -> Result<String, SkillsError> {
@@ -1953,13 +1982,10 @@ impl Skills {
         let closed = || SkillsError::NotFound(REVIEW_CLOSED.into());
         let at = list.iter().position(|(i, _)| i == id).ok_or_else(closed)?;
         let (id, review) = list.remove(at);
-        let shown = match &review {
-            StagedReview::Skill(s) => s.diff.clone(),
-            StagedReview::Package(_) => None,
-        };
+        let spools = diff::spools_of(&review);
         match want(review) {
             Ok(t) => {
-                if let Some(digest) = shown {
+                for digest in spools {
                     self.remove_spool(&digest);
                 }
                 Ok(t)
@@ -2226,7 +2252,6 @@ impl Skills {
             name: name.to_owned(),
             description: review.description,
             skill_md: review.skill_md,
-            skill_md_more_bytes: review.skill_md_more_bytes,
             files: review.files,
             preview: diff::preview(&card),
             diff_rows: diff::count(card.rows),
@@ -2244,6 +2269,7 @@ impl Skills {
             source: None,
             base: installed.digest(),
             diff: None,
+            md: None,
         };
         {
             let mut list = lock(&self.proposals);
@@ -2265,6 +2291,9 @@ impl Skills {
             for (replaced, _) in list.iter().filter(|(p, _)| p.name == name) {
                 if replaced.diff_digest != view.diff_digest {
                     self.remove_spool(&replaced.diff_digest);
+                }
+                if replaced.skill_md.digest != view.skill_md.digest {
+                    self.remove_spool(&replaced.skill_md.digest);
                 }
             }
             list.retain(|(p, _)| p.name != name);
@@ -2341,6 +2370,7 @@ impl Skills {
             list.remove(at)
         };
         self.remove_spool(&view.diff_digest);
+        self.remove_spool(&view.skill_md.digest);
         self.proposal_changes.send_modify(|n| *n += 1);
         Ok(staged)
     }

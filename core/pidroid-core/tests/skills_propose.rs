@@ -255,8 +255,18 @@ async fn propose_stages_snapshot_not_draft() {
     assert_eq!(tool_results(&app).await.last().unwrap(), PROPOSED);
     assert_eq!(card.name, "trip");
     assert_eq!(card.description, "Plans a trip.");
-    assert_eq!(card.skill_md, TRIP_MD);
-    assert_eq!(card.skill_md_more_bytes, 0);
+    assert_eq!(card.skill_md.text, TRIP_MD);
+    assert!(!card.skill_md.more);
+    // The reader's calls give the file as it is: no marks, no headers.
+    let of = UiDiffOf {
+        path: Some("SKILL.md".into()),
+        ..diff_of(&card.id)
+    };
+    let text = app.diff_summary(of.clone()).await.unwrap();
+    assert_eq!(text.digest, card.skill_md.digest);
+    let rows = app.diff_chunk(of, text.digest, 0).await.unwrap();
+    let rows: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(rows, TRIP_MD.lines().collect::<Vec<_>>());
     let files: Vec<(String, i64)> = card
         .files
         .iter()

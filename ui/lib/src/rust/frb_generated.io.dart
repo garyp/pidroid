@@ -760,6 +760,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiTemplate dco_decode_ui_template(dynamic raw);
 
   @protected
+  UiTextPreview dco_decode_ui_text_preview(dynamic raw);
+
+  @protected
   UiToolCall dco_decode_ui_tool_call(dynamic raw);
 
   @protected
@@ -1658,6 +1661,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiTemplate sse_decode_ui_template(SseDeserializer deserializer);
+
+  @protected
+  UiTextPreview sse_decode_ui_text_preview(SseDeserializer deserializer);
 
   @protected
   UiToolCall sse_decode_ui_tool_call(SseDeserializer deserializer);
@@ -2822,6 +2828,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_template(UiTemplate self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_text_preview(UiTextPreview self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_tool_call(UiToolCall self, SseSerializer serializer);
