@@ -2938,6 +2938,7 @@ impl App {
                 .lines
                 .iter()
                 .map(|l| UiDiffLine {
+                    continued: false,
                     kind: l.kind.as_str().into(),
                     text: l.text.clone(),
                 })
