@@ -1,6 +1,6 @@
 ---
 id: pid-vugn
-status: open
+status: in_progress
 deps: []
 links: [pid-dtdj]
 created: 2026-12-30T09:35:59Z
