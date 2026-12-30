@@ -1,6 +1,6 @@
 ---
 id: pid-vyms
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-25T16:27:40Z
@@ -26,3 +26,7 @@ Owner screenshot 2026-12-29 also shows the badge's icon hard to see.
 **2026-12-30T08:09:17Z**
 
 Seen again at large font on an emulator (pid-jcjc check): the 1 is clipped at the top. Screenshots in /mnt/project-files/pid-jcjc/.
+
+**2026-12-30T18:47:45Z**
+
+Root cause: the Badge around DrawerButton passed loose constraints on, so the button sat in the top corner of the app bar's 56 dp leading slot and the badge was placed above the bar, which clips it. The menu button is now centred, and both Inbox count badges cap their label scale at 1.34 and their count at 99+ (the drawer's covered most of its icon at large font). Before/after screenshots: acceptance/pid-vyms/ in the project files.
