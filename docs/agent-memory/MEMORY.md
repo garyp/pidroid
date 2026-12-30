@@ -32,6 +32,5 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Lightest design first](lightest-design.md): a plan adding hand-kept data or a recurring chore names the lightest alternative and what it gives up, and the architect checks it before building
 - [Product acceptance requests](acceptance-requests.md): the first request holds a screenshot of every changed card or screen in each variant, and the implementer's own choices
 - [Patched isomorphic-git](dependency-patches.md): updating isomorphic-git or pako: object reads, index loops and applyDelta are patched, pako is aliased to a size cap; Node tests need `agent: true` to see patches
-- [Build the APK during review](early-apk-build.md): start the debug APK build in the background once implementation is finished
 - [Probing the runtime's JavaScript on an emulator](probing-runtime-js.md): no console in logcat; append the value to the sent text in admitSend; new emulator per build
 - [Screen reads turn semantics on in the app](device-semantics.md): each run.cloud accessibility read holds a SemanticsHandle for about 50 ms
