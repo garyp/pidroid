@@ -259,6 +259,33 @@ test("stop_during_the_checkout_leaves_nothing", async () => {
   }
 });
 
+// The app's env answers a stopped write at once, while the host still carries it out (src/vfs-env.ts).
+test("a_clone_stopped_during_writes_leaves_nothing_once_they_end", async () => {
+  for (const at of ["a.c", ".git/index.lock"]) {
+    const dir = fresh();
+    const abort = new AbortController();
+    const pending = [];
+    const on = Object.create(env);
+    on.writeFile = (p, content, context) => {
+      const signal = context.abortSignal;
+      const gone = { ok: false, error: Object.assign(new Error("aborted"), { code: "aborted" }) };
+      if (signal?.aborted) return Promise.resolve(gone);
+      if (p !== path.join(dir, at) && pending.length === 0) return env.writeFile(p, content, context);
+      const written = new Promise(resolve => setTimeout(resolve, 50)).then(() => env.writeFile(p, content, m.BACKGROUND_CONTEXT));
+      pending.push(written);
+      const answer = new Promise(resolve => {
+        signal?.addEventListener("abort", () => resolve(gone), { once: true });
+        void written.then(resolve);
+      });
+      if (p === path.join(dir, at)) abort.abort(new Error("stopped"));
+      return answer;
+    };
+    await assert.rejects(run("clone", dir, { url, ref: "modes" }, { on, signal: abort.signal }), undefined, at);
+    await Promise.all(pending);
+    assert.equal(fs.existsSync(dir), false, at);
+  }
+});
+
 test("a_checkout_waits_for_another_large_job", async () => {
   const phases = [];
   let waits;
