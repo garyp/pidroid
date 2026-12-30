@@ -12,7 +12,8 @@ import 'settings_page.dart';
 /// Settings → Diagnostics: the core's status and error, the last boot time, and the wake
 /// plan (foreground service, next alarm), following the status stream; then the build and
 /// the phone: the core's `debug_info`, the same facts the bug report's manifest holds
-/// (versions, commit, runtime build, schemas, system). Nothing secret or of a conversation.
+/// (versions, commit, runtime build, schemas, system, what the package builds needed).
+/// Nothing secret or of a conversation.
 class DiagnosticsPage extends StatefulWidget {
   const DiagnosticsPage({super.key, required this.gateway, required this.host});
 
@@ -100,6 +101,7 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
         if (i.buildFingerprint case final b?) ('System build', b),
         ('Core target', i.target),
         if (i.trustedProcess case final t?) ..._trustedRows(t),
+        for (final b in i.packageBuilds) _buildRow(b),
       ],
     ];
     return SectionScaffold(
@@ -125,6 +127,28 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
       ),
     );
   }
+}
+
+/// The row about one package build that was limited to the free memory.
+(String, String) _buildRow(UiPackageBuild b) {
+  String mb(int bytes) => '${(bytes / 1000000).toStringAsFixed(1)} MB';
+  final outcome = switch (b.outcome) {
+    UiBuildOutcome.built => 'Built.',
+    UiBuildOutcome.notStarted => 'Not started: too little memory.',
+    UiBuildOutcome.ranOut => 'Stopped: it ran out of memory or crashed.',
+    UiBuildOutcome.stopped => 'Stopped.',
+    UiBuildOutcome.failed => 'Did not build.',
+  };
+  return (
+    'Package build, ${formatTime(b.atMs)}',
+    [
+      outcome,
+      '${mb(b.setBytes)} of packages (${mb(b.inputBytes)} of input).',
+      'Expected to need ${mb(b.neededBytes)} of memory; '
+          '${mb(b.freeBytes)} was free.',
+      if (b.peakBytes case final peak?) 'The build used up to ${mb(peak)}.',
+    ].join(' '),
+  );
 }
 
 /// The rows about the trusted process: how often it and PiDroid's other processes were

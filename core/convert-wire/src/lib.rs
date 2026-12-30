@@ -652,10 +652,21 @@ pub fn encode_bundle(outcome: &Result<BuildOutput, String>) -> Vec<u8> {
                 }
             }
             put_strs(&mut out, &b.inputs);
+            // The converter's peak memory, which [`set_peak`] states.
+            out.extend_from_slice(&0u64.to_le_bytes());
         }
     }
     out.push(COMPLETE);
     out
+}
+
+/// States in [`encode_bundle`]'s output how much the converter's memory grew by; an output that holds no build is left
+/// as it is.
+pub fn set_peak(wire: &mut [u8], bytes: u64) {
+    let length = wire.len();
+    if wire.first() == Some(&BUNDLED) && length >= 10 {
+        wire[length - 9..length - 1].copy_from_slice(&bytes.to_le_bytes());
+    }
 }
 
 /// The most bytes [`decode_bundle`] reads for at most `max_out` bytes of output.
@@ -857,6 +868,7 @@ pub fn decode_bundle(
                 });
             }
             let inputs = r.strings()?;
+            r.u64()?;
             if !r.0.is_empty() {
                 return Err(WireError::Invalid("bytes after the bundle".into()));
             }
@@ -886,14 +898,15 @@ pub enum DecodeError {
 }
 
 /// Reads [`encode_bundle`]'s output from `wire` into the empty folder `dir`, writing each output file as it comes, so
-/// that nothing but a piece of one is held: the build's file names, the entry first, or the build's error text. A file
+/// that nothing but a piece of one is held: the build's file names, the entry first, with the converter's stated peak
+/// memory ([`set_peak`]; 0 where none was), or the build's error text. A file
 /// may be at most `max_file` bytes, and its name must be one `.mjs` file of `dir`. The report and the inputs are
 /// read past. The folder holds the build only when this returns its names; on any failure the caller removes it.
 pub fn decode_bundle_to_dir(
     wire: &mut impl Read,
     dir: &Path,
     max_file: u64,
-) -> Result<Result<Vec<String>, String>, DecodeError> {
+) -> Result<Result<(Vec<String>, u64), String>, DecodeError> {
     let mut wire = Stream(wire);
     match wire.u8()? {
         BUNDLED => {}
@@ -927,11 +940,13 @@ pub fn decode_bundle_to_dir(
         }
     }
     wire.skip_strings()?;
+    let mut peak = [0; 8];
+    wire.fill(&mut peak)?;
     if wire.u8()? != COMPLETE {
         return Err(invalid("bytes after the bundle"));
     }
     match wire.0.read(&mut [0]).map_err(DecodeError::Io)? {
-        0 => Ok(Ok(names)),
+        0 => Ok(Ok((names, u64::from_le_bytes(peak)))),
         _ => Err(invalid("bytes after the bundle")),
     }
 }
@@ -1081,7 +1096,7 @@ mod tests {
         max_file: u64,
     ) -> (
         tempfile::TempDir,
-        Result<Result<Vec<String>, String>, DecodeError>,
+        Result<Result<(Vec<String>, u64), String>, DecodeError>,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let got = decode_bundle_to_dir(&mut &wire[..], dir.path(), max_file);
@@ -1092,11 +1107,24 @@ mod tests {
     fn a_build_is_written_file_by_file() {
         let wire = encode_bundle(&Ok(build(&[("test.mjs", "the test")])));
         let (dir, got) = to_dir(&wire, 100);
-        assert_eq!(got.unwrap().unwrap(), ["e0.mjs", "test.mjs"]);
+        let (names, peak) = got.unwrap().unwrap();
+        assert_eq!((names, peak), (vec!["e0.mjs".into(), "test.mjs".into()], 0));
         let read = |n: &str| std::fs::read(dir.path().join(n)).unwrap();
         assert_eq!(read("e0.mjs"), b"the entry");
         assert_eq!(read("test.mjs"), b"the test");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_build_states_the_converters_peak_memory() {
+        let mut wire = encode_bundle(&Ok(build(&[])));
+        set_peak(&mut wire, 123);
+        assert_eq!(to_dir(&wire, 100).1.unwrap().unwrap().1, 123);
+        assert!(decode_bundle(wire, 1000).is_ok());
+        let mut refused = encode_bundle(&Err("no, and no again".into()));
+        let before = refused.clone();
+        set_peak(&mut refused, 123);
+        assert_eq!(refused, before);
     }
 
     #[test]

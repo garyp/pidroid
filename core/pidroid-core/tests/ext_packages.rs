@@ -13,6 +13,7 @@ use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, Part, RestoreConfirm};
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
 use pidroid_core::jsbuild::packages::{tarball_url, REGISTRY};
+use pidroid_core::jsbuild::packages::{BuildMemory, BuildOutcome};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::ui::{api::types::UiReview, Answer};
 use pidroid_core::waker::{RecordingPlatform, WakePlan};
@@ -249,6 +250,12 @@ async fn a_build_without_memory_gives_both_numbers_and_is_tried_again() {
         error.contains("MB of memory to build, and 1 MB is free"),
         "{error}"
     );
+    let refused = builds(dir.path()).remove(0);
+    assert_eq!(refused.outcome, BuildOutcome::NotStarted);
+    assert_eq!(refused.free_bytes, 1_000_000);
+    assert!(refused.needed_bytes > refused.free_bytes && refused.set_bytes > 0);
+    assert_eq!(refused.peak_bytes, None);
+
     // Turned on again with no more memory, it says the same and stays on.
     let e = within("activate", agent.activate("greeter", "1.0.0"))
         .await
@@ -257,8 +264,24 @@ async fn a_build_without_memory_gives_both_numbers_and_is_tried_again() {
     assert!(version(&agent).active);
     within("close", agent.close()).await.unwrap();
 
-    // The next start, with memory again.
+    // The next start, with memory again: a phone states what is free, and each build under that is recorded.
+    let (cfg, _model) = config(dir.path(), 0, Some(2 << 30)).await;
+    let agent = start(cfg).await;
+    assert_eq!(version(&agent).load_error, None);
+    within("close", agent.close()).await.unwrap();
+    let built = builds(dir.path()).remove(0);
+    assert_eq!(built.outcome, BuildOutcome::Built);
+    assert_eq!(built.free_bytes, 2 << 30);
+    assert!(built.peak_bytes.expect("measured") > 1_000_000);
+    // A build that nothing limits is not recorded.
+    let before = builds(dir.path()).len();
+    std::fs::remove_dir_all(build_dir(dir.path())).unwrap();
     runs(dir.path()).await;
+    assert_eq!(builds(dir.path()).len(), before);
+}
+
+fn builds(dir: &Path) -> Vec<BuildMemory> {
+    pidroid_core::jsbuild::packages::recorded_builds(dir)
 }
 
 #[tokio::test(flavor = "multi_thread")]

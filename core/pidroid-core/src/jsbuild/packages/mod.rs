@@ -5,6 +5,7 @@
 mod build;
 mod fetch;
 mod lock;
+mod memory;
 mod npm_lock;
 mod store;
 mod summary;
@@ -27,6 +28,7 @@ use crate::staged::{TreeWriter, WriteError};
 pub use build::{build, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE};
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
+pub use memory::{recorded_builds, BuildMemory, BuildOutcome};
 pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
 pub(crate) use store::tarball_in;
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};

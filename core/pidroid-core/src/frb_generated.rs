@@ -5331,6 +5331,20 @@ impl SseDecode for Vec<crate::ui::api::types::UiNotice> {
     }
 }
 
+impl SseDecode for Vec<crate::ui::api::types::UiPackageBuild> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::ui::api::types::UiPackageBuild>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::ui::api::types::UiPackagePrompt> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6163,6 +6177,21 @@ impl SseDecode for crate::ui::api::types::UiBugReportFile {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiBuildOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::ui::api::types::UiBuildOutcome::Built,
+            1 => crate::ui::api::types::UiBuildOutcome::NotStarted,
+            2 => crate::ui::api::types::UiBuildOutcome::RanOut,
+            3 => crate::ui::api::types::UiBuildOutcome::Stopped,
+            4 => crate::ui::api::types::UiBuildOutcome::Failed,
+            _ => unreachable!("Invalid variant for UiBuildOutcome: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiChatAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6418,6 +6447,8 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
         let mut var_buildFingerprint = <Option<String>>::sse_decode(deserializer);
         let mut var_trustedProcess =
             <Option<crate::ui::api::types::UiTrustedProcess>>::sse_decode(deserializer);
+        let mut var_packageBuilds =
+            <Vec<crate::ui::api::types::UiPackageBuild>>::sse_decode(deserializer);
         return crate::ui::api::types::UiDebugInfo {
             app_version_name: var_appVersionName,
             app_version_code: var_appVersionCode,
@@ -6436,6 +6467,7 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
             device_model: var_deviceModel,
             build_fingerprint: var_buildFingerprint,
             trusted_process: var_trustedProcess,
+            package_builds: var_packageBuilds,
         };
     }
 }
@@ -7202,6 +7234,28 @@ impl SseDecode for crate::ui::api::types::UiOpenLink {
         return crate::ui::api::types::UiOpenLink {
             status: var_status,
             approval_id: var_approvalId,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiPackageBuild {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_atMs = <i64>::sse_decode(deserializer);
+        let mut var_inputBytes = <i64>::sse_decode(deserializer);
+        let mut var_setBytes = <i64>::sse_decode(deserializer);
+        let mut var_neededBytes = <i64>::sse_decode(deserializer);
+        let mut var_freeBytes = <i64>::sse_decode(deserializer);
+        let mut var_peakBytes = <Option<i64>>::sse_decode(deserializer);
+        let mut var_outcome = <crate::ui::api::types::UiBuildOutcome>::sse_decode(deserializer);
+        return crate::ui::api::types::UiPackageBuild {
+            at_ms: var_atMs,
+            input_bytes: var_inputBytes,
+            set_bytes: var_setBytes,
+            needed_bytes: var_neededBytes,
+            free_bytes: var_freeBytes,
+            peak_bytes: var_peakBytes,
+            outcome: var_outcome,
         };
     }
 }
@@ -8598,6 +8652,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiBugReportFile>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiBuildOutcome {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Built => 0.into_dart(),
+            Self::NotStarted => 1.into_dart(),
+            Self::RanOut => 2.into_dart(),
+            Self::Stopped => 3.into_dart(),
+            Self::Failed => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiBuildOutcome
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiBuildOutcome>
+    for crate::ui::api::types::UiBuildOutcome
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiBuildOutcome {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiChatAgent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -8929,6 +9007,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiDebugInfo {
             self.device_model.into_into_dart().into_dart(),
             self.build_fingerprint.into_into_dart().into_dart(),
             self.trusted_process.into_into_dart().into_dart(),
+            self.package_builds.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9909,6 +9988,32 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiOpenLink>
     for crate::ui::api::types::UiOpenLink
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiOpenLink {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiPackageBuild {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.at_ms.into_into_dart().into_dart(),
+            self.input_bytes.into_into_dart().into_dart(),
+            self.set_bytes.into_into_dart().into_dart(),
+            self.needed_bytes.into_into_dart().into_dart(),
+            self.free_bytes.into_into_dart().into_dart(),
+            self.peak_bytes.into_into_dart().into_dart(),
+            self.outcome.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiPackageBuild
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiPackageBuild>
+    for crate::ui::api::types::UiPackageBuild
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiPackageBuild {
         self
     }
 }
@@ -11526,6 +11631,16 @@ impl SseEncode for Vec<crate::ui::api::types::UiNotice> {
     }
 }
 
+impl SseEncode for Vec<crate::ui::api::types::UiPackageBuild> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::ui::api::types::UiPackageBuild>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::ui::api::types::UiPackagePrompt> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12142,6 +12257,25 @@ impl SseEncode for crate::ui::api::types::UiBugReportFile {
     }
 }
 
+impl SseEncode for crate::ui::api::types::UiBuildOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::ui::api::types::UiBuildOutcome::Built => 0,
+                crate::ui::api::types::UiBuildOutcome::NotStarted => 1,
+                crate::ui::api::types::UiBuildOutcome::RanOut => 2,
+                crate::ui::api::types::UiBuildOutcome::Stopped => 3,
+                crate::ui::api::types::UiBuildOutcome::Failed => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::ui::api::types::UiChatAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -12307,6 +12441,7 @@ impl SseEncode for crate::ui::api::types::UiDebugInfo {
             self.trusted_process,
             serializer,
         );
+        <Vec<crate::ui::api::types::UiPackageBuild>>::sse_encode(self.package_builds, serializer);
     }
 }
 
@@ -12793,6 +12928,19 @@ impl SseEncode for crate::ui::api::types::UiOpenLink {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.status, serializer);
         <Option<String>>::sse_encode(self.approval_id, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiPackageBuild {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i64>::sse_encode(self.at_ms, serializer);
+        <i64>::sse_encode(self.input_bytes, serializer);
+        <i64>::sse_encode(self.set_bytes, serializer);
+        <i64>::sse_encode(self.needed_bytes, serializer);
+        <i64>::sse_encode(self.free_bytes, serializer);
+        <Option<i64>>::sse_encode(self.peak_bytes, serializer);
+        <crate::ui::api::types::UiBuildOutcome>::sse_encode(self.outcome, serializer);
     }
 }
 

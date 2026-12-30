@@ -19,6 +19,7 @@ use pidroid_core::jsbuild::packages::{
     add, build, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock, LockEntry,
     PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
+use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
@@ -592,7 +593,7 @@ impl Extension {
         fixture: &Fixture,
         converter: &dyn Converter,
     ) -> Result<(tempfile::TempDir, Vec<String>), PackagesBuildError> {
-        let out = tempfile::tempdir().unwrap();
+        let (out, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let consumer = Consumer {
             files: &self.files,
             request: BuildRequest {
@@ -613,6 +614,7 @@ impl Extension {
             &consumer,
             out.path(),
             &AtomicBool::new(false),
+            data.path(),
         )?;
         Ok((out, names))
     }
@@ -771,7 +773,7 @@ async fn a_build_that_does_not_fit_in_memory_gives_both_numbers() {
     let converter = ChildRunner::new(CHILD).with_free_memory(1_000_000);
     let e = extension.build(&fixture, &converter).unwrap_err();
     assert!(
-        matches!(e, PackagesBuildError::Memory { needed, free: 1_000_000 } if needed > 1_000_000),
+        matches!(e, PackagesBuildError::Memory { needed, free: 1_000_000, started: false } if needed > 1_000_000),
         "{e:?}"
     );
     let text = e.to_string();
@@ -841,6 +843,7 @@ async fn a_build_is_stopped_or_refused_for_storage() {
         &consumer,
         out.path(),
         &AtomicBool::new(true),
+        out.path(),
     );
     assert_eq!(stopped, Err(PackagesBuildError::Stopped));
     *free.lock().unwrap() = RESERVE_BYTES;
@@ -849,4 +852,60 @@ async fn a_build_is_stopped_or_refused_for_storage() {
         .unwrap_err();
     assert_eq!(e, PackagesBuildError::StorageFull);
     fixture.holds_only(1);
+}
+
+/// A build under a memory limit says how it ended, whether the converter died under it or was told to stop.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_dies_or_is_stopped_is_recorded() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let lib = library("export default 1;");
+    let fixture = stored(&lib).await;
+    let extension = Extension::new("export const E = 1;\n", &[("lib", &lib)]);
+    let dir = tempfile::tempdir().unwrap();
+    for (script, stop_after, outcome) in [
+        ("cat >/dev/null; kill -9 $$", None, BuildOutcome::RanOut),
+        (
+            "cat >/dev/null; exec /bin/sleep 60",
+            Some(Duration::from_millis(500)),
+            BuildOutcome::Stopped,
+        ),
+    ] {
+        let exe = dir.path().join(format!("{outcome:?}"));
+        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let converter = ChildRunner::new(&exe).with_free_memory(2 << 30);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        if let Some(after) = stop_after {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                flag.store(true, Ordering::SeqCst);
+            });
+        }
+        let out = tempfile::tempdir().unwrap();
+        let consumer = Consumer {
+            files: &extension.files,
+            request: BuildRequest {
+                entries: vec!["index.ts".into()],
+                ..Default::default()
+            },
+            lock: &extension.lock,
+        };
+        build(
+            &fixture.store,
+            &base(),
+            &converter,
+            &consumer,
+            out.path(),
+            &stop,
+            dir.path(),
+        )
+        .unwrap_err();
+        let last = recorded_builds(dir.path()).remove(0);
+        assert_eq!(last.outcome, outcome);
+        assert_eq!(last.free_bytes, 2 << 30);
+        assert!(last.needed_bytes > 0 && last.peak_bytes.is_none());
+    }
 }

@@ -623,6 +623,7 @@ void main() {
         surfacesSchema: 2,
         platform: 'android 16',
         target: 'android-aarch64',
+        packageBuilds: const [],
         androidRelease: '16',
         androidSdk: '36',
         deviceManufacturer: 'Google',
@@ -649,6 +650,62 @@ void main() {
     expect(gateway.calls.any((c) => c.startsWith('debugInfo(')), isTrue);
   });
 
+  testWidgets('diagnostics_shows_package_builds', (tester) async {
+    final at = DateTime(2026, 12, 30, 9, 5).millisecondsSinceEpoch;
+    final gateway = FakeGateway()
+      ..nextDebugInfo = UiDebugInfo(
+        appVersionName: '2.6.0',
+        appVersionCode: 20600,
+        coreVersion: '0.9.1',
+        gitCommit: 'unknown',
+        runtimeBuild: '00',
+        apiStamp: '',
+        policySchema: 22,
+        surfacesSchema: 2,
+        platform: 'test',
+        target: 'linux-x86_64',
+        packageBuilds: [
+          UiPackageBuild(
+            atMs: at,
+            inputBytes: 3400000,
+            setBytes: 2100000,
+            neededBytes: 136000000,
+            freeBytes: 1842000000,
+            peakBytes: 96400000,
+            outcome: UiBuildOutcome.built,
+          ),
+          UiPackageBuild(
+            atMs: at,
+            inputBytes: 3400000,
+            setBytes: 2100000,
+            neededBytes: 136000000,
+            freeBytes: 90000000,
+            outcome: UiBuildOutcome.notStarted,
+          ),
+        ],
+      );
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.reset);
+    await pumpPage(tester, DiagnosticsPage(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    expect(find.text('Package build, 2026-12-30 09:05:00'), findsNWidgets(2));
+    expect(
+      find.text(
+        'Built. 2.1 MB of packages (3.4 MB of input). '
+        'Expected to need 136.0 MB of memory; 1842.0 MB was free. '
+        'The build used up to 96.4 MB.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Not started: too little memory. 2.1 MB of packages (3.4 MB of input). '
+        'Expected to need 136.0 MB of memory; 90.0 MB was free.',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('diagnostics_shows_the_trusted_process', (tester) async {
     final at = DateTime(2026, 12, 29, 10, 30).millisecondsSinceEpoch;
     final gateway = FakeGateway()
@@ -663,6 +720,7 @@ void main() {
         surfacesSchema: 2,
         platform: 'test',
         target: 'linux-x86_64',
+        packageBuilds: const [],
         trustedProcess: UiTrustedProcess(
           sinceMs: at,
           running: true,

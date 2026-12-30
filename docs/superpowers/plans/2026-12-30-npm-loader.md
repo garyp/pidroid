@@ -89,6 +89,9 @@ For the PR description and the project chat; the architect answers yes or no bef
 - **Trusted screens:** the Packages section, folded lines, progress and **Stop** on an applying review, one line when
   an older version with packages is turned on.
 - **UI API:** `stop_review(id)`, a call of its own.
+- **Build memory record:** `<data>/build-memory.json` (`format` 1, the last 20 memory-limited builds, not exported);
+  `packageBuilds` in Diagnostics (`UiDebugInfo.package_builds`) and in the bug report's manifest; the converter's
+  bundle output states its peak memory.
 - **Core:** `AwakeHolds` (core work keeps the foreground service); dependency `deno_semver`.
 - No host function, grant kind, verb or `pidroid:*` export is added.
 
@@ -554,6 +557,13 @@ therefore first runs `add` over its lock with nothing to download.
 
 **As built.** A restored file is stored by `add_incoming`, which needs no network and no broker, so `ExtBuilds::make`
 calls it directly and `add` calls it before downloading.
+
+### Added after review: what the builds needed on real phones
+
+The converter's memory estimate is measured on an emulator only, and there is no phone visit, so each memory-limited
+build records its estimated need, the free memory read, its outcome (built, not started, ran out, stopped, failed) and
+the converter's peak growth (`jsbuild/packages/memory.rs`). Diagnostics shows them and the bug report carries them, so
+the owner's ordinary use of 2.6.0 gives the reading.
 
 ### Task 14: Docs, emulator, review, PR
 

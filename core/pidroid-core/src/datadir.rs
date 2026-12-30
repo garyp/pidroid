@@ -57,6 +57,8 @@
 //! <root>/ext-builds/<name>/<version>/
 //!                                 an extension built with its packages (crate::ext::bundle);
 //!                                 derived, not exported
+//! <root>/build-memory.json         what the memory-limited package builds needed and got
+//!                                 (crate::jsbuild::packages::recorded_builds); not exported
 //! <root>/backups/pre-durable-<v>/harness.db
 //!                                 harness.db as it was before Pi Durable <v> first opened it
 //!                                 (crate::backup); one generation, never exported, emptied by a

@@ -295,6 +295,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiNotice> dco_decode_list_ui_notice(dynamic raw);
 
   @protected
+  List<UiPackageBuild> dco_decode_list_ui_package_build(dynamic raw);
+
+  @protected
   List<UiPackagePrompt> dco_decode_list_ui_package_prompt(dynamic raw);
 
   @protected
@@ -472,6 +475,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBugReportFile dco_decode_ui_bug_report_file(dynamic raw);
 
   @protected
+  UiBuildOutcome dco_decode_ui_build_outcome(dynamic raw);
+
+  @protected
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw);
 
   @protected
@@ -632,6 +638,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiOpenLink dco_decode_ui_open_link(dynamic raw);
+
+  @protected
+  UiPackageBuild dco_decode_ui_package_build(dynamic raw);
 
   @protected
   UiPackagePrompt dco_decode_ui_package_prompt(dynamic raw);
@@ -1106,6 +1115,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiNotice> sse_decode_list_ui_notice(SseDeserializer deserializer);
 
   @protected
+  List<UiPackageBuild> sse_decode_list_ui_package_build(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiPackagePrompt> sse_decode_list_ui_package_prompt(
     SseDeserializer deserializer,
   );
@@ -1337,6 +1351,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBugReportFile sse_decode_ui_bug_report_file(SseDeserializer deserializer);
 
   @protected
+  UiBuildOutcome sse_decode_ui_build_outcome(SseDeserializer deserializer);
+
+  @protected
   UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer);
 
   @protected
@@ -1513,6 +1530,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiOpenLink sse_decode_ui_open_link(SseDeserializer deserializer);
+
+  @protected
+  UiPackageBuild sse_decode_ui_package_build(SseDeserializer deserializer);
 
   @protected
   UiPackagePrompt sse_decode_ui_package_prompt(SseDeserializer deserializer);
@@ -2093,6 +2113,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_notice(List<UiNotice> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_package_build(
+    List<UiPackageBuild> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_package_prompt(
     List<UiPackagePrompt> self,
     SseSerializer serializer,
@@ -2390,6 +2416,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_build_outcome(
+    UiBuildOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer);
 
   @protected
@@ -2610,6 +2642,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_open_link(UiOpenLink self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_package_build(
+    UiPackageBuild self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_package_prompt(

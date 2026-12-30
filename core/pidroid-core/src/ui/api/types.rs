@@ -1534,6 +1534,34 @@ pub struct UiDebugInfo {
     pub build_fingerprint: Option<String>,
     /// What the process record holds (`trusted_supervisor::record`); `None` without one.
     pub trusted_process: Option<UiTrustedProcess>,
+    /// The package builds recorded on this phone, the newest first.
+    pub package_builds: Vec<UiPackageBuild>,
+}
+
+/// One build of packages that was limited to the phone's free memory (`jsbuild/packages/memory.rs`), sizes in bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPackageBuild {
+    /// When it ended, in ms since the epoch.
+    pub at_ms: i64,
+    /// The build's input, and of it the packages.
+    pub input_bytes: i64,
+    pub set_bytes: i64,
+    /// What it was expected to need, and what was free: the converter's limit.
+    pub needed_bytes: i64,
+    pub free_bytes: i64,
+    /// The most the converter's memory grew by, when it lived to say.
+    pub peak_bytes: Option<i64>,
+    pub outcome: UiBuildOutcome,
+}
+
+/// How a [`UiPackageBuild`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiBuildOutcome {
+    Built,
+    NotStarted,
+    RanOut,
+    Stopped,
+    Failed,
 }
 
 /// The trusted process's record, for Settings → Diagnostics. Times are ms since the epoch,

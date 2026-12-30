@@ -397,6 +397,7 @@ class FakeGateway implements Gateway {
     surfacesSchema: 2,
     platform: 'test',
     target: 'linux-x86_64',
+    packageBuilds: const [],
   );
 
   /// What [trustedProcessEnabled] answers.

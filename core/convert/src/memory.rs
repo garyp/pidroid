@@ -28,14 +28,7 @@ pub fn limit(counted: Counted, headroom: u64) -> Result<u64, String> {
         Counted::Data => ("VmData:", Resource::Data),
         Counted::AddressSpace => ("VmSize:", Resource::As),
     };
-    let held = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix(field))
-                .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
-        });
-    let Some(held_kb) = held else {
+    let Some(held_kb) = crate::status_kb(field) else {
         return Err(format!("{field} cannot be read"));
     };
     let cap = held_kb.saturating_mul(1024).saturating_add(headroom);

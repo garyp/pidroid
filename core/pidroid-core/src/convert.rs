@@ -424,11 +424,35 @@ pub trait Converter: Send + Sync {
         stall: Duration,
         stop: Option<&AtomicBool>,
     ) -> Result<u64, BundleError> {
+        self.bundle_measured(input, size, to, disk, stall, stop)
+            .result
+    }
+
+    /// [`Converter::bundle_to_file`], with the memory limit it ran under.
+    fn bundle_measured(
+        &self,
+        input: Box<dyn Read + Send>,
+        size: BundleInput,
+        to: &Path,
+        disk: &DiskSpace,
+        stall: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Streamed {
+        let not_run = |e| Streamed {
+            memory: match e {
+                BundleError::Memory { needed, free, .. } => Some(MemoryLimit { needed, free }),
+                _ => None,
+            },
+            result: Err(e),
+        };
         let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
         if stopped() {
-            return Err(BundleError::Stopped);
+            return not_run(BundleError::Stopped);
         }
-        let taken = limited(self, size, stall)?;
+        let taken = match limited(self, size, stall) {
+            Ok(taken) => taken,
+            Err(e) => return not_run(e),
+        };
         let limit = taken.as_ref().map(|(_, limit)| *limit);
         let op = Op::Bundle {
             max_out: UNCAPPED,
@@ -448,12 +472,16 @@ pub trait Converter: Send + Sync {
             true => BundleError::Stopped,
             false => e,
         });
-        built.map_err(|e| {
+        let result = built.map_err(|e| {
             // Not there when the converter did not start.
             let _ = std::fs::remove_file(to);
             log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", size.bytes);
             stopped_for(e, limit)
-        })
+        });
+        Streamed {
+            memory: limit,
+            result,
+        }
     }
 }
 
@@ -501,10 +529,20 @@ fn limited(
 }
 
 /// The memory limit of one build.
-#[derive(Debug, Clone, Copy)]
-struct MemoryLimit {
-    needed: u64,
-    free: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryLimit {
+    /// What the build was expected to need ([`bundle_memory_need`]).
+    pub needed: u64,
+    /// What was free, which the converter limits itself to.
+    pub free: u64,
+}
+
+/// What [`Converter::bundle_measured`] did.
+pub struct Streamed {
+    /// The build's limit, or the one it was refused under; None where nothing limited it.
+    pub memory: Option<MemoryLimit>,
+    /// [`Converter::bundle_to_file`]'s answer.
+    pub result: Result<u64, BundleError>,
 }
 
 impl MemoryLimit {

@@ -5,8 +5,9 @@
 
 use std::path::Path;
 
+use crate::jsbuild::packages::{recorded_builds, BuildOutcome};
 use crate::trusted_supervisor::record::{self, Range, Record};
-use crate::ui::api::types::{UiDebugInfo, UiTrustedProcess};
+use crate::ui::api::types::{UiBuildOutcome, UiDebugInfo, UiPackageBuild, UiTrustedProcess};
 
 /// What the host says: the app's version and the operating system.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +103,31 @@ pub fn collect_with(
         device_model: prop("ro.product.model"),
         build_fingerprint: prop("ro.build.fingerprint"),
         trusted_process: trusted.then(|| trusted_process(root)).flatten(),
+        package_builds: package_builds(root),
     }
+}
+
+/// The package builds recorded in the data directory `root`.
+fn package_builds(root: &Path) -> Vec<UiPackageBuild> {
+    let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    recorded_builds(root)
+        .into_iter()
+        .map(|b| UiPackageBuild {
+            at_ms: b.at_ms,
+            input_bytes: bytes(b.input_bytes),
+            set_bytes: bytes(b.set_bytes),
+            needed_bytes: bytes(b.needed_bytes),
+            free_bytes: bytes(b.free_bytes),
+            peak_bytes: b.peak_bytes.map(bytes),
+            outcome: match b.outcome {
+                BuildOutcome::Built => UiBuildOutcome::Built,
+                BuildOutcome::NotStarted => UiBuildOutcome::NotStarted,
+                BuildOutcome::RanOut => UiBuildOutcome::RanOut,
+                BuildOutcome::Stopped => UiBuildOutcome::Stopped,
+                BuildOutcome::Failed => UiBuildOutcome::Failed,
+            },
+        })
+        .collect()
 }
 
 /// The process record of the data directory `root`.
@@ -160,6 +185,15 @@ pub fn to_json(info: &UiDebugInfo) -> serde_json::Value {
         "deviceManufacturer": info.device_manufacturer,
         "deviceModel": info.device_model,
         "buildFingerprint": info.build_fingerprint,
+        "packageBuilds": info.package_builds.iter().map(|b| serde_json::json!({
+            "atMs": b.at_ms,
+            "inputBytes": b.input_bytes,
+            "setBytes": b.set_bytes,
+            "neededBytes": b.needed_bytes,
+            "freeBytes": b.free_bytes,
+            "peakBytes": b.peak_bytes,
+            "outcome": format!("{:?}", b.outcome),
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -173,6 +207,21 @@ mod tests {
             version_code: 1,
             platform: "p".into(),
         }
+    }
+
+    #[test]
+    fn a_recorded_package_build_is_shown_and_is_in_the_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("build-memory.json"),
+            r#"{"format":1,"builds":[{"atMs":5,"inputBytes":4,"setBytes":3,"neededBytes":2,"freeBytes":1,"peakBytes":null,"outcome":"notStarted"}]}"#,
+        )
+        .unwrap();
+        let info = collect_with(&host(), dir.path(), &|_| None, false);
+        assert_eq!(info.package_builds[0].outcome, UiBuildOutcome::NotStarted);
+        let j = to_json(&info);
+        assert_eq!(j["packageBuilds"][0]["freeBytes"], 1);
+        assert_eq!(j["packageBuilds"][0]["outcome"], "NotStarted");
     }
 
     #[test]

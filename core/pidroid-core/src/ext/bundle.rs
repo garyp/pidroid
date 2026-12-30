@@ -263,6 +263,8 @@ impl ExtBuilds {
             &consumer,
             dir.path(),
             stop,
+            // `<data>/ext-builds`, so its parent is the data directory.
+            self.dir.parent().unwrap_or(&self.dir),
         )?;
         // The entries are `e0.mjs`, `e1.mjs`, …, in the manifest's order.
         let meta = BuildMeta {

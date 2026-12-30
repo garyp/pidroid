@@ -12,6 +12,7 @@ use std::time::Duration;
 use pidroid_bundle::{BuildRequest, Tree, BUILD_REQUEST};
 use pidroid_convert_wire::{decode_bundle_to_dir, DecodeError};
 
+use super::memory::{record_build, BuildMemory, BuildOutcome};
 use super::{Lock, PackageStore};
 use crate::convert::{BundleError, BundleInput, Converter, NO_STORAGE, TIMED_OUT};
 
@@ -57,7 +58,12 @@ pub enum PackagesBuildError {
         needed.div_ceil(1_000_000),
         free / 1_000_000
     )]
-    Memory { needed: u64, free: u64 },
+    Memory {
+        needed: u64,
+        free: u64,
+        /// The build was started and the converter died under its limit; else it was not tried.
+        started: bool,
+    },
     /// A built file over [`MAX_BUILT_FILE`].
     #[error(
         "One built file is {} MB; PiDroid loads at most {} MB.",
@@ -137,7 +143,8 @@ impl Input<'_> {
 }
 
 /// Writes the build of `consumer` into the empty folder `to` and returns the built files' names, the entry first. On a
-/// failure the caller removes what `to` holds. Blocking.
+/// failure the caller removes what `to` holds. A build that was limited to the free memory is recorded in the data
+/// directory `data` ([`super::recorded_builds`]). Blocking.
 pub fn build(
     store: &PackageStore,
     base: &Tree,
@@ -145,6 +152,7 @@ pub fn build(
     consumer: &Consumer<'_>,
     to: &Path,
     stop: &AtomicBool,
+    data: &Path,
 ) -> Result<Vec<String>, PackagesBuildError> {
     let stopped = || match stop.load(Ordering::SeqCst) {
         true => Err(PackagesBuildError::Stopped),
@@ -207,28 +215,75 @@ pub fn build(
         set_bytes: set_bytes.max(1),
     };
     let wire = work.path().join("output");
-    let length = converter
-        .bundle_to_file(
-            Box::new(tar),
-            size,
-            &wire,
-            store.disk(),
-            BUILD_STALL,
-            Some(stop),
-        )
+    let streamed = converter.bundle_measured(
+        Box::new(tar),
+        size,
+        &wire,
+        store.disk(),
+        BUILD_STALL,
+        Some(stop),
+    );
+    let mut peak = None;
+    let built = streamed
+        .result
         .map_err(|e| match e {
             BundleError::Refused(why) => PackagesBuildError::Refused(why),
-            BundleError::Memory { needed, free, .. } => PackagesBuildError::Memory { needed, free },
+            BundleError::Memory {
+                needed,
+                free,
+                started,
+            } => PackagesBuildError::Memory {
+                needed,
+                free,
+                started,
+            },
             BundleError::Stopped => PackagesBuildError::Stopped,
             BundleError::Unavailable(why) if why == TIMED_OUT => PackagesBuildError::TimedOut,
             BundleError::Unavailable(why) if why == NO_STORAGE => PackagesBuildError::StorageFull,
             BundleError::Unavailable(why) => PackagesBuildError::Unavailable(why),
             e @ BundleError::Killed => PackagesBuildError::Unavailable(e.to_string()),
-        })?;
+        })
+        .and_then(|length| split(store, &wire, length, to))
+        .map(|(names, grew)| {
+            peak = Some(grew).filter(|grew| *grew > 0);
+            names
+        });
+    if let Some(limit) = streamed.memory {
+        let outcome = match &built {
+            Ok(_) => BuildOutcome::Built,
+            Err(PackagesBuildError::Memory { started: false, .. }) => BuildOutcome::NotStarted,
+            Err(PackagesBuildError::Memory { started: true, .. }) => BuildOutcome::RanOut,
+            Err(PackagesBuildError::Stopped) => BuildOutcome::Stopped,
+            Err(_) => BuildOutcome::Failed,
+        };
+        record_build(
+            data,
+            BuildMemory {
+                at_ms: crate::policy::now_ms(),
+                input_bytes: size.bytes,
+                set_bytes,
+                needed_bytes: limit.needed,
+                free_bytes: limit.free,
+                peak_bytes: peak,
+                outcome,
+            },
+        );
+    }
+    built
+}
+
+/// Writes the built files of the converter's output `wire`, of `length` bytes, into `to`: their names, and the most the
+/// converter's memory grew by.
+fn split(
+    store: &PackageStore,
+    wire: &Path,
+    length: u64,
+    to: &Path,
+) -> Result<(Vec<String>, u64), PackagesBuildError> {
     let _room = store.disk().claim(to, length).map_err(io_failed)?;
-    let mut wire = BufReader::new(File::open(&wire).map_err(io_failed)?);
+    let mut wire = BufReader::new(File::open(wire).map_err(io_failed)?);
     match decode_bundle_to_dir(&mut wire, to, MAX_BUILT_FILE) {
-        Ok(Ok(names)) => Ok(names),
+        Ok(Ok(built)) => Ok(built),
         Ok(Err(why)) => Err(PackagesBuildError::Refused(why)),
         Err(DecodeError::TooLarge { bytes, .. }) => Err(PackagesBuildError::TooLarge { bytes }),
         Err(DecodeError::Io(e)) => Err(io_failed(e)),
