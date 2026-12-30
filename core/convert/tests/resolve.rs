@@ -290,3 +290,244 @@ fn a_root_that_cannot_be_read_is_refused() {
     }
     refused(&[]);
 }
+
+/// The place Node takes `name` from for the package at `from` (`""`: the root).
+fn found_from(lock: &Value, from: &str, name: &str) -> Option<String> {
+    let mut at = from.to_string();
+    loop {
+        let place = if at.is_empty() {
+            format!("node_modules/{name}")
+        } else {
+            format!("{at}/node_modules/{name}")
+        };
+        if lock["packages"].get(&place).is_some() {
+            return Some(place);
+        }
+        if at.is_empty() {
+            return None;
+        }
+        at.truncate(at.rfind("/node_modules/").unwrap_or(0));
+    }
+}
+
+/// Every entry's place with its version, and every dependency of every entry found from its place
+/// at a version of its major.
+fn places(lock: &Value) -> Vec<String> {
+    let packages = lock["packages"].as_object().unwrap();
+    for (place, entry) in packages {
+        for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            let Some(wanted) = entry[field].as_object() else {
+                continue;
+            };
+            for (name, range) in wanted {
+                let found = found_from(lock, place, name)
+                    .unwrap_or_else(|| panic!("{place} does not find {name}"));
+                let version = packages[&found]["version"].as_str().unwrap();
+                let major = range.as_str().unwrap().trim_start_matches('^');
+                assert!(
+                    version.split('.').next() == major.split('.').next(),
+                    "{place} finds {name} {version}, not {range}"
+                );
+            }
+        }
+    }
+    packages
+        .iter()
+        .filter(|(place, _)| !place.is_empty())
+        .map(|(place, entry)| format!("{place} {}", entry["version"].as_str().unwrap()))
+        .collect()
+}
+
+fn needs(dependencies: Value) -> Value {
+    json!({"dependencies": dependencies})
+}
+
+#[test]
+fn a_range_takes_its_highest_version_whatever_latest_says() {
+    let lock = lock(&[
+        root(json!({"a": "^1"})),
+        document(
+            "a",
+            &[
+                ("1.0.0", json!({})),
+                ("1.4.0", json!({})),
+                ("2.0.0", json!({})),
+            ],
+        ),
+    ]);
+    assert_eq!(places(&lock), ["node_modules/a 1.4.0"]);
+}
+
+#[test]
+fn an_entry_says_what_the_registry_said() {
+    let lock = lock(&[
+        root(json!({"short": "npm:a@^1", "react": "^18"})),
+        shared("react", "18.3.1"),
+        document(
+            "a",
+            &[(
+                "1.0.0",
+                json!({
+                    "dependencies": {"b": "^1"},
+                    "peerDependencies": {"react": "^18"},
+                    "peerDependenciesMeta": {"react": {"optional": true}},
+                    "hasInstallScript": true,
+                }),
+            )],
+        ),
+        document("b", &[("1.0.0", json!({}))]),
+    ]);
+    assert_eq!(
+        lock["packages"]["node_modules/short"],
+        json!({
+            "name": "a",
+            "version": "1.0.0",
+            "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+            "integrity": "sha512-a-1.0.0",
+            "dependencies": {"b": "^1"},
+            "peerDependencies": {"react": "^18"},
+            "peerDependenciesMeta": {"react": {"optional": true}},
+            "hasInstallScript": true,
+        })
+    );
+    // The shared package has no entry, and the root's maps are the `package.json`'s.
+    assert!(lock["packages"].get("node_modules/react").is_none());
+    assert_eq!(
+        lock["packages"][""]["dependencies"],
+        json!({"short": "npm:a@^1", "react": "^18"})
+    );
+}
+
+#[test]
+fn a_version_that_differs_is_nested_under_who_asks_for_it() {
+    let lock = lock(&[
+        root(json!({"a": "^1", "c": "^1"})),
+        document("a", &[("1.0.0", needs(json!({"c": "^2"})))]),
+        document("c", &[("1.0.0", json!({})), ("2.0.0", json!({}))]),
+    ]);
+    assert_eq!(
+        places(&lock),
+        [
+            "node_modules/a 1.0.0",
+            "node_modules/a/node_modules/c 2.0.0",
+            "node_modules/c 1.0.0",
+        ]
+    );
+}
+
+#[test]
+fn a_peer_is_the_copy_its_dependents_parent_sees() {
+    let lock = lock(&[
+        root(json!({"host": "^1", "p": "^1"})),
+        document(
+            "host",
+            &[("1.0.0", needs(json!({"plugin": "^1", "p": "^2"})))],
+        ),
+        document(
+            "plugin",
+            &[("1.0.0", json!({"peerDependencies": {"p": "^2"}}))],
+        ),
+        document("p", &[("1.0.0", json!({})), ("2.0.0", json!({}))]),
+    ]);
+    places(&lock);
+    let plugin = found_from(&lock, "node_modules/host", "plugin").unwrap();
+    let p = found_from(&lock, &plugin, "p").unwrap();
+    assert_eq!(lock["packages"][&p]["version"], "2.0.0");
+}
+
+#[test]
+fn a_cycle_that_a_tree_can_hold_ends() {
+    let lock = lock(&[
+        root(json!({"a": "^1"})),
+        document("a", &[("1.0.0", needs(json!({"b": "^1"})))]),
+        document("b", &[("1.0.0", needs(json!({"a": "^1"})))]),
+    ]);
+    assert_eq!(
+        places(&lock),
+        ["node_modules/a 1.0.0", "node_modules/b 1.0.0"]
+    );
+}
+
+/// Two versions of each of two packages that need each other in turn nest without end: npm's
+/// layout has no links to close the circle with.
+#[test]
+fn a_cycle_that_no_tree_can_hold_is_refused() {
+    let why = refused(&[
+        root(json!({"a": "^1"})),
+        document(
+            "a",
+            &[
+                ("1.0.0", needs(json!({"b": "^1"}))),
+                ("2.0.0", needs(json!({"b": "^2"}))),
+            ],
+        ),
+        document(
+            "b",
+            &[
+                ("1.0.0", needs(json!({"a": "^2"}))),
+                ("2.0.0", needs(json!({"a": "^1"}))),
+            ],
+        ),
+    ]);
+    assert!(why.contains("depend on each other"), "{why}");
+}
+
+#[test]
+fn what_only_an_optional_dependency_reaches_is_optional() {
+    let lock = lock(&[
+        root(json!({"a": "^1"})),
+        document(
+            "a",
+            &[(
+                "1.0.0",
+                json!({"dependencies": {"both": "^1"}, "optionalDependencies": {"native": "^1"}}),
+            )],
+        ),
+        document(
+            "native",
+            &[(
+                "1.0.0",
+                json!({"os": ["linux"], "cpu": ["arm64"], "dependencies": {"only": "^1", "both": "^1"}}),
+            )],
+        ),
+        document("only", &[("1.0.0", json!({}))]),
+        document("both", &[("1.0.0", json!({}))]),
+    ]);
+    let entry = |name: &str| lock["packages"][format!("node_modules/{name}")].clone();
+    assert_eq!(entry("native")["optional"], true);
+    assert_eq!(entry("native")["os"], json!(["linux"]));
+    assert_eq!(entry("native")["cpu"], json!(["arm64"]));
+    assert_eq!(entry("only")["optional"], true);
+    assert!(entry("both").get("optional").is_none());
+    assert!(entry("a").get("optional").is_none());
+}
+
+#[test]
+fn the_lock_is_indented_with_its_keys_sorted() {
+    let Resolved::Lock(text) = resolve(&[
+        root(json!({"z": "1", "a": "1"})),
+        document("z", &[("1.0.0", json!({}))]),
+        document("a", &[("1.0.0", json!({}))]),
+    ]) else {
+        panic!("no lock")
+    };
+    assert!(text.starts_with("{\n  \"lockfileVersion\": 3,"), "{text}");
+    let at = |place: &str| text.find(place).unwrap();
+    assert!(at("\"node_modules/a\"") < at("\"node_modules/z\""));
+    assert!(at("\"integrity\"") < at("\"resolved\""));
+}
+
+#[test]
+fn a_stored_package_keeps_that_it_has_an_install_script() {
+    let lock = lock(&[
+        root(json!({"a": "1"})),
+        stored(json!({"name": "a", "version": "1.0.0", "scripts": {"postinstall": "x"}})),
+    ]);
+    let entry = &lock["packages"]["node_modules/a"];
+    assert_eq!(entry["hasInstallScript"], true);
+    assert_eq!(entry["integrity"], "sha512-a-1.0.0");
+    assert_eq!(
+        entry["resolved"],
+        "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+    );
+}
