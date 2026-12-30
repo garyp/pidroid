@@ -36,6 +36,7 @@ import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./me
 import { apply, blockedError, plan, type SwitchOptions } from "./switch.ts";
 import { Changes, MOVES_LAST } from "./stopped.ts";
 import { listPaths, Page, resetPaths, statusRows, type Row } from "./status.ts";
+import { stashRefusal } from "./stash.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
 /** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
@@ -641,7 +642,13 @@ const tool = defineTool({
             },
           };
         }
-        const run = () => (git as any)[op]({ ...base, ...options, fs: files });
+        const run = async () => {
+          if (op === "stash" && (options.op === "pop" || options.op === "apply")) {
+            const why = await stashRefusal(fs, dir, gitdir, options.refIdx);
+            if (why !== undefined) throw new Refused(why);
+          }
+          return (git as any)[op]({ ...base, ...options, fs: files });
+        };
         const inTurn = LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : op === "fetch" ? fetchTurns.run(gitdir, signal, run, waiting) : run();
         result = await inTurn.catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.

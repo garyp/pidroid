@@ -16,3 +16,9 @@ In scripts/pr-checks.sh (rust-affected) on a 4-core cloud container (2026-12-30,
 
 The test does not fail from load in PR checks.
 
+
+## Notes
+
+**2026-12-30T20:36:14Z**
+
+2026-12-30, branch of pid-m0sq: git_tool::hostile_repositories_are_refused also fails with Runtime(CpuBudgetExceeded) (git_tool.rs:599) on a 4-core cloud container, in PR checks and alone, and the same with main's git/index.ts (2005db5c); other builds were loading the machine (load 3 to 9). merges_the_largest_text_it_takes failed alone too under that load and passed at load 3.
