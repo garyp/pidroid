@@ -143,16 +143,18 @@ Future<void> setDefaultAgent({
 Future<void> openConversation({required String id}) =>
     RustLib.instance.api.crateUiApiOpenConversation(id: id);
 
-/// Renames and/or pins conversation `id`. `invalid`: not listed, or a title that is empty,
+/// Renames, pins and/or archives conversation `id`. `invalid`: not listed, or a title that is empty,
 /// over 200 bytes or not one plain line.
 Future<void> setConversationMeta({
   required String id,
   String? title,
   bool? pinned,
+  bool? archived,
 }) => RustLib.instance.api.crateUiApiSetConversationMeta(
   id: id,
   title: title,
   pinned: pinned,
+  archived: archived,
 );
 
 /// The listed conversations with a message (and no title) holding every word of `query`, each

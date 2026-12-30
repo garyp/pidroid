@@ -1135,12 +1135,13 @@ impl App {
     }
 
     /// Renames (`title`: 1 to 200 bytes, no control, format or line-break characters) and/or
-    /// pins conversation `id`. Refused input is [`AppError::Invalid`].
+    /// pins and/or archives conversation `id`. Refused input is [`AppError::Invalid`].
     pub async fn set_conversation_meta(
         &self,
         id: &str,
         title: Option<String>,
         pinned: Option<bool>,
+        archived: Option<bool>,
     ) -> Result<(), AppError> {
         check_conversation_id(id)?;
         let title = match title {
@@ -1157,7 +1158,7 @@ impl App {
         };
         let slot = self.slot().await;
         self.running(&slot)?
-            .set_conversation_meta(id, title.as_deref(), pinned)
+            .set_conversation_meta(id, title.as_deref(), pinned, archived)
             .await
             .map_err(not_found)
     }

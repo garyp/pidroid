@@ -4060,12 +4060,14 @@ impl Agent {
             .clone()
     }
 
-    /// Renames (`title`, cleaned and cut by the runtime) and/or pins listed conversation `id`.
+    /// Renames (`title`, cleaned and cut by the runtime), pins and/or archives listed
+    /// conversation `id`.
     pub async fn set_conversation_meta(
         &self,
         id: &str,
         title: Option<&str>,
         pinned: Option<bool>,
+        archived: Option<bool>,
     ) -> Result<(), AgentError> {
         check_conversation_id(Some(id))?;
         let mut patch = serde_json::Map::new();
@@ -4074,6 +4076,9 @@ impl Agent {
         }
         if let Some(p) = pinned {
             patch.insert("pinned".into(), json!(p));
+        }
+        if let Some(a) = archived {
+            patch.insert("archived".into(), json!(a));
         }
         self.call("setConversationMeta", json!([id, patch])).await?;
         Ok(())
@@ -6907,8 +6912,8 @@ fn ui_conversation_fn(
     })
 }
 
-/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}]}` ->
-/// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
+/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned,
+/// archived?}]}` -> `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
 /// and sorted ([`parse_conversations`]), published to
 /// [`Agent::watch_conversations`]. A refused push changes nothing.
 fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>) -> HostFn {

@@ -21,6 +21,7 @@ class _ListGateway extends FakeGateway {
         createdMs: 0,
         updatedMs: 0,
         pinned: false,
+        archived: false,
         waiting: false,
       ),
   ];
@@ -36,8 +37,14 @@ class _ListGateway extends FakeGateway {
     String id, {
     String? title,
     bool? pinned,
+    bool? archived,
   }) async {
-    await super.setConversationMeta(id, title: title, pinned: pinned);
+    await super.setConversationMeta(
+      id,
+      title: title,
+      pinned: pinned,
+      archived: archived,
+    );
     rows = [
       for (final r in rows)
         r.id == id
@@ -47,6 +54,7 @@ class _ListGateway extends FakeGateway {
                 createdMs: 0,
                 updatedMs: 0,
                 pinned: pinned ?? r.pinned,
+                archived: archived ?? r.archived,
                 waiting: false,
               )
             : r,

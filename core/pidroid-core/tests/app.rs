@@ -1596,6 +1596,13 @@ async fn schedules_with_no_provider() {
     within("remove", app.remove_provider_credential(&provider))
         .await
         .unwrap();
+    // Archived, the schedules still run, and their entries leave it so.
+    within(
+        "archive",
+        app.set_conversation_meta(&conversation, None, None, Some(true)),
+    )
+    .await
+    .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
     let asked = server.requests().len();
 
@@ -1616,6 +1623,11 @@ async fn schedules_with_no_provider() {
         .expect("the scheduled run ends")
         .unwrap();
     last_plan_becomes(&app, WakePlan::OFF).await;
+    let list = app.watch_conversations().borrow().clone();
+    assert!(
+        list.iter().any(|r| r.id == conversation && r.archived),
+        "{list:?}"
+    );
     let shown = feed.borrow().clone();
     assert_eq!(failed(&shown), 2);
     assert_eq!(

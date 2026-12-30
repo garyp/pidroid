@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -23,7 +25,13 @@ typedef ConversationChoice = ({String? id, String? entryId});
 
 /// Every conversation, full screen, with whole titles and a search: the conversations whose
 /// title matches, at once, then under **In messages** those that match in their text only
-/// ([ConversationSearch]), each group in the list's order. A tap on a row or **New conversation** pops the page with a
+/// ([ConversationSearch]), each group in the list's order.
+///
+/// Archived conversations are left out: the **Archived (n)** chip, there while there are any,
+/// lists them in place of the others. A search covers them all and ignores the chip, those
+/// archived last under **Archived**.
+///
+/// A tap on a row or **New conversation** pops the page with a
 /// [ConversationChoice]; Back pops it with nothing, returning to where the user was. A long
 /// press offers [conversationActions].
 class ConversationListPage extends StatefulWidget {
@@ -48,6 +56,9 @@ class ConversationListPage extends StatefulWidget {
 
 class _ConversationListPageState extends State<ConversationListPage> {
   String _query = '';
+
+  /// The chip is selected: the archived conversations are listed.
+  bool _archived = false;
   late final _search = ConversationSearch(widget.gateway);
 
   @override
@@ -100,15 +111,26 @@ class _ConversationListPageState extends State<ConversationListPage> {
     final hits = {
       for (final h in _search.found?.hits ?? <UiConversationHit>[]) h.id: h,
     };
+    final rows = orderedConversations(widget.conversations.value);
+    final archivedCount = rows.where((r) => r.archived).length;
+    // With none left the chip goes, and is not selected when it comes back.
+    if (archivedCount == 0) _archived = false;
+    final searching = words.isNotEmpty;
     final titled = <UiConversationMeta>[];
     final inText = <UiConversationMeta>[];
-    for (final r in orderedConversations(widget.conversations.value)) {
+    final archived = <UiConversationMeta>[];
+    final archivedInText = <UiConversationMeta>[];
+    for (final r in rows) {
+      if (!searching && r.archived != _archived) continue;
+      // Only a search lists archived conversations apart from the others.
+      final apart = searching && r.archived;
       if (titleMatches(r.title, words)) {
-        titled.add(r);
+        (apart ? archived : titled).add(r);
       } else if (hits.containsKey(r.id)) {
-        inText.add(r);
+        (apart ? archivedInText : inText).add(r);
       }
     }
+    archived.addAll(archivedInText);
     final now = DateTime.now();
     Widget tile(UiConversationMeta r, [UiConversationHit? hit]) =>
         ConversationTile(
@@ -135,27 +157,55 @@ class _ConversationListPageState extends State<ConversationListPage> {
       child: Text(text, textAlign: TextAlign.center),
     );
     final state = _search.state;
-    final none = titled.isEmpty && inText.isEmpty;
-    if (words.isEmpty && none) {
-      return const Center(child: Text('No conversations yet.'));
-    }
+    final none = titled.isEmpty && inText.isEmpty && archived.isEmpty;
     final items = <Widget>[
       if (inText.isNotEmpty && titled.isNotEmpty) heading('In titles'),
       for (final r in titled) tile(r),
       if (inText.isNotEmpty) heading('In messages'),
       for (final r in inText) tile(r, hits[r.id]),
+      if (archived.isNotEmpty) heading('Archived'),
+      for (final r in archived)
+        tile(r, titleMatches(r.title, words) ? null : hits[r.id]),
       if (state == TextSearch.searching) line('Searching messages…'),
       if (state == TextSearch.failed) line("Couldn't search message text."),
       if (_search.found?.partial ?? false)
         line('Only part of your history was searched.'),
-      if (none && (state == TextSearch.off || state == TextSearch.done))
+      if (searching &&
+          none &&
+          (state == TextSearch.off || state == TextSearch.done))
         line('No conversations match.'),
     ];
-    return ListView.builder(
-      // Room for the button over the last row.
-      padding: const EdgeInsets.only(bottom: 88),
-      itemCount: items.length,
-      itemBuilder: (context, i) => items[i],
+    final list = !searching && none
+        ? Center(
+            child: Text(
+              archivedCount == 0
+                  ? 'No conversations yet.'
+                  : 'Every conversation is archived.',
+            ),
+          )
+        : ListView.builder(
+            // Room for the button over the last row.
+            padding: const EdgeInsets.only(bottom: 88),
+            itemCount: items.length,
+            itemBuilder: (context, i) => items[i],
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!searching && archivedCount > 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilterChip(
+                label: Text('Archived ($archivedCount)'),
+                selected: _archived,
+                onSelected: (selected) => setState(() => _archived = selected),
+              ),
+            ),
+          ),
+        Expanded(child: list),
+      ],
     );
   }
 }
@@ -259,12 +309,15 @@ Future<void> requestConversation(
 }
 
 /// The long-press sheet of a conversation row (Material's `showModalBottomSheet`):
-/// **Rename** ([renameConversation]) and **Pin**/**Unpin**. A refusal shows Rust's message.
+/// **Rename** ([renameConversation]), **Pin**/**Unpin** and **Archive**/**Unarchive**. A
+/// refusal shows Rust's message. Archiving shows **Archived** with **Undo**, after
+/// [onArchived].
 Future<void> conversationActions(
   BuildContext context,
   Gateway gateway,
-  UiConversationMeta row,
-) async {
+  UiConversationMeta row, {
+  VoidCallback? onArchived,
+}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final action = await showModalBottomSheet<String>(
     context: context,
@@ -284,6 +337,13 @@ Future<void> conversationActions(
             title: Text(row.pinned ? 'Unpin' : 'Pin'),
             onTap: () => Navigator.pop(context, 'pin'),
           ),
+          ListTile(
+            leading: Icon(
+              row.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+            ),
+            title: Text(row.archived ? 'Unarchive' : 'Archive'),
+            onTap: () => Navigator.pop(context, 'archive'),
+          ),
         ],
       ),
     ),
@@ -295,8 +355,45 @@ Future<void> conversationActions(
       await _setMeta(messenger, gateway, row.id, pinned: !row.pinned);
     case 'rename':
       await renameConversation(context, gateway, id: row.id, title: row.title);
+    case 'archive':
+      final done = await _setMeta(
+        messenger,
+        gateway,
+        row.id,
+        archived: !row.archived,
+      );
+      if (!done || row.archived) return;
+      onArchived?.call();
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Archived'),
+            // A snackbar with an action stays until dismissed unless told otherwise.
+            persist: false,
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () => unawaited(
+                _setMeta(messenger, gateway, row.id, archived: false),
+              ),
+            ),
+          ),
+        );
   }
 }
+
+/// Archives conversation [id], or unarchives it. A refusal shows Rust's message.
+Future<void> setArchived(
+  BuildContext context,
+  Gateway gateway,
+  String id, {
+  required bool archived,
+}) => _setMeta(
+  ScaffoldMessenger.maybeOf(context),
+  gateway,
+  id,
+  archived: archived,
+);
 
 /// Asks for a new title for conversation [id], now titled [title], and sets it. A refusal shows
 /// Rust's message.
@@ -316,19 +413,28 @@ Future<void> renameConversation(
   }
 }
 
-Future<void> _setMeta(
+/// Whether Rust took the change; a refusal is shown.
+Future<bool> _setMeta(
   ScaffoldMessengerState? messenger,
   Gateway gateway,
   String id, {
   String? title,
   bool? pinned,
+  bool? archived,
 }) async {
   try {
-    await gateway.setConversationMeta(id, title: title, pinned: pinned);
+    await gateway.setConversationMeta(
+      id,
+      title: title,
+      pinned: pinned,
+      archived: archived,
+    );
+    return true;
   } catch (e) {
     messenger?.showSnackBar(
       SnackBar(content: Text(e is UiError ? e.message : '$e')),
     );
+    return false;
   }
 }
 

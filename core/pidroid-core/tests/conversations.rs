@@ -5,7 +5,8 @@
 
 use crate::common;
 
-use common::{script, within};
+use crate::common::ByKind;
+use common::{script, within, Answers};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::agent::{AgentState, SubmitOutcome};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{
@@ -452,7 +454,7 @@ async fn rename_and_pin() {
     assert_eq!(l[0].id, b);
     within(
         "meta",
-        app.set_conversation_meta(FIRST, Some("X".into()), Some(true)),
+        app.set_conversation_meta(FIRST, Some("X".into()), Some(true), None),
     )
     .await
     .unwrap();
@@ -461,18 +463,18 @@ async fn rename_and_pin() {
     // A title must be one plain line of 1 to 200 bytes; an unlisted id is refused.
     for bad in ["", "  ", "a\nb", "a\u{202E}b", &"x".repeat(201)] {
         let err = app
-            .set_conversation_meta(FIRST, Some(bad.to_string()), None)
+            .set_conversation_meta(FIRST, Some(bad.to_string()), None, None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Invalid(_)), "{bad:?}: {err:?}");
     }
     let err = app
-        .set_conversation_meta("999", None, Some(true))
+        .set_conversation_meta("999", None, Some(true), None)
         .await
         .unwrap_err();
     assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
     // Unpinned again: the newest first.
-    within("unpin", app.set_conversation_meta(FIRST, None, Some(false)))
+    within("unpin", app.set_conversation_meta(FIRST, None, Some(false), None))
         .await
         .unwrap();
     let l = until("unpinned", &mut list, |l| l.iter().all(|r| !r.pinned)).await;
@@ -492,7 +494,7 @@ async fn list_survives_restart() {
         .unwrap();
     within(
         "pin",
-        first.set_conversation_meta(FIRST, Some("Root".into()), Some(true)),
+        first.set_conversation_meta(FIRST, Some("Root".into()), Some(true), None),
     )
     .await
     .unwrap();
@@ -508,6 +510,119 @@ async fn list_survives_restart() {
     let mut list = app.watch_conversations();
     let after = until("the list", &mut list, |l| !l.is_empty()).await;
     assert_eq!(*after, *before);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+async fn archive(app: &App, id: &str, archived: bool) {
+    within(
+        "archive",
+        app.set_conversation_meta(id, None, None, Some(archived)),
+    )
+    .await
+    .unwrap();
+    let mut list = app.watch_conversations();
+    until("archived", &mut list, |l| {
+        row(l, id).is_some_and(|r| r.archived == archived)
+    })
+    .await;
+}
+
+/// The archived state is kept over a restart, a start shows a conversation that is not archived,
+/// and a message the user sends unarchives the one it is sent to.
+#[tokio::test]
+async fn an_archived_conversation_is_kept_so_until_a_message_is_sent_in_it() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = running(dir.path(), &server, None).await;
+    let b = within("new", first.new_conversation(None)).await.unwrap();
+    within("submit", first.submit_text("Trip", vec![]))
+        .await
+        .unwrap();
+    let mut list = first.watch_conversations();
+    let before = until("titled", &mut list, |l| {
+        row(l, &b).is_some_and(|r| r.title == "Trip")
+    })
+    .await;
+    archive(&first, &b, true).await;
+    let held = first.watch_conversations().borrow().clone();
+    let (was, is) = (row(&before, &b).unwrap(), row(&held, &b).unwrap());
+    assert_eq!((is.updated_ms, is.pinned), (was.updated_ms, was.pinned));
+    // It stays open.
+    assert_eq!(first.selected_conversation().as_deref(), Some(b.as_str()));
+    within("shutdown", first.shutdown()).await.unwrap();
+    drop(first);
+
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let l = until("the list", &mut list, |l| l.len() == 2).await;
+    assert!(row(&l, &b).unwrap().archived, "{l:?}");
+    assert!(!row(&l, FIRST).unwrap().archived, "{l:?}");
+    // The latest is archived: the start shows the other.
+    shown(&app, FIRST).await;
+    within("open", app.open_conversation(&b)).await.unwrap();
+    assert!(row(&list.borrow(), &b).unwrap().archived);
+    within("submit", app.submit_text("again", vec![]))
+        .await
+        .unwrap();
+    until("unarchived", &mut list, |l| {
+        row(l, &b).is_some_and(|r| !r.archived)
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// With every conversation archived, a start shows the latest of them.
+#[tokio::test]
+async fn a_start_with_every_conversation_archived_shows_the_latest() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = running(dir.path(), &server, None).await;
+    let b = within("new", first.new_conversation(None)).await.unwrap();
+    within("submit", first.submit_text("Trip", vec![]))
+        .await
+        .unwrap();
+    archive(&first, FIRST, true).await;
+    archive(&first, &b, true).await;
+    within("shutdown", first.shutdown()).await.unwrap();
+    drop(first);
+
+    let app = running(dir.path(), &server, None).await;
+    shown(&app, &b).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Archiving hides nothing that waits for the user: the approval is in the Inbox, and answering it
+/// leaves the conversation archived.
+#[tokio::test]
+async fn an_approval_in_an_archived_conversation_is_in_the_inbox() {
+    let server = server(script(TOOL_WRITE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let out = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    archive(&app, FIRST, true).await;
+    let mut inbox = app.watch_inbox();
+    let seen = within("card", inbox.wait_for(|i| !i.asks.is_empty()))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(seen.asks[0].conversation_id.as_deref(), Some(FIRST));
+    let card = seen.approvals().remove(0);
+    within(
+        "answer",
+        app.answer_approval(&card.id, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    let mut conv = app.watch_conversation();
+    until("answered", &mut conv, |c| {
+        c.items.iter().any(|i| i.text == HELLO_TEXT)
+    })
+    .await;
+    let held = app.watch_conversations().borrow().clone();
+    assert!(row(&held, FIRST).unwrap().archived, "{held:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

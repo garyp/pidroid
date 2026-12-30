@@ -16,7 +16,8 @@ enum ShellTab { home, inbox, chat, settings }
 /// badge counting what waits in it), Chats and Settings, then **New conversation** and one
 /// [ConversationTile] per conversation ([orderedConversations]). Chats opens the full-screen
 /// list ([onChats]), which has the search. A long press on a row offers **Rename** and
-/// **Pin**/**Unpin** ([conversationActions]).
+/// **Pin**/**Unpin**, **Archive** ([conversationActions]). Archived conversations are left
+/// out.
 ///
 /// The list and the selection live in Rust ([Gateway.conversations],
 /// [Gateway.openConversation]); a tap opens the conversation there, then calls [onOpen].
@@ -185,7 +186,8 @@ class _ShellDrawerState extends State<ShellDrawer> {
             label: const Text('New conversation'),
           ),
         ),
-        for (final r in orderedConversations(_rows))
+        // Archived conversations are on the Chats page only.
+        for (final r in orderedConversations(_rows).where((r) => !r.archived))
           ConversationTile(
             key: ValueKey(r.id),
             row: r,
@@ -196,7 +198,9 @@ class _ShellDrawerState extends State<ShellDrawer> {
               await _gateway.openConversation(r.id);
               return r.id;
             }),
-            onLongPress: () => conversationActions(context, _gateway, r),
+            // The drawer covers the snackbar's Undo, so it closes.
+            onLongPress: () =>
+                conversationActions(context, _gateway, r, onArchived: _close),
           ),
       ],
     );

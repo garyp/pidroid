@@ -22,6 +22,7 @@ const tripAndGroceries = [
     createdMs: 0,
     updatedMs: 0,
     pinned: false,
+    archived: false,
     waiting: false,
   ),
   UiConversationMeta(
@@ -30,6 +31,7 @@ const tripAndGroceries = [
     createdMs: 0,
     updatedMs: 0,
     pinned: false,
+    archived: false,
     waiting: false,
   ),
 ];
@@ -262,6 +264,7 @@ void main() {
           createdMs: m.createdMs,
           updatedMs: m.updatedMs,
           pinned: m.pinned,
+          archived: m.archived,
           waiting: waiting,
         );
     final badge = find.byWidgetPredicate(
@@ -351,6 +354,7 @@ void main() {
         createdMs: 0,
         updatedMs: 0,
         pinned: false,
+        archived: false,
         waiting: false,
       ),
     ]);

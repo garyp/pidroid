@@ -414,6 +414,9 @@ pub struct UiConversationMeta {
     pub created_ms: i64,
     pub updated_ms: i64,
     pub pinned: bool,
+    /// The user archived it: the lists show it only on asking. Runtime-reported like `pinned`;
+    /// it decides display only.
+    pub archived: bool,
     /// An extension run's dialog (custom input) for this conversation is showing or queued,
     /// so it waits for the user. Read from the policy database, not reported by the runtime.
     pub waiting: bool,

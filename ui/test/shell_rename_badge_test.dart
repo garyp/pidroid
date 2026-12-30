@@ -14,6 +14,7 @@ UiConversationMeta _meta(String id, String title) => UiConversationMeta(
   createdMs: 0,
   updatedMs: 0,
   pinned: false,
+  archived: false,
   waiting: false,
 );
 

@@ -1551,7 +1551,7 @@ fn seed_conversation(core: &Core, a: SeedArgs) -> Result<Value, String> {
             .await
             .map_err(|e| e.to_string())?;
         core.app
-            .set_conversation_meta(&id, Some(a.title.clone()), None)
+            .set_conversation_meta(&id, Some(a.title.clone()), None, None)
             .await
             .map_err(|e| e.to_string())?;
         let binding = crate::egress::SecretBinding {

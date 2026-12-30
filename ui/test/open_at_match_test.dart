@@ -242,6 +242,7 @@ void main() {
         createdMs: 0,
         updatedMs: 0,
         pinned: false,
+        archived: false,
         waiting: false,
       ),
     ]);
