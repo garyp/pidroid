@@ -14,7 +14,7 @@
 //! | `harness/documents.jsonl` | `documents` of the thread's and its tasks' scopes (`pi.agent`, `pi.live`, `pi.inbox`, …) |
 //! | `harness/document_revisions.jsonl` | `document_revisions` of those documents |
 //! | `harness/durable_schema.jsonl` | the Durable schema version |
-//! | `policy/approvals.jsonl` | `policy.db` `approvals`: the cards and their answers |
+//! | `policy/approvals.jsonl` | `policy.db` `approvals`: the cards and their answers, without the note PiDroid wrote on one |
 //! | `policy/asks.jsonl` | `asks` of the thread: what waits for the user, without what a dialog showed or the user answered |
 //! | `policy/grants.jsonl` | `grants` of the thread, and those an approval of it made |
 //! | `policy/audit.jsonl` | `audit` rows naming the thread or one of its approvals |
@@ -561,7 +561,12 @@ fn fill(
         let mine = "(conversation IN (SELECT value FROM json_each(?1)) \
             OR thread IN (SELECT value FROM json_each(?1)) \
             OR task_id IN (SELECT value FROM json_each(?2)))";
-        let approvals = format!("SELECT * FROM approvals WHERE {mine} ORDER BY created_ms, id");
+        // Never `note`: the words PiDroid wrote on a card.
+        let approvals = format!(
+            "SELECT id, task_id, tool, request_json, attempt, created_ms, answer, scope, answered_ms, \
+             agent_says, local_network, pinned_ip, uses_keys, conversation, thread, choices, covered, \
+             input_digest FROM approvals WHERE {mine} ORDER BY created_ms, id"
+        );
         // Never `surface_json` and `answer_json`: a typed answer can be a secret PiDroid does not know of.
         let asks = "SELECT seq, id, kind, state, task_id, conversation, created_ms FROM asks \
             WHERE conversation IN (SELECT value FROM json_each(?1)) \
@@ -921,8 +926,8 @@ mod tests {
         let p = Connection::open(root.join("policy/policy.db")).unwrap();
         p.execute_batch(&format!(
             r#"
-            INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, conversation, thread)
-              VALUES ('apr_mine', '20', 'bash', '{{"verb":"net","args":"{KEY}"}}', 0, 1, '2', '2');
+            INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, conversation, thread, note)
+              VALUES ('apr_mine', '20', 'bash', '{{"verb":"net","args":"{KEY}"}}', 0, 1, '2', '2', '["CARD-NOTE"]');
             INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, conversation, thread)
               VALUES ('apr_other', '30', 'bash', '{{"verb":"OTHER-APPROVAL"}}', 0, 1, '3', '3');
             INSERT INTO asks(id, kind, state, task_id, conversation, surface_json, answer_json)
@@ -1145,6 +1150,20 @@ mod tests {
         assert_eq!(ids("harness/documents.jsonl", "id"), [60, 63]);
         assert_eq!(ids("harness/document_revisions.jsonl", "document_id"), [60]);
         assert_eq!(lines(&files, "policy/approvals.jsonl").len(), 1);
+        // Every column of the card's row but the note PiDroid wrote on it.
+        let row = &lines(&files, "policy/approvals.jsonl")[0];
+        let held: BTreeSet<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let p = Connection::open(f.dir.path().join("policy/policy.db")).unwrap();
+        let columns = p.prepare("SELECT * FROM approvals").unwrap();
+        let mut stored: BTreeSet<&str> = columns.column_names().into_iter().collect();
+        assert!(stored.remove("note"));
+        assert_eq!(held, stored);
+        assert!(!files["policy/approvals.jsonl"].contains("CARD-NOTE"));
         assert_eq!(
             files["policy/asks.jsonl"].trim_end(),
             r#"{"seq":1,"id":"20:1","kind":"dialog","state":"answered","task_id":"20","conversation":"2","created_ms":null}"#

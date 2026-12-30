@@ -135,6 +135,32 @@ UiApproval withLastingNote(UiApproval a, String? note) => UiApproval(
   maxPick: a.maxPick,
 );
 
+/// [a] with Rust's [note] lines.
+UiApproval withNote(UiApproval a, List<String> note) => UiApproval(
+  id: a.id,
+  taskId: a.taskId,
+  tool: a.tool,
+  what: a.what,
+  whatTool: a.whatTool,
+  whatToolAt: a.whatToolAt,
+  whatHost: a.whatHost,
+  whatHostAt: a.whatHostAt,
+  fields: a.fields,
+  agentSays: a.agentSays,
+  note: note,
+  createdMs: a.createdMs,
+  onceAllowed: a.onceAllowed,
+  conversationAllowed: a.conversationAllowed,
+  alwaysAllowed: a.alwaysAllowed,
+  siteAllowed: a.siteAllowed,
+  localNetwork: a.localNetwork,
+  domain: a.domain,
+  usesKeys: a.usesKeys,
+  choices: a.choices,
+  covered: a.covered,
+  maxPick: a.maxPick,
+);
+
 /// A picker card (Phase 6a Task 7's test source), as Rust sends it: item 1 already allowed,
 /// item 2 preselected, and an item whose device-written title reads like a button.
 UiApproval pickerApproval({
@@ -1180,6 +1206,38 @@ void main() {
     expect(y(find.text(note)), lessThan(y(find.text('The agent says'))));
     // Only Rust's line names the keys.
     expect(inCard(find.textContaining('svc-token')), findsOneWidget);
+  });
+
+  testWidgets('shows_every_line_of_rusts_note', (tester) async {
+    const lines = [
+      'To list what notes needs, PiDroid looks up packages on npm: yaml ^2.',
+      'Their names go to npm. Nothing is installed yet.',
+    ];
+    final approval = netApproval();
+    await pumpCard(
+      tester,
+      withNote(approval, lines),
+      size: const Size(400, 2700),
+    );
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    for (final line in lines) {
+      expect(inCard(find.text(line)), findsOneWidget);
+      // Rust's words, set as its own: not the agent's quoted style.
+      expect(
+        tester.widget<Text>(find.text(line)).style?.fontStyle,
+        isNot(FontStyle.italic),
+      );
+      expect(y(find.text(line)), greaterThan(y(find.text(approval.what))));
+      expect(
+        y(find.text(line)),
+        lessThan(y(find.byKey(const ValueKey('scopes')))),
+      );
+    }
+    // A changed note arms the card again.
+    expect(
+      ApprovalCard.contentKey(withNote(approval, lines)),
+      isNot(ApprovalCard.contentKey(withNote(approval, [lines.first]))),
+    );
   });
 
   testWidgets('no_keys_note_without_keys', (tester) async {

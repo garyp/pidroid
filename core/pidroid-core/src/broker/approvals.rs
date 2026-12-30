@@ -87,6 +87,8 @@ pub struct PendingApproval {
     pub what_host: Option<std::ops::Range<usize>>,
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
+    /// Rust's own lines about the request, stored when the card was filed; empty on most cards.
+    pub note: Vec<String>,
     pub created_ms: u64,
     /// The thread root the call is attributed to: the conversation the user knows it by.
     pub thread: Option<String>,
@@ -301,6 +303,7 @@ fn insert_approval(
     uses_keys: &[String],
     at: &Attribution,
     picker: Option<&Picker>,
+    note: &[String],
     input: Option<InputDigest>,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
@@ -309,11 +312,12 @@ fn insert_approval(
     let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
     let choices = picker.map(|p| p.schema.to_string());
     let covered = picker.map(|p| json!(p.covered).to_string());
+    let note = (!note.is_empty()).then(|| json!(note).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
          created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread, \
-         choices, covered, input_digest) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         choices, covered, input_digest, note) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             id.0,
             task_id,
@@ -330,6 +334,7 @@ fn insert_approval(
             choices,
             covered,
             input,
+            note,
         ],
     )?;
     asks::asked(
@@ -674,6 +679,7 @@ impl Broker {
                             &self.uses_keys(req),
                             &at,
                             picker,
+                            &[],
                             self.input_digest(task_id),
                             now,
                         )?;
@@ -913,6 +919,7 @@ impl Broker {
                         &self.uses_keys(req),
                         &call.attribution(),
                         extras.choices.as_ref(),
+                        &extras.note,
                         self.input_digest(task_id),
                         now,
                     )?,
@@ -1219,7 +1226,7 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys, thread, choices, covered FROM approvals \
+                 pinned_ip, uses_keys, thread, choices, covered, note FROM approvals \
                  WHERE id IN (SELECT id FROM asks WHERE kind = 'approval' AND state = 'waiting') \
                  ORDER BY created_ms, rowid",
             )?;
@@ -1237,6 +1244,7 @@ impl Broker {
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
                 ))
             })?;
             rows.map(|row| {
@@ -1253,6 +1261,7 @@ impl Broker {
                     thread,
                     choices,
                     covered,
+                    note,
                 ) = row?;
                 let request = stored_request(&id, &rj)?;
                 let picker = stored_picker(&id, choices, covered)?;
@@ -1266,6 +1275,12 @@ impl Broker {
                 let uses_keys = match keys {
                     Some(k) => serde_json::from_str(&k).map_err(|e| {
                         PolicyError::Corrupt(format!("approval {id}'s uses_keys: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
+                let note = match note {
+                    Some(n) => serde_json::from_str(&n).map_err(|e| {
+                        PolicyError::Corrupt(format!("approval {id}'s note: {e}"))
                     })?,
                     None => Vec::new(),
                 };
@@ -1309,6 +1324,7 @@ impl Broker {
                     what_host: what.host,
                     request,
                     agent_says,
+                    note,
                     created_ms: created as u64,
                     uses_keys,
                     picker,
@@ -2090,7 +2106,7 @@ mod tests {
         assert_eq!(matching, Match::Exact);
     }
     use crate::broker::capability::Defaults;
-    use crate::broker::{card, wire, SystemClock};
+    use crate::broker::{card, wire, AskPass, CardExtras, SystemClock};
     use crate::policy::PolicyStore;
 
     fn broker(dir: &std::path::Path) -> Arc<Broker> {
@@ -2218,6 +2234,29 @@ mod tests {
             sentence("/net/https/org.example/", Match::Exact),
             "Open the page https://example.org/"
         );
+    }
+
+    #[test]
+    fn a_cards_note_is_stored_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let call = json!({"taskId": "t1", "tool": "propose_extension", "requests": []});
+        let lease = b.check_json(&call.to_string()).unwrap()["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let req = Request::net_origin(Verb::Read, "https://registry.npmjs.org").unwrap();
+        let note = vec!["First line.".to_owned(), "Second line.".to_owned()];
+        let extras = CardExtras {
+            note: note.clone(),
+            ..CardExtras::default()
+        };
+        let asked = b.ask_pass(&req, None, Some(&lease), None, true, &extras);
+        assert!(matches!(asked, Err(AskPass::Wait(_))));
+        assert_eq!(b.pending().unwrap()[0].note, note);
+        // A card filed with none has none.
+        check(&b, "t2", "write", files_write());
+        assert!(b.pending().unwrap()[1].note.is_empty());
     }
 
     /// Scheduling is never allowed everywhere: `request_grant` for it is refused at the gate,
