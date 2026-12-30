@@ -24,7 +24,7 @@ pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The version of the rows, their cleaning and the spool's layout. It is part of the digest, so another build's spool is
 /// never read.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 const MAGIC: &[u8; 8] = b"pidiff\r\n";
 
@@ -425,6 +425,7 @@ fn write_file<W: Write>(
     let a = std::str::from_utf8(old.map_or(&[][..], Vec::as_slice));
     let b = std::str::from_utf8(new.map_or(&[][..], Vec::as_slice));
     let size = |side: Option<&Vec<u8>>| side.map_or(0, |bytes| bytes.len() as u64);
+    w.start_file()?;
     let mut entry = IndexFile {
         shown: clean(path),
         change: match (old, new) {
@@ -570,6 +571,13 @@ impl<W: Write> Writer<W> {
                 return Ok(first.unwrap_or_default());
             }
         }
+    }
+
+    /// Each file starts a chunk, so going to a file's chunk shows its first row at the top.
+    fn start_file(&mut self) -> io::Result<()> {
+        self.end_run()?;
+        self.close_chunk();
+        Ok(())
     }
 
     /// A context row that does not break a run.
@@ -856,7 +864,8 @@ mod tests {
         let chunks = chunks(&spool);
         for entry in rest {
             let header = row("header", &format!("--- a/{}", entry.shown));
-            assert!(chunks[entry.first_chunk as usize].contains(&header));
+            // A file starts its chunk, so a jump to the chunk lands on the file.
+            assert_eq!(chunks[entry.first_chunk as usize][0], header);
         }
     }
 
