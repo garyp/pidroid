@@ -20,7 +20,10 @@ last section, **Amendment, 2026-12-29 (limits)**, which wins. Spikes:
 spike's code (project files, `spikes/pid-98fe-spike-code.patch`, `SharedPackages` and `build_extension`) is a
 reference: do not apply it.
 
-Base: `claude/project-thread-1nvyk3` (PR 435, the package store). Rebase onto `main` once 435 has merged.
+Base: `main`, which holds the package store (PR 435) and one record of what waits for the user (PR 437).
+
+The architect's review of 2026-12-30 (yes with changes) is applied here, and the design's amendment of the same date
+lists where this plan differs from the design.
 
 ## Global constraints
 
@@ -35,7 +38,9 @@ Base: `claude/project-thread-1nvyk3` (PR 435, the package store). Rebase onto `m
   (a build with packages always states `set_bytes > 0`, so it is limited) and the runtime's frame size for one built
   file.
 - A version installed with unused `dependencies` keeps loading exactly as before.
-- `policy.db` stays version 19 (unreleased); the column goes into `SINCE_2_5_0`, so 2.5.0 data migrates.
+- The column goes into `SINCE_2_5_0`, the one batch from 2.5.0, so 2.5.0 data migrates, and `policy.db` takes schema
+  version 22, so that a development database without the column is refused. 21 is pid-c5au's (move of own-code
+  proposals to the shared review); whichever of the two merges second keeps the higher number and both changes.
 - `jsbuild/packages` names no extension (owner decision 35). Comments describe the code; no plan or task numbers.
 - Offline (owner decision 34): with the packages stored, propose, install, load, turn on and restore use no network.
 - Cloud sessions: `docs/agent-memory/cloud-toolchain.md`, `cloud-disk.md`, `feature-gated-tests.md`,
@@ -76,13 +81,14 @@ For the PR description and the project chat; the architect answers yes or no bef
 
 - **Manifest:** `dependencies`, `peerDependencies`, `optionalDependencies` take effect; `package-lock.json` (v3) is
   read as the extension's lock.
-- **Extension imports:** `node:path`. **Removed:** `resolvePath` from `pidroid:files`.
+- **Extension imports:** `node:path`. **Deprecated:** `resolvePath` from `pidroid:files`, an alias in 2.6.0.
 - **Stored formats:** `extensions.bundled`; `<data>/ext-builds/<name>/<version>/{build.json, *.mjs}`
   (`build.json` `format` 1); `<data>/packages/incoming/<sha512 hex>.tgz`; backup members
   `packages/<sha512 hex>.tgz`; `packages` in the stored `ProposalCard` JSON.
 - **Converter:** `pidroid-build.json` in a bundle's input tar; the extension build in `pidroid-bundle`.
 - **Trusted screens:** the Packages section, folded lines, progress and **Stop** on an applying review, one line when
   an older version with packages is turned on.
+- **UI API:** `stop_review(id)`, a call of its own.
 - **Core:** `AwakeHolds` (core work keeps the foreground service); dependency `deno_semver`.
 - No host function, grant kind, verb or `pidroid:*` export is added.
 
@@ -116,8 +122,8 @@ under caps.
   database holding an `extensions` row; `SELECT bundled` is 0). In `ext/tests.rs`: `place(id, true)` gives a version
   with `bundled`; `install` (which places with `false`) does not.
 - [ ] **Step 2:** `cargo nextest run -p pidroid-core --features test-hooks schema ext::` fails.
-- [ ] **Step 3:** add `ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;` to the 19 batch
-  (the one that creates `reviews`); add `bundled` to `COLUMNS`, the row reader, `place`'s `INSERT` and compose's
+- [ ] **Step 3:** add `ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;` to `SINCE_2_5_0` and
+  set `VERSION` to 22; add `bundled` to `COLUMNS`, the row reader, `place`'s `INSERT` and compose's
   `take("extensions", …)` column list.
 - [ ] **Step 4:** tests pass, with `backup` and `export` tests. **Step 5:** commit `Extensions: record which versions
   are bundled`.
@@ -234,7 +240,10 @@ the converter calls `build_extension` when the tree has `BUILD_REQUEST`, else `b
 Options: ESM, `Platform::Neutral`, code splitting on, `main_fields ["module","main"]`, conditions
 `["browser","import","default"]`, alias field `browser`, inject `build-config.json`'s `inject`, `UnusedPrelude` and
 `SourcePatches` not used. One plugin, in this order for a specifier:
-1. `pidroid:*`: external when the importer is under `ext/` but not `ext/node_modules/`; else refused.
+1. `pidroid:*`: external when the importer is under `ext/` but not `ext/node_modules/`; else refused. This is not a
+   security rule: a package's code runs in the extension's realm with the extension's permissions. No package that
+   imports `pidroid:*` exists yet, and allowing one later breaks nothing, so a helper library for extensions is not
+   ruled out.
 2. A spec in `shared`: a virtual module re-exporting the external spec (`export * from S;`, plus
    `export { default } from S;` when its names hold `default`). `path` means `node:path`.
 3. Another subpath of a shared package: refused, listing the allowed ones.
@@ -278,10 +287,10 @@ final `COMPLETE`.
 - [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes (`bundle_op` too). **Step 5:** commit
   `Converter: stop a streamed build and split its output`.
 
-### Task 6: `node:path`, and `resolvePath` goes (pid-u9h8)
+### Task 6: `node:path`, and `resolvePath` becomes a deprecated alias (pid-u9h8)
 
 **Files:** modify `runtime-js/package.json` (`path-browserify` `1.0.1`), `src/node-shims/path.ts`,
-`src/virtual-modules.ts`, `build-config.json` (`virtualSpecs` gains `node:path`; `pidroidModules.files` loses
+`src/virtual-modules.ts`, `build-config.json` (`virtualSpecs` gains `node:path`; `pidroidModules.files` keeps
 `resolvePath`), `src/pidroid/files.ts`, `src/pidroid/modules.d.ts`, `src/builtins/{git,tickets,device}/index.ts`,
 `agent-docs/docs/extensions.md`; test `runtime-js/test/node-path.test.mjs`.
 
@@ -289,15 +298,19 @@ final `COMPLETE`.
 parse format sep delimiter posix`); `win32` keeps only `isAbsolute`. `resolve` with no absolute argument starts at
 `/` (there is no process cwd).
 
+`resolvePath` stays exported from `pidroid:files` in 2.6.0 as a one-line alias, `posix.resolve(cwd, path)`, marked
+`@deprecated` in the types and the guide: an installed extension is the user's data, and an update must not stop it
+loading. Removing it is pid-b9l1, which first has the app tell the user which installed extensions import it.
+
 - [ ] **Step 1: failing test:** `path.posix.resolve(cwd, p) === toolPath(p, cwd)` over `""`, `.`, `..`, `a//b`,
   `a/`, `/abs/../x`, `../../../x`, names with spaces and `#?%`; `@a2ui/agent`'s two `isAbsolute` uses still pass.
   Where they differ (a trailing slash), stop and report.
 - [ ] **Step 2:** `npm test` in `runtime-js` fails.
 - [ ] **Step 3:** implement; the shim re-exports `path-browserify`. Built-ins call `path.posix.resolve(cwd, p)`.
-  Docs: `node:path` in Available Imports, and the sentence naming `resolvePath` as possibly removed goes.
+  Docs: `node:path` in Available Imports; `resolvePath` is deprecated there, use `node:path`.
 - [ ] **Step 4:** `npm test`, `npm run typecheck`, `npm run gen:types`, `npm run build`; the Rust tests that pin the
   import map or builtin lists (see `prefilled-base-cache.md`); `npm-deps-notices.md` for the notices.
-- [ ] **Step 5:** commit `Extensions: node:path replaces resolvePath`. Release note line in the PR.
+- [ ] **Step 5:** commit `Extensions: node:path; resolvePath deprecated`. Release note line in the PR.
 
 ### Task 7: Build a consumer from the store
 
@@ -324,6 +337,11 @@ The input tar is written to a file in the store's `staging/` (never held in memo
 `*.d.cts`, `*.map` and `*.md`. `set_bytes` is the bytes of the packages' files put in (at least 1). `Display`:
 `Memory` is "These packages need about N MB of memory to build, and M MB is free."; `TooLarge` is "One built file is
 N MB; PiDroid loads at most 16 MB."; `TimedOut` is "Building ran out of time."
+
+`MAX_BUILT_FILE` is a named, temporary limit (the runtime's frame size, our own constant, not the phone's; under owner
+decision 40 the engine's heap should be the only limit). It is listed in the limits audit, the card shows both numbers,
+and pid-08ul makes the runtime take a built file in pieces and removes it. Splitting the output further is not an
+option: code splitting is on and a module cannot be cut.
 
 - [ ] **Step 1: failing tests** with `ChildRunner`, the installed base and packages added from `MockRegistry`: a
   build of an extension using a dependency; a build importing **every** shim from a package succeeds (else the base
@@ -366,7 +384,11 @@ is its `test.mjs`. `is_stale(v)` also holds for `v.bundled && !builds.current(v)
 build before testing it, so a rebuild happens in the retest pass, outside the load timeout, and on turn-on.
 `ExtensionStore::delete` and its sweep remove builds no row with `bundled` names.
 
-- [ ] **Step 1: failing tests** (`core/pidroid-core/tests/ext_packages.rs`, registered in `integration.rs`): a
+A rebuild refused for memory leaves the version on and unloaded, with a load error that gives both numbers. It is
+tried again at the next start and when the user turns the version on, with no reinstall.
+
+- [ ] **Step 1: failing tests** (`core/pidroid-core/tests/ext_packages.rs`, registered in `integration.rs`): a rebuild
+  with too little memory gives both numbers, and succeeds at the next start and on turn-on once there is memory; a
   bundled version placed and activated runs its tool; delete removes the build; a removed or altered build file is
   rebuilt at the next start with the mock registry stopped, and the tool runs; a stale `api_stamp` rebuilds; a
   package missing from the store leaves the version on, unloaded, with a load error naming the package; an
@@ -399,6 +421,9 @@ compares with the previous version's lock when it had one; every string goes thr
 
 **Files:** create `awake.rs`; modify `app.rs` (waker task), `agent.rs` (config).
 
+Only work the user started may take a hold: an install they allowed, and the rebuild of their extensions after their
+own update or restore. The module says so. Keep it to the three functions below.
+
 **Produces:**
 
 ```rust
@@ -422,7 +447,7 @@ one and passes it to the agent; the retest pass holds one around a rebuild.
 
 ### Task 11: Install: download, build, test, place
 
-**Files:** create `ext/install.rs`; modify `ui/review.rs` (`answer_review`), `ext/review.rs` (`apply`), `app.rs`
+**Files:** create `ext/install.rs`; modify `ui/review.rs`, `ui/app.rs`, `ui/api/approval.rs` (`stop_review`), `ext/review.rs` (`apply`), `app.rs`
 (running installs; cancel them on shutdown, restore and close).
 
 **Produces:**
@@ -434,13 +459,17 @@ pub async fn prepare_install(deps: &InstallDeps, review: &Review,
     progress: &(dyn Fn(String) + Send + Sync), stop: &AtomicBool) -> Result<Staged, Failure>;
 ```
 
-`answer_review(id, true)` on a card with packages: `start_apply`; take the slot only to clone `InstallDeps` (broker,
+`answer_ask` with an accepted review whose card has packages: `start_apply`; take the slot only to clone `InstallDeps` (broker,
 private fetch, converter, stores, `ExtTests`); release it; take `AwakeHolds::hold`; `add` the lock's entries
 (progress `Downloading 2 of 5: yaml@2.9.1`), `make` (`Building`), `run_built` (`Testing`); take the slot again, check
 it is the same agent's store, and run `Kind::apply`, which calls `place(id, true)`, `keep`, then activates. A failed
 activation removes the build with the version. With another agent or none, the row stays applying and the next start
-puts it back to waiting (`recover`). `answer_review(id, false)` on an applying review with a `Running` sets `stop`;
-the review returns to waiting with reason `Stopped.`, retry on. Failures: `PackageError`, `PackagesBuildError` and a
+puts it back to waiting (the kind's `recover`, run by `review::resume`, as for the other kinds).
+
+Stop is not an answer, so it is a call of its own: `stop_review(id)` (`App::stop_apply`) sets `stop` on a review being
+applied that has a `Running`, and does nothing otherwise. `answer_ask` still refuses an ask that no longer waits. A
+stopped or failed install goes through `Kind::failed`, which records the ask's `Reopened` event: the review returns to
+waiting, with reason `Stopped.` and retry on for Stop. Failures: `PackageError`, `PackagesBuildError` and a
 failed test give their own text; retry is true except for a refused package, a build refusal and a failed test.
 Progress changes call the store's `touch()`.
 
@@ -464,11 +493,11 @@ Section `packages`, title `Packages`, after `capabilities`: the asked lines; `an
 `Download size: not known yet (N packages)` or, with all stored, `Nothing to download.`; each warning;
 `This code runs as part of the extension, with the extension's permissions and no more.` Folded: the other packages.
 Warnings are never folded. While applying: the progress line under the title and, when `can_stop`, one **Stop**
-button (calls `answerReview(id, false)`) in place of Dismiss. Turning on an installed version that is older than the
+button (calls `stopReview(id)`) in place of Dismiss. Turning on an installed version that is older than the
 active one and `bundled` shows: `Data written by a newer version may not be readable by this one.`
 
 - [ ] **Step 1: failing tests:** Rust `ui/review.rs` unit test of the section's lines; widget tests: the folded list
-  opens on a tap; warnings visible without one; Stop shows while applying and calls with `false`.
+  opens on a tap; warnings visible without one; Stop shows while applying and calls `stopReview`.
 - [ ] **Step 2:** fail. **Step 3:** implement; regenerate the bridge (`commits-and-generated-code.md`).
 - [ ] **Step 4:** `flutter test`, `cargo nextest run -p pidroid-core review`. **Step 5:** commit `UI: packages on the
   install card`.
@@ -482,7 +511,8 @@ active one and `bundled` shows: `Data written by a newer version may not be read
 committed, or if its hash is wrong).
 
 Export: for every `bundled` row, read its lock and append `packages/<hex>.tgz` once per hash (a package not found is
-logged and left out). Restore: `check_entry` accepts `packages/<128 hex>.tgz` files and unpacks nothing;
+logged and left out). Package files are copied as streams, never held whole, in export and restore, and what a restore
+writes counts against the core's one storage reserve (`disk_space::RESERVE_BYTES`, claimed through `DiskSpace`). Restore: `check_entry` accepts `packages/<128 hex>.tgz` files and unpacks nothing;
 `SWAPPED` gains `("packages/incoming", "packages-incoming")`, swapped with the Extensions part. A rebuild (Task 8)
 therefore first runs `add` over its lock with nothing to download.
 
@@ -507,20 +537,18 @@ therefore first runs `add` over its lock with nothing to download.
   converter's outcome.
 - [ ] **Step 3:** `scripts/pr-checks.sh`. **Step 4:** fresh reviewer against the spec, amendment,
   `docs/architecture.md` and Review Focus. **Step 5:** PR with "New surface" above and the release notes
-  (`resolvePath` removed). Tickets: close pid-1l8y and pid-u9h8 with the merge; note on pid-vdfw that the look-up
+  (`resolvePath` deprecated). Tickets: close pid-1l8y and pid-u9h8 with the merge; note on pid-vdfw that the look-up
   gives sizes and publish dates to `summarize` (D7) and writes `package-lock.json` into the staged snapshot (D1); note
   on pid-g9js about unused packages.
 
 ## Open questions
 
-1. **Installed 2.5.0 extensions that import `resolvePath` stop loading** after the update (their re-test fails and
-   they are turned off with a notice). pid-u9h8 says remove it with a release note; keeping it as an alias for one
-   release is the alternative.
-2. **A phone with little free memory cannot rebuild** after a restore or update that it could build before; the
-   version stays unloaded until memory is free. Acceptable?
-3. The amendment's memory estimate (48 bytes per byte) and `BUILD_STALL` are unmeasured on a phone and on real
+1. The amendment's memory estimate (48 bytes per byte) and `BUILD_STALL` are unmeasured on a phone and on real
    package code; does the owner's phone check (with pid-alfp) happen before the release?
-4. pid-g4yv (time zone in `Date`/`Intl`) is not in this plan but must ship with packages.
+2. pid-g4yv (time zone in `Date`/`Intl`) is not in this plan but must ship with packages.
+
+Settled by the architect's review: `resolvePath` stays as a deprecated alias (Task 6); a phone that cannot rebuild for
+lack of memory is acceptable with both numbers shown and the rebuild retried (Task 8).
 
 ## Where the design does not hold
 
@@ -535,4 +563,4 @@ therefore first runs `add` over its lock with nothing to download.
   32 MiB output cap without naming either (Task 7).
 - **5.6, "old versions keep loading":** a lock in the files does not say a version is bundled, so a stored flag is
   needed (D2).
-- **5.6, "no storage migration":** removing `resolvePath` still changes what installed versions can import (question 1).
+- **5.6, "no storage migration":** the `bundled` column is one (D2).

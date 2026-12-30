@@ -56,6 +56,7 @@ These override the verdict in the area rows below. Do not design them again.
 | Lines compared in one file, past the common start and end | 300,000 | `core/pidroid-core/src/review/diff.rs` (`MAX_COMPARED_LINES`) | Shown as removed whole, then added whole | measured on x86-64; unmeasured on a phone | CPU time | MEASURE | Loses nothing | - |
 | Characters in a diff row; rows and bytes in a chunk | 2,000; 200; 64 KiB | `core/pidroid-core/src/review/diff.rs` (`MAX_ROW_CHARS`, `CHUNK_ROWS`, `CHUNK_BYTES`) | A long line takes several rows; more chunks | picked; unmeasured | frame time, message size | MEASURE | Loses nothing | - |
 | Files in a page of a diff's file list | 200 | `core/pidroid-core/src/review/diff.rs` (`FILE_PAGE`) | Paged | picked; unmeasured | message size | KEEP | Loses nothing | - |
+| One built file of an extension with packages (temporary) | one runtime frame less 4 KiB, about 16 MiB | `core/pidroid-core/src/jsbuild/packages/build.rs` (`MAX_BUILT_FILE`) | Refused, with the file's size and the limit on the card | our own frame size (`core/runtime/src/wire.rs`), not measured on a phone | the runtime protocol's frame | STREAM | Temporary: the runtime takes a built file in pieces, leaving the engine's heap as the limit | pid-08ul |
 
 ## Limits after the audit
 
