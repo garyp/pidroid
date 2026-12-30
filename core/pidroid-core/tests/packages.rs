@@ -909,3 +909,57 @@ async fn a_build_that_dies_or_is_stopped_is_recorded() {
         assert!(last.needed_bytes > 0 && last.peak_bytes.is_none());
     }
 }
+
+/// The converter's lock of a `package.json` asking for `dependencies`, over one document each:
+/// `(name, the one version's dependencies)`.
+fn resolved_lock(dependencies: Value, documents: &[(&str, Value)]) -> (Value, String) {
+    use pidroid_convert_wire::{decode_resolved, write_resolve_record, ResolveRecord, Resolved};
+    let root = json!({"name": "ext", "version": "1.0.0", "dependencies": dependencies});
+    let mut input = Vec::new();
+    let mut put = |record| write_resolve_record(&mut input, &record).unwrap();
+    put(ResolveRecord::Root(root.to_string().into_bytes()));
+    for (name, needs) in documents {
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(name));
+        let body = json!({"name": name, "dist-tags": {"latest": "1.0.0"}, "versions": {"1.0.0": {
+            "version": "1.0.0",
+            "dependencies": needs,
+            "dist": {"integrity": format!("sha512-{digest}"), "tarball": tarball_url(name, "1.0.0")},
+        }}});
+        put(ResolveRecord::Document {
+            name: (*name).into(),
+            body: body.to_string().into_bytes(),
+        });
+    }
+    put(ResolveRecord::End);
+    let mut output = Vec::new();
+    pidroid_convert::run_stream(Op::Resolve { memory: 0 }, input.as_slice(), &mut output).unwrap();
+    match decode_resolved(output).unwrap() {
+        Resolved::Lock(lock) => (root, lock),
+        other => panic!("no lock: {other:?}"),
+    }
+}
+
+#[test]
+fn the_resolved_lock_is_one_the_core_takes() {
+    let (root, lock) = resolved_lock(
+        json!({"a": "^1", "@s/n": "1"}),
+        &[
+            ("a", json!({"b": "^1"})),
+            ("b", json!({})),
+            ("@s/n", json!({"a": "^1"})),
+        ],
+    );
+    let declared = Declared::parse(root.to_string().as_bytes()).unwrap();
+    let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+    assert_eq!(lock.packages.len(), 3);
+}
+
+/// `deno_npm` leaves a folder or a git address out of what it resolves; the entry still says it,
+/// so the core refuses the lock.
+#[test]
+fn a_dependency_on_a_folder_stays_in_its_entry_and_is_refused() {
+    let (root, lock) = resolved_lock(json!({"a": "^1"}), &[("a", json!({"x": "file:../x"}))]);
+    let declared = Declared::parse(root.to_string().as_bytes()).unwrap();
+    let refused = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap_err();
+    assert!(refused.0.contains('x'), "{refused}");
+}
