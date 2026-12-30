@@ -1,21 +1,32 @@
 ---
 id: pid-alfp
 status: open
-deps: [pid-ln4k]
+deps: []
 links: []
 created: 2026-12-28T19:11:23Z
 type: task
 priority: 2
 parent: pid-sov5
-tags: [phase-10, android, security, owner, owner-observations, release-2-6]
+tags: [phase-10, android, security, owner, owner-observations, release-2-7]
 ---
-# Check on a phone before the trusted JavaScript ships: start time, memory, and background kills of a long-lived process
+# Test the trusted JavaScript process by stopping it, and on the owner's phone when he tries the 2.7.0 draft
 
-docs/superpowers/specs/2026-12-28-trusted-side-design.md, sections 6 (step 2) and 12: the code mode script process lives for one script, so it cannot show whether Android kills a long-lived confined process in the background, for example during a scheduled run with the screen off. If it is killed, every request waits for a cold start or is refused. Check this on a real phone before step 2 (the trusted JavaScript process) ships, aimed at 2.8.0; not needed now. Keep what the owner has to do small. If the owner tests a release on a phone before then anyway, the script process's start time there is a useful number at no extra cost, but nothing is asked of him for it.
+docs/superpowers/specs/2026-12-28-trusted-side-design.md, section 6, steps 0b and 2. There is no trial build and no separate phone visit: the trial build (2.5.0-trial1) and the branch claude/trusted-trial-2.5.0 are dropped. The owner's point of 2026-12-30, as the coordinator relayed it: how often Android stops the trusted process does not matter, since the code must handle a stop anyway. Earlier notes below that speak of a trial build or of waiting for the owner's yes are history.
+
+What replaces it, in 2.7.0 (step 2):
+
+1. Emulator tests stop the process on purpose: kill and freeze it while idle, during an event, after a reply's commit and before its effects, while an approval, a question or a review waits, and while a call ends. Time to restart is measured.
+2. Once the process does real work, every build counts its stops and restart times in Diagnostics and the bug report. Until then they stay out of sight.
+3. The owner tries the 2.7.0 draft on his phone before it is published ("Ask the owner to try the draft" in docs/release/checklist.md, section 3: arm64 cannot run on run.cloud, and a phone maker's Android may treat the process differently). The script, about two minutes: open the app; send one message; answer one approval; force-stop the app in Android's settings and open it again; send a message and answer one more approval; open Diagnostics and read the trusted process's start time and stop count. Say that this release needs it in the release-notes message to the owner, as the checklist has it.
+
+The converter's memory on a real phone (packages design, limits amendment, item 3) has no visit to ride on: each build's figures go into Diagnostics and the bug report in 2.6.0, and the owner's first real install gives the reading.
 
 ## Acceptance Criteria
 
-Recorded on a phone before step 2 ships: whether the process survives in the background with the screen off, and what the app does when it does not.
+- Emulator: for each stop point above, nothing is lost, nothing is done twice, and no request is answered as the user's denial. A waiting card is still there after the restart and an answer already given takes effect exactly once. A stop in the middle of a turn ends as a stop of the agent process does today.
+- The restart time is measured and written in the design. Over about a second on the emulator, the chat shows it is working, and the product manager is told the number.
+- A stop shows the user nothing new (no notice, no error) unless work was lost.
+- The owner's phone, on the 2.7.0 draft: both approvals work, the one after the force-stop included; Diagnostics shows the start time and the stop count; the start time is under the number the emulator tests set. A failure is fixed before the release is published.
 
 
 ## Notes
@@ -43,3 +54,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-30T02:13:09Z**
 
 2026-12-30: the npm loader plan's memory figures are not measured on a phone. One real package build (install an extension with an npm dependency) belongs in this phone visit, so the owner is asked once.
+
+**2026-12-30T09:04:35Z**
+
+2026-12-30: rewritten. Trial build and phone visit dropped on the owner's point; replaced by emulator stop tests in 2.7.0, stop counts in Diagnostics, and a two-minute script when the owner tries the 2.7.0 draft. Agreed by the architect and the product manager. Moved to 2.7.0.

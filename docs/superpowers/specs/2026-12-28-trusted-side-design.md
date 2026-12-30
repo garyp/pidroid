@@ -257,9 +257,9 @@ while a feature is being built in it.
 | Step | What | Release |
 |---|---|---|
 | 0 | Less to move: one "waiting on you" mechanism (pid-fixt), one review (pid-qabj), named permissions replaced by paths | 2.5.0, 2.6.0 |
-| 0b | Measure the code mode script process on an emulator (pid-kmjn): start time, one event and reply across the process boundary, memory beside the runtime, with a bundle of realistic size. The interface written down; 2.6.0's new core code placed on the side it will live on. **Preparation, in new files:** the kernel starts a confined, signed JavaScript process that does nothing yet; the trusted bundle is embedded in the APK, whose signature covers it; the paper review of section 8. Until step 2 gives it work, the idle process starts only in debug and dev builds and in the trial build of the phone check, and release builds leave out the trial's filler. **The phone check (pid-alfp):** the owner runs a development build with the idle process for a day or two, and it counts how often Android stopped the process and its memory. If the check fails, the plan changes before any policy has moved | 2.6.0 |
+| 0b | Measure the code mode script process on an emulator (pid-kmjn): start time, one event and reply across the process boundary, memory beside the runtime, with a bundle of realistic size. The interface written down; 2.6.0's new core code placed on the side it will live on. **Preparation, in new files:** the kernel starts a confined, signed JavaScript process that does nothing yet; the trusted bundle is embedded in the APK, whose signature covers it; the paper review of section 8. Until step 2 gives it work, the idle process starts only in debug and dev builds and release builds leave out the filler. **No trial on the owner's phone** (the owner's point of 2026-12-30, as the coordinator relayed it: how often Android stops the process does not matter, since the code must handle a stop anyway). What is measured is on the emulator: memory with the bytecode loaded is 13.7 MB against a limit of 20 | 2.6.0 |
 | 1 | **The split in Rust:** two crates, the interface of section 4, an owner for every table, the recorded exchanges. The harness that records and replays them is the split's first task, written against the real messages . The first change after 2.6.0 is cut, since it moves the files that pid-qabj and pid-fixt change | 2.7.0 |
-| 2 | **The trusted process:** the kernel starts a confined JavaScript process from a bundle embedded in the APK and covered by its signature; the core loads it only from there, never from a copy in app data. First slices move. Checked on a phone: whether Android kills the process in the background (pid-alfp). From here the architecture page's rule changes (appendix A) . In 2.7.0 the slices that no other 2.7.0 work touches move: permission decisions and their cards | 2.7.0 |
+| 2 | **The trusted process:** the kernel starts a confined JavaScript process from a bundle embedded in the APK and covered by its signature; the core loads it only from there, never from a copy in app data. First slices move. **Tested by stopping it, not by counting stops (pid-alfp):** emulator tests kill and freeze the process at each point that matters (idle; during an event; after a reply's commit and before its effects; while an approval, a dialog or a review waits; while a call ends) and check that nothing is lost, nothing is done twice and no request is answered as the user's denial, with the time to restart measured. Once the process does real work, every build counts its stops and restart times in Diagnostics and the bug report. A real arm64 phone's start time, and any vendor's refusal to restart the process, are first seen when 2.7.0 runs on the owner's phone: that is this release's specific on-device test before it is published. From here the architecture page's rule changes (appendix A) . In 2.7.0 the slices that no other 2.7.0 work touches move: permission decisions and their cards | 2.7.0 |
 | 3 | **The rest of policy moves.** Events that read each other's rows move together (a request, its answer, its end). A slice ships when the JavaScript passes the recorded exchanges, and its Rust is deleted in the same change . Review and user jobs move after the features that change them have landed | 2.7.0 if there is time, otherwise 2.8.0 |
 | 4 | **Change the trusted side from the phone** (section 7). Its design and build can run during 2.7.0; the merge waits for the release that completes the move to be out | The release after the move is complete: 2.8.0, or 2.9.0 |
 | 5 | **More of the core follows,** piece by piece from the survey's Rust table, as ordinary work | After |
@@ -315,7 +315,7 @@ addition: the fingerprint.
 ## 8. Reviews before release
 
 - **During 2.6.0, before any slice moves:** the interface and the kept restrictions of section 5, on paper, by a
-  reviewer who did not write them; and the phone check of step 0b.
+  reviewer who did not write them (done, 2026-12-29).
 - **Adversarial, before each release that moves policy** (2.7.0, and 2.8.0 if the move finishes there), covering the
   split and every slice moved so far (product manager's condition),
   aimed at the untrusted side, which is still the adversary. It starts when the last slice is in review, not at the
@@ -351,7 +351,7 @@ addition: the fingerprint.
 
 ## 11. Not verified
 
-- Nothing was run. Hop cost, process start and memory wait for step 0b; background kills for pid-alfp.
+- Nothing was run. Hop cost, process start and memory wait for step 0b; background kills are tested by stopping the process (step 2), not counted on a phone.
 - How much of `ui/`, `mcp/`, `skills.rs` and `jsbuild/` separates cleanly was judged from names and call sites.
 - Step 5's list has not been drawn up.
 - The paper review read the code and ran nothing. Its findings 10, 12 and 13 are not yet in this text, and each is
@@ -379,6 +379,8 @@ addition: the fingerprint.
   4.1 to 4.8, appendix B and the rows of section 5. None restores a defence against the trusted side: each is
   today's behaviour (a), a guard against the untrusted side (b), or ordering that keeps the store right when a
   process dies (c).
+- 2026-12-30: the trial build on the owner's phone is dropped on the owner's point, as relayed; step 2 tests stops on the emulator, and
+  the on-device test is 2.7.0's own before it is published (section 6).
 - Version 3: the floor and the other defences against the trusted side removed on the owner's word (section 5).
   Not taken from the third look, because the owner asked for today's process unchanged: signing a list of changed
   answers and allowing only those after an update, and asking for the fingerprint again when an update changed a

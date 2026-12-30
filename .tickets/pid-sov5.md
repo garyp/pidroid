@@ -57,3 +57,7 @@ Owner, 2026-12-29: "for the refactor of trusted Rust to trusted JavaScript, the 
 **2026-12-29T22:10:36Z**
 
 2026-12-29, architect's rulings: (1) until step 2 gives it work, the idle trusted process starts only in debug and dev builds and in the owner's trial build; release builds leave out the trial's filler, so 2.6.0 users pay no memory for it (the product manager ruled the same). (2) The harness that records exchanges is not 2.6.0 preparation: it is the first task of the 2.7.0 Rust split, written against the real messages. Whoever cuts the split's ticket puts it first.
+
+**2026-12-30T09:04:35Z**
+
+2026-12-30: no owner's trial build. Step 2 is tested by stopping the process on the emulator, and the owner tries the 2.7.0 draft with the script in pid-alfp before it is published. The design on main says so (section 6, steps 0b and 2).

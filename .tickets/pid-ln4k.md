@@ -39,3 +39,7 @@ The idle process runs signed in a development build, the release workflow signs 
 **2026-12-29T23:58:49Z**
 
 Done in PR 432: idle process on main (debug and dev builds), paper review passed; signing and the recording harness dropped or moved by the architect's rulings. The owner's trial build for the phone check (pid-alfp) is on branch claude/trusted-trial-2.5.0, not yet pushed, with a bundle in the project files (pid-ln4k/trial.bundle), waiting for their yes to the release-workflow run.
+
+**2026-12-30T09:04:35Z**
+
+2026-12-30: the trial build and branch claude/trusted-trial-2.5.0 are dropped; no yes is awaited from the owner. See pid-alfp.
