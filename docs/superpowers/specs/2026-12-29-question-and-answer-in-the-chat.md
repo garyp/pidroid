@@ -129,6 +129,11 @@ the export accept this kind only when `byTaskId` is absent**.
 This stops ordinary code, not a determined extension: all untrusted JavaScript shares one realm (OD-13). A tool can
 also forge a plain user entry today; that gap is older than this design, is not made worse by it, and gets a ticket.
 
+One path is not covered by the check. A tool that calls
+`(await api.conversation(api.conversationId, ctx)).submit({ type: "write", entry }, ctx)` appends an entry without
+`byTaskId`, so an entry of this kind written that way is accepted. This is the same gap as a forged user entry:
+ticket pid-94ud.
+
 ### 8. The feed, the app and the export
 
 - The question is drawn in the assistant's place **with its asker** whenever that is more than "Assistant"

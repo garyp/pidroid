@@ -26,3 +26,7 @@ A user entry appended by a tool is not shown, searched or exported as the user's
 **2026-12-30T04:23:10Z**
 
 2026-12-30, correction: no new line in the known limits. The existing entry 'Install only extensions you trust' already says a hostile extension can 'write in the chat as if it were you', which covers this; the line added in PR 443 was a duplicate and is removed. When this ticket is fixed, take those words out of that entry.
+
+**2026-12-30T04:37:27Z**
+
+The submit path is `(await api.conversation(api.conversationId, ctx)).submit({type:"write", entry}, ctx)` (spec docs/superpowers/specs/2026-12-29-question-and-answer-in-the-chat.md section 7). runtime-js/test/ext-run.test.mjs pins today's behaviour (known_gap_pid_94ud_an_exchange_a_tool_submits_is_accepted); a fix flips it.

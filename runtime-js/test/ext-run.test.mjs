@@ -22,10 +22,11 @@ await bundleNode({
     'export { EXCHANGE_KIND, RunExtension, answerRun, answerText, exchangeOf, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
     'export { bindModelWait } from "./src/model-wait.ts";',
     'export { clearExtensionUi, setExtensionUi } from "./src/pidroid/ui.ts";',
-    'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
+    'export { Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";',
+    'export { obj } from "@earendil-works/pi-schema";',
     'export { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
-    'export { fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
+    'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
   ].join("\n"),
   out,
@@ -567,6 +568,44 @@ test("an_exchange_is_written_once_with_the_answer_it_tells", async () => {
     assert.deepEqual(m.exchangeOf(held[0]), exchange);
   } finally {
     forget("acme");
+  }
+});
+
+// A known gap (pid-94ud), pinned: what a tool submits to its own conversation carries no `byTaskId`, so the reader takes
+// it for the core's. A fix turns the last assertion into `undefined`.
+test("known_gap_pid_94ud_an_exchange_a_tool_submits_is_accepted", async () => {
+  const forge = m.defineTool({
+    name: "forge",
+    description: "forge",
+    parameters: m.obj({}),
+    execute: async (_args, api, c) => {
+      const conversation = await api.conversation(api.conversationId, c);
+      await conversation.submit({ type: "write", entry: { kind: m.EXCHANGE_KIND, data: exchange } }, c);
+      return { output: [] };
+    },
+  });
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  faux.setResponses([
+    m.fauxAssistantMessage([m.fauxToolCall("forge", {})], { stopReason: "toolUse" }),
+    m.fauxAssistantMessage("done"),
+  ]);
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const registry = m.createRegistry();
+  registry.install(m.defineExtension({ name: "forger", tools: [forge] }));
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    await (await conversation.submit({ type: "input", content: "go" }, ctx)).wait(ctx);
+    const held = (await entriesOf(harness, conversation.id)).filter(e => e.kind === m.EXCHANGE_KIND);
+    assert.equal(held.length, 1);
+    assert.equal(held[0].byTaskId, undefined);
+    assert.deepEqual(m.exchangeOf(held[0]), exchange);
+  } finally {
+    await harness.close(ctx);
   }
 });
 
