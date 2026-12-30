@@ -111,7 +111,10 @@ mod tests {
             record_build(dir.path(), build(at));
         }
         let kept = recorded_builds(dir.path());
-        assert_eq!((kept.len(), kept[0].at_ms, kept[KEPT - 1].at_ms), (KEPT, KEPT as i64, 1));
+        assert_eq!(
+            (kept.len(), kept[0].at_ms, kept[KEPT - 1].at_ms),
+            (KEPT, KEPT as i64, 1)
+        );
     }
 
     #[test]

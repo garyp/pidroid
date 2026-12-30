@@ -937,9 +937,7 @@ pub(crate) fn host_fn(
                         TestError::Failed(r) | TestError::ConverterFailed(r) => {
                             format!("The tests could not run, so nothing was proposed: {r}")
                         }
-                        TestError::Unavailable(r) => {
-                            not_right_now("The tests could not run", &r)
-                        }
+                        TestError::Unavailable(r) => not_right_now("The tests could not run", &r),
                     })?;
                     if !report.ok() {
                         return Err(failures(&report));
