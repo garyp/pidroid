@@ -5,6 +5,7 @@ use super::super::{
     lock, review_view, ImportReview, SkillKey, Skills, Staged, PREVIEW_TEXT_BYTES, USER_VERSION,
 };
 use super::Snapshot;
+use crate::review::diff::marker_name;
 use crate::skills::source::{RefKind, SkillSource};
 use crate::ui::api::types::{UiDiffOf, UiSkillProposal};
 
@@ -86,6 +87,64 @@ fn a_comparison_that_panics_still_lists_every_proposal() {
     assert_eq!(listed[1].diff_unreadable, 0);
     skills.answer_proposal("one", true).unwrap();
     assert!(dir.path().join("vfs/files/skills/one/SKILL.md").exists());
+}
+
+/// The proposal's card counts a file the process died comparing, and counts it no more once it is compared again.
+#[test]
+fn a_card_follows_what_the_process_died_comparing() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = skills(dir.path());
+    waiting(&skills, "trip");
+    let big = "\n".repeat(290_000).into_bytes();
+    if let Some(snapshot) = &mut lock(&skills.proposals)[0].1.snapshot {
+        snapshot.files.insert("big.txt".into(), big.clone());
+    }
+    skills.compare_all(vec![("trip".into(), true)]);
+    let card = skills.proposals().remove(0);
+    assert_eq!(card.diff_unreadable, 0);
+
+    // It dies while the diff is made again for the screen.
+    let guard = crate::datadir::diff_guard_dir(dir.path());
+    let spools = crate::datadir::diff_cache_dir(dir.path());
+    std::fs::create_dir_all(&guard).unwrap();
+    std::fs::write(guard.join(marker_name("big.txt", None, Some(&big[..]))), "").unwrap();
+    std::fs::remove_dir_all(&spools).unwrap();
+    let spool = skills
+        .proposal_spool("trip", Some(&card.diff_digest))
+        .unwrap()
+        .unwrap();
+    assert!(spool.has_closed());
+    assert_eq!(skills.proposals()[0].diff_unreadable, 1);
+
+    spool.retry(&spools, &guard);
+    skills.recompare("trip");
+    let card = skills.proposals().remove(0);
+    assert_eq!(card.diff_unreadable, 0);
+    assert!(card.diff_rows > 290_000);
+
+    // The card counts a file left out, and the spool has it compared: opening the diff brings the card up to date,
+    // whether the spool has to be made or is there already.
+    let open = || {
+        skills
+            .proposal_spool("trip", Some(&card.diff_digest))
+            .unwrap()
+            .unwrap();
+        skills.proposals()[0].diff_unreadable
+    };
+    let spool = spools.join(&card.diff_digest);
+    let compared = std::fs::read(&spool).unwrap();
+    let marker = guard.join(marker_name("big.txt", None, Some(&big[..])));
+    std::fs::write(&marker, "").unwrap();
+    std::fs::remove_file(&spool).unwrap();
+    assert_eq!(open(), 1);
+    let left_out = std::fs::read(&spool).unwrap();
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::remove_file(&spool).unwrap();
+    assert_eq!(open(), 0, "made again");
+    std::fs::write(&spool, left_out).unwrap();
+    assert_eq!(open(), 1, "there, with more left out");
+    std::fs::write(&spool, compared).unwrap();
+    assert_eq!(open(), 0, "there, with less left out");
 }
 
 /// The diff an update shows and the files Turn on checks for come from one read.

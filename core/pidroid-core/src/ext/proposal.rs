@@ -313,7 +313,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let skills = super::skills::extension_skills(snap, &m)?;
     let shown = card_diff(
         &store.diff_dir(),
-        store.diff_memory(),
+        store.diff_bounds(),
         note.as_deref(),
         &old_files,
         &snap.files,
@@ -393,12 +393,12 @@ pub(crate) struct CardDiff {
 /// no file, so it can still be answered.
 pub(crate) fn card_diff(
     dir: &Path,
-    memory: u64,
+    bounds: diff::Bounds,
     note: Option<&str>,
     old: &diff::Files,
     new: &diff::Files,
 ) -> CardDiff {
-    let spooled = diff::Spool::open(dir, note, old, new, memory)
+    let spooled = diff::Spool::open(dir, note, old, new, bounds)
         .and_then(|spool| Ok((spool.preview(PREVIEW_ROWS)?, spool)));
     match spooled {
         Ok((rows, spool)) => CardDiff {

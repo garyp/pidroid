@@ -52,3 +52,7 @@ pid-h045's design (docs/superpowers/specs/2026-12-28-extension-settings-pages-de
 **2026-12-30T08:09:17Z**
 
 Architect, on PR 452: UiDiffOf.path now means either a file to restrict a diff to or a file whose text is read in place of a diff, so the type's name no longer says what it is. When skills move onto the shared review, rename it for what is paged, or split the text case out.
+
+**2026-12-30T08:38:03Z**
+
+pid-dnwu guards diff comparisons: a file the app died comparing is left out until the user asks. Once snapshot caps go (2.7.0), that guard is what makes a quarter of device memory a safe comparison budget.

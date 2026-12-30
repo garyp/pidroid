@@ -1,6 +1,6 @@
 ---
 id: pid-dnwu
-status: in_progress
+status: closed
 deps: []
 links: [pid-1m5w, pid-a55s]
 created: 2026-12-30T02:04:59Z

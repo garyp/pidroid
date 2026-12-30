@@ -51,6 +51,11 @@ These override the verdict in the area rows below. Do not design them again.
 | Limit (what) | Value | Where | When hit | Origin | Protects | Verdict | Note | Ticket |
 |---|---|---|---|---|---|---|---|---|
 | Storage charged for each file or folder written to the package store, beyond its bytes | 4,096 bytes | `core/pidroid-core/src/staged.rs` (`ENTRY_BYTES`) | Counts against free storage less the reserve; a package of many small files can be refused as storage full | estimate of one file system block per entry; unmeasured | free storage | MEASURE | Measure on a phone's file system | - |
+| Memory a file comparison of a diff may need | a quarter of the device's total memory | `core/pidroid-core/src/review/diff.rs` (`memory_budget`, `MEMORY_PER_LINE`, `MEMORY_PER_BYTE`) | The file is shown as too large to compare and counted on the card | estimate fitted to x86-64 measurements | memory | MEASURE | May be more than Android lets the app take; the guard below covers that | pid-dnwu |
+| Estimate over which a comparison is guarded | 32 MiB | `core/pidroid-core/src/review/diff.rs` (`GUARD_FLOOR`) | A file the app died comparing is left out until the user taps "Try again" | picked: a floor, so that an unrelated kill does not hide a small file's diff; unmeasured | memory | MEASURE | Nothing is refused by size | pid-dnwu |
+| Lines compared in one file, past the common start and end | 300,000 | `core/pidroid-core/src/review/diff.rs` (`MAX_COMPARED_LINES`) | Shown as removed whole, then added whole | measured on x86-64; unmeasured on a phone | CPU time | MEASURE | Loses nothing | - |
+| Characters in a diff row; rows and bytes in a chunk | 2,000; 200; 64 KiB | `core/pidroid-core/src/review/diff.rs` (`MAX_ROW_CHARS`, `CHUNK_ROWS`, `CHUNK_BYTES`) | A long line takes several rows; more chunks | picked; unmeasured | frame time, message size | MEASURE | Loses nothing | - |
+| Files in a page of a diff's file list | 200 | `core/pidroid-core/src/review/diff.rs` (`FILE_PAGE`) | Paged | picked; unmeasured | message size | KEEP | Loses nothing | - |
 
 ## Limits after the audit
 

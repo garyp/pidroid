@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
+import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/diff_screen.dart';
 import '../trusted/diff_text.dart';
@@ -51,6 +52,9 @@ class _SkillReviewPageState extends State<SkillReviewPage>
   bool _busy = false;
   String? _error;
 
+  /// The files left out of the diff: the review's, until the diff screen has been open.
+  late int _unreadable = widget.review.diffUnreadable.toInt();
+
   Future<void> _turnOn() async {
     if (_busy) return;
     setState(() {
@@ -67,13 +71,15 @@ class _SkillReviewPageState extends State<SkillReviewPage>
     }
   }
 
-  /// The whole diff, as of the digest the review was made with.
-  void _openDiff() {
+  /// The whole diff, as of the digest the review was made with. A file left out of it can be compared again there, so
+  /// the count is read again afterwards.
+  Future<void> _openDiff() async {
     final r = widget.review;
-    Navigator.of(context).push(
+    final of = UiDiffOf(kind: 'skill_import', id: r.id);
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DiffScreen(
-          of: UiDiffOf(kind: 'skill_import', id: r.id),
+          of: of,
           digest: r.diffDigest,
           title: r.name,
           gateway: widget.gateway,
@@ -81,6 +87,18 @@ class _SkillReviewPageState extends State<SkillReviewPage>
         ),
       ),
     );
+    if (!mounted) return;
+    try {
+      final unreadable = (await widget.gateway.diffSummary(of)).unreadable;
+      if (mounted && unreadable.toInt() != _unreadable) {
+        setState(() {
+          cancelConfirm();
+          _unreadable = unreadable.toInt();
+        });
+      }
+    } on UiError catch (_) {
+      // The review is gone or replaced: Turn on says so.
+    }
   }
 
   @override
@@ -91,7 +109,7 @@ class _SkillReviewPageState extends State<SkillReviewPage>
     final dir = r.key.substring(r.key.indexOf('/') + 1);
     final scripts = r.scripts.toInt();
     final rows = r.diffRows.toInt();
-    final unreadable = r.diffUnreadable.toInt();
+    final unreadable = _unreadable;
     return SectionScaffold(
       title: 'Review skill',
       body: Column(
@@ -137,7 +155,7 @@ class _SkillReviewPageState extends State<SkillReviewPage>
                             child: DiffText.rows(r.preview),
                           ),
                   ),
-                  if (rows > r.preview.length || unreadable > 0)
+                  if (rows > r.preview.length || r.diffUnreadable.toInt() > 0)
                     Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: TextButton(

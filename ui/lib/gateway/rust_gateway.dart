@@ -460,6 +460,10 @@ class RustGateway implements Gateway {
       api.diffFiles(of: of, digest: digest, from: from);
 
   @override
+  Future<void> retryDiff(UiDiffOf of, String digest) =>
+      api.retryDiff(of: of, digest: digest);
+
+  @override
   Future<List<UiDiffLine>> diffChunk(UiDiffOf of, String digest, int chunk) =>
       api.diffChunk(of: of, digest: digest, chunk: chunk);
 

@@ -38,7 +38,7 @@ use types::{
     UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
     UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
     UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiTextPreview, UiToolView,
+    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -1021,6 +1021,12 @@ pub async fn diff_files(
     from: i64,
 ) -> Result<Vec<UiDiffFile>, UiError> {
     run(move |app| async move { app.diff_files(of, digest, from).await }).await
+}
+
+/// Compares again the files diff `digest` left out because PiDroid closed while comparing them (rows of kind
+/// `closed`). Read the diff again afterwards. Throws `invalid` when the change was replaced.
+pub async fn retry_diff(of: UiDiffOf, digest: String) -> Result<(), UiError> {
+    run(move |app| async move { app.retry_diff(of, digest).await }).await
 }
 
 /// The rows of chunk `chunk` of diff `digest`; none past the end. Throws `invalid` when the change was replaced.

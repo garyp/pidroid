@@ -549,6 +549,11 @@ Future<List<UiDiffFile>> diffFiles({
   from: from,
 );
 
+/// Compares again the files diff `digest` left out because PiDroid closed while comparing them (rows of kind
+/// `closed`). Read the diff again afterwards. Throws `invalid` when the change was replaced.
+Future<void> retryDiff({required UiDiffOf of, required String digest}) =>
+    RustLib.instance.api.crateUiApiRetryDiff(of: of, digest: digest);
+
 /// The rows of chunk `chunk` of diff `digest`; none past the end. Throws `invalid` when the change was replaced.
 Future<List<UiDiffLine>> diffChunk({
   required UiDiffOf of,

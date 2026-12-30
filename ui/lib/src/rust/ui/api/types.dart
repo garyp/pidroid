@@ -1313,7 +1313,8 @@ class UiDiffFile {
 
 /// One line of a source diff, without its newline.
 class UiDiffLine {
-  /// `header`, `hunk`, `context`, `added` or `removed`.
+  /// `header`, `hunk`, `context`, `added`, `removed` or `closed` (a file left out because PiDroid closed while
+  /// comparing it: [`crate::ui::api::retry_diff`]).
   final String kind;
   final String text;
 

@@ -500,6 +500,10 @@ abstract interface class Gateway {
   /// (`invalid`, with the text to show).
   Future<List<UiDiffLine>> diffChunk(UiDiffOf of, String digest, int chunk);
 
+  /// Compares again the files diff [digest] left out because PiDroid closed while comparing them (rows of kind
+  /// `closed`); read the diff again afterwards. Throws [UiError] (`invalid`, with the text to show).
+  Future<void> retryDiff(UiDiffOf of, String digest);
+
   /// Answers the source-change card [id] (trusted UI only): [install] records the approval
   /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws
   /// [UiError] (`invalid`, with plain text: the card was answered or replaced, or PiDroid's

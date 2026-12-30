@@ -26,7 +26,8 @@ use crate::ext::proposal::clean;
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The version of the rows, their cleaning and the spool's layout. It is part of the digest, so another build's spool is
-/// never read.
+/// never read. The same digest gives the same rows, except for a file guarded because the app died comparing it (see
+/// `write_file`): its rows change when it is compared again, so rows must not be cached by digest alone.
 const FORMAT: u32 = 2;
 
 const MAGIC: &[u8; 8] = b"pidiff\r\n";
@@ -67,6 +68,40 @@ const MEMORY_PER_LINE: u64 = 120;
 /// See [`MEMORY_PER_LINE`].
 const MEMORY_PER_BYTE: u64 = 1;
 
+/// A comparison estimated to need more than this is guarded: a marker says it is under way, and one found later means
+/// the process died in it, so it is not tried again unasked. It protects the app's memory: the system kills an app that
+/// takes too much, which may be less than [`memory_budget`]. It is a floor so that a kill that had nothing to do with
+/// the comparison does not hide a small file's diff. Not measured on a phone.
+const GUARD_FLOOR: u64 = 32 << 20;
+
+/// What bounds comparing a pair of files.
+#[derive(Debug, Clone)]
+pub(crate) struct Bounds {
+    /// A pair estimated to need more is not compared ([`memory_budget`]).
+    memory: u64,
+    /// The folder of the markers of comparisons under way ([`GUARD_FLOOR`]).
+    guard: Option<PathBuf>,
+}
+
+impl Bounds {
+    pub fn new(memory: u64, guard: PathBuf) -> Self {
+        Bounds {
+            memory,
+            guard: Some(guard),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<u64> for Bounds {
+    fn from(memory: u64) -> Self {
+        Bounds {
+            memory,
+            guard: None,
+        }
+    }
+}
+
 /// The memory a comparison may need: a quarter of the device's memory. A fixed share of the total, not what is free at
 /// the moment, so that a spool made again has the rows it had. Without a total to read there is no bound.
 pub(crate) fn memory_budget() -> u64 {
@@ -97,7 +132,8 @@ fn need(side: &str) -> u64 {
         .saturating_add((bytes.len() as u64).saturating_mul(MEMORY_PER_BYTE))
 }
 
-/// One line of the diff, or a part of a long one. Its kind is `header`, `hunk`, `added`, `removed` or `context`. The
+/// One line of the diff, or a part of a long one. Its kind is `header`, `hunk`, `added`, `removed`, `context` or
+/// `closed` (in place of a file that was not compared because the process died comparing it). The
 /// first row of an added or removed line starts with `+` or `-`; the rows that continue it have no mark.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -108,12 +144,14 @@ pub(crate) struct Row {
 }
 
 /// The kinds of [`Row`], each with its byte in the spool.
-const KINDS: [(u8, &str); 5] = [
+const KINDS: [(u8, &str); 6] = [
     (b'h', "header"),
     (b'@', "hunk"),
     (b'+', "added"),
     (b'-', "removed"),
     (b' ', "context"),
+    // A file left out because the process died while comparing it.
+    (b'!', "closed"),
 ];
 
 /// The kinds of change of a file, as the spool's index numbers them.
@@ -139,7 +177,7 @@ pub(crate) struct Summary {
     pub digest: String,
     pub chunks: u64,
     pub rows: u64,
-    /// Files too large to compare in the memory there was.
+    /// Files too large to compare in the memory there was, or left out after the process died comparing them.
     pub unreadable: u64,
 }
 
@@ -163,6 +201,9 @@ struct IndexFile {
     binary: bool,
     first_chunk: u64,
     unreadable: bool,
+    /// The marker that kept the file from being compared.
+    #[serde(default)]
+    marker: Option<String>,
 }
 
 /// Held while a spool is made and while spools are cleared.
@@ -178,17 +219,18 @@ pub(crate) struct Spool {
 impl Spool {
     /// Opens the spool of these two sides under `dir`, making it first when it is missing or not whole. One spool is
     /// made at a time, which also keeps to one comparison's memory and CPU. `note`, if any, is the first row. A pair of files whose comparison would need more than `memory` bytes is not compared, and a
-    /// row says so.
+    /// row says so. Nor is one the process died comparing ([`GUARD_FLOOR`]).
     pub fn open(
         dir: &Path,
         note: Option<&str>,
         old: &Files,
         new: &Files,
-        memory: u64,
+        bounds: impl Into<Bounds>,
     ) -> io::Result<Spool> {
         let digest = digest(FORMAT, note, old, new);
+        let bounds = bounds.into();
         Spool::made(dir, digest, |file| {
-            write_spool(file, note, old, new, memory)
+            write_spool(file, note, old, new, &bounds)
         })
     }
 
@@ -253,6 +295,22 @@ impl Spool {
     pub fn unreadable(&self) -> impl Iterator<Item = &str> {
         let files = self.index.files.iter();
         files.filter(|f| f.unreadable).map(|f| f.shown.as_str())
+    }
+
+    /// Whether a file was left out because the process died comparing it.
+    pub fn has_closed(&self) -> bool {
+        self.index.files.iter().any(|f| f.marker.is_some())
+    }
+
+    /// Forgets that the process died comparing the files this spool left out for it, and removes the spool, so that
+    /// opening it again compares them.
+    pub fn retry(&self, dir: &Path, guard: &Path) {
+        // Not while one of them is being compared.
+        let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in self.index.files.iter().filter_map(|f| f.marker.as_deref()) {
+            remove(guard, name);
+        }
+        remove(dir, &self.summary.digest);
     }
 
     pub fn summary(&self) -> &Summary {
@@ -337,14 +395,15 @@ fn spool_path(dir: &Path, digest: &str) -> Option<PathBuf> {
     is_digest.then(|| dir.join(digest))
 }
 
-/// Removes the spool named `digest`, if it is there. Equal sides have one spool between them.
+/// Removes the file named `digest` in `dir` (a spool, or a marker), if it is there. Equal sides have one spool between
+/// them.
 pub(crate) fn remove(dir: &Path, digest: &str) {
     let Some(path) = spool_path(dir, digest) else {
         return;
     };
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            log::warn!(target: "pidroid::review", "removing a diff spool: {e}");
+            log::warn!(target: "pidroid::review", "removing a diff's file: {e}");
         }
         _ => {}
     }
@@ -374,9 +433,22 @@ pub(crate) fn text_digest(text: &str) -> String {
     digest(FORMAT | 1 << 31, Some(text), &none, &none)
 }
 
+/// [`digest_fields`] of the files of either side.
+fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
+    let files = paths(old, new).into_iter().map(|path| {
+        let (o, n) = (old.get(path), new.get(path));
+        (path.as_str(), o.map(Vec::as_slice), n.map(Vec::as_slice))
+    });
+    digest_fields(format, note, files)
+}
+
 /// SHA-256, in hex, over `format`, the note, then each path with its old and new side, each length-prefixed. A missing
 /// note, or a side that has no such file, has a length nothing has.
-fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
+fn digest_fields<'a>(
+    format: u32,
+    note: Option<&str>,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>, Option<&'a [u8]>)>,
+) -> String {
     let mut sha = Sha256::new();
     sha.update(format.to_le_bytes());
     let mut field = |bytes: Option<&[u8]>| {
@@ -384,10 +456,10 @@ fn digest(format: u32, note: Option<&str>, old: &Files, new: &Files) -> String {
         sha.update(bytes.unwrap_or_default());
     };
     field(note.map(str::as_bytes));
-    for path in paths(old, new) {
+    for (path, old, new) in files {
         field(Some(path.as_bytes()));
-        field(old.get(path).map(Vec::as_slice));
-        field(new.get(path).map(Vec::as_slice));
+        field(old);
+        field(new);
     }
     crate::skills::hex(&sha.finalize())
 }
@@ -419,7 +491,7 @@ fn write_spool(
     note: Option<&str>,
     old: &Files,
     new: &Files,
-    memory: u64,
+    bounds: &Bounds,
 ) -> io::Result<Index> {
     write_rows(file, |w| {
         if let Some(note) = note {
@@ -428,7 +500,7 @@ fn write_spool(
         for path in paths(old, new) {
             let (o, n) = (old.get(path), new.get(path));
             if o != n {
-                write_file(w, path, o, n, memory)?;
+                write_file(w, path, o, n, bounds)?;
             }
         }
         Ok(())
@@ -440,17 +512,7 @@ fn write_rows(
     file: &mut File,
     rows: impl FnOnce(&mut Writer<BufWriter<&mut File>>) -> io::Result<()>,
 ) -> io::Result<Index> {
-    let mut w = Writer {
-        out: BufWriter::new(file),
-        offset: 0,
-        index: Index::default(),
-        chunk_start: 0,
-        chunk_rows: 0,
-        chunk_bytes: 0,
-        run: Vec::new(),
-        run_bytes: 0,
-        long_run: false,
-    };
+    let mut w = Writer::new(BufWriter::new(file));
     rows(&mut w)?;
     w.end_run()?;
     w.close_chunk();
@@ -462,13 +524,22 @@ fn write_rows(
     Ok(index)
 }
 
+/// A file's size as a person reads it, in decimal units as Android shows sizes.
+fn readable(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..999_950 => format!("{:.1} KB", bytes as f64 / 1e3),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
 /// The rows and the index entry of one file that differs.
 fn write_file<W: Write>(
     w: &mut Writer<W>,
     path: &str,
     old: Option<&Vec<u8>>,
     new: Option<&Vec<u8>>,
-    memory: u64,
+    bounds: &Bounds,
 ) -> io::Result<()> {
     let a = std::str::from_utf8(old.map_or(&[][..], Vec::as_slice));
     let b = std::str::from_utf8(new.map_or(&[][..], Vec::as_slice));
@@ -486,6 +557,7 @@ fn write_file<W: Write>(
         binary: a.is_err() || b.is_err(),
         first_chunk: 0,
         unreadable: false,
+        marker: None,
     };
     let (Ok(a), Ok(b)) = (a, b) else {
         let row = match (old, new) {
@@ -499,18 +571,27 @@ fn write_file<W: Write>(
         w.index.files.push(entry);
         return Ok(());
     };
-    if need(a).saturating_add(need(b)) > memory {
-        let row = format!(
-            "Too large to compare on this phone: {path}, {} → {} bytes",
-            size(old),
-            size(new)
-        );
-        entry.first_chunk = w.line("context", "", &row)?;
-        entry.unreadable = true;
-        w.index.unreadable += 1;
-        w.index.files.push(entry);
-        return Ok(());
+    let needed = need(a).saturating_add(need(b));
+    let sizes = format!("{path}, {} → {}", readable(size(old)), readable(size(new)));
+    if needed > bounds.memory {
+        let row = format!("Too large to compare on this phone: {sizes}");
+        return w.left_out(entry, "context", &row);
     }
+    let guard = bounds.guard.as_deref().filter(|_| needed > GUARD_FLOOR);
+    // Nothing in the size of the files is allocated until the marker is there: the kill may come from that.
+    let name = |dir| {
+        let (old, new) = (old.map(Vec::as_slice), new.map(Vec::as_slice));
+        (dir, marker_name(path, old, new))
+    };
+    let _under_way = match guard.map(name) {
+        Some((dir, name)) if dir.join(&name).exists() => {
+            entry.marker = Some(name);
+            let row = format!("PiDroid closed while comparing this file: {sizes}");
+            return w.left_out(entry, "closed", &row);
+        }
+        Some((dir, name)) => Marker::make(dir, &name),
+        None => None,
+    };
     entry.first_chunk = w.line("header", "--- a/", path)?;
     w.line("header", "+++ b/", path)?;
     let (a, b) = (a.tokenize_lines(), b.tokenize_lines());
@@ -540,6 +621,37 @@ fn write_file<W: Write>(
     }
     w.index.files.push(entry);
     Ok(())
+}
+
+/// The name of the marker of comparing `old` and `new` as `path`.
+pub(crate) fn marker_name(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> String {
+    digest_fields(FORMAT, None, [(path, old, new)])
+}
+
+/// A comparison under way: an empty file that goes when the comparison is over, and stays when the process dies.
+struct Marker(PathBuf);
+
+impl Marker {
+    /// `None`, and the comparison unguarded, when the file cannot be made: that is no reason to show no diff.
+    fn make(dir: &Path, name: &str) -> Option<Marker> {
+        let path = dir.join(name);
+        let made = std::fs::create_dir_all(dir).and_then(|()| File::create(&path));
+        match made {
+            Ok(_) => Some(Marker(path)),
+            Err(e) => {
+                log::warn!(target: "pidroid::review", "marking a comparison: {e}");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0) {
+            log::warn!(target: "pidroid::review", "unmarking a comparison: {e}");
+        }
+    }
 }
 
 /// The hunks of the unified diff of the lines `a` and `b`, with three lines of context. A middle of more than
@@ -593,6 +705,20 @@ struct Writer<W> {
 }
 
 impl<W: Write> Writer<W> {
+    fn new(out: W) -> Self {
+        Writer {
+            out,
+            offset: 0,
+            index: Index::default(),
+            chunk_start: 0,
+            chunk_rows: 0,
+            chunk_bytes: 0,
+            run: Vec::new(),
+            run_bytes: 0,
+            long_run: false,
+        }
+    }
+
     /// Writes `mark` and `body` as one row, or as several when too long, and gives the chunk of the first.
     fn line(&mut self, kind: &'static str, mark: &str, body: &str) -> io::Result<u64> {
         let mut first = None;
@@ -619,6 +745,15 @@ impl<W: Write> Writer<W> {
                 return Ok(first.unwrap_or_default());
             }
         }
+    }
+
+    /// The entry of a file that is not compared, with the one row that says so.
+    fn left_out(&mut self, mut entry: IndexFile, kind: &'static str, row: &str) -> io::Result<()> {
+        entry.first_chunk = self.line(kind, "", row)?;
+        entry.unreadable = true;
+        self.index.unreadable += 1;
+        self.index.files.push(entry);
+        Ok(())
     }
 
     /// Each file starts a chunk, so going to a file's chunk shows its first row at the top.
@@ -746,6 +881,15 @@ mod tests {
 
     fn is_change(r: &Row) -> bool {
         r.kind == "added" || r.kind == "removed"
+    }
+
+    #[test]
+    fn a_size_reads_in_the_largest_unit_it_fills() {
+        let read = [0, 999, 1_000, 999_949, 999_950, 1_843_201].map(readable);
+        assert_eq!(
+            read,
+            ["0 B", "999 B", "1.0 KB", "999.9 KB", "1.0 MB", "1.8 MB"]
+        );
     }
 
     #[test]
@@ -987,7 +1131,7 @@ mod tests {
             rows(&spool),
             [row(
                 "context",
-                "Too large to compare on this phone: a, 8 → 4 bytes"
+                "Too large to compare on this phone: a, 8 B → 4 B"
             )]
         );
     }
@@ -1203,5 +1347,148 @@ mod tests {
         assert!(std::fs::read_dir(&spools).map_or(0, Iterator::count) == 0);
         // Nothing there is fine.
         clear(&dir.path().join("none"));
+    }
+
+    /// A new file of empty lines, over [`GUARD_FLOOR`] by the estimate.
+    fn big() -> Files {
+        files(&[("big", &"\n".repeat(290_000))])
+    }
+
+    fn guarded(guard: &Path) -> Bounds {
+        Bounds::new(PLENTY, guard.to_owned())
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let Ok(found) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        found
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    fn mark(guard: &Path, path: &str, old: &Files, new: &Files) {
+        std::fs::create_dir_all(guard).unwrap();
+        let name = marker_name(
+            path,
+            old.get(path).map(Vec::as_slice),
+            new.get(path).map(Vec::as_slice),
+        );
+        std::fs::write(guard.join(name), "").unwrap();
+    }
+
+    /// Notes the markers there are while the first row is written.
+    struct Watching<'a> {
+        guard: &'a Path,
+        seen: Vec<String>,
+    }
+
+    impl Write for Watching<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.seen.is_empty() {
+                self.seen = entries(self.guard);
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_big_pair_is_marked_while_it_is_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = dir.path().join("guard");
+        let (old, new) = (Files::new(), big());
+        let mut w = Writer::new(Watching {
+            guard: &guard,
+            seen: Vec::new(),
+        });
+        write_file(&mut w, "big", None, new.get("big"), &guarded(&guard)).unwrap();
+        w.end_run().unwrap();
+        assert_eq!(
+            w.out.seen,
+            [marker_name(
+                "big",
+                old.get("big").map(Vec::as_slice),
+                new.get("big").map(Vec::as_slice)
+            )]
+        );
+        assert!(entries(&guard).is_empty(), "removed after");
+    }
+
+    #[test]
+    fn a_small_pair_is_not_marked_and_never_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = dir.path().join("guard");
+        let new = files(&[("a", "x\n")]);
+        Spool::open(
+            &dir.path().join("diffs"),
+            None,
+            &Files::new(),
+            &new,
+            guarded(&guard),
+        )
+        .unwrap();
+        assert!(!guard.exists());
+        mark(&guard, "a", &Files::new(), &new);
+        let other = files(&[("a", "x\n"), ("b", "y\n")]);
+        let spool = Spool::open(
+            &dir.path().join("diffs"),
+            None,
+            &Files::new(),
+            &other,
+            guarded(&guard),
+        )
+        .unwrap();
+        assert_eq!(spool.summary().unreadable, 0);
+    }
+
+    #[test]
+    fn a_pair_the_process_died_comparing_is_left_out_until_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let (guard, diffs) = (dir.path().join("guard"), dir.path().join("diffs"));
+        let new = big();
+        mark(&guard, "big", &Files::new(), &new);
+        let open = || Spool::open(&diffs, None, &Files::new(), &new, guarded(&guard)).unwrap();
+        let spool = open();
+        assert_eq!(
+            rows(&spool),
+            [row(
+                "closed",
+                "PiDroid closed while comparing this file: big, 0 B → 290.0 KB"
+            )]
+        );
+        assert_eq!(spool.summary().unreadable, 1);
+        assert_eq!(spool.unreadable().collect::<Vec<_>>(), ["big"]);
+        assert!(spool.has_closed());
+        assert_eq!(entries(&guard).len(), 1, "kept until the user asks");
+
+        // The spool keeps the marker's name.
+        let again = Spool::at(&diffs, &spool.summary().digest).unwrap();
+        again.retry(&diffs, &guard);
+        assert!(entries(&guard).is_empty());
+        let spool = open();
+        assert!(!spool.has_closed());
+        assert_eq!(spool.summary().unreadable, 0);
+        assert!(spool.summary().rows > 290_000);
+        assert!(entries(&guard).is_empty());
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_made_does_not_stop_the_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = dir.path().join("guard");
+        std::fs::write(&guard, "a file, not a folder").unwrap();
+        let spool = Spool::open(
+            &dir.path().join("diffs"),
+            None,
+            &Files::new(),
+            &big(),
+            guarded(&guard),
+        )
+        .unwrap();
+        assert_eq!(spool.summary().unreadable, 0);
     }
 }

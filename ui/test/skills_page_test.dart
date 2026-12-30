@@ -7,6 +7,8 @@ import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/review_card.dart'
+    show unreadableInstallLabel, unreadableNote;
 
 import 'fake_gateway.dart';
 
@@ -44,29 +46,32 @@ UiSkill skill(
   scripts: scripts,
 );
 
-UiSkillReview review({String name = 'trip-notes', bool replaces = false}) =>
-    UiSkillReview(
-      id: 'r1',
-      key: 'user/$name',
-      name: name,
-      description: 'Notes for trips.',
-      skillMd: UiTextPreview(
-        text: '---\nname: $name\n---\n# Heading\n**bold** [link](http://e)\n',
-        more: true,
-        digest: 'md1',
-      ),
-      files: const [
-        UiSkillFile(path: 'SKILL.md', bytes: 64),
-        UiSkillFile(path: 'scripts/pack.py', bytes: 9),
-      ],
-      scripts: 1,
-      replaces: replaces,
-      hash: 'ab' * 32,
-      preview: const [],
-      diffRows: 0,
-      diffDigest: '',
-      diffUnreadable: 0,
-    );
+UiSkillReview review({
+  String name = 'trip-notes',
+  bool replaces = false,
+  int unreadable = 0,
+}) => UiSkillReview(
+  id: 'r1',
+  key: 'user/$name',
+  name: name,
+  description: 'Notes for trips.',
+  skillMd: UiTextPreview(
+    text: '---\nname: $name\n---\n# Heading\n**bold** [link](http://e)\n',
+    more: true,
+    digest: 'md1',
+  ),
+  files: const [
+    UiSkillFile(path: 'SKILL.md', bytes: 64),
+    UiSkillFile(path: 'scripts/pack.py', bytes: 9),
+  ],
+  scripts: 1,
+  replaces: replaces,
+  hash: 'ab' * 32,
+  preview: const [],
+  diffRows: 0,
+  diffDigest: unreadable > 0 ? 'digest1' : '',
+  diffUnreadable: unreadable,
+);
 
 Future<(FakeGateway, FakeHost)> pumpPage(
   WidgetTester tester,
@@ -233,6 +238,35 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(SkillReviewPage), findsNothing);
+  });
+
+  testWidgets('the_warning_follows_the_diff_once_its_screen_closes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(600, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway()..nextDiffUnreadable = 1;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SkillReviewPage(
+          gateway: gateway,
+          host: FakeHost(),
+          review: review(unreadable: 1),
+        ),
+      ),
+    );
+    expect(find.text(unreadableInstallLabel(1)), findsOneWidget);
+    // The diff's button comes before SKILL.md's.
+    await tester.tap(find.widgetWithText(TextButton, 'Show all').first);
+    await tester.pumpAndSettle();
+    // Compared again on the diff screen.
+    gateway.nextDiffUnreadable = 0;
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text(unreadableInstallLabel(1)), findsNothing);
+    expect(find.text(unreadableNote(1)), findsNothing);
+    expect(find.text('Turn on'), findsOneWidget);
   });
 
   testWidgets('review_page_shows_agent_text_framed', (tester) async {

@@ -985,9 +985,15 @@ class FakeGateway implements Gateway {
       digest: nextDiffDigest,
       chunks: _chunksOf(of).length,
       rows: _chunksOf(of).fold(0, (n, c) => n + c.length),
-      unreadable: 0,
+      unreadable: nextDiffUnreadable,
     ),
   );
+
+  /// The files [diffSummary] says are left out.
+  int nextDiffUnreadable = 0;
+
+  /// Holds the next [diffFiles] call: its page is the one there was when it was asked for.
+  Completer<void>? holdFiles;
 
   @override
   Future<List<UiDiffFile>> diffFiles(
@@ -997,7 +1003,21 @@ class FakeGateway implements Gateway {
   ) async {
     await _call('diffFiles(${of.id}, $from)', null);
     _checkDigest(digest);
-    return nextDiffFiles.skip(from).take(2).toList();
+    final page = nextDiffFiles.skip(from).take(2).toList();
+    final held = holdFiles;
+    holdFiles = null;
+    if (held != null) await held.future;
+    return page;
+  }
+
+  /// The chunks once [retryDiff] is called.
+  List<List<UiDiffLine>>? diffChunksAfterRetry;
+
+  @override
+  Future<void> retryDiff(UiDiffOf of, String digest) async {
+    await _call('retryDiff(${of.id}, $digest)', null);
+    _checkDigest(digest);
+    nextDiffChunks = diffChunksAfterRetry ?? nextDiffChunks;
   }
 
   @override

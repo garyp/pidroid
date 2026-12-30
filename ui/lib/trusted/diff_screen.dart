@@ -14,6 +14,9 @@ import 'shield.dart';
 /// The label over the file list of a diff of more than one file.
 const jumpToFileLabel = 'Jump to file';
 
+/// Under a file that was left out because PiDroid closed while comparing it (a row of kind `closed`).
+const tryAgainLabel = 'Try again';
+
 /// In place of a diff that has no row to show.
 const noLinesDifferLine = 'No lines differ.';
 
@@ -104,6 +107,9 @@ class _DiffListState extends State<DiffList> {
   final _files = <UiDiffFile>[];
   bool _moreFiles = true;
   bool _readingFiles = false;
+
+  /// Goes up each time the diff is read anew: a page asked for before is not of this one.
+  int _generation = 0;
   bool _listOpen = false;
 
   late String? _digest = widget.digest;
@@ -146,24 +152,49 @@ class _DiffListState extends State<DiffList> {
     }
   }
 
+  /// Compares again what was left out, and reads the diff anew, from chunk [at] on: the ones before it are as they were.
+  Future<void> _retry(int at) async {
+    try {
+      await widget.gateway.retryDiff(widget.of, _digest!);
+    } on UiError catch (e) {
+      _fail(e);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _heights.clear();
+      _generation++;
+      _files.clear();
+      _moreFiles = true;
+      _readingFiles = false;
+      _listOpen = false;
+      _digest = widget.digest;
+      _chunks = null;
+      _anchor = at;
+      _jumps++;
+    });
+    await _load();
+  }
+
   Future<void> _readFiles() async {
     if (_readingFiles || !_moreFiles) return;
     _readingFiles = true;
+    final generation = _generation;
     try {
       final page = await widget.gateway.diffFiles(
         widget.of,
         _digest!,
         _files.length,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _files.addAll(page);
         _moreFiles = page.isNotEmpty;
       });
     } on UiError catch (e) {
-      _fail(e);
+      if (generation == _generation) _fail(e);
     } finally {
-      _readingFiles = false;
+      if (generation == _generation) _readingFiles = false;
     }
   }
 
@@ -267,6 +298,7 @@ class _DiffListState extends State<DiffList> {
               ];
       },
       onError: _fail,
+      onRetry: () => _retry(n),
     );
     // Left to right whatever the app's direction: a right-to-left character in the source
     // cannot reorder the lines around it.
@@ -302,6 +334,7 @@ class _Chunk extends StatefulWidget {
     required this.heights,
     required this.fetch,
     required this.onError,
+    required this.onRetry,
     this.emptyLine,
   });
 
@@ -311,6 +344,7 @@ class _Chunk extends StatefulWidget {
   final Map<int, double> heights;
   final Future<List<UiDiffLine>> Function() fetch;
   final ValueChanged<UiError> onError;
+  final Future<void> Function() onRetry;
 
   @override
   State<_Chunk> createState() => _ChunkState();
@@ -319,6 +353,12 @@ class _Chunk extends StatefulWidget {
 class _ChunkState extends State<_Chunk> {
   final _selection = _ChunkSelection();
   List<UiDiffLine>? _rows;
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    setState(() => _retrying = true);
+    await widget.onRetry();
+  }
 
   @override
   void initState() {
@@ -361,10 +401,28 @@ class _ChunkState extends State<_Chunk> {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: rows.isEmpty && widget.emptyLine != null
           ? Text(widget.emptyLine!)
-          : SelectionContainer(
-              delegate: _selection,
-              child: DiffText.rows(rows),
-            ),
+          : _text(rows),
+    );
+  }
+
+  Widget _text(List<UiDiffLine> rows) {
+    final text = SelectionContainer(
+      delegate: _selection,
+      child: DiffText.rows(rows),
+    );
+    // A file that was left out is alone in its chunk.
+    if (!rows.any((row) => row.kind == 'closed')) return text;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        text,
+        SelectionContainer.disabled(
+          child: TextButton(
+            onPressed: _retrying ? null : _retry,
+            child: const Text(tryAgainLabel),
+          ),
+        ),
+      ],
     );
   }
 }

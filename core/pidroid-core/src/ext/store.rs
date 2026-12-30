@@ -180,8 +180,11 @@ impl ExtensionStore {
     }
 
     /// The memory that comparing files for a card's diff may take.
-    pub(crate) fn diff_memory(&self) -> u64 {
-        self.diff_memory.load(Ordering::SeqCst)
+    pub(crate) fn diff_bounds(&self) -> diff::Bounds {
+        diff::Bounds::new(
+            self.diff_memory.load(Ordering::SeqCst),
+            self.dir.diff_guard_dir(),
+        )
     }
 
     /// Test-only: runs `hook` each time a card's diff is about to be compared again.
@@ -205,10 +208,19 @@ impl ExtensionStore {
         }
     }
 
-    /// Test-only: sets [`ExtensionStore::diff_memory`].
+    /// Test-only: sets the memory of [`ExtensionStore::diff_bounds`].
     #[cfg(feature = "test-hooks")]
     pub fn debug_set_diff_memory(&self, bytes: u64) {
         self.diff_memory.store(bytes, Ordering::SeqCst);
+    }
+
+    /// Test-only: leaves what a process that died comparing `new`, added as `path`, leaves.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_mark_diff(&self, path: &str, new: &[u8]) {
+        let guard = self.dir.diff_guard_dir();
+        let name = diff::marker_name(path, None, Some(new));
+        std::fs::create_dir_all(&guard).expect("the folder");
+        std::fs::write(guard.join(name), "").expect("a marker");
     }
 
     /// Test-only: the whole spooled diff named `digest` as text, empty when there is none.
