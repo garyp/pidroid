@@ -367,7 +367,7 @@ mod tests {
     fn built(s: &StagedSource, effective: &Tree, base: &Tree) -> (SourceCard, Vec<Row>) {
         let dir = tempfile::tempdir().unwrap();
         let c = card(s, effective, base, &passed(s), "c", dir.path()).unwrap();
-        let spool = Spool::at(dir.path(), &c.diff_digest).unwrap();
+        let spool = Spool::at(&diff_cache_dir(dir.path()), &c.diff_digest).unwrap();
         let rows = (0..spool.summary().chunks)
             .flat_map(|n| spool.chunk(n).unwrap())
             .collect();
