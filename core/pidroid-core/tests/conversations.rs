@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::agent::{AgentState, SubmitOutcome};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{
     UiConversation, UiConversationMeta, UiDraft, UiItemKind, UiWaitingState,
@@ -474,9 +474,12 @@ async fn rename_and_pin() {
         .unwrap_err();
     assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
     // Unpinned again: the newest first.
-    within("unpin", app.set_conversation_meta(FIRST, None, Some(false), None))
-        .await
-        .unwrap();
+    within(
+        "unpin",
+        app.set_conversation_meta(FIRST, None, Some(false), None),
+    )
+    .await
+    .unwrap();
     let l = until("unpinned", &mut list, |l| l.iter().all(|r| !r.pinned)).await;
     assert_eq!(l[0].id, b);
     assert_eq!(row(&l, FIRST).unwrap().title, "X");
