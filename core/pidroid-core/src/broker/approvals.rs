@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::capability::{card_unsafe, Mode};
-use super::card::{card_description, card_what};
+use super::card::{card_description, card_what, is_package_look_up};
 use super::grants::{insert_grant, validate_spec, Leases};
 use super::input::{self, Binding, InputDigest};
 use super::path::{self, Match, ResourcePath, Root, Verb};
@@ -1189,10 +1189,12 @@ impl Broker {
                     return Ok(Err(e));
                 }
             }
-            // Only an exact Once allow is pinned to the card's arguments (B1).
+            // An exact Once allow is pinned to the card's arguments (B1), and so is a lasting one of the package
+            // look-up, whose path is also the registry's root page.
             // A folder lease answers for the files below, whose requests have no arguments.
-            let pin = (allow && !site && scope == GrantScope::Once && !request.is_folder())
-                .then(|| request.args_text());
+            let pinned = scope == GrantScope::Once
+                || (matching == Match::Exact && is_package_look_up(&request));
+            let pin = (allow && !site && pinned && !request.is_folder()).then(|| request.args_text());
             store_answer(tx, id, &task_id, decision, scope, now)?;
             insert_grant(tx, &spec, pin, now, Some(id))?;
             Ok(Ok((
@@ -2174,11 +2176,20 @@ mod tests {
                 card.what,
                 "propose_extension wants to open a page on registry.npmjs.org"
             );
+            assert!(!card.site_allowed && card.domain.is_none(), "{:?}", card.what);
+            for wider in [
+                ApprovalAnswer::AllowSite(scope),
+                ApprovalAnswer::AllowSubdomains(scope),
+            ] {
+                assert!(b.answer(&card.id, wider).is_err(), "{scope:?}");
+            }
             b.answer(&card.id, ApprovalAnswer::Allow(scope)).unwrap();
             let v = b.check_json(&args.to_string()).unwrap();
             assert_eq!(v["verdict"], "allow", "{scope:?}: {v}");
             let lease = v["lease"].as_str().unwrap();
             for url in [
+                format!("{registry}/"),
+                format!("{registry}/?text=my+notes"),
                 format!("{registry}/yaml"),
                 format!("{registry}/yaml/-/yaml-2.0.0.tgz"),
                 format!("{registry}/@s/n"),
@@ -2189,6 +2200,15 @@ mod tests {
                 );
             }
             if scope != GrantScope::Once {
+                // Nor under another call, or none: the lasting grant is for the look-up alone.
+                let page = get(format!("{registry}/"));
+                assert!(b.authorize(&page, None, None).is_err(), "{scope:?}");
+                let other = json!({"taskId": "t3", "tool": "web_fetch", "conversationId": "7",
+                    "threadId": "7",
+                    "requests": [{"verb": "read", "path": "/net/https/org.npmjs.registry/",
+                                  "args": {"method": "GET", "url": format!("{registry}/")}}]});
+                let v = b.check_json(&other.to_string()).unwrap();
+                assert_eq!(v["verdict"], "ask", "{scope:?}: {v}");
                 let later = json!({"taskId": "t2", "tool": "propose_extension",
                     "requests": [asked()], "conversationId": "7", "threadId": "7"});
                 let v = b.check_json(&later.to_string()).unwrap();
@@ -2228,6 +2248,11 @@ mod tests {
         assert_eq!(
             sentence("/net/https/org.npmjs.registry/yaml", Match::Exact),
             "Open the page https://registry.npmjs.org/yaml"
+        );
+        // The root page, allowed on a page's card, is a page.
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/", Match::Exact),
+            "Open the page https://registry.npmjs.org/"
         );
         assert_eq!(
             sentence("/net/https/org.example/", Match::Exact),

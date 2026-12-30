@@ -69,8 +69,9 @@ pub struct Grant {
     pub verb: Verb,
     pub path: ResourcePath,
     pub matching: Match,
-    /// A Once lease's pin: the [`Request::args_text`] of its card's request, the only one
-    /// the lease covers. Only a lease has one (B1).
+    /// The [`Request::args_text`] of the only requests the grant covers: on a Once lease, its
+    /// card's (B1); on a lasting grant of the package look-up, that of a request with none, so
+    /// that it covers no page.
     pub args_pin: Option<String>,
     pub mode: Mode,
     pub scope: GrantScope,
@@ -93,7 +94,7 @@ impl Grant {
     /// [target](Request::target) ([`path::covers`]). `pinned`: `req` is a redirect hop pinned to
     /// a device's address, to which a "site and subdomains" grant (the domain form), made for a
     /// public site, never applies (Task 5 review, Important 1). `thread`: the thread root the
-    /// host call is attributed to; a grant that names a conversation applies only to it. A pinned lease
+    /// host call is attributed to; a grant that names a conversation applies only to it. A pinned grant
     /// applies only to a request with exactly the pinned arguments.
     pub(crate) fn applies_to(&self, req: &Request, pinned: bool, thread: Option<&str>) -> bool {
         self.applies_at(req, req.target(), pinned, thread)
@@ -177,7 +178,7 @@ fn corrupt(msg: String) -> PolicyError {
     PolicyError::Corrupt(msg)
 }
 
-/// Stores `spec` (with `args_pin` on a lease), minted by `approval` when an answer minted it.
+/// Stores `spec` (with [`Grant::args_pin`]), minted by `approval` when an answer minted it.
 pub(crate) fn insert_grant(
     c: &Connection,
     spec: &GrantSpec,
