@@ -28,7 +28,7 @@ import { checkIndex, guardedFs, needsIndexFirst, uploadPackHttp, withIndex, Writ
 import type { Repo } from "./loose.ts";
 import { ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack } from "./pack-write.ts";
-import { largeJob, Pace, repoTurns } from "./pace.ts";
+import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, parentOf, pathOf, PUSH_TOO_LARGE, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { definePiDroidExtension } from "pidroid:extension";
@@ -678,7 +678,8 @@ const tool = defineTool({
             },
           };
         }
-        const run = () => (git as any)[op]({ ...base, ...options, fs: given });
+        const command = () => (git as any)[op]({ ...base, ...options, fs: given });
+        const run = () => (FETCHES.has(op) ? fetchTurns.run(gitdir, signal, command, waiting) : command());
         result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
           const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
@@ -740,6 +741,9 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
 const LOADS_INDEX = new Set([
   "abortMerge", "checkout", "cherryPick", "fastForward", "listFiles", "merge", "pull", "resetIndex", "stash", "statusMatrix", "updateIndex",
 ]);
+
+/** isomorphic-git's commands that fetch into a repository that is there. */
+const FETCHES = new Set(["fetch", "pull", "fastForward"]);
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =
