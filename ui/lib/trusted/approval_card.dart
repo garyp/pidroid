@@ -19,7 +19,7 @@ import 'trusted_frame.dart';
 /// outside every agent-content box.
 ///
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
-/// page's URL, once), the extension's words, the agent's words, a picker card's items
+/// page's URL, once), Rust's note, the extension's words, the agent's words, a picker card's items
 /// ([ChoicePicker]), the scope chips (P15, only the ones Rust offers) with the selected scope's
 /// line, Rust's lasting note, what the extension says each lasting scope covers, the site hint
 /// on a page card, and the buttons. A page card offers its site buttons for a duration longer
@@ -86,6 +86,7 @@ class ApprovalCard extends StatefulWidget {
     ],
     a.agentSays,
     a.agentSaysCut,
+    a.note,
     a.onceAllowed,
     a.conversationAllowed,
     a.alwaysAllowed,
@@ -445,6 +446,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     ),
                   ),
                   if (f.cut) _showAllButton(f.name),
+                ],
+                // Rust's own lines about the request, never folded.
+                for (final line in a.note) ...[
+                  const SizedBox(height: 8),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Text(line, style: body),
+                  ),
                 ],
                 // Rust's line naming the saved keys this approval also lets requests use
                 // (C22): never worded here.

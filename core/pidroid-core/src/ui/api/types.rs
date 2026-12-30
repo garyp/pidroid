@@ -633,6 +633,10 @@ pub struct UiApproval {
     /// [`crate::app::App::approval_text`] reads.
     #[frb(default = false)]
     pub agent_says_cut: bool,
+    /// Rust's own lines about the request, shown under the line and its fields; empty on most
+    /// cards.
+    #[frb(default = "const []")]
+    pub note: Vec<String>,
     pub created_ms: i64,
     /// The conversation the request belongs to (a decimal Durable conversation id), which the
     /// card names outside it; `None` when there is none the user can open.

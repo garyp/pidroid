@@ -124,6 +124,9 @@ pub(crate) struct CardExtras {
     /// The picker of a request on a source with choices (design "The generic picker"); `None`
     /// on every other card.
     pub choices: Option<Picker>,
+    /// Lines Rust wrote about the request, shown under its line. Nothing a caller said goes in
+    /// them unchecked.
+    pub note: Vec<String>,
 }
 
 /// One item a source with choices lists for its picker, as Rust's own call to the source's
@@ -812,6 +815,7 @@ impl Broker {
         let aborted = self.watch_abort(abort);
         let extras = CardExtras {
             choices: Some(picker),
+            ..CardExtras::default()
         };
         self.ask_watching(req, ext, call, None, aborted, extras)
             .await

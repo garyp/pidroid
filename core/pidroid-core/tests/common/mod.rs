@@ -54,6 +54,7 @@ pub fn as_2_5_0(policy: &Path) {
                  FROM asks a WHERE a.kind = 'dialog' AND a.task_id = ext_runs.task_id;
              DROP TABLE asks;
              ALTER TABLE extensions DROP COLUMN bundled;
+             ALTER TABLE approvals DROP COLUMN note;
              PRAGMA user_version = 18;",
         )
         .unwrap();
