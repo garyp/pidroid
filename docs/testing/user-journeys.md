@@ -1148,8 +1148,8 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
   and `green`); open the other conversation; Home; the notification shade; tap the notification `Assistant has a
   question`; tap `green`.
 - **Expected:** the notification names who asks and not the question; the app opens on the question's conversation with
-  the question in place of the composer; the model gets `The user answered: green`; the question leaves the chat and
-  the Inbox.
+  the question in place of the composer; the model gets `The user answered: green`; the question leaves the composer's
+  place and the Inbox, and the chat shows it with the answer `green`.
 - **Crosses:** JS (`ask_user`, `pidroid:ui` `ask`) → core (the waiting dialog, `HostBridge.showAsks`) → Android
   `AskNotifier` → UI (the route, `UiCustomInputView`) → core (the answer) → JS resume.
 
