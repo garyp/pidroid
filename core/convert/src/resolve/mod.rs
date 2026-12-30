@@ -12,6 +12,7 @@ use std::sync::Arc;
 use deno_npm::registry::NpmPackageInfo;
 use deno_npm::resolution::{
     AddPkgReqsOptions, NpmOverrides, NpmResolutionSnapshot, NpmVersionResolver,
+    ValidSerializedNpmResolutionSnapshot,
 };
 use deno_semver::package::{PackageName, PackageReq};
 use deno_semver::VersionReq;
@@ -172,30 +173,47 @@ fn answer(
         overrides: Arc::new(overrides(shared)?),
         ..Default::default()
     };
-    let start = previous
-        .and_then(|lock| lock::snapshot(lock, &wanted))
-        .unwrap_or_default();
-    let result = futures::executor::block_on(NpmResolutionSnapshot::new(start).add_pkg_reqs(
-        &registry,
-        AddPkgReqsOptions {
-            package_reqs: &reqs,
-            version_resolver: &version_resolver,
-            should_dedup: true,
-        },
-        None,
-    ));
+    let resolve = |start: ValidSerializedNpmResolutionSnapshot| {
+        futures::executor::block_on(NpmResolutionSnapshot::new(start).add_pkg_reqs(
+            &registry,
+            AddPkgReqsOptions {
+                package_reqs: &reqs,
+                version_resolver: &version_resolver,
+                should_dedup: true,
+            },
+            None,
+        ))
+        .dep_graph_result
+    };
+    let start = previous.and_then(|lock| lock::start(lock, &wanted, shared));
+    // Resolving from a previous lock reads each of its packages' documents, and stops at the
+    // first one that is not there: they are asked for together instead.
+    let unlisted: BTreeSet<String> = start
+        .iter()
+        .flat_map(|start| &start.names)
+        .filter(|name| registry.info(name).is_none() && !registry.is_not_found(name))
+        .cloned()
+        .collect();
+    let mut result = None;
+    if unlisted.is_empty() {
+        // A previous lock naming what is no longer there is as none.
+        result = start.and_then(|start| resolve(start.snapshot).ok()).map(Ok);
+    }
+    let result = match result {
+        Some(result) => result,
+        None => resolve(Default::default()),
+    };
     // A name with no document wins over any error, which it may be the cause of.
     let mut missing = registry.take_missing();
+    missing.extend(unlisted);
     if !missing.is_empty() {
         below(&registry, &version_resolver, &reqs, &mut missing);
         return Ok(Resolved::Missing(missing.into_iter().collect()));
     }
-    let snapshot = result
-        .dep_graph_result
-        .map_err(|e| match registry.first_not_found() {
-            Some(name) => format!("{} is not on npm.", shown(&name)),
-            None => shown(&e.to_string()),
-        })?;
+    let snapshot = result.map_err(|e| match registry.first_not_found() {
+        Some(name) => format!("{} is not on npm.", shown(&name)),
+        None => shown(&e.to_string()),
+    })?;
     for package in snapshot.all_packages_for_every_system() {
         let nv = &package.id.nv;
         if registry.bundles(&nv.name, &nv.version.to_string()) {

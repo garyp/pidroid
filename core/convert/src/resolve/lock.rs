@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use deno_npm::resolution::{
-    NpmResolutionSnapshot, SerializedNpmResolutionSnapshotPackage,
+    NpmResolutionSnapshot, SerializedNpmResolutionSnapshot, SerializedNpmResolutionSnapshotPackage,
     ValidSerializedNpmResolutionSnapshot,
 };
 use deno_npm::NpmPackageId;
+use deno_semver::package::PackageNv;
+use deno_semver::Version;
 use pidroid_convert_wire::RESOLVE_MAX_OUTPUT;
 use serde_json::{Map, Value};
 
@@ -21,12 +23,155 @@ const DECLARED: [&str; 3] = ["dependencies", "optionalDependencies", "peerDepend
 /// links to close it with.
 const MAX_HELD_IN_ITSELF: usize = 3;
 
-/// What a resolution starts from.
-pub(super) fn snapshot(
-    _previous: &[u8],
-    _wanted: &[Wanted],
-) -> Option<ValidSerializedNpmResolutionSnapshot> {
-    None
+/// What a resolution starts from: the packages of a previous lock that are reached from the root
+/// dependencies asking for what they asked for then.
+pub(super) struct Start {
+    pub snapshot: ValidSerializedNpmResolutionSnapshot,
+    /// The names of those packages: resolving from them reads a document of each.
+    pub names: BTreeSet<String>,
+}
+
+/// The entry Node takes `alias` from for the entry at `from` (`""`: the root) in a lock's
+/// `packages`.
+fn found<'a>(
+    packages: &'a Map<String, Value>,
+    from: &str,
+    alias: &str,
+) -> Option<(&'a String, &'a Value)> {
+    let mut at = from;
+    loop {
+        let place = match at {
+            "" => format!("node_modules/{alias}"),
+            at => format!("{at}/node_modules/{alias}"),
+        };
+        if let Some(found) = packages.get_key_value(&place) {
+            return Some(found);
+        }
+        if at.is_empty() {
+            return None;
+        }
+        at = at.rfind("/node_modules/").map_or("", |end| &at[..end]);
+    }
+}
+
+/// The package an entry of a lock is, and nothing of its peers.
+fn id_of(entry: &Value, alias: &str) -> Option<NpmPackageId> {
+    let name = entry.get("name").and_then(Value::as_str).unwrap_or(alias);
+    let version = entry.get("version").and_then(Value::as_str)?;
+    Some(NpmPackageId {
+        nv: PackageNv {
+            name: name.into(),
+            version: Version::parse_from_npm(version).ok()?,
+        },
+        peer_dependencies: Default::default(),
+    })
+}
+
+fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
+    value
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|map| map.keys().map(String::as_str))
+}
+
+/// What `previous`, a lock's text, gives to start from. `None` for one that cannot be read or
+/// gives nothing.
+pub(super) fn start(
+    previous: &[u8],
+    wanted: &[Wanted],
+    shared: &BTreeMap<String, String>,
+) -> Option<Start> {
+    let lock: Value = serde_json::from_slice(previous).ok()?;
+    let packages = lock.get("packages")?.as_object()?;
+    let asked = super::wanted(packages.get("")?.as_object()?).ok()?;
+
+    let package = |id: NpmPackageId| SerializedNpmResolutionSnapshotPackage {
+        id,
+        system: Default::default(),
+        dist: None,
+        dependencies: Default::default(),
+        optional_dependencies: Default::default(),
+        optional_peer_dependencies: Default::default(),
+        extra: None,
+        is_deprecated: false,
+        has_bin: false,
+        has_scripts: false,
+    };
+    let mut seeded: HashMap<NpmPackageId, SerializedNpmResolutionSnapshotPackage> = HashMap::new();
+    let mut shared_ids = HashMap::new();
+    for (name, version) in shared {
+        let id = id_of(&serde_json::json!({"version": version}), name)?;
+        seeded.insert(id.clone(), package(id.clone()));
+        shared_ids.insert(name.as_str(), id);
+    }
+
+    let mut root_packages = HashMap::new();
+    let mut names = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut queue = Vec::new();
+    for want in wanted {
+        let same = asked
+            .iter()
+            .any(|old| old.alias == want.alias && old.req == want.req);
+        if !same {
+            continue;
+        }
+        if let Some(id) = shared_ids.get(want.req.name.as_str()) {
+            root_packages.insert(want.req.clone(), id.clone());
+        } else if let Some((place, entry)) = found(packages, "", &want.alias) {
+            root_packages.insert(want.req.clone(), id_of(entry, &want.alias)?);
+            queue.push((place, entry, want.alias.clone()));
+        }
+    }
+    while let Some((place, entry, alias)) = queue.pop() {
+        if !seen.insert(place.as_str()) {
+            continue;
+        }
+        let id = id_of(entry, &alias)?;
+        names.insert(id.nv.name.to_string());
+        let mut new = package(id.clone());
+        let list = |field: &str| -> Option<Vec<_>> {
+            match entry.get(field) {
+                Some(value) => serde_json::from_value(value.clone()).ok(),
+                None => Some(Vec::new()),
+            }
+        };
+        new.system.os = list("os")?;
+        new.system.cpu = list("cpu")?;
+        new.optional_dependencies = texts(entry.get("optionalDependencies"))
+            .map(Into::into)
+            .collect();
+        new.optional_peer_dependencies = entry
+            .get("peerDependenciesMeta")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, meta)| meta.get("optional") == Some(&Value::Bool(true)))
+            .map(|(name, _)| name.as_str().into())
+            .collect();
+        for needed in DECLARED.iter().flat_map(|field| texts(entry.get(field))) {
+            if let Some(id) = shared_ids.get(needed) {
+                new.dependencies.insert(needed.into(), id.clone());
+            } else if let Some((place, entry)) = found(packages, place, needed) {
+                new.dependencies
+                    .insert(needed.into(), id_of(entry, needed)?);
+                queue.push((place, entry, needed.to_string()));
+            }
+        }
+        // One package at several places is the one first read.
+        seeded.entry(id).or_insert(new);
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let snapshot = SerializedNpmResolutionSnapshot {
+        root_packages,
+        packages: seeded.into_values().collect(),
+    };
+    Some(Start {
+        snapshot: snapshot.into_valid().ok()?,
+        names,
+    })
 }
 
 struct Placed<'a> {
