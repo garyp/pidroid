@@ -234,7 +234,7 @@ test("a_merge_that_stopped_can_be_run_again", async () => {
   const on = watched((_, p) => {
     if (p.startsWith(`${dir}/f`) && left-- === 0) throw new Error("your phone's storage is full");
   }, ["writeFile"]);
-  assert.match((await run("merge", dir, { theirs: "other" }, { on })).text, /storage is full$/);
+  assert.match((await run("merge", dir, { theirs: "other" }, { on })).text, /^Your phone's storage is full\. /);
   assert.equal(text(dir, "rev-parse", "main"), main);
   await good("merge", dir, { theirs: "other" });
   assert.equal(text(dir, "status", "--porcelain"), "");
@@ -252,7 +252,7 @@ test("a_merge_that_failed_while_its_conflicts_were_written_can_be_undone", async
       if (p.startsWith(`${at}/f`) && left-- === 0) throw new Error("your phone's storage is full");
     }, ["writeFile"]);
     const r = await run(op, at, { ...args, abortOnConflict: false }, { on });
-    assert.equal(r.text, `Some files of the ${op} may be written already. To undo them, run the same ${op} again and then abortMerge. your phone's storage is full`);
+    assert.equal(r.text, `Your phone's storage is full. Some files of the ${op} may be written already. To undo them, free up some space, run the same ${op} again and then abortMerge.`);
     assert.notEqual(text(at, "status", "--porcelain"), "");
     assert.match((await run(op, at, { ...args, abortOnConflict: false })).text, /conflict/i);
     await good("abortMerge", at);

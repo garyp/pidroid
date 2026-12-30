@@ -12,7 +12,7 @@
 //
 // Errors carry the POSIX `code` isomorphic-git branches on (`ENOENT` to create missing parents or treat a path as
 // absent, `EEXIST` and `ENOTEMPTY` to continue). `ExecutionEnv`'s `FileErrorCode` has no equivalent of the last two,
-// so `mkdir` and `rmdir` check for them first.
+// so `mkdir` and `rmdir` check for them first. It has none for a full disk either, which is `ENOSPC` here.
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv, FileError, FileInfo, Result } from "@earendil-works/pi-durable/env";
 import type { OpenFlag, VfsExecutionEnv } from "./vfs-env.ts";
@@ -42,6 +42,14 @@ const CODES: Record<FileError["code"], string> = {
 };
 
 function fail(error: FileError, path: string): FsError {
+  // Durable has no code for a full disk; it is told by the message's ending (`extensions.md`).
+  if (error.message.endsWith("your phone's storage is full")) {
+    // A file in /shared that may be damaged: the message says where its new content is.
+    const what = error.message.includes(": it may be damaged,") ? error.message : `Could not write ${path}: your phone's storage is full`;
+    const full = new FsError("ENOSPC", "", path);
+    full.message = `Your phone's storage is full. ${what}`;
+    return full;
+  }
   return new FsError(CODES[error.code] ?? "EIO", error.message, path);
 }
 

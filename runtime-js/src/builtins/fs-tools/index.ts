@@ -1,4 +1,4 @@
-// The `fs-tools` extension: upstream `read`, `write` and `edit`, used as-is (spec §7.7), and PiDroid's `delete` and
+// The `fs-tools` extension: upstream `read`, `write` and `edit` (spec §7.7), with PiDroid's limits and messages, and PiDroid's `delete` and
 // `move`. They work on the conversation's environment, which is `VfsExecutionEnv` (`HarnessOptions.env`); there is no
 // `bash`.
 //
@@ -62,6 +62,28 @@ function imageRead(): ToolRegistration {
   };
 }
 
+/**
+ * `env` whose `writeFile` throws a plain sentence when storage is full. `edit` words a failed write by its code alone, so
+ * the error is thrown, not returned. A write that finds storage full is told by its message's ending (`extensions.md`).
+ */
+function saysWhenFull(env: ExecutionEnv): ExecutionEnv {
+  const on = Object.create(env) as ExecutionEnv;
+  on.writeFile = async (path, content, context) => {
+    const done = await env.writeFile(path, content, context);
+    if (done.ok || !done.error.message.endsWith("your phone's storage is full")) return done;
+    // A file in /shared that may be damaged: the message says where its new content is.
+    const damaged = done.error.message.includes(": it may be damaged,") ? ` ${done.error.message}` : "";
+    throw new Error(`Your phone's storage is full. ${path} could not be written.${damaged}`);
+  };
+  return on;
+}
+
+/** Upstream `write`, over `saysWhenFull`. */
+function plainWrite(): ToolRegistration {
+  const write = createWriteTool() as unknown as ToolRegistration;
+  return { ...write, execute: (args, api, context) => write.execute(args, api.env ? { ...api, env: saysWhenFull(api.env) } : api, context) };
+}
+
 /** Largest file `edit` changes: it holds the file's text several times over, whole and in lines, to change and compare it. */
 const MAX_EDIT = 32 << 20;
 
@@ -69,7 +91,7 @@ const MAX_EDIT = 32 << 20;
 function boundedEdit(): ToolRegistration {
   const edit = createEditTool() as unknown as ToolRegistration;
   const bounded = (env: ExecutionEnv): ExecutionEnv => {
-    const on = Object.create(env) as ExecutionEnv;
+    const on = saysWhenFull(env);
     on.readTextFile = async (path, context) => {
       const info = await env.fileInfo(path, context);
       if (info.ok && info.value.size > MAX_EDIT) throw new Error(`${path} is ${Math.ceil(info.value.size / 1e6)} MB. PiDroid can edit files up to ${MAX_EDIT >> 20} MB.`);
@@ -127,4 +149,4 @@ const move = defineTool({
   },
 });
 
-export const FsTools = defineExtension({ name: "fs-tools", tools: [imageRead(), createWriteTool(), boundedEdit(), remove, move] });
+export const FsTools = defineExtension({ name: "fs-tools", tools: [imageRead(), plainWrite(), boundedEdit(), remove, move] });

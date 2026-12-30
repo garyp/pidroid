@@ -97,6 +97,41 @@ test("edit refuses a file it could not hold", async () => {
   await assert.rejects(run("edit", edit), { message: "/files/a.md is 34 MB. PiDroid can edit files up to 32 MB." });
 });
 
+/** A host whose every write finds storage full, with `message`. A file there holds "a". */
+function fullHost(message) {
+  const table = {};
+  const ok = value => async () => encode({ ok: true, value });
+  for (const [name, value] of Object.entries({
+    vfs_info: { name: "a.md", path: "/files/a.md", kind: "file", size: 1, mtimeMs: 1 },
+    vfs_canonical: "/files/a.md",
+    vfs_exists: true,
+    vfs_open_reader: { id: 1 },
+    vfs_reader_info: { name: "a.md", path: "/files/a.md", kind: "file", size: 1, mtimeMs: 1 },
+    vfs_reader_read: new TextEncoder().encode("a"),
+    vfs_reader_close: {},
+  })) table[name] = ok(value);
+  table.vfs_write = async () => encode({ ok: false, error: { code: "unknown", message } });
+  useHost(table);
+}
+const writes = [
+  ["write", { path: "/files/a.md", content: "b" }],
+  ["edit", { path: "/files/a.md", edits: [{ oldText: "a", newText: "b" }] }],
+];
+
+// The second message is that of PiDroid's reserve, which is how a full phone shows.
+test("a write that finds storage full says so, without an error code", async () => {
+  for (const message of ["/files/a.md: your phone's storage is full", "/files/a.md: PiDroid keeps 128 MB free for its own data: your phone's storage is full"]) {
+    fullHost(message);
+    for (const [name, args] of writes) await assert.rejects(run(name, args), { message: "Your phone's storage is full. /files/a.md could not be written." }, name);
+  }
+});
+
+test("a full disk that may damage a shared file still says where its content is", async () => {
+  const message = "/shared/t/a: it may be damaged, its new content is in /workspace/recovered/a. /shared/t/a: your phone's storage is full";
+  fullHost(message);
+  for (const [name, args] of writes) await assert.rejects(run(name, args), { message: `Your phone's storage is full. /files/a.md could not be written. ${message}` }, name);
+});
+
 test("a refusal is the call's error", async () => {
   host({ code: "invalid", message: "/workspace/p/b: already exists" });
   await assert.rejects(run("move", { from: "a", to: "b" }), /already exists/);

@@ -252,9 +252,11 @@ function failing(dir, n, fail, names = ["writeFile", "remove"]) {
     if (p.startsWith(`${dir}/`) && !p.startsWith(`${dir}/.git/`) && left-- === 0) fail();
   }, names);
 }
+/** As the file system refuses a write that would take of PiDroid's reserve. */
 const full = () => {
-  throw new Error("your phone's storage is full");
+  throw new Error("/workspace/r/.git/tmp_file_x: PiDroid keeps 128 MB free for its own data: your phone's storage is full");
 };
+const FULL = "Your phone's storage is full. Free up some space, then run the same command again.";
 
 test("stopped_or_full_then_run_again_finishes", async () => {
   const some = (prefix, n, content) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${prefix}${i}`, content]));
@@ -267,7 +269,7 @@ test("stopped_or_full_then_run_again_finishes", async () => {
     const at = twin(dir);
     const before = state(at);
     const r = await run("checkout", at, { ref: "next" }, { on: failing(at, n, full) });
-    assert.match(r.text, /storage is full$/);
+    assert.equal(r.text, FULL);
     const { files: _, ...rest } = state(at);
     const { files: __, ...had } = before;
     assert.deepEqual(rest, had, "the index and HEAD are the old ones");
@@ -445,7 +447,7 @@ test("pull_moves_the_branch_last", async () => {
   for (const op of ["pull", "fastForward"]) {
     const at = twin(dir);
     const r = await run(op, at, { url, ref: "main" }, { on: failing(at, 1, full) });
-    assert.match(r.text, /storage is full$/);
+    assert.equal(r.text, FULL);
     assert.equal(text(at, "rev-parse", "main").trim(), first);
     assert.equal(await good(op, at, { url, ref: "main" }), null);
     assert.equal(text(at, "rev-parse", "main").trim(), oid);
