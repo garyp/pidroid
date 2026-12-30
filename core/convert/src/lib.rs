@@ -143,7 +143,14 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
     }
     // Read record by record: a registry document is parsed and dropped.
     if matches!(op, Op::Resolve { .. }) {
-        return resolve::resolve(input, &mut output).map_err(|e| StreamError::Io("resolving", e));
+        return resolve::resolve(input, &mut output).map_err(|e| {
+            // Running out of memory under the limit is a crash, as it is anywhere else in the process.
+            if e.kind() == std::io::ErrorKind::OutOfMemory {
+                eprintln!("resolving: {e}");
+                std::process::abort();
+            }
+            StreamError::Io("resolving", e)
+        });
     }
     // What a build under a limit is measured against.
     let measured = matches!(op, Op::Bundle { memory, .. } if memory > 0);

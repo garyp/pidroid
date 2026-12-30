@@ -20,6 +20,7 @@ use pidroid_core::jsbuild::packages::{
     LockEntry, PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
+use pidroid_core::jsbuild::packages::{resolve_stored, ResolveError, Wanted};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
@@ -979,4 +980,104 @@ fn a_lock_is_made_from_what_its_root_entry_asks_for() {
             "{unreadable}"
         );
     }
+}
+
+/// The tarball of `name` 1.0.0 whose `package.json` holds `more` besides its name and version.
+pub(crate) fn package(name: &str, more: Value) -> Vec<u8> {
+    let mut manifest = json!({"name": name, "version": "1.0.0"});
+    for (key, value) in more.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
+    let gz = GzEncoder::new(Vec::new(), Compression::fast());
+    Tgz(tar::Builder::new(gz))
+        .file("package/package.json", manifest.to_string().as_bytes())
+        .file("package/index.js", b"export default 1;")
+        .build()
+}
+
+/// A fixture whose store holds `packages` (each 1.0.0).
+async fn holding(packages: &[(&str, &[u8])]) -> (Fixture, MockRegistry) {
+    let mock = registry(packages).await;
+    let fixture = Fixture::new(&mock);
+    let entries: Vec<CheckedEntry> = packages.iter().map(|(n, b)| entry(n, b)).collect();
+    fixture.add(&entries).await.unwrap();
+    (fixture, mock)
+}
+
+fn from_store(
+    fixture: &Fixture,
+    package_json: &Value,
+    converter: &dyn Converter,
+    stop: bool,
+) -> Result<Option<String>, ResolveError> {
+    let package_json = package_json.to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+    };
+    resolve_stored(&fixture.store, converter, &wanted, &AtomicBool::new(stop))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stored_packages_give_a_lock_that_builds() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let dep = package("dep", json!({}));
+    let (fixture, mock) = holding(&[("lib", &lib), ("dep", &dep)]).await;
+    let asked = mock.requests().len();
+    let manifest = json!({"dependencies": {"lib": "^1"}});
+    let lock = from_store(&fixture, &manifest, &ChildRunner::new(CHILD), false)
+        .unwrap()
+        .expect("a lock");
+    let declared = Declared::parse(manifest.to_string().as_bytes()).unwrap();
+    let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+    let places: Vec<&str> = lock.packages.iter().map(|p| p.place.as_str()).collect();
+    assert_eq!(places, ["node_modules/dep", "node_modules/lib"]);
+    assert_eq!(lock.packages[1].entry.integrity, entry("lib", &lib).integrity);
+
+    let extension = Extension {
+        files: [(
+            "index.ts".to_string(),
+            b"import one from 'lib';\nexport const E = one;\n".to_vec(),
+        )]
+        .into(),
+        lock,
+    };
+    extension.build(&fixture, &ChildRunner::new(CHILD)).unwrap();
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_packages_that_are_not_enough_give_no_lock() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    for dependencies in [json!({"other": "1"}), json!({"lib": "^1"}), json!({"lib": "^2"})] {
+        let got = from_store(
+            &fixture,
+            &json!({"dependencies": dependencies}),
+            &ChildRunner::new(CHILD),
+            false,
+        );
+        assert_eq!(got, Ok(None), "{dependencies}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolving_stops_and_keeps_to_the_free_memory() {
+    let lib = package("lib", json!({"description": "x".repeat(8 << 20)}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    let manifest = json!({"dependencies": {"lib": "1"}});
+    let little = ChildRunner::new(CHILD).with_free_memory(1_000_000);
+    assert_eq!(
+        from_store(&fixture, &manifest, &little, false),
+        Err(ResolveError::Memory)
+    );
+    let plenty = ChildRunner::new(CHILD).with_free_memory(2 << 30);
+    assert!(from_store(&fixture, &manifest, &plenty, false)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        from_store(&fixture, &manifest, &plenty, true),
+        Err(ResolveError::Stopped)
+    );
 }
