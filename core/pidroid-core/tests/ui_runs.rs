@@ -1939,7 +1939,7 @@ fn answer_stored(dir: &Path, answer: &Value) {
     let n = c
         .execute(
             "UPDATE asks SET state = 'answered', answer_json = ?1 WHERE kind = 'dialog'",
-            [json!({"action": answer, "atMs": ANSWERED_MS}).to_string()],
+            [json!({"action": answer, "atMs": ANSWERED_MS, "zone": "UTC"}).to_string()],
         )
         .unwrap();
     assert_eq!(n, 1);
@@ -2019,7 +2019,7 @@ async fn an_answer_delivered_before_the_process_died_changes_nothing() {
             [
                 first.run_id.as_str(),
                 FIRST,
-                &json!({"action": {"name": "late", "context": {}}, "atMs": ANSWERED_MS})
+                &json!({"action": {"name": "late", "context": {}}, "atMs": ANSWERED_MS, "zone": "UTC"})
                     .to_string(),
             ],
         )

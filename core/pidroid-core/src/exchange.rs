@@ -57,7 +57,7 @@ pub(crate) struct Field {
 }
 
 /// The exchange of the dialog `stored` (an ask's `surface_json`) that `asker` asked, answered at `at_ms` with `action`
-/// (`{name, context, sourceComponentId}`; `None`: dismissed). A time the user picked is told in `tz`. An error quotes
+/// (`{name, context, sourceComponentId}`; `None`: dismissed). A UTC time the user picked is told in `tz`. An error quotes
 /// nothing of the dialog or the answer.
 pub(crate) fn read(
     asker: &str,
@@ -229,6 +229,12 @@ impl<'a> Surface<'a> {
                 Some((p, input, path))
             })
             .collect();
+        // What an input on screen shows speaks for its value, not one in a tab or modal over the same path.
+        let on_screen: HashSet<&Segments> = inputs
+            .iter()
+            .filter(|(placed, ..)| !placed.tucked)
+            .map(|(.., path)| path)
+            .collect();
         let carried = carried(button);
         let mut told = HashSet::new();
         let mut fields = Vec::new();
@@ -237,7 +243,7 @@ impl<'a> Surface<'a> {
                 continue;
             };
             // Inputs over one value show the same: the first stands for all, so a value is never repeated.
-            if told.contains(path) {
+            if told.contains(path) || (placed.tucked && on_screen.contains(path)) {
                 continue;
             }
             let value = &context[key.as_str()];
@@ -284,7 +290,7 @@ impl<'a> Surface<'a> {
             .map(|id| self.walk(id))
             .unwrap_or_default()
             .iter()
-            .filter(|p| is_kind(p.component, "Text"))
+            .filter(|p| !p.tucked && is_kind(p.component, "Text"))
             .filter_map(|p| self.resolve(p.component.get("text")?))
             .collect();
         one_line(&texts.join(" ")).unwrap_or_else(|| NO_LABEL.to_owned())
@@ -326,14 +332,45 @@ impl Input {
                 let ticked = value.is_null().then_some(false).or(value.as_bool())?;
                 return Some(if ticked { "Yes" } else { "No" }.to_owned());
             }
+            // A slider always shows a number.
+            Self::Slider => slider(surface, component, value)?,
             _ if value.is_null() => String::new(),
             Self::Text => scalar(value)?,
-            Self::Slider => number(value.as_number()?),
             Self::DateTime => date_time(component, value.as_str()?, tz),
             Self::Choice => chosen(surface, component, value)?,
         };
         Some(lines(&text).unwrap_or_else(|| LEFT_EMPTY.to_owned()))
     }
+}
+
+/// What the `Slider` `component` shows for `value`: the number held in its range, `min` (default 0) to `max` (default
+/// 100), and `min` when `value` is no number. `None` when an end of the range cannot be read.
+fn slider(surface: &Surface, component: &Component, value: &Value) -> Option<String> {
+    let end = |key: &str, default: f64| {
+        let Some(end) = component.get(key) else {
+            return Some(default);
+        };
+        match bound(end) {
+            Some(path) if !surface.is_secret(&path) => Some(
+                lookup(surface.data, &path)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default),
+            ),
+            Some(_) => None,
+            // A function call.
+            None if end.is_object() => None,
+            None => Some(end.as_f64().unwrap_or(default)),
+        }
+    };
+    let min = end("min", 0.0)?;
+    let max = end("max", 100.0)?.max(min);
+    let held = value.as_f64().unwrap_or(min).clamp(min, max);
+    // The value itself, when it is in the range: a large whole number keeps its digits.
+    let shown = match value.as_number() {
+        Some(n) if n.as_f64() == Some(held) => n.clone(),
+        _ => serde_json::Number::from_f64(held)?,
+    };
+    Some(number(&shown))
 }
 
 /// The labels of the options of `picker` that `value` chooses. `None` when `value` is no choice, and when a chosen
@@ -744,8 +781,9 @@ mod tests {
             json!({"literal": "UNSEEN", "call": "UNSEEN", "object": {"deep": "UNSEEN"}, "nofield": "UNSEEN",
                    "text": {"a": "UNSEEN"}, "check": "UNSEEN", "slide": "UNSEEN", "pick": ["UNSEEN"]}),
         );
-        // The picker shows nothing chosen; the other inputs show nothing they could have been given.
-        assert_eq!(x, "left empty|");
+        // The slider is at its minimum and the picker shows nothing chosen; the other inputs show nothing they could
+        // have been given.
+        assert_eq!(x, "S=0;P=left empty|");
     }
 
     /// An option whose label cannot be read says more than the chat can: the picker is left out.
@@ -1017,6 +1055,78 @@ mod tests {
             exchange(&ask_user(), &json!({"value": ""}), None),
             json!({"asker": "Assistant", "question": "Which colour?", "atMs": AT})
         );
+    }
+
+    #[test]
+    fn a_visible_field_speaks_for_a_value_also_in_a_tab() {
+        let picker = |id: &str, label: &str, option: &str| {
+            json!({"id": id, "component": "ChoicePicker", "label": label, "value": at("/pick"),
+                   "options": [{"label": option, "value": "a"}]})
+        };
+        let mut parts = vec![
+            json!({"id": "tabs", "component": "Tabs", "tabs": [{"title": "One", "child": "hidden"}]}),
+            picker("hidden", "UNSEEN", "UNSEEN"),
+            picker("shown", "Pick", "Apple"),
+            json!({"id": "note", "component": "TextField", "label": "Note", "value": at("/note")}),
+        ];
+        parts.extend(button(
+            "go",
+            "Save",
+            json!({"pick": at("/pick"), "note": at("/note")}),
+        ));
+        let form = column(&["tabs", "shown", "note", "go"], parts);
+        assert_eq!(
+            answer(&form, &json!({}), "go", json!({"pick": ["a"], "note": "n"})),
+            "Pick=Apple;Note=n|"
+        );
+    }
+
+    #[test]
+    fn a_tab_or_modal_under_a_button_does_not_name_it() {
+        let form = column(
+            &["go"],
+            vec![
+                json!({"id": "go", "component": "Button", "child": "box", "action": {"event": {"name": "go"}}}),
+                json!({"id": "box", "component": "Column", "children": ["save", "tabs", "modal"]}),
+                json!({"id": "save", "component": "Text", "text": "Save"}),
+                json!({"id": "tabs", "component": "Tabs", "tabs": [{"title": "One", "child": "in_tab"}]}),
+                json!({"id": "in_tab", "component": "Text", "text": "UNSEEN"}),
+                json!({"id": "modal", "component": "Modal", "trigger": "more", "content": "in_modal"}),
+                json!({"id": "more", "component": "Text", "text": "now"}),
+                json!({"id": "in_modal", "component": "Text", "text": "UNSEEN"}),
+            ],
+        );
+        assert_eq!(answer(&form, &json!({}), "go", json!({})), "|Save now");
+    }
+
+    /// As the renderer draws it: no number is the minimum, and a number outside the range is at its end.
+    #[test]
+    fn a_slider_shows_a_number_of_its_range() {
+        for (range, value, text) in [
+            (json!({}), json!(null), "0"),
+            (json!({"min": 5}), json!(null), "5"),
+            (json!({"min": 5}), json!("UNSEEN"), "5"),
+            (json!({}), json!(250), "100"),
+            (json!({"min": -5, "max": 5}), json!(-9.5), "-5"),
+            (json!({"max": 10}), json!(2.5), "2.5"),
+            // A maximum under the minimum is the minimum.
+            (json!({"min": 8, "max": 3}), json!(1), "8"),
+            (json!({"min": at("/low"), "max": at("/none")}), json!(1), "20"),
+        ] {
+            let mut slider = json!({"id": "s", "component": "Slider", "value": at("/s")});
+            slider
+                .as_object_mut()
+                .unwrap()
+                .extend(range.as_object().unwrap().clone());
+            let mut parts = vec![slider];
+            parts.extend(button("go", "Save", json!({"s": at("/s")})));
+            let form = column(&["s", "go"], parts);
+            assert_eq!(
+                answer(&form, &json!({"low": 20}), "go", json!({"s": value})),
+                format!("{text}|"),
+                "{range} {value}"
+            );
+        }
     }
 
     #[test]

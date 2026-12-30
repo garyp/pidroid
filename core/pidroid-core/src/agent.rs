@@ -46,6 +46,7 @@
 //! [`AgentConfig::storage_backoff`]`[attempt - 1]`. Calls made meanwhile wait for the outcome;
 //! once [`AgentState::Terminal`], every call fails with [`AgentError::Terminal`].
 
+use jiff::tz::TimeZone;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -3686,10 +3687,15 @@ impl Agent {
             }
         }
         let at_ms = self.broker().clock().now_ms();
-        if runs.answer_input(run_id, n, answer, at_ms)?.is_err() {
+        let zone = self.broker().clock().zone();
+        if runs
+            .answer_input(run_id, n, answer, at_ms, &zone)?
+            .is_err()
+        {
             return Ok(false);
         }
-        let end = DialogEnd::of(answer.cloned(), i64::try_from(at_ms).unwrap_or(i64::MAX));
+        let at_ms = i64::try_from(at_ms).unwrap_or(i64::MAX);
+        let end = DialogEnd::of(answer.cloned(), at_ms, zone);
         let told = end_dialog(self.broker(), run_id, n, &end, false, |args| {
             self.call("answerRun", args)
         })
@@ -5698,8 +5704,12 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) -> Vec<String> {
 
 /// How a dialog ends for the run or call that shows it.
 pub(crate) enum DialogEnd {
-    /// The user tapped a button, whose action this is.
-    Answered { action: Value, at_ms: i64 },
+    /// The user tapped a button, whose action this is, with the device in time zone `zone`.
+    Answered {
+        action: Value,
+        at_ms: i64,
+        zone: TimeZone,
+    },
     /// The user dismissed it.
     Dismissed { at_ms: i64 },
     /// Nothing can answer it: its extension was turned off or replaced, or a restore dropped it. The run is told
@@ -5708,11 +5718,15 @@ pub(crate) enum DialogEnd {
 }
 
 impl DialogEnd {
-    /// The user's answer at `at_ms` (`None`: dismissed).
-    fn of(action: Option<Value>, at_ms: i64) -> Self {
+    /// The user's answer at `at_ms` in `zone` (`None`: dismissed).
+    fn of(action: Option<Value>, at_ms: i64, zone: TimeZone) -> Self {
         match action {
             None => Self::Dismissed { at_ms },
-            Some(action) => Self::Answered { action, at_ms },
+            Some(action) => Self::Answered {
+                action,
+                at_ms,
+                zone,
+            },
         }
     }
 
@@ -5733,10 +5747,10 @@ mod dialog_end_tests {
     fn a_run_is_told_the_name_and_context_only() {
         let tap = json!({"name": "ok", "context": {"a": 1}, "sourceComponentId": "send"});
         assert_eq!(
-            DialogEnd::of(Some(tap), 1).action(),
+            DialogEnd::of(Some(tap), 1, TimeZone::UTC).action(),
             json!({"name": "ok", "context": {"a": 1}})
         );
-        assert_eq!(DialogEnd::of(None, 1).action(), Value::Null);
+        assert_eq!(DialogEnd::of(None, 1, TimeZone::UTC).action(), Value::Null);
         assert_eq!(DialogEnd::Lost.action(), Value::Null);
     }
 }
@@ -5762,7 +5776,7 @@ where
     // The answer matters more than its trace in the chat: it goes also when that cannot be written.
     let exchange = broker
         .runs()
-        .exchange(task_id, n, end, &broker.clock().zone())
+        .exchange(task_id, n, end)
         .unwrap_or_else(|e| {
             log::error!(target: "pidroid::agent", "dialog {n} of {task_id} leaves no entry in the chat: {e}");
             None
@@ -5844,7 +5858,7 @@ async fn deliver_dialogs(
     model_awaited: bool,
 ) {
     futures::future::join_all(dialogs.iter().map(|d| async move {
-        let end = DialogEnd::of(d.action.clone(), d.at_ms);
+        let end = DialogEnd::of(d.action.clone(), d.at_ms, d.zone.clone());
         tell_dialog(settings, parts, &d.task_id, d.n, &end, model_awaited).await;
     }))
     .await;

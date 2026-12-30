@@ -70,7 +70,8 @@ answer. Everything hangs on that point. It builds on the waiting record (`2026-1
 
 1. Walk the components reachable from `root`, in order. Take each input (`TextField`, `CheckBox`, `ChoicePicker`,
    `Slider`, `DateTimeInput`) whose `value` is exactly `{"@path": P}`, where the tapped button's context has an entry
-   that is exactly `{"@path": P}`. The value is that context entry's.
+   that is exactly `{"@path": P}`. The value is that context entry's. A prefilled field inside `Tabs` or a `Modal`
+   counts only if its value changed.
 2. Every other context value is ignored: literals, function calls, whole objects, and paths that no field shows. So
    an extension cannot put words the user never saw into the user's bubble.
 3. The button's label is shown when there are no such fields, or when more than one button of the surface carries
@@ -78,6 +79,7 @@ answer. Everything hangs on that point. It builds on the waiting record (`2026-1
    text.
 4. A button with an icon and no text gets a fixed line in PiDroid's words.
 5. A field inside a list template is left out; relative paths are not resolved.
+6. An answer with no button id is refused like an unknown id (dismissal keeps its own path).
 
 For `ask_user` this gives the option's text for a tap on an option, and the typed text for Send, with no knowledge
 of `ask_user`.
@@ -105,7 +107,7 @@ the answer once in this conversation, in the tool's result):
 - `at`: the time of the answer from Rust's clock, since an entry without `model` has no time of its own.
 
 Values are in a readable form: a `ChoicePicker`'s option labels and not its values, yes or no for a `CheckBox`, a
-date as the app shows dates. A single field is stored and drawn as the value alone. Question, labels and values go
+date and time as `2026-12-31 14:30` (the picked time, in the phone's zone when the user answered). A single field is stored and drawn as the value alone. Question, labels and values go
 through `ext::proposal::clean` line by line, keeping real line breaks. A label is one line, cut, and drawn apart
 from its value, so a label cannot fake a second line of the answer.
 
