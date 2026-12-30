@@ -4,7 +4,7 @@
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use rquickjs::{Ctx, Exception, Function, Object};
+use rquickjs::{Array, Ctx, Exception, Function, Object};
 
 /// Adds `systemZone`, `zoneInfo` and `zoneNames` to the natives `n`.
 pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
@@ -90,7 +90,7 @@ fn name_of(tz: &TimeZone) -> String {
 
 /// `[canonical name, offset]` of the zone `name` at `ms` since the epoch, the offset in seconds east of UTC. An
 /// unknown name is a `RangeError`. An instant outside jiff's years takes the offset at the nearest end.
-fn zone_info(ctx: Ctx<'_>, name: String, ms: f64) -> rquickjs::Result<(String, i32)> {
+fn zone_info<'js>(ctx: Ctx<'js>, name: String, ms: f64) -> rquickjs::Result<Array<'js>> {
     let Some(tz) = lookup(&name) else {
         return Err(Exception::throw_range(
             &ctx,
@@ -104,7 +104,10 @@ fn zone_info(ctx: Ctx<'_>, name: String, ms: f64) -> rquickjs::Result<(String, i
     // `as` saturates, and NaN becomes 0.
     let at =
         Timestamp::from_millisecond((ms as i64).clamp(min, max)).unwrap_or(Timestamp::UNIX_EPOCH);
-    Ok((name_of(&tz), tz.to_offset(at).seconds()))
+    let pair = Array::new(ctx.clone())?;
+    pair.set(0, name_of(&tz))?;
+    pair.set(1, tz.to_offset(at).seconds())?;
+    Ok(pair)
 }
 
 /// Every zone name the platform's rules hold, sorted.
