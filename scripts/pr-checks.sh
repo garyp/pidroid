@@ -11,6 +11,7 @@ STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-q
 usage() {
   printf '%s\n' \
     "usage: scripts/pr-checks.sh                 run the PR checks the branch's changes need (against origin/main)" \
+    "       scripts/pr-checks.sh --apk           run them and build the emulator journeys' debug APK beside them" \
     "       scripts/pr-checks.sh --list          print those jobs without running them" \
     "       scripts/pr-checks.sh --filters PATH... print each path, a tab, and the ci-filters.yml filters it matches" \
     "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
@@ -210,6 +211,47 @@ rust_env() {
   export PIDROID_MIN_FREE_GB="${PIDROID_MIN_FREE_GB:-0}"
 }
 
+# --apk: the debug APK for an emulator run (x86_64), built in the background once the Rust job has
+# built runtime-js, so that both read one tree and neither rewrites it under the other: the APK build
+# skips the npm build, and the Flutter job skips its `npm ci`. Started any earlier, `npm ci` removes
+# node_modules under the APK build. Without a Rust job it starts after the checks.
+APK="" APK_PID="" APK_LOG="" APK_RC=""
+start_apk() {
+  APK_LOG="$(mktemp "${TMPDIR:-/tmp}/pidroid-apk.XXXXXX")"
+  echo "===== debug APK: building in the background, log in $APK_LOG ====="
+  (
+    # The lock of scripts/emulator-selftest.sh's APK build; fd 9 is closed for what runs under it,
+    # so that no Gradle daemon keeps it.
+    mkdir -p "$ROOT/ui/android/app/build"
+    exec 9>"$ROOT/ui/android/app/build/emulator-selftest.lock"
+    flock 9
+    cd "$ROOT/ui"
+    flutter pub get 9>&-
+    cd android
+    ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleDebug 9>&-
+  ) >"$APK_LOG" 2>&1 &
+  APK_PID=$!
+}
+
+# Waits for the APK build, if one is running, and keeps its exit status in APK_RC.
+wait_apk() {
+  [ -n "$APK_PID" ] && [ -z "$APK_RC" ] || return 0
+  echo "===== debug APK: waiting for the build ====="
+  if wait "$APK_PID"; then APK_RC=0; else APK_RC=$?; fi
+}
+
+# Runs on every exit, a failed check included, so that no build is left running into the next run.
+report_apk() {
+  [ -n "$APK_PID" ] || return 0
+  wait_apk
+  if [ "$APK_RC" != 0 ]; then
+    tail -n 40 "$APK_LOG" >&2
+    echo "FAIL: the debug APK build failed: $APK_LOG" >&2
+    exit 1
+  fi
+  echo "===== debug APK built: ui/android/app/build/outputs/apk/debug/app-debug.apk ====="
+}
+
 # Runs one job or step. Each body is a subshell, so its directory and variables stay in it; `set -e`
 # holds inside as long as no caller tests the result.
 run() {
@@ -246,6 +288,7 @@ run() {
       run rust-runtime-js
       # CI runs these in the Rust job when runtime-js is affected too; a job named by hand runs them.
       if [ -n "${js-1}" ]; then run rust-runtime-js-checks; fi
+      if [ -n "$APK" ]; then PIDROID_JS_BUILT=1 start_apk; fi
       run rust-build
       run rust-build-tests
       run rust-quick-tier
@@ -282,7 +325,7 @@ run() {
       npm test
       npm run intl-audit
     ) ;;
-    flutter-catalogs) (cd "$ROOT/runtime-js"; npm ci; npm run catalogs) ;;
+    flutter-catalogs) (cd "$ROOT/runtime-js"; [ -n "$APK_PID" ] || npm ci; npm run catalogs) ;;
     flutter-checks) (
       # Otherwise only a `ui` emulator run reads shards.txt.
       "$ROOT/scripts/emulator-selftest.sh" --check-shards
@@ -323,6 +366,7 @@ run() {
       done
     ) ;;
     kotlin)
+      wait_apk # one Gradle build of ui/android at a time
       run kotlin-setup
       run kotlin-tests
       ;;
@@ -334,6 +378,12 @@ run() {
 }
 
 LIST=0
+if [ "${1:-}" = --apk ]; then
+  APK=1
+  shift
+  # The build beside the checks is safe only in the order of the jobs a run picks itself.
+  if [ $# -gt 0 ]; then usage >&2; exit 2; fi
+fi
 case "${1:-}" in
   -h | --help) usage; exit 0 ;;
   --self-check)
@@ -366,7 +416,7 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${PIDROID_PR_CHECKS_IN_MISE:-}" ] && [ 
   if command -v mise >/dev/null; then
     export MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 CI=true PIDROID_PR_CHECKS_IN_MISE=1
     cd "$ROOT"
-    exec mise exec -- "$ROOT/scripts/pr-checks.sh" "$@"
+    exec mise exec -- "$ROOT/scripts/pr-checks.sh" ${APK:+--apk} "$@"
   fi
 fi
 
@@ -383,9 +433,12 @@ echo "PR checks for $(git -C "$ROOT" rev-parse --short HEAD): ${jobs:-none}"
 if grep -qE '^(ui/lib|runtime-js/src)/' <<<"$files"; then
   echo "NOTE: if this changes text, layout or approval cards, run the matching device journeys:"
   echo "      docs/agent-memory/journey-subsets.md"
+  [ -n "$APK" ] || echo "      scripts/pr-checks.sh --apk builds their debug APK beside the checks."
 fi
 [ "$LIST" = 1 ] && exit 0
 if ! git -C "$ROOT" diff --quiet HEAD; then echo "NOTE: uncommitted changes are included"; fi
 self_check
+trap report_apk EXIT
 for name in $jobs; do run "$name"; done
 echo "===== PR checks passed: ${jobs:-none needed} ($(git -C "$ROOT" rev-parse --short HEAD)) ====="
+if [ -n "$APK" ] && [ -z "$APK_PID" ]; then start_apk; fi
