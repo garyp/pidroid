@@ -309,16 +309,23 @@ const PLAIN_PHASES = new Map([
   ["Compressing objects", "Preparing"],
   ["Writing objects", "Sending"],
   ["Receiving objects", "Receiving"],
+  ["Linking deltas", "Sorting"],
   ["Resolving deltas", "Unpacking"],
   ["Writing the index", "Saving"],
   ["Analyzing workdir", "Finding files"],
   ["Updating workdir", "Writing files"],
 ]);
 
-/** Progress as it follows the folder on the call's row: "· Receiving 45%". */
-function said(phase: string, loaded: number, total: number | undefined): string {
+/** From this many on, a percent can take half a minute, so the count is shown too. */
+const COUNTED = 1_000_000;
+
+/** Progress as it follows the folder on the call's row: "· Receiving 45%", or "· Receiving 45% (5,412,007 of 12,026,791)". */
+export function said(phase: string, loaded: number, total: number | undefined): string {
   const words = `· ${PLAIN_PHASES.get(phase) ?? phase}`;
-  return total ? `${words} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : words;
+  if (!total) return words;
+  const n = Math.min(loaded, total);
+  const counted = (count: number): string => String(count).replace(/\B(?=(\d{3})+$)/g, ",");
+  return `${words} ${Math.floor((100 * n) / total)}%${total < COUNTED ? "" : ` (${counted(n)} of ${counted(total)})`}`;
 }
 
 /**
@@ -474,7 +481,8 @@ const tool = defineTool({
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `statusMatrix` lists only the files that changed, not every file: one it leaves out is " +
     "unchanged. `clone` needs `url`, " +
-    "refuses a folder that already has files, and defaults to one branch and depth 1. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. `depth: 0` clones the whole history: for a large repository that takes far longer and " +
+    "far more storage, up to hours, and starts again from nothing when it is interrupted, so ask for it only when the history is needed. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
     "branch moves, and one that was stopped can be run again; with `abortOnConflict: false` `merge` and `cherryPick` write conflicts out, " +
     "and `abortMerge` undoes that. When such a call was stopped, `abortMerge` leaves files the merge had already written: run the same call again first, then `abortMerge`. `stash` works up to 10,000 files. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
@@ -554,6 +562,7 @@ const tool = defineTool({
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
         options.depth ??= 1;
+        if (options.depth === 0) delete options.depth;
         const clone = async (): Promise<unknown> => {
           tell("Connecting", 0);
           await git.clone({ ...base, ...options, noCheckout: true } as any);

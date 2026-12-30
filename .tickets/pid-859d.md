@@ -1,6 +1,6 @@
 ---
 id: pid-859d
-status: in_progress
+status: closed
 deps: []
 links: [pid-5sk5]
 created: 2026-12-28T16:04:21Z
@@ -16,3 +16,9 @@ The git tool refuses a pack of more than 1,500,000 objects from its header (docs
 
 The full history of torvalds/linux clones, or stops only for lack of storage, without restarting the runtime.
 
+
+## Notes
+
+**2026-12-30T14:39:09Z**
+
+The full history of torvalds/linux clones on a desktop: 12,226,791 objects in 54 min, 168 MiB at most, with an index the same as git's. Numbers in docs/superpowers/plans/2026-12-29-files-and-git-scale-with-storage.md, section 2 D. Not run on an emulator or a phone.

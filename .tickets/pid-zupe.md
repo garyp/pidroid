@@ -16,3 +16,9 @@ Follow-up to pid-b99w. A shallow clone works, but the git tool pauses only betwe
 
 A full fetch of garyp/pidroid completes on the device, or fails with a message that says why, leaving the repository usable.
 
+
+## Notes
+
+**2026-12-30T14:39:09Z**
+
+Since pid-859d a clone takes the whole history of any repository without outlasting the slice (Linux, 12 million objects, on a desktop; 3 million with a slice of 500 ms), and a fetch uses the same code. Left open for the check on a device.

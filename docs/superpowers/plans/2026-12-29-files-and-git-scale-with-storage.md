@@ -174,6 +174,22 @@ OD-34 (nothing here needs a network but git's own remotes), OD-8.
   enough unless the history is needed. A clone cannot resume: if Android ends the app after an hour, it starts again
   from nothing.
 - The columns need writes at an offset, so D needs A's `FileHandle`.
+- **As built (2026-12-30).** Two tables and not eight, since what is used together is then one page: entries (offset, CRC,
+  base, id: 36 bytes a row) and links (first child, next child, counts: 16 bytes). Rows are sorted whole and not their
+  numbers, because a lookup of each row afterwards would be a read each: the index, the deltas that name their base by
+  id, and what is found for them all use `sortRows`. A part that does not fit in memory is split by the next byte, and
+  rows that are all alike are copied. The pack is read in 32 KiB pages with 16 MiB of cache: a read costs about 0.3 ms
+  whatever its size, and git/git takes 59,000 with these, and 82,000 with 16 KiB and 8 MiB. Making the tree is a phase
+  of its own ("Sorting"). Files of a running job are kept when another looks for old temporary ones, because the pack
+  is not written to for as long as it is unpacked. `clone` takes `depth: 0` for the whole history: it had no way to ask.
+- **Measured (2026-12-30,** desktop, 4 cores, release build without LTO, a loopback server, the real packs from GitHub).
+  Linux, 12,226,791 objects of which 9,900,562 deltas, 6.8 GB: 3,230 s with the checkout of its files (receiving 7 min,
+  linking 4, unpacking 39, index 3, checkout 1), process peak 168 MiB, 7.6 GB of storage at most while unpacking. A
+  second run with 32 MiB of pack cache took 3,673 s and 201 MiB; its index was the one git makes, byte for byte, and
+  `fsck --connectivity-only`, `log` (0.3 s) and `status` (31 s) passed. git/git, 427,041 objects: 75 to 81 s and 85 MiB.
+  In a test build git/git took 175 s, and 160 s on `main`; that was before the larger pages, which saved 6 s of 81 in
+  a release build. Of git/git's unpacking a third was reading the pack and a third applying deltas in JavaScript.
+  Nothing here was extrapolated. A phone was not measured.
 
 ## 3. New surface
 
@@ -214,7 +230,8 @@ measurement, and has a ticket under the epic pid-4lgq. **A PR that adds, changes
 | `updateIndex`, and `core.autocrlf` repositories: the same | heap, CPU slice | The same | pid-9szg |
 | Merging a text file both sides changed: lines, and lines that match in many places | heap | C3 measures it in QuickJS (section 2, C). Past it the file is a conflict, not a refusal | pid-w1qd |
 | Clone's checkout: 1,000,000 files, 32 MiB of names | heap | About 80 bytes a file. Next step: C's walk in place of its tables | pid-zpas |
-| One object from a delta: 2 GiB | storage and CPU, against a hostile pack | 1 KB can ask for any size. git makes no deltas for files over 512 MB. The 4 GiB for all temporary files goes in D: the storage reserve takes its place | pid-7ej0 |
+| One object from a delta: 2 GiB | storage and CPU, against a hostile pack | 1 KB can ask for any size. git makes no deltas for files over 512 MB. For all of the temporary files together the storage reserve is the limit | pid-7ej0 |
+| 2,147,483,647 objects in one pack | the tables number objects in 32 bits | Not reachable in practice: Linux, with 12,226,791, is 180 times smaller, and so many would take over 140 GB of tables. git's own index ends at 4,294,967,295. Below it, storage and time are the limits: about 70 bytes an object of temporary files, with 128 MiB of memory at most for a pack of any size | none |
 | GitHub: 100 MB for a file, 2 GB for a push | GitHub's, and the message says so | Not ours | none |
 
 

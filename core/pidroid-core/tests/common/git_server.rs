@@ -31,9 +31,9 @@ impl GitServer {
         GitServer::with_args(&["large"])
     }
 
-    /// A server that also has a repository `largest`, whose pack has the most objects PiDroid takes.
-    pub fn start_largest() -> GitServer {
-        GitServer::with_args(&["largest"])
+    /// A server that also has a repository `largest`, whose pack has `objects` objects.
+    pub fn start_largest(objects: usize) -> GitServer {
+        GitServer::with_args(&[&format!("largest={objects}")])
     }
 
     /// A server whose repository also holds a small-on-the-wire object too large for the

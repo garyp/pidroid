@@ -57,19 +57,27 @@ export class Pages {
     return p.subarray(at - n * this.page, end - n * this.page);
   }
 
-  private async load(n: number): Promise<Uint8Array> {
-    let p = this.cache.get(n);
+  /** Page `n`. Those after it up to `last` that are not cached either are read with it. */
+  private async load(n: number, last = n): Promise<Uint8Array> {
+    const p = this.cache.get(n);
     if (p !== undefined) {
       // The least recently used page goes first.
       this.cache.delete(n);
       this.cache.set(n, p);
       return p;
     }
-    if (this.cache.size >= this.pages) this.cache.delete(this.cache.keys().next().value as number);
-    p = must(await this.reader.read(n * this.page, this.page, this.context));
-    if (p.length !== Math.min(this.page, this.size - n * this.page)) throw new Error("A file changed while it was read.");
-    this.cache.set(n, p);
-    return p;
+    let to = n + 1;
+    while (to <= last && to - n < this.pages && !this.cache.has(to)) to++;
+    const start = n * this.page;
+    const got = must(await this.reader.read(start, (to - n) * this.page, this.context));
+    if (got.length !== Math.min(to * this.page, this.size) - start) throw new Error("A file changed while it was read.");
+    for (let k = to - 1; k >= n; k--) {
+      if (this.cache.size >= this.pages) this.cache.delete(this.cache.keys().next().value as number);
+      // A page of several is a copy, so that it does not hold the others in memory.
+      const at = (k - n) * this.page;
+      this.cache.set(k, to === n + 1 ? got : got.slice(at, at + this.page));
+    }
+    return this.cache.get(n) as Uint8Array;
   }
 
   /** The bytes `[at, end)`, fewer past the end of the file. */
@@ -81,7 +89,7 @@ export class Pages {
     if (first === last) return (await this.load(first)).subarray(at - first * this.page, end - first * this.page);
     const out = new Uint8Array(end - at);
     for (let n = first; n <= last; n++) {
-      const p = await this.load(n);
+      const p = await this.load(n, last);
       const from = Math.max(at, n * this.page);
       out.set(p.subarray(from - n * this.page, Math.min(end, (n + 1) * this.page) - n * this.page), from - at);
     }
@@ -122,10 +130,50 @@ const STALE_MS = 3_600_000;
 /** A path for a file that gets its place in the work tree when it is whole. */
 export const temporaryFile = (gitdir: string): string => `${gitdir}/${TEMPORARY}file_${Math.random().toString(36).slice(2, 12)}`;
 
+/** Temporary files of a job that can take longer than `STALE_MS`, some of which it does not write to for as long. */
+export const inUse = new Set<{ readonly path: string }>();
+
 /** Removes the temporary files that a killed command left in `dir`, whose names start with `prefix`. */
 export async function removeStale(env: ExecutionEnv, context: Context, dir: string, prefix = TEMPORARY): Promise<void> {
   for (const e of must(await env.listDir(dir, context))) {
-    if (e.name.startsWith(prefix) && e.kind === "file" && Date.now() - e.mtimeMs > STALE_MS) await env.remove(e.path, { force: true }, context);
+    if (!e.name.startsWith(prefix) || e.kind !== "file" || Date.now() - e.mtimeMs <= STALE_MS) continue;
+    if (![...inUse].some(file => file.path === e.path)) await env.remove(e.path, { force: true }, context);
+  }
+}
+
+/** Makes an empty file for what is not to be written to `/shared`, and gives its path. */
+async function sharedTemporary(env: ExecutionEnv, context: Context): Promise<string> {
+  const path = must(await env.createTempFile({ prefix: SHARED_TEMPORARY }, context));
+  await removeStale(env, context, path.slice(0, path.lastIndexOf("/")), SHARED_TEMPORARY);
+  return path;
+}
+
+/** A temporary file at `path`, or on the device's own storage when that is in `/shared`, read and written at any offset. */
+export class Scratch {
+  private made = false;
+  constructor(
+    private readonly env: ExecutionEnv,
+    public path: string,
+    private readonly context: Context,
+  ) {}
+
+  /** Makes the file. */
+  async open(): Promise<FileHandle> {
+    const { env, context } = this;
+    if (isShared(this.path)) {
+      this.path = await sharedTemporary(env, context);
+      this.made = true;
+    } else {
+      this.made = true;
+      must(await env.writeFile(this.path, new Uint8Array(0), context));
+    }
+    return envFs(env, context).promises.open(this.path, "r+");
+  }
+
+  /** Removes it, even after Stop. */
+  async discard(): Promise<void> {
+    if (this.made) await this.env.remove(this.path, { force: true }, withoutAbortSignal(this.context));
+    this.made = false;
   }
 }
 
@@ -182,9 +230,8 @@ export class Output {
     this.n = 0;
     if (this.file === undefined) {
       if (this.shared) {
-        this.path = must(await this.env.createTempFile({ prefix: SHARED_TEMPORARY }, this.context));
+        this.path = await sharedTemporary(this.env, this.context);
         this.made = true;
-        await removeStale(this.env, this.context, this.path.slice(0, this.path.lastIndexOf("/")), SHARED_TEMPORARY);
       }
       // `writeFile`, which writes a small file, makes the folder too.
       else must(await this.env.createDir(this.path.slice(0, this.path.lastIndexOf("/")), { recursive: true }, this.context));
