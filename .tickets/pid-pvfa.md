@@ -26,3 +26,7 @@ Did not reproduce on 2026-12-30 (main 7631d37f, or c2ea8df7 with 3 runs): all pa
 **2026-12-30T13:10:25Z**
 
 stop_ends_a_clone_in_each_phase also failed once in 22 runs on the folder being left behind (src/d1). A second cause, fixed: a stopped VFS write answers at once while the host still carries it out (vfs-env.ts, hostCallUntil), so the clone's cleanup could remove the folder before a late write made its parents again. checkout.ts no longer hands the stop signal to the checkout's writes; its pauses stop it. The pack being received is still written with the signal (one write at a time, through an open handle).
+
+**2026-12-30T15:17:51Z**
+
+2026-12-30: git_tool::merges_the_largest_text_it_takes also failed once with Runtime(CpuBudgetExceeded) in scripts/pr-checks.sh's rust-affected job (555 tests at once, PR 466 branch); it passed 3 of 3 runs alone. The branch did not yet have the shorter isomorphic-git stretches from #468.
