@@ -36,7 +36,6 @@ use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
-use crate::datadir::diff_cache_dir;
 use crate::ext::proposal::proposal_origin;
 use crate::review::Origin;
 use crate::runtime::{json_host_fn, HostFn};
@@ -333,6 +332,21 @@ impl SourceProposals {
         drop(slot);
         self.changed();
         Ok(Published::Shown)
+    }
+
+    /// Replaces the waiting card of the same id with `card`; nothing when that one no longer waits.
+    pub(crate) fn recard(&self, card: SourceCard) -> Result<(), String> {
+        let mut slot = self.lock();
+        let Some(pending) = slot.pending.as_mut().filter(|p| p.card.id == card.id) else {
+            return Ok(());
+        };
+        if let Some(store) = &self.store {
+            store.recard(&card).map_err(not_saved)?;
+        }
+        pending.card = Arc::new(card);
+        drop(slot);
+        self.changed();
+        Ok(())
     }
 
     /// Whether no newer proposal replaced the one of ticket `seq`.

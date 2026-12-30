@@ -578,6 +578,8 @@ impl App {
         .await
         .map_err(|e| AppError::Failed(e.to_string()))?;
         match of.kind.as_str() {
+            // Making the own-code diff again brings its card up to date.
+            "review" if self.own_code_spool(&of.id, Some(&digest)).await?.is_some() => {}
             "review" => {
                 let (store, review, _) = self.paged_review(&of.id).await?;
                 if review.state == State::Waiting {
@@ -600,13 +602,15 @@ impl App {
     }
 
     /// [`App::diff_spool`] of the own-code card `id`; `None` when no own-code card of that id waits. A diff that cannot
-    /// be made again as the card names it is against code that does not run, and the card is withdrawn.
+    /// be made again as the card names it is against code that does not run, and the card is withdrawn. A card that does
+    /// not say what the diff holds (a file the process died comparing is left out until it is compared again) is brought
+    /// up to date.
     async fn own_code_spool(
         &self,
         id: &str,
         digest: Option<&str>,
     ) -> Result<Option<Spool>, AppError> {
-        let (card, staged) = {
+        let (mut card, staged) = {
             // Not held while files are compared.
             let slot = self.slot().await;
             let proposals = self.running(&slot)?.source_proposals();
@@ -625,15 +629,35 @@ impl App {
             return Err(replaced());
         }
         let root = self.cfg.agent.data_dir.clone();
-        let named = card.diff_digest;
-        let spool = tokio::task::spawn_blocking(move || own_spool(&root, &staged, &named))
-            .await
-            .map_err(|e| AppError::Failed(e.to_string()))??;
-        if spool.is_none() {
+        let named = card.diff_digest.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            let Some(spool) = own_spool(&root, &staged, &named)? else {
+                return Ok(None);
+            };
+            let preview = spool.preview(PREVIEW_ROWS).map_err(storage_error)?;
+            Ok::<_, AppError>(Some((spool, preview)))
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))??;
+        let Some((spool, preview)) = made else {
             self.withdraw_stale_proposal().await;
             return Err(replaced());
+        };
+        let preview: Vec<CardRow> = preview.into_iter().map(Into::into).collect();
+        let summary = spool.summary();
+        if (card.diff_rows, card.diff_unreadable, &card.preview)
+            != (summary.rows, summary.unreadable, &preview)
+        {
+            card.diff_rows = summary.rows;
+            card.diff_unreadable = summary.unreadable;
+            card.preview = preview;
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .source_proposals()
+                .recard(card)
+                .map_err(AppError::Failed)?;
         }
-        Ok(spool)
+        Ok(Some(spool))
     }
 
     /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A

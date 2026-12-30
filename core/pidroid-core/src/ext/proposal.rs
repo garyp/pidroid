@@ -148,6 +148,16 @@ pub struct CardRow {
     pub continued: bool,
 }
 
+impl From<diff::Row> for CardRow {
+    fn from(r: diff::Row) -> Self {
+        CardRow {
+            kind: r.kind.into(),
+            text: r.text,
+            continued: r.continued,
+        }
+    }
+}
+
 /// The tool call a proposal came from: the card also shows under it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalAnchor {
@@ -404,11 +414,7 @@ pub(crate) fn card_diff(
         Ok((rows, spool)) => CardDiff {
             preview: rows
                 .into_iter()
-                .map(|r| CardRow {
-                    kind: r.kind.into(),
-                    text: r.text,
-                    continued: r.continued,
-                })
+                .map(CardRow::from)
                 .collect(),
             rows: spool.summary().rows,
             digest: spool.summary().digest.clone(),

@@ -763,3 +763,43 @@ async fn an_earlier_releases_proposal_is_withdrawn() {
         within("shutdown", app.shutdown()).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn the_card_follows_a_file_the_app_died_comparing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(dir.path(), vec![propose_call("a big file")], false).await;
+    // Big enough to be guarded.
+    let big = "\n".repeat(290_000);
+    let work = common::working_copy(dir.path());
+    std::fs::write(work.join("runtime-js/src/big.ts"), &big).unwrap();
+    common::git(&work, &["add", "runtime-js/src/big.ts"]);
+    common::git(&work, &["commit", "-q", "-m", "A big file"]);
+    let mark = async || {
+        app.with_agent(async |a| a.extensions().debug_mark_diff("src/big.ts", big.as_bytes()))
+            .await
+            .unwrap()
+    };
+    mark().await;
+    step(&app).await;
+    let c = card(&app).await;
+    assert_eq!(c.diff_unreadable, 1);
+
+    app.retry_diff(diff_of(&c.id), c.diff_digest.clone())
+        .await
+        .unwrap();
+    inbox_until(&app, "the card to follow", |i| {
+        source(i).is_some_and(|r| r.diff_unreadable == 0)
+    })
+    .await;
+    let e = answer(&app, &c, true).await.unwrap_err();
+    assert!(e.to_string().contains("changed since you saw it"), "{e}");
+
+    // It dies while the diff is made again for the screen: the card says so too.
+    mark().await;
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    app.diff_summary(diff_of(&c.id)).await.unwrap();
+    inbox_until(&app, "the card to follow again", |i| {
+        source(i).is_some_and(|r| r.diff_unreadable == 1)
+    })
+    .await;
+}

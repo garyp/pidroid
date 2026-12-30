@@ -177,6 +177,15 @@ impl ProposalStore {
         })
     }
 
+    /// Replaces the waiting card with `card`, which is of the same proposal.
+    pub fn recard(&self, card: &SourceCard) -> Result<(), PolicyError> {
+        let body = json(card)?;
+        self.policy.with_tx(|tx| {
+            let stored = review::get(tx, &card.id)?.ok_or_else(not_stored)?;
+            review::recard(tx, &card.id, &body, &stored.base)
+        })
+    }
+
     /// Records the user's Install of card `id`.
     pub fn approve(&self, id: &str) -> Result<(), PolicyError> {
         self.policy.with_tx(|tx| {
