@@ -164,8 +164,7 @@ void main() {
     gateway.inboxController.add(
       inboxOf(
         approvals: [fsApproval()],
-        reviews: [updateProposal()],
-        source: sourceProposal(),
+        reviews: [updateProposal(), sourceReview()],
         skills: [_skill],
         notices: const [_notice],
       ),

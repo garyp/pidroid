@@ -36,7 +36,11 @@ pub fn as_2_5_0(policy: &Path) {
                  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT NOT NULL, digest TEXT NOT NULL,
                  card_json TEXT NOT NULL, tests_stamp TEXT NOT NULL, created_ms INTEGER NOT NULL);
              INSERT INTO ext_proposals
-                 SELECT id, item, version, digest, card_json, stamp, created_ms FROM reviews;
+                 SELECT id, item, version, digest, card_json, stamp, created_ms FROM reviews WHERE kind = 'extension';
+             CREATE TABLE source_proposals (
+                 slot INTEGER PRIMARY KEY CHECK (slot = 1), state TEXT NOT NULL, description TEXT NOT NULL,
+                 commit_id TEXT NOT NULL, digest TEXT NOT NULL, based_on INTEGER, base_commit TEXT NOT NULL,
+                 messages_json TEXT NOT NULL, outside_src INTEGER NOT NULL, card_id TEXT, card_json TEXT);
              DROP TABLE reviews;
              DROP TABLE review_notes;
              ALTER TABLE approvals ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;

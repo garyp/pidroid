@@ -27,6 +27,10 @@ The own-code journeys pass unchanged on the shared review, and an update keeps o
 
 The own-code approval card still cuts diffs at 3,000 lines; when it moves to the shared review card it uses the paged diff (review/diff.rs) so nothing is cut (product manager, 2026-12-30).
 
+**2026-12-30T04:00:10Z**
+
+Built on claude/project-thread-26u800; emulator journeys (plan Task 5), screenshots and code review still to do before closing.
+
 **2026-12-30T05:08:10Z**
 
 The own-code card also still cuts commit messages (20 messages, 200 characters each; core/pidroid-core/src/jsbuild/card.rs). pid-c4ex leaves that to this ticket: the shared review card should show them whole or say what is left out.
@@ -34,3 +38,7 @@ The own-code card also still cuts commit messages (20 messages, 200 characters e
 **2026-12-30T06:00:54Z**
 
 From pid-c4ex: core/jsbuild/card.rs still cuts without saying so (MAX_PATH_CHARS, MAX_SMOKE_DETAIL_CHARS, MAX_MESSAGE_CHARS; proposal.rs MAX_MESSAGES commit messages). pid-c4ex leaves these to this work, or they need a follow-up ticket.
+
+**2026-12-30T07:26:40Z**
+
+Emulator (2026-12-30): own-code journeys pass on the shared review; an update from a v2.5.0 debug build with a waiting proposal drops it with the notice. Screenshots in /mnt/project-files/own-code-review-card-2.6.0/. Code review and product acceptance are still to do.

@@ -11,19 +11,23 @@ use std::sync::Arc;
 use gix::ObjectId;
 
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::card;
+use super::card::{card, diff_sides};
 use super::generations::GenerationStore;
 use super::git;
 use super::proposal::{
-    commit_overlay, left_out, load_effective, ProposedCommit, SourceProposals, StagedSource,
+    commit_overlay, is_current_on_disk, left_out, load_effective, ProposedCommit, Published,
+    SourceProposals, StagedSource,
 };
 use super::proposal_store::{Row, State};
 use super::repo::store_dir;
 use super::source::BaseTree;
 use crate::policy::PolicyError;
+use crate::review::diff;
 
 /// What the user is told when a stored proposal cannot be taken back. Rust's own text.
-const CHANGED: &str = "PiDroid's source changed after a code change was proposed, so that proposal was dropped. Ask the assistant to propose it again.";
+pub(crate) const CHANGED: &str = "PiDroid's source changed after a code change was proposed, so that proposal was dropped. Ask the assistant to propose it again.";
+/// As [`CHANGED`], for a proposal an earlier release was waiting on when PiDroid was updated.
+pub(crate) const UPDATED: &str = "PiDroid was updated, and the change was made for the version before. Ask the assistant to propose it again.";
 const UNREADABLE: &str = "A proposed code change could not be read back after PiDroid restarted, so it was dropped. Ask the assistant to propose it again.";
 const FAILED: &str = "A proposed code change did not pass its checks when PiDroid ran them again, so it was dropped. Ask the assistant to propose it again.";
 const GAVE_UP: &str = "PiDroid could not check a proposed code change after several tries, so it was dropped. Ask the assistant to propose it again.";
@@ -62,6 +66,17 @@ pub(crate) fn recover(
             };
         }
     };
+    let installed = |digest: &str, of: Option<u64>| {
+        GenerationStore::peek_or_empty(root)
+            .list()
+            .iter()
+            .any(|g| of.is_none_or(|id| g.id == id) && g.meta.snapshot_digest == digest)
+    };
+    // An earlier release's proposal cannot be taken back. Any generation counts as installing it: an update may have
+    // carried the change over and made another one active.
+    if row.legacy {
+        return drop_stored((!installed(&row.digest, None)).then_some(UPDATED));
+    }
     let eff = match load_effective(root) {
         Ok(eff) => eff,
         // Left stored: the next start may read the installed source.
@@ -72,11 +87,10 @@ pub(crate) fn recover(
     };
     if row.base_commit != eff.manifest.repo_commit || row.based_on != eff.generation {
         // The process can end between installing the change and dropping its row: that one is done.
-        let installed = GenerationStore::peek_or_empty(root)
-            .list()
-            .iter()
-            .any(|g| Some(g.id) == eff.generation && g.meta.snapshot_digest == row.digest);
-        return drop_stored((!installed).then_some(CHANGED));
+        let done = eff
+            .generation
+            .is_some_and(|id| installed(&row.digest, Some(id)));
+        return drop_stored((!done).then_some(CHANGED));
     }
     let (state, card) = (row.state, row.card.clone());
     let store_repo = match git::open_isolated(&store_dir(root)) {
@@ -112,17 +126,35 @@ fn read_back(
         return Err("its files are not the ones that were proposed".into());
     }
     Ok(StagedSource {
+        id: row.id,
+        origin: row.origin,
         description: row.description,
         proposed: Arc::new(ProposedCommit {
             overlay,
             digest,
             commit: row.commit,
             messages: row.messages,
+            unlisted_commits: row.unlisted_commits,
             outside_src: row.outside_src,
         }),
         based_on: row.based_on,
         base_commit: row.base_commit,
     })
+}
+
+/// The two sides of `staged`'s diff against the source installed now ([`diff_sides`]). It reads and hashes the installed
+/// files.
+pub(crate) fn proposal_sides(
+    root: &Path,
+    staged: &StagedSource,
+) -> Result<(diff::Files, diff::Files), String> {
+    let (base, effective) = base_tree(root)?;
+    let candidate = staged
+        .proposed
+        .overlay
+        .apply(&base)
+        .map_err(|e| format!("the edits do not apply to the base: {e}"))?;
+    Ok(diff_sides(&effective.tree, &candidate))
 }
 
 /// The installed base's whole tree.
@@ -181,25 +213,37 @@ pub(crate) async fn evaluate_again(
         }
     };
     let Unfinished { seq, staged } = &unfinished;
+    if !is_current_on_disk(staged, root) {
+        return Again::Done(proposals.abandon(*seq).then_some(CHANGED));
+    }
     let report = evaluate(env, root, staged, &base).await;
     if report.retryable {
         return Again::Retry(unfinished);
     }
     let built = match report.failure_text() {
         Some(why) => Err(why),
-        None => {
-            card(staged, &effective.tree, &base, &report, &staged.base_commit).map(|mut card| {
-                card.leaves_out =
-                    left_out(root, &effective.manifest, &staged.proposed).map(|(left, _)| left);
-                card
-            })
-        }
+        None => card(
+            staged,
+            &effective.tree,
+            &base,
+            &report,
+            &staged.base_commit,
+            root,
+        )
+        .map(|mut card| {
+            card.leaves_out =
+                left_out(root, &effective.manifest, &staged.proposed).map(|(left, _)| left);
+            card
+        }),
     };
     match built {
-        Ok(built) => match proposals.publish(*seq, built, report) {
-            Ok(_) => Again::Done(None),
-            Err(_) => Again::Retry(unfinished),
-        },
+        Ok(built) => {
+            match proposals.publish(*seq, built, report, |s| is_current_on_disk(s, root)) {
+                Ok(Published::Stale) => Again::Done(Some(CHANGED)),
+                Ok(Published::Shown | Published::Replaced) => Again::Done(None),
+                Err(_) => Again::Retry(unfinished),
+            }
+        }
         Err(why) => {
             log::warn!(target: "pidroid::jsbuild", "the proposed change did not pass again: {why}");
             Again::Done(proposals.abandon(*seq).then_some(FAILED))

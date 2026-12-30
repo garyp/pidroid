@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::{card, LeftOut, SourceCard};
+use super::card::{card, new_id, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{hex_sha256, Overlay, OverlayEntry, OverlayError};
@@ -36,6 +36,8 @@ use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
+use crate::ext::proposal::proposal_origin;
+use crate::review::Origin;
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -49,7 +51,7 @@ pub const NO_CHANGE: &str = "this commit's runtime-js/src is the same as what ru
 const MAX_COMMITS: usize = 1000;
 /// Most commit messages on the card.
 pub const MAX_MESSAGES: usize = 20;
-/// Longest commit message line kept, in characters.
+/// Longest commit message line kept, in characters; a cut one says so.
 const MAX_MESSAGE_CHARS: usize = 200;
 /// The directory of the repository PiDroid's JS lives in.
 const JS_DIR: &str = "runtime-js/";
@@ -65,8 +67,10 @@ pub struct ProposedCommit {
     /// The commit's id, 40 hex digits.
     pub commit: String,
     /// The first lines of the commit messages since the shipped commit, oldest first: the newest [`MAX_MESSAGES`], each
-    /// cut to 200 characters. Untrusted text.
+    /// cut to 200 characters and marked when longer. Untrusted text.
     pub messages: Vec<String>,
+    /// How many earlier commits `messages` does not list.
+    pub unlisted_commits: usize,
     /// How many files anywhere in the repository but outside `runtime-js/src` the commit changes against the shipped
     /// commit. They are not installed.
     pub outside_src: usize,
@@ -90,6 +94,7 @@ impl ProposedCommit {
             overlay,
             commit: String::new(),
             messages: Vec::new(),
+            unlisted_commits: 0,
             outside_src: 0,
         }
     }
@@ -98,6 +103,10 @@ impl ProposedCommit {
 /// One source proposal, read from a commit and waiting for the build and the user.
 #[derive(Clone, Debug)]
 pub struct StagedSource {
+    /// Names its review and its card: random, and new for every proposal.
+    pub id: String,
+    /// The conversation and tool call that proposed it.
+    pub origin: Origin,
     pub description: String,
     pub proposed: Arc<ProposedCommit>,
     /// The active generation when the commit was proposed (`None`: the base alone). The proposal is only right while the
@@ -133,6 +142,16 @@ pub struct Approved {
     pub staged: StagedSource,
     /// `None` until [`SourceProposals::built`] gives it.
     pub report: Option<CandidateReport>,
+}
+
+/// What [`SourceProposals::publish`] did with a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Published {
+    Shown,
+    /// A newer proposal replaced this one.
+    Replaced,
+    /// The installed source moved on, so the proposal was dropped.
+    Stale,
 }
 
 /// What `source_propose` says while the user's approval of an earlier change waits to be installed.
@@ -190,9 +209,9 @@ fn not_saved(e: crate::policy::PolicyError) -> String {
 
 impl SourceProposals {
     /// Proposals kept in `policy.db`.
-    pub(crate) fn persistent(policy: Arc<crate::policy::PolicyStore>) -> Self {
+    pub(crate) fn persistent(policy: Arc<crate::policy::PolicyStore>, diffs: PathBuf) -> Self {
         Self {
-            store: Some(ProposalStore::new(policy)),
+            store: Some(ProposalStore::new(policy, diffs)),
             ..Self::default()
         }
     }
@@ -280,18 +299,28 @@ impl SourceProposals {
         self.lock().staged.clone()
     }
 
-    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`. `Ok(false)` when a newer proposal
-    /// replaced it meanwhile: nothing is shown then. `Err` when it could not be stored: nothing is shown either.
+    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`, if the installed source is still the
+    /// one it was made on (`current`): the source can be switched while the candidate is evaluated, and a proposal made
+    /// on source that no longer runs is dropped. `Err` when it could not be stored: nothing is shown then.
     pub fn publish(
         &self,
         seq: u64,
         card: SourceCard,
         report: CandidateReport,
-    ) -> Result<bool, String> {
+        current: impl FnOnce(&StagedSource) -> bool,
+    ) -> Result<Published, String> {
         let mut slot = self.lock();
         let Some(staged) = slot.staged.clone().filter(|_| slot.seq == seq) else {
-            return Ok(false);
+            return Ok(Published::Replaced);
         };
+        // Under the lock: a switch writes the disk and then takes it to withdraw a card, so none slips between.
+        if !current(&staged) {
+            slot.staged = None;
+            self.forget();
+            drop(slot);
+            self.changed();
+            return Ok(Published::Stale);
+        }
         if let Some(store) = &self.store {
             store.show(&card).map_err(not_saved)?;
         }
@@ -302,7 +331,22 @@ impl SourceProposals {
         });
         drop(slot);
         self.changed();
-        Ok(true)
+        Ok(Published::Shown)
+    }
+
+    /// Replaces the waiting card of the same id with `card`; nothing when that one no longer waits.
+    pub(crate) fn recard(&self, card: SourceCard) -> Result<(), String> {
+        let mut slot = self.lock();
+        let Some(pending) = slot.pending.as_mut().filter(|p| p.card.id == card.id) else {
+            return Ok(());
+        };
+        if let Some(store) = &self.store {
+            store.recard(&card).map_err(not_saved)?;
+        }
+        pending.card = Arc::new(card);
+        drop(slot);
+        self.changed();
+        Ok(())
     }
 
     /// Whether no newer proposal replaced the one of ticket `seq`.
@@ -328,6 +372,25 @@ impl SourceProposals {
     /// The card the Inbox shows, if one waits.
     pub fn card(&self) -> Option<Arc<SourceCard>> {
         self.lock().pending.as_ref().map(|p| p.card.clone())
+    }
+
+    /// The review of the card that waits, as `policy.db` has it.
+    pub(crate) fn waiting_review(&self) -> Option<crate::review::Review> {
+        let card = self.card()?;
+        match self.store.as_ref()?.review(&card.id) {
+            Ok(review) => review,
+            Err(e) => {
+                log::error!(target: "pidroid::jsbuild", "reading the pending source change: {e}");
+                None
+            }
+        }
+    }
+
+    /// The proposal of card `id`, while it waits.
+    pub(crate) fn waiting_proposal(&self, id: &str) -> Option<StagedSource> {
+        let slot = self.lock();
+        let pending = slot.pending.as_ref().filter(|p| p.card.id == id)?;
+        Some(pending.staged.clone())
     }
 
     /// The card id of the approved proposal that waits for its install, if one does.
@@ -376,7 +439,22 @@ impl SourceProposals {
         }
     }
 
-    /// Records the user's answer to the card `id`. Reject drops the proposal. Install checks, once more, that the
+    /// Drops the waiting card if `current` no longer holds for its proposal (the installed source moved on); `true`
+    /// when it did.
+    pub(crate) fn withdraw_stale(&self, current: impl FnOnce(&StagedSource) -> bool) -> bool {
+        let mut slot = self.lock();
+        if slot.pending.as_ref().is_none_or(|p| current(&p.staged)) {
+            return false;
+        }
+        slot.pending = None;
+        slot.staged = None;
+        self.forget();
+        drop(slot);
+        self.changed();
+        true
+    }
+
+    /// Records the user's answer to the card `id`. Reject drops the proposal and tells the conversation that made it. Install checks, once more, that the
     /// installed source is still what the proposal was made on (`current`): when it is not, the proposal is dropped
     /// and the answer refused. Either way the card leaves the Inbox. An `id` that is not the pending card's (an
     /// answered or replaced one) is refused and changes nothing, as is an answer that cannot be stored.
@@ -392,10 +470,12 @@ impl SourceProposals {
         };
         let stale = install && !current(&p.staged);
         if let Some(store) = &self.store {
-            let saved = if install && !stale {
-                store.approve()
-            } else {
+            let saved = if !install {
+                store.dismiss(id)
+            } else if stale {
                 store.remove()
+            } else {
+                store.approve(id)
             };
             if let Err(e) = saved {
                 log::error!(target: "pidroid::jsbuild", "saving the answer: {e}");
@@ -649,11 +729,12 @@ fn overlay_between(
 /// The first line of a commit message, cut.
 pub(crate) fn first_line(message: &[u8]) -> String {
     let line = message.lines().next().unwrap_or_default();
-    String::from_utf8_lossy(line)
-        .trim()
-        .chars()
-        .take(MAX_MESSAGE_CHARS)
-        .collect()
+    let line = String::from_utf8_lossy(line);
+    let line = line.trim();
+    match line.char_indices().nth(MAX_MESSAGE_CHARS) {
+        Some((at, _)) => format!("{} [\u{2026}]", &line[..at]),
+        None => line.to_string(),
+    }
 }
 
 /// Why [`commit_overlay`] did not give an overlay. Each caller words a git failure for its own flow.
@@ -773,6 +854,7 @@ pub(crate) fn propose_commit(
         messages.push(first_line(&commit.message));
     }
     messages.reverse();
+    let unlisted_commits = chain.len() - messages.len();
     let (overlay, outside_src) =
         commit_overlay(&store, shipped, tip, &base.files).map_err(|e| match e {
             OverlayFailure::Git {
@@ -792,6 +874,7 @@ pub(crate) fn propose_commit(
         digest,
         commit: tip.to_string(),
         messages,
+        unlisted_commits,
         outside_src,
     })
 }
@@ -941,6 +1024,12 @@ struct ProposeArgs {
     ext: Option<String>,
     #[serde(default, deserialize_with = "crate::host_args::lenient")]
     call: Option<String>,
+    #[serde(
+        default,
+        rename = "toolCallId",
+        deserialize_with = "crate::host_args::lenient"
+    )]
+    tool_call_id: Option<String>,
     description: String,
     #[serde(default, rename = "ref")]
     reference: Option<String>,
@@ -984,7 +1073,7 @@ fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), Stri
     }
 }
 
-/// Host function `source_propose {ext, call, description, ref?}` -> `{digest, commit, files, bytes, changes,
+/// Host function `source_propose {ext, call, toolCallId?, description, ref?}` -> `{digest, commit, files, bytes, changes,
 /// outside_src, smoke, leaves_out?}`: reads the commit `ref` (default `HEAD`) of the repository at [`WORKING_COPY`]
 /// ([`propose_commit`]), stages the [`ProposedCommit`] in `proposals`, and then, as `ext_propose` does for an
 /// extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox ([`evaluate_candidate`]).
@@ -1021,11 +1110,18 @@ pub(crate) fn propose_host_fn(
                     "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
-            let mut built = card(&p.staged, &p.effective, &p.base, &report, &p.base_commit)
-                .map_err(|e| {
-                    proposals.abandon(p.seq);
-                    format!("The change was not proposed to the user: {e}")
-                })?;
+            let mut built = card(
+                &p.staged,
+                &p.effective,
+                &p.base,
+                &report,
+                &p.base_commit,
+                &root,
+            )
+            .map_err(|e| {
+                proposals.abandon(p.seq);
+                format!("The change was not proposed to the user: {e}")
+            })?;
             let smoke: Vec<Value> = report
                 .smoke
                 .iter()
@@ -1047,10 +1143,12 @@ pub(crate) fn propose_host_fn(
                 out["leaves_out"] = report;
             }
             out["smoke"] = Value::Array(smoke);
-            if !proposals.publish(p.seq, built, report)? {
-                return Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into());
+            let at = root.clone();
+            match proposals.publish(p.seq, built, report, |staged| is_current_on_disk(staged, &at))? {
+                Published::Shown => Ok(out.to_string()),
+                Published::Replaced => Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into()),
+                Published::Stale => Err("PiDroid's source changed before this change's checks finished, so it was not shown to the user. Propose it again.".into()),
             }
-            Ok(out.to_string())
         }
     })
 }
@@ -1134,6 +1232,8 @@ fn prepare(
     .load_tree_verified()
     .map_err(|e| format!("reading the installed source failed: {e}"))?;
     let staged = StagedSource {
+        id: new_id()?,
+        origin: proposal_origin(broker, args.call.as_deref(), args.tool_call_id),
         description: description.to_string(),
         proposed: Arc::new(set),
         based_on: eff.generation,
@@ -1210,6 +1310,8 @@ mod tests {
             },
         );
         StagedSource {
+            id: new_id().unwrap(),
+            origin: Origin::default(),
             description: "d".into(),
             proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on: None,
@@ -1223,9 +1325,10 @@ mod tests {
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
         let seq = p.stage(s.clone()).unwrap();
-        let c = card(&s, &b, &b, &report, "c").unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
         let id = c.id.clone();
-        assert!(p.publish(seq, c, report).unwrap());
+        assert_eq!(p.publish(seq, c, report, |_| true), Ok(Published::Shown));
         (seq, id)
     }
 
@@ -1251,9 +1354,26 @@ mod tests {
         p.stage(staged_of("D\n")).unwrap();
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
-        let c = card(&s, &b, &b, &report, "c").unwrap();
-        assert!(!p.publish(slow, c, report).unwrap());
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
+        assert_eq!(
+            p.publish(slow, c, report, |_| true),
+            Ok(Published::Replaced)
+        );
         assert!(p.card().is_none(), "staging cleared the old card");
+    }
+
+    #[test]
+    fn a_card_for_source_that_no_longer_runs_is_not_shown() {
+        let p = SourceProposals::default();
+        let s = staged_of("A\n");
+        let b = base();
+        let report = CandidateReport::for_test(&s, true, vec![]);
+        let seq = p.stage(s.clone()).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
+        assert_eq!(p.publish(seq, c, report, |_| false), Ok(Published::Stale));
+        assert!(p.card().is_none() && p.current().is_none());
     }
 
     #[test]
@@ -1359,6 +1479,8 @@ mod tests {
         assert_eq!(eff.tree.files["src/a.ts"], b"A1\n");
         assert!(eff.overlay.files.contains_key("src/a.ts"));
         let staged = StagedSource {
+            id: String::new(),
+            origin: Origin::default(),
             description: "d".into(),
             proposed: Arc::new(ProposedCommit::for_test(eff.overlay.clone())),
             based_on: eff.generation,
@@ -1577,6 +1699,16 @@ mod tests {
         assert_eq!(
             resolve_ref(&repo, None).unwrap_err(),
             "The repository has no commits yet."
+        );
+    }
+
+    #[test]
+    fn a_cut_commit_message_line_says_so() {
+        let kept = "m".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(first_line(format!(" {kept} \nbody").as_bytes()), kept);
+        assert_eq!(
+            first_line(format!("{kept}x").as_bytes()),
+            format!("{kept} [\u{2026}]")
         );
     }
 }

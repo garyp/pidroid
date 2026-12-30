@@ -74,7 +74,6 @@ import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
-import 'package:pidroid/trusted/source_card.dart';
 
 import 'live_binding.dart';
 import 'platform_semantics.dart';
@@ -133,6 +132,10 @@ var _drives = 0;
 /// driver runs them within a few seconds, and the caller waits for their effect.
 void drive(String commands) => _log('DRIVE ${++_drives} $commands');
 
+/// The review cards of a change to PiDroid's own code.
+Finder sourceCards() =>
+    find.byWidgetPredicate((w) => w is ReviewCard && w.review.kind == 'source');
+
 /// The approval and install cards [_cardLine] has logged, per event (`shown`, `answered`).
 final _cardsLogged = <String>{};
 
@@ -146,7 +149,6 @@ void _cardLine(WidgetTester tester, Finder card, String event) {
     ApprovalCard(:final approval) => (approval.tool, approval.id),
     ReviewCard(:final review) => (review.kind, review.id),
     SkillCard(:final proposal) => ('skill', proposal.id),
-    SourceCard(:final proposal) => ('source', proposal.id),
     _ => (w.runtimeType.toString(), '${identityHashCode(w)}'),
   };
   final line = 'CARD $event ${kind.replaceAll(RegExp(r'\s+'), '_')} $id';
@@ -5615,12 +5617,16 @@ describe("$name", () => {
     var before = await callTool(tester, 'propose_source_change', {
       'description': 'Journey: reword the git tool description.',
     });
+    // From the core, not the screen: the card shows from its start under its call, and is taller than the feed,
+    // so the reply under it is off screen.
     await withProgress(
       'the candidate build and smoke tests',
-      () => waitAnswer(
+      () => waitUntil(
         tester,
-        before,
-        'Proposed commit',
+        () =>
+            _answers().length > before &&
+            _answers().last.contains('Proposed commit'),
+        'the answer to the proposal',
         timeout: const Duration(minutes: 3),
       ),
     );
@@ -5629,7 +5635,7 @@ describe("$name", () => {
       '${built.elapsedMilliseconds} ms',
     );
     await goTo(tester, 'Inbox');
-    final card = find.byType(SourceCard);
+    final card = sourceCards();
     await waitFor(tester, card, timeout: const Duration(seconds: 20));
     await waitFor(
       tester,
@@ -5638,7 +5644,7 @@ describe("$name", () => {
     );
     await waitFor(
       tester,
-      find.descendant(of: card, matching: anyText('Build: passed')),
+      find.descendant(of: card, matching: find.textContaining('Checks: all ')),
       timeout: const Duration(seconds: 5),
     );
     await waitArmed(tester, card);
@@ -5836,8 +5842,8 @@ describe("$name", () => {
     }
     await goTo(tester, 'Inbox');
     await tester.pump(const Duration(seconds: 1));
-    if (find.byType(SourceCard).evaluate().isNotEmpty ||
-        _inbox?.source != null) {
+    if (sourceCards().evaluate().isNotEmpty ||
+        (_inbox?.asks.any((a) => a.review?.kind == 'source') ?? false)) {
       throw StateError('a source card showed for a change that does not build');
     }
     final after = await RustGateway().jsGenerations();

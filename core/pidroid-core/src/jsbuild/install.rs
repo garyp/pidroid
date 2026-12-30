@@ -23,7 +23,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
-use super::card::cut_chars;
+use super::card::{cut_chars, marked_cut};
 use super::generations::{Change, GenMeta, GenSummary, GenerationStore, SmokeResults};
 use super::git::{self, GitError};
 use super::proposal::{Approved, SourceProposals};
@@ -123,6 +123,16 @@ pub enum InstallError {
         "PiDroid could not start with the new code ({0}), and could not go back either ({1})."
     )]
     StuckAfterFailedStart(String, String),
+}
+
+impl InstallError {
+    /// Whether the code running before the install still runs and the text above does not already say so.
+    pub(crate) fn leaves_code_unsaid(&self) -> bool {
+        matches!(
+            self,
+            Self::NotWhatWasShown | Self::Stale | Self::Disk(_) | Self::ApprovedNotSaved
+        )
+    }
 }
 
 pub(super) fn disk(e: impl std::fmt::Display) -> InstallError {
@@ -377,7 +387,7 @@ pub(super) async fn switch_runtime(
     let retryable = failure.retryable;
     log::error!(target: "pidroid::jsbuild", "the runtime did not start on {to:?} (retryable: {retryable}): {why}");
     let root = env.root.clone();
-    let reason = cut_chars(&why, 200);
+    let reason = marked_cut(&why, 200);
     let parked = reason.clone();
     let reverted = blocking(move || {
         let store = GenerationStore::open(&root).map_err(disk)?;
@@ -398,7 +408,7 @@ pub(super) async fn switch_runtime(
         Ok(()) => Err(InstallError::StartFailed(reason)),
         Err(again) => Err(InstallError::StuckAfterFailedStart(
             reason,
-            cut_chars(&again.reason, 200),
+            marked_cut(&again.reason, 200),
         )),
     }
 }
@@ -461,6 +471,7 @@ mod tests {
     use crate::jsbuild::candidate::CandidateReport;
     use crate::jsbuild::card::card as make_card;
     use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
+    use crate::jsbuild::proposal::Published;
     use crate::jsbuild::proposal::{ProposedCommit, StagedSource};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -504,6 +515,8 @@ mod tests {
 
     fn staged(overlay: Overlay, based_on: Option<u64>) -> StagedSource {
         StagedSource {
+            id: crate::jsbuild::card::new_id().unwrap(),
+            origin: Default::default(),
             description: "tidy a".into(),
             proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on,
@@ -563,9 +576,13 @@ mod tests {
     fn approve(env: &InstallEnv, base: &pidroid_bundle::Tree, staged: StagedSource) -> String {
         let seq = env.proposals.stage(staged.clone()).unwrap();
         let report = CandidateReport::for_test_built(&staged);
-        let c = make_card(&staged, base, base, &report, COMMIT).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = make_card(&staged, base, base, &report, COMMIT, diffs.path()).unwrap();
         let id = c.id.clone();
-        assert!(env.proposals.publish(seq, c, report).unwrap());
+        assert_eq!(
+            env.proposals.publish(seq, c, report, |_| true),
+            Ok(Published::Shown)
+        );
         env.proposals.answer(&id, true, |_| true).unwrap();
         id
     }
@@ -795,14 +812,16 @@ mod tests {
         let shown = staged(edit(&base, "src/a.ts", "shown\n"), None);
         let seq = env.proposals.stage(shown.clone()).unwrap();
         let report = CandidateReport::for_test_built(&shown);
-        let c = make_card(&shown, &base, &base, &report, COMMIT).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = make_card(&shown, &base, &base, &report, COMMIT, diffs.path()).unwrap();
         let id = c.id.clone();
         // The approval pairs the card's staged snapshot with a report of another: never installed.
         let other = staged(edit(&base, "src/a.ts", "other\n"), None);
-        assert!(env
-            .proposals
-            .publish(seq, c, CandidateReport::for_test_built(&other))
-            .unwrap());
+        assert_eq!(
+            env.proposals
+                .publish(seq, c, CandidateReport::for_test_built(&other), |_| true),
+            Ok(Published::Shown)
+        );
         env.proposals.answer(&id, true, |_| true).unwrap();
         assert_eq!(
             install_snapshot(&env, &id).await,

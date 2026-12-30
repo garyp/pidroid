@@ -17,6 +17,7 @@ use crate::device::kinds::cut_for_card;
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::ext::review::card_updates;
 use crate::jsbuild::history::ToCheck;
+use crate::jsbuild::proposal_store::REVIEW_KIND as SOURCE_KIND;
 use crate::policy::{Notice, NoticeKind};
 use crate::review::{Review, State};
 use crate::ui::api::types::{
@@ -60,6 +61,13 @@ pub(crate) fn scheduled_body(reason: &str) -> Option<&'static str> {
         "offline" => Some(SKIPPED_NOTICE),
         _ => None,
     }
+}
+
+/// The reason a source change's notice gives.
+fn source_reason(n: &Notice) -> Option<String> {
+    n.detail["reason"]
+        .as_str()
+        .map(|r| crate::jsbuild::card::marked_cut(r, 400))
 }
 
 /// The notice's `(title, body)`.
@@ -278,21 +286,28 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "Anytype needs approval".into(),
             "Anytype needs your approval again. Open Settings → MCP servers.".into(),
         ),
-        // `reason` is Rust's own text (`InstallError`), written for the user; capped here all the same.
-        NoticeKind::SourceInstallFailed => (
-            "A code change was not installed".into(),
-            n.detail["reason"]
-                .as_str()
-                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
-                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
-        ),
-        NoticeKind::SourceProposalDropped => (
-            "A proposed code change was dropped".into(),
-            n.detail["reason"]
-                .as_str()
-                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
-                .unwrap_or_else(|| "Ask the assistant to propose it again.".into()),
-        ),
+        // `reason` is Rust's own text (`InstallError`, or `proposal_recovery`'s), written for the user; a long one
+        // is cut here and says so. `unchanged` says the failed install left the running code alone.
+        NoticeKind::SourceInstallFailed => {
+            let mut body = source_reason(n)
+                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into());
+            if n.detail["unchanged"].as_bool() == Some(true) {
+                body.push_str(" PiDroid is still running the same code as before.");
+            }
+            ("A code change was not installed".into(), body)
+        }
+        NoticeKind::SourceProposalDropped => {
+            let title = if n.detail["reason"].as_str()
+                == Some(crate::jsbuild::proposal_recovery::UPDATED)
+            {
+                "A code change waiting for your review was withdrawn"
+            } else {
+                "A proposed code change was dropped"
+            };
+            let body = source_reason(n)
+                .unwrap_or_else(|| "Ask the assistant to propose it again.".into());
+            (title.into(), body)
+        }
         // The generation number is Rust's own (the watchdog stored it).
         NoticeKind::SourceBootFallback => (
             "PiDroid went back to its original code".into(),
@@ -865,13 +880,39 @@ pub(crate) fn review_alerts<'a>(
         .rev()
         .filter(|r| r.state == State::Waiting)
         .take(MAX_NOTIFIED)
-        .map(extension_alert)
+        .map(|r| match r.kind.as_str() {
+            SOURCE_KIND => own_code_alert(r),
+            _ => extension_alert(r),
+        })
         .collect()
 }
 
-/// The words of an extension review, the one kind there is. They name the item alone: the rest of a review is the
-/// proposer's words, or a reason that can quote them. It offers no Install, since the card must be read first. Each time
+/// A review's notification with `title` and `text`. It offers no Install, since the card must be read first. Each time
 /// the user says yes the tag changes, so a failure alerts although the review alerted before.
+fn alert_of_review(r: &Review, title: &str, text: String) -> Alert {
+    Alert {
+        tag: format!("{}:{}", r.id, r.attempts),
+        channel: "reviews",
+        title: title.into(),
+        text,
+        public_title: Some("PiDroid has something for you to review".into()),
+        public: false,
+        route: "inbox".into(),
+        actions: Vec::new(),
+    }
+}
+
+/// The words of an own-code review: the card's text is the agent's, so nothing of it shows.
+fn own_code_alert(r: &Review) -> Alert {
+    alert_of_review(
+        r,
+        "PiDroid asks for your review",
+        "PiDroid's own code".into(),
+    )
+}
+
+/// The words of an extension review. They name the item alone: the rest of a review is the proposer's words, or a
+/// reason that can quote them.
 fn extension_alert(r: &Review) -> Alert {
     let (title, text) = if r.attempts > 0 && r.reason.is_some() {
         let update = r.card_json.as_deref().and_then(card_updates);
@@ -889,16 +930,7 @@ fn extension_alert(r: &Review) -> Alert {
             format!("Extension {}", r.item),
         )
     };
-    Alert {
-        tag: format!("{}:{}", r.id, r.attempts),
-        channel: "reviews",
-        title: title.into(),
-        text,
-        public_title: Some("PiDroid has something for you to review".into()),
-        public: false,
-        route: "inbox".into(),
-        actions: Vec::new(),
-    }
+    alert_of_review(r, title, text)
 }
 
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
@@ -978,6 +1010,52 @@ mod tests {
     use crate::broker::path::{self, Verb};
     use crate::broker::ApprovalId;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_source_notice_says_what_happened_to_the_change() {
+        let words = |kind, detail| {
+            let n = Notice {
+                id: 1,
+                at_ms: 0,
+                kind,
+                detail,
+            };
+            notice_text(&n)
+        };
+        let updated = crate::jsbuild::proposal_recovery::UPDATED;
+        assert_eq!(
+            words(
+                NoticeKind::SourceProposalDropped,
+                json!({ "reason": updated })
+            ),
+            (
+                "A code change waiting for your review was withdrawn".into(),
+                "PiDroid was updated, and the change was made for the version before. Ask the assistant to propose it again."
+                    .into()
+            )
+        );
+        assert_eq!(
+            words(
+                NoticeKind::SourceInstallFailed,
+                json!({ "reason": "It broke.", "unchanged": true })
+            )
+            .1,
+            "It broke. PiDroid is still running the same code as before."
+        );
+        // A long reason says it was cut, and keeps what follows it.
+        let body = words(
+            NoticeKind::SourceInstallFailed,
+            json!({ "reason": "r".repeat(500), "unchanged": true }),
+        )
+        .1;
+        assert_eq!(
+            body,
+            format!(
+                "{} [\u{2026}] PiDroid is still running the same code as before.",
+                "r".repeat(400)
+            )
+        );
+    }
 
     /// An extension written for an older PiDroid: the reason is the whole body.
     #[test]
@@ -1285,6 +1363,19 @@ mod tests {
                  "publicTitle": "PiDroid has something for you to review", "public": false,
                  "route": "inbox", "actions": []},
             ])
+        );
+    }
+
+    /// An own-code review's alert names the kind alone, whatever its card holds.
+    #[test]
+    fn an_own_code_review_alert_says_nothing_from_the_card() {
+        let mut r = review("s1", "source", 0, None);
+        r.kind = "source".into();
+        assert_eq!(
+            serde_json::to_value(review_alerts([&r])).unwrap(),
+            json!([{"tag": "s1:0", "channel": "reviews", "title": "PiDroid asks for your review",
+                    "text": "PiDroid's own code", "publicTitle": "PiDroid has something for you to review",
+                    "public": false, "route": "inbox", "actions": []}])
         );
     }
 

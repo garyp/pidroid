@@ -771,51 +771,6 @@ pub struct UiInbox {
     pub asks: Vec<UiAsk>,
     pub notices: Vec<UiNotice>,
     pub skills: Vec<UiSkillProposal>,
-    /// The source change the user is asked to approve: at most one, a newer proposal
-    /// replaces it.
-    pub source: Option<UiSourceProposal>,
-}
-
-/// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
-/// smoke tests. The description, the paths, the diff and the smoke details come from the agent or
-/// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
-/// plain text. A change that failed its build or smoke tests never gets a card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiSourceProposal {
-    /// For `answer_source_proposal`; new for every proposal.
-    pub id: String,
-    /// The agent's words, at most 300 characters.
-    pub description: String,
-    /// Every file that differs from the source in use now, in path order.
-    pub files: Vec<UiSourceFile>,
-    /// A unified diff of each, against the source in use now, cut by the extension card's rules.
-    pub diff: Vec<UiDiffLine>,
-    /// Diff lines the card leaves out, past the caps.
-    pub truncated: i64,
-    /// The candidate built (always true on a card).
-    pub build_ok: bool,
-    /// The smoke tests, in order.
-    pub smoke: Vec<UiSmokeStep>,
-    /// Always true: an installed change applies when the agent is idle.
-    pub applies_when_idle: bool,
-    /// The built-in model providers the change adds, changes or drops.
-    pub providers: Vec<UiProviderCard>,
-    /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
-    pub secrets: Vec<UiProviderCard>,
-    /// The first 12 characters of the commit of the build this change is made on (the APK's).
-    pub from_commit: String,
-    /// The first 12 characters of the proposed commit.
-    pub commit: String,
-    /// The first lines of the commit messages since the shipped commit, oldest first: agent text, cleaned and cut.
-    pub messages: Vec<String>,
-    /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
-    pub outside_src: i64,
-    /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
-    pub created_ms: Option<i64>,
-    /// The description of an earlier change of the user's that installing this one would lose; `None` when it loses none.
-    pub left_out: Option<String>,
-    /// That earlier change is not running: it waits to be checked against an updated PiDroid.
-    pub left_out_waiting: bool,
 }
 
 /// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
@@ -888,18 +843,6 @@ pub struct UiJsFile {
     pub run: bool,
 }
 
-/// One file of a proposed source change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiSourceFile {
-    pub path: String,
-    /// Its size after the change; 0 when deleted.
-    pub bytes: i64,
-    /// The first 12 hex digits of the APK's version of the file (SHA-256); empty when the APK has none.
-    pub base_hash12: String,
-    /// `edited`, `new` or `deleted`.
-    pub status: String,
-}
-
 /// One line of a source diff, without its newline.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiDiffLine {
@@ -949,14 +892,6 @@ pub struct UiDiffFile {
     pub binary: bool,
     /// The chunk that holds the file's first row.
     pub first_chunk: i64,
-}
-
-/// One smoke test of a proposed source change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiSmokeStep {
-    pub name: String,
-    pub ok: bool,
-    pub detail: String,
 }
 
 /// The start of a text of untrusted content, cleaned, and what reads all of it.
@@ -1021,7 +956,7 @@ pub struct UiReview {
     pub id: String,
     /// Names the card as it is: an answer carries it, and is refused when the card was built again since.
     pub card_digest: String,
-    /// What is reviewed: `extension`.
+    /// What is reviewed: `extension`, or `source` (PiDroid's own code).
     pub kind: String,
     /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
     pub conversation_id: Option<String>,
@@ -1069,9 +1004,12 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `off`, `capabilities`, `providers`, `secrets`, `files`, `skills`, `checks`.
+    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
+    /// `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,
+    /// When set, the section shows this line alone, and `lines` open on a tap.
+    pub summary: Option<String>,
     pub lines: Vec<UiReviewLine>,
 }
 
@@ -1085,17 +1023,6 @@ pub struct UiReviewLine {
     pub framed: bool,
     /// A digest or the like, in a fixed-width face.
     pub mono: bool,
-}
-
-/// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
-/// them as untrusted plain text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiProviderCard {
-    /// `added`, `removed` or `same`.
-    pub change: String,
-    /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
-    /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
-    pub lines: Vec<String>,
 }
 
 /// An installed extension, for Settings → Extensions.

@@ -1359,9 +1359,8 @@ fn stage(
             // files when each is loaded (`ExtensionStore::verify`).
             tx.execute("DELETE FROM reviews", [])?;
             tx.execute("DELETE FROM review_notes", [])?;
-            // Nor are a source change or a skill proposal, and no approval waiting to be
+            // Nor is a skill proposal. A source change is a review, gone with them, so no approval waits to be
             // installed: only this device's user answers for what runs on it.
-            tx.execute("DELETE FROM source_proposals", [])?;
             tx.execute("DELETE FROM skill_proposals", [])?;
             tx.execute("DELETE FROM skill_proposal_files", [])?;
             // Backups hold no drafts: an archive that does is not made by PiDroid.

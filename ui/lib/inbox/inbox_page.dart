@@ -13,7 +13,6 @@ import '../trusted/approval_card.dart';
 import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart';
 import '../trusted/skill_card.dart';
-import '../trusted/source_card.dart';
 import '../arrival_time.dart';
 
 /// The Inbox: every pending approval as its trusted card, newest first, then each waiting
@@ -140,10 +139,7 @@ class _InboxPageState extends State<InboxPage> {
     final inbox = _inbox;
     if (_error case final error?) return _Centered(error);
     if (inbox == null) return const SizedBox.shrink();
-    if (inbox.asks.isEmpty &&
-        inbox.skills.isEmpty &&
-        inbox.source == null &&
-        inbox.notices.isEmpty) {
+    if (inbox.asks.isEmpty && inbox.skills.isEmpty && inbox.notices.isEmpty) {
       return const _Centered('Nothing needs you.');
     }
     // Rust lists approvals oldest first; the Inbox shows the newest first.
@@ -158,20 +154,6 @@ class _InboxPageState extends State<InboxPage> {
           ...inbox.asks.where((a) => a.approval == null),
         ])
           _ask(ask),
-        if (inbox.source case final s?)
-          Padding(
-            key: ValueKey('source:${s.id}'),
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _Entry(
-              atMs: s.createdMs,
-              card: SourceCard(
-                key: ValueKey(s.id),
-                proposal: s,
-                gateway: gateway,
-                host: widget.host,
-              ),
-            ),
-          ),
         for (final s in inbox.skills)
           Padding(
             key: ValueKey('skill:${s.id}'),

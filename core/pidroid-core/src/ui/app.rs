@@ -22,6 +22,7 @@ use crate::egress::SecretBinding;
 use crate::ext::review::Extensions;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
+use crate::jsbuild::proposal_store::REVIEW_KIND as SOURCE_KIND;
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
 use crate::policy::NoticeKind;
@@ -32,12 +33,11 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiApproval, UiAsk, UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft,
-    UiDraftAttachment, UiEntryText, UiExportFile, UiExtension, UiExtensionVersion, UiGrant,
-    UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard,
-    UiRendererMessage, UiReturnedSend, UiReview, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDraft, UiDraftAttachment,
+    UiEntryText, UiExportFile, UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiRendererMessage, UiReturnedSend, UiReview,
+    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface,
+    UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -2283,30 +2283,31 @@ fn activation_error(e: AgentError) -> AppError {
 
 /// The card of `review`, once it has one; `None`, logged, if its stored card does not parse.
 fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
+    fn card<T: serde::de::DeserializeOwned>(review: &Review) -> Option<T> {
+        match serde_json::from_str(review.card_json.as_deref()?) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                log::error!(target: LOG, "review {}: card unreadable: {e}", review.id);
+                None
+            }
+        }
+    }
     if review.state == State::Preparing {
         return None;
     }
-    let card: ProposalCard = match serde_json::from_str(review.card_json.as_deref()?) {
-        Ok(c) => c,
-        Err(e) => {
-            log::error!(target: LOG, "review {}: card unreadable: {e}", review.id);
+    Some(if review.kind == SOURCE_KIND {
+        let card: crate::jsbuild::SourceCard = card(review)?;
+        let secret_lines = secrets.lines(&card.secrets);
+        crate::ui::review::source_card(review, card, secret_lines)
+    } else {
+        let card: ProposalCard = card(review)?;
+        // It is built again after the start.
+        if card.diff_digest.is_empty() {
             return None;
         }
-    };
-    // It is built again after the start.
-    if card.diff_digest.is_empty() {
-        return None;
-    }
-    let secret_lines = secrets
-        .cards(&card.secrets)
-        .into_iter()
-        .map(|c| c.lines)
-        .collect();
-    Some(crate::ui::review::extension_card(
-        review,
-        card,
-        secret_lines,
-    ))
+        let secret_lines = secrets.lines(&card.secrets);
+        crate::ui::review::extension_card(review, card, secret_lines)
+    })
 }
 
 /// What the cards' secret lines depend on: the bindings of the saved values and the labels PiDroid's fields show.
@@ -2316,78 +2317,21 @@ struct SavedSecrets {
 }
 
 impl SavedSecrets {
-    fn cards(&self, entries: &[crate::ext::secrets::SecretCardEntry]) -> Vec<UiProviderCard> {
+    /// The lines of each of `entries` as a card shows them.
+    fn lines(&self, entries: &[crate::ext::secrets::SecretCardEntry]) -> Vec<Vec<String>> {
         entries
             .iter()
             .map(|e| {
                 let name = &e.decl.name;
-                UiProviderCard {
-                    change: e.change.as_str().into(),
-                    lines: e.lines(
-                        self.bindings.iter().find(|b| &b.name == name),
-                        self.offered
-                            .iter()
-                            .find(|s| &s.decl.name == name)
-                            .map(|s| s.decl.label.as_str()),
-                    ),
-                }
+                e.lines(
+                    self.bindings.iter().find(|b| &b.name == name),
+                    self.offered
+                        .iter()
+                        .find(|s| &s.decl.name == name)
+                        .map(|s| s.decl.label.as_str()),
+                )
             })
             .collect()
-    }
-}
-
-/// The Inbox's view of the source-change card (Rust built every field).
-fn source_view(c: &crate::jsbuild::SourceCard, secrets: &SavedSecrets) -> UiSourceProposal {
-    UiSourceProposal {
-        created_ms: c.created_ms,
-        id: c.id.clone(),
-        description: c.description.clone(),
-        files: c
-            .files
-            .iter()
-            .map(|f| UiSourceFile {
-                path: f.path.clone(),
-                bytes: to_i64(f.bytes),
-                base_hash12: f.base_hash12.clone(),
-                status: f.status.as_str().into(),
-            })
-            .collect(),
-        diff: c
-            .diff
-            .iter()
-            .map(|l| UiDiffLine {
-                kind: l.kind.as_str().into(),
-                text: l.text.clone(),
-                continued: false,
-            })
-            .collect(),
-        truncated: to_i64(c.truncated),
-        build_ok: c.build_ok,
-        smoke: c
-            .smoke
-            .iter()
-            .map(|s| UiSmokeStep {
-                name: s.name.clone().into(),
-                ok: s.ok,
-                detail: s.detail.clone(),
-            })
-            .collect(),
-        applies_when_idle: c.applies_when_idle,
-        providers: c
-            .providers
-            .iter()
-            .map(|p| UiProviderCard {
-                change: p.change.as_str().into(),
-                lines: p.lines.clone(),
-            })
-            .collect(),
-        secrets: secrets.cards(&c.secrets),
-        from_commit: c.from_commit.clone(),
-        commit: c.commit.clone(),
-        messages: c.messages.clone(),
-        outside_src: to_i64(c.outside_src),
-        left_out: c.leaves_out.as_ref().map(|l| l.description.clone()),
-        left_out_waiting: c.leaves_out.as_ref().is_some_and(|l| l.waiting),
     }
 }
 
@@ -3010,16 +2954,12 @@ impl App {
         Ok(status)
     }
 
-    /// Answers the source-change card `id` (trusted UI only; no host function reaches this): Reject drops the proposal;
-    /// Install records the approval after checking, once more, that the installed source is still the one the
-    /// proposal was made on (the install path installs it). A card that was answered, replaced or lost to a restart, or
-    /// a proposal the installed source has since moved past, is [`AppError::Invalid`] with plain text, and the card is gone.
-    pub async fn answer_source_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
-        let slot = self.slot().await;
-        let agent = self.running(&slot)?;
-        agent
-            .answer_source_proposal(&id, install)
-            .map_err(|e| AppError::Invalid(e.to_string()))
+    /// After a switch of PiDroid's own code from Settings: a card made on the code that ran before is withdrawn. With no
+    /// agent, the next start's recovery does it.
+    pub(crate) async fn withdraw_stale_proposal(&self) {
+        if let Some(agent) = self.agent.read().await.as_ref() {
+            agent.withdraw_stale_proposal();
+        }
     }
 
     /// The kept generations of PiDroid's own code ([`crate::jsbuild::list_generations`]), oldest first.
@@ -3103,6 +3043,7 @@ impl App {
                 }
             }
         };
+        self.withdraw_stale_proposal().await;
         out.map_err(switch_error)
     }
 
@@ -3134,6 +3075,7 @@ impl App {
             (Some(env), None) => crate::jsbuild::try_again(&env, id).await,
             (None, None) => unreachable!("one of the two ran"),
         };
+        self.withdraw_stale_proposal().await;
         out.map_err(switch_error)
     }
 
@@ -3532,16 +3474,21 @@ impl App {
             bindings: bindings.clone(),
             offered: crate::ext::secrets::current_secrets(agent.extensions()),
         };
-        let Some((reviews, review_alerts)) = self.extension_views(agent, &secrets) else {
+        let Some(mut shown) = self.extension_views(agent, &secrets) else {
             return;
         };
+        // Own code's one card is read each time: its proposal, not the extension store, says when it changes.
+        if let Some(review) = agent.source_proposals().waiting_review() {
+            shown.extend(review_view(&review, &secrets).map(|card| (review, card)));
+        }
+        shown.sort_by(|a, b| (a.0.created_ms, &a.0.id).cmp(&(b.0.created_ms, &b.0.id)));
         let mut waiting = alerts(&pending, &dialogs);
-        waiting.extend(review_alerts);
+        waiting.extend(review_alerts(shown.iter().map(|(review, _)| review)));
         let asks = pending
             .iter()
             .map(|p| approval_ask(approval_view(p)))
             .chain(dialogs)
-            .chain(reviews.into_iter().map(review_ask))
+            .chain(shown.into_iter().map(|(_, card)| review_ask(card)))
             .collect();
         let inbox = UiInbox {
             asks,
@@ -3557,16 +3504,12 @@ impl App {
                 })
                 .collect(),
             skills: agent.skills().proposals(),
-            source: agent
-                .source_proposals()
-                .card()
-                .map(|c| source_view(&c, &secrets)),
         };
         self.inbox.send_replace(Arc::new(inbox));
         self.notify(&mut last, waiting);
     }
 
-    /// The review cards of `agent`'s store with their notifications, and the installed list published: read again only when
+    /// The review cards of `agent`'s extension store, and the installed list published: read again only when
     /// the store changed since the last read (an approval or notice change reuses them, since
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
@@ -3576,7 +3519,7 @@ impl App {
         &self,
         agent: &Agent,
         secrets: &SavedSecrets,
-    ) -> Option<(Vec<UiReview>, Vec<Alert>)> {
+    ) -> Option<Vec<(Review, UiReview)>> {
         self.deliver_review_notes_if_any(agent);
         let store = agent.extensions();
         let address = Arc::as_ptr(store) as usize;
@@ -3586,20 +3529,20 @@ impl App {
             if (c.store, c.generation) == (address, store.generation())
                 && c.bindings == secrets.bindings
             {
-                return Some((c.cards.clone(), c.alerts.clone()));
+                return Some(c.cards.clone());
             }
         }
         // After a store change, cards are brought up to date with what is installed before they are read.
         Extensions { agent }.settle();
         let generation = store.generation();
-        let (cards, alerts) = match store.reviews() {
-            Ok(reviews) => {
-                let (shown, cards): (Vec<&Review>, Vec<UiReview>) = reviews
-                    .iter()
-                    .filter_map(|r| Some((r, review_view(r, secrets)?)))
-                    .unzip();
-                (cards, review_alerts(shown))
-            }
+        let cards: Vec<(Review, UiReview)> = match store.reviews() {
+            Ok(reviews) => reviews
+                .into_iter()
+                .filter_map(|r| {
+                    let card = review_view(&r, secrets)?;
+                    Some((r, card))
+                })
+                .collect(),
             Err(e) => {
                 log::error!(target: LOG, "reading the reviews: {e}");
                 return None;
@@ -3619,9 +3562,8 @@ impl App {
             generation,
             bindings: secrets.bindings.clone(),
             cards: cards.clone(),
-            alerts: alerts.clone(),
         });
-        Some((cards, alerts))
+        Some(cards)
     }
 
     fn deliver_review_notes_if_any(&self, agent: &Agent) {

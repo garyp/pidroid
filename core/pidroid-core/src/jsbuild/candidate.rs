@@ -652,6 +652,8 @@ mod pipeline_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = GenerationStore::open(dir.path()).unwrap();
         let staged = StagedSource {
+            id: String::new(),
+            origin: Default::default(),
             description: "test".into(),
             proposed: Arc::new(draft.clone()),
             based_on: None,
@@ -670,6 +672,8 @@ mod pipeline_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = GenerationStore::open(dir.path()).unwrap();
         let staged = StagedSource {
+            id: String::new(),
+            origin: Default::default(),
             description: "test".into(),
             proposed: Arc::new(d.clone()),
             based_on: None,

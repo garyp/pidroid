@@ -458,6 +458,7 @@ pub async fn reconcile(
     let tip = commits.last().expect("a replay with commits").to_string();
     if !candidate.files.is_empty() {
         let proposed = ProposedCommit {
+            unlisted_commits: commits.len().saturating_sub(messages.len()),
             digest: candidate.digest(),
             overlay: candidate.clone(),
             commit: tip.clone(),
@@ -511,6 +512,8 @@ async fn evaluate(
     })?;
     // Built on the generation that is active now (the old one), against the new base: what `is_current` asks.
     let staged = StagedSource {
+        id: String::new(),
+        origin: Default::default(),
         description: old.description.clone(),
         proposed: Arc::new(proposed),
         based_on: env.store.active_generation(),

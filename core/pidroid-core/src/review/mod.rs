@@ -2,7 +2,7 @@
 //! draws. A review is built from a snapshot Rust took itself; only the user's answer, through the trusted UI, applies
 //! it. This module owns the `reviews` and `review_notes` tables, the states and what moves a review between them, and
 //! knows no kind: each kind keeps its snapshots and says how to prepare, describe and apply one (the extension kind is
-//! `crate::ext::review`).
+//! `crate::ext::review`; own code is `crate::jsbuild`'s proposal).
 
 pub(crate) mod diff;
 mod store;
@@ -10,8 +10,8 @@ mod store;
 use std::future::Future;
 
 pub use store::{
-    add_note, all, begin, block, delete, drop_note, fail, get, notes, ready, recard, start_apply,
-    New, Note, Origin, Review, Start, State,
+    add_note, all, begin, block, delete, drop_note, fail, get, notes, ready, recard, replaced,
+    start_apply, New, Note, Origin, Review, Start, State,
 };
 
 /// What preparing a review again came to.

@@ -541,8 +541,8 @@ pub(crate) struct ReviewCards {
     pub generation: u64,
     /// The saved values' bindings then, which the cards' secret lines tell of.
     pub bindings: Vec<crate::egress::SecretBinding>,
-    pub cards: Vec<UiReview>,
-    pub alerts: Vec<Alert>,
+    /// Each card with the review it is of, oldest first.
+    pub cards: Vec<(crate::review::Review, UiReview)>,
 }
 
 /// [`App::tool_views`]'s cache: the store's address, its generation and the views.
@@ -1398,7 +1398,8 @@ impl App {
                     }
                     Err(e) => log::error!(target: LOG, "reading notices: {e}"),
                 }
-                // Read before anything can be answered.
+                // Read before anything can be answered. Own-code reviews are not among them: `crate::jsbuild`'s proposal
+                // recovery resumes those.
                 let left = agent.extensions().reviews().unwrap_or_else(|e| {
                     log::error!(target: LOG, "reading the reviews: {e}");
                     Vec::new()

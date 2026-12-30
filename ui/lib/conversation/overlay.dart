@@ -81,11 +81,11 @@ UiToolView? rowView(ChatRow row, List<UiToolView> views) {
       : viewFor(views, name, ext: tool?.ext, ver: tool?.ver);
 }
 
-/// Whether [tool] made proposal [p]: a `propose_extension` call with its id, or the `codemode`
-/// script whose nested call did (a nested call's id is `<script's call id>/<key>`, pi-durable
+/// Whether [tool] made proposal [p]: a `propose_extension` or `propose_source_change` call with
+/// its id, or the `codemode` script whose nested call did (a nested call's id is `<script's call id>/<key>`, pi-durable
 /// `harness/tool.ts`).
 bool _proposed(UiToolCall tool, UiReview p) => switch (tool.name) {
-  'propose_extension' => p.callId == tool.callId,
+  'propose_extension' || 'propose_source_change' => p.callId == tool.callId,
   'codemode' => p.callId?.startsWith('${tool.callId}/') ?? false,
   _ => false,
 };

@@ -1038,13 +1038,6 @@ pub async fn diff_chunk(
     run(move |app| async move { app.diff_chunk(of, digest, chunk).await }).await
 }
 
-/// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;
-/// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or
-/// when PiDroid's source changed since the card was made (the card is then gone).
-pub async fn answer_source_proposal(id: String, install: bool) -> Result<(), UiError> {
-    run(move |app| async move { app.answer_source_proposal(id, install).await }).await
-}
-
 /// The kept generations of PiDroid's own code, oldest first (Settings → PiDroid's own code). Read from the disk, so it
 /// works while the agent is not running. The original code alone is always there and is not listed: it is
 /// `set_js_generation(null)`, and is the active one while no listed generation is.

@@ -81,13 +81,17 @@ pub struct New<'a> {
     pub stamp: &'a str,
     pub origin: &'a Origin,
     pub created_ms: i64,
+    /// What the card is to be compared with, in the kind's own form; empty until [`ready`] says.
+    pub base: &'a str,
+    /// What the kind keeps of the review until its card is built.
+    pub card_json: Option<&'a str>,
 }
 
 /// Adds a review being prepared. It leaves the item's waiting review alone until it is [`ready`].
 pub fn begin(tx: &Transaction<'_>, new: &New<'_>) -> Result<(), PolicyError> {
     tx.execute(
-        "INSERT INTO reviews(id, kind, item, preparing, version, digest, stamp, conversation, call_id, created_ms) \
-         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO reviews(id, kind, item, preparing, version, digest, stamp, conversation, call_id, created_ms, \
+         base, card_json) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             new.id,
             new.kind,
@@ -97,7 +101,9 @@ pub fn begin(tx: &Transaction<'_>, new: &New<'_>) -> Result<(), PolicyError> {
             new.stamp,
             new.origin.conversation,
             new.origin.call_id,
-            new.created_ms
+            new.created_ms,
+            new.base,
+            new.card_json
         ],
     )?;
     Ok(())
@@ -139,6 +145,12 @@ pub fn ready(
         },
     )?;
     Ok(others)
+}
+
+/// Marks review `id` as having taken the place of an earlier one.
+pub fn replaced(tx: &Transaction<'_>, id: &str) -> Result<(), PolicyError> {
+    tx.execute("UPDATE reviews SET replaced = 1 WHERE id = ?1", [id])?;
+    Ok(())
 }
 
 /// The ids of the other reviews of `review`'s item that wait.
@@ -380,6 +392,8 @@ mod tests {
                 stamp: "s",
                 origin: &origin,
                 created_ms: 1,
+                base: "",
+                card_json: None,
             },
         )
         .unwrap();

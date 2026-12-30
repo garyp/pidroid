@@ -1954,8 +1954,10 @@ impl Agent {
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
         // The source change the user was asked about, or approved, before the last process ended. After
         // the reconciliation above, which can change what it is based on.
-        let source_proposals =
-            Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
+        let source_proposals = Arc::new(crate::jsbuild::SourceProposals::persistent(
+            policy.clone(),
+            data_dir.diff_cache_dir(),
+        ));
         let unfinished_proposal = {
             let (root, proposals, policy) = (
                 data_dir.root().to_path_buf(),
@@ -3060,6 +3062,23 @@ impl Agent {
             .answer(id, install, |staged| {
                 crate::jsbuild::proposal::is_current_on_disk(staged, &root)
             })
+    }
+
+    /// Drops the waiting source-change card, with a notice, when the installed source is no longer the one it was made
+    /// on, so no card stays with a diff against code that does not run.
+    pub(crate) fn withdraw_stale_proposal(&self) {
+        let root = self.settings.data_dir.root().to_path_buf();
+        let withdrawn = self
+            .settings
+            .source_proposals
+            .withdraw_stale(|staged| crate::jsbuild::proposal::is_current_on_disk(staged, &root));
+        if withdrawn {
+            notice_proposal(
+                &self.settings.policy,
+                NoticeKind::SourceProposalDropped,
+                crate::jsbuild::proposal_recovery::CHANGED,
+            );
+        }
     }
 
     /// Returns once no turn is running (a turn that waits only on the user has ended: it returned parked).
@@ -4719,8 +4738,17 @@ const NOTICE_RETRY_MAX: Duration = Duration::from_secs(300);
 /// Files notice `kind` with `reason`, Rust's text for the user. A full disk has no room for the notice either, so one
 /// that cannot be filed is tried again while the agent lives.
 fn notice_proposal(policy: &Arc<PolicyStore>, kind: NoticeKind, reason: &str) {
-    log::warn!(target: "pidroid::agent", "a source change was not installed: {reason}");
-    let detail = json!({ "reason": reason });
+    file_source_notice(policy, kind, json!({ "reason": reason }));
+}
+
+/// [`notice_proposal`] for a failed install; `unchanged` adds that the running code is the one from before.
+fn notice_not_installed(policy: &Arc<PolicyStore>, reason: &str, unchanged: bool) {
+    let detail = json!({ "reason": reason, "unchanged": unchanged });
+    file_source_notice(policy, NoticeKind::SourceInstallFailed, detail);
+}
+
+fn file_source_notice(policy: &Arc<PolicyStore>, kind: NoticeKind, detail: serde_json::Value) {
+    log::warn!(target: "pidroid::agent", "a source change was not installed: {}", detail["reason"]);
     let Err(e) = policy.add_notice(kind, detail.clone()) else {
         return;
     };
@@ -4811,24 +4839,24 @@ async fn install_when_approved(
                             Ok(generation) => {
                                 log::info!(target: "pidroid::agent", "installed source generation {generation}")
                             }
-                            Err(e) => notice_proposal(
+                            Err(e) => notice_not_installed(
                                 &policy,
-                                NoticeKind::SourceInstallFailed,
                                 &e.to_string(),
+                                e.leaves_code_unsaid(),
                             ),
                         }
                     }
                     Err(BuildFailure::Failed(reason)) => {
                         tries = 0;
-                        notice_proposal(&policy, NoticeKind::SourceInstallFailed, &reason);
+                        notice_not_installed(&policy, &reason, true);
                     }
                     Err(BuildFailure::Retry(why)) => {
                         log::warn!(target: "pidroid::agent", "building the approved change: {why}");
                         if tries == 0 {
-                            notice_proposal(
+                            notice_not_installed(
                                 &policy,
-                                NoticeKind::SourceInstallFailed,
                                 "PiDroid could not build the change you approved just now. It will try again.",
+                                true,
                             );
                         }
                         retry = true;

@@ -327,3 +327,25 @@ line: "You dismissed the change to PiDroid's code."
 - Streaming own code's overlays and diffs, and removing its caps (ticket).
 - Pruning what a failed proposal leaves in `js/git` (pid-im2s).
 - Moving the retry driver out of `agent.rs` (pid-ef0m).
+
+## Deviations, as built
+
+- pid-fixt part 3 was merged: `UiReview.card_digest`, `UiReviewAnswer`, `answer_ask` and `UiInbox.reviews` already
+  existed, so Task 3 adds only the own-code kind to them.
+- pid-vzsn step 1 (paged diffs) was merged, so the own-code card is the extension card's shape there too:
+  `SourceCard` holds `preview`, `diff_rows`, `diff_digest` and `diff_unreadable`, and `diff_summary`, `diff_files`
+  and `diff_chunk` serve it. A spool that is gone is made again from the staged commit and the installed source; one
+  that then differs withdraws the card. The spool is removed when the review ends.
+- `review::New` gained `base` as well as `card_json`, so a preparing row names its base.
+- The Inbox takes the own-code card from the proposal's slot and its `reviews` row (`SourceProposals::waiting_review`),
+  not from a list read from the store, so it shows only a card that can be answered. `answer_ask` dispatches on it; no
+  `Kind` implementation and no resume arm: `proposal_recovery` resumes this kind.
+- `ProposalStore` has no `remove_waiting`; it has `dismiss`, which leaves the note in the same commit.
+- `UiProviderCard` is removed from the UI API with the source types, its only users.
+- The review card gained one behaviour of the source card: a refusal that arrives after the card is gone shows as a
+  snack bar. The card's labels are the review card's (**Dismiss**, `Source changes`).
+- `source_propose` takes `toolCallId`. `INTERFACE_VERSION` is 13, which `main` had already bumped to by the time this
+  landed, so there is no bump of its own.
+- The installed source can be switched while a candidate is evaluated, so `SourceProposals::publish` checks it again
+  and drops a proposal made on source that no longer runs.
+- The review card shows every refusal of an own-code install in a snack bar too: Rust drops the card with it.

@@ -14,7 +14,7 @@ import 'arming.dart';
 import 'diff_screen.dart';
 import 'trusted_frame.dart';
 
-/// Source-change lines shown before **Show all**.
+/// Diff lines shown before **Show all**.
 const collapsedDiffLines = 40;
 
 /// How long the second tap of an install with a cut diff may wait.
@@ -125,10 +125,14 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
   bool _busy = false;
   String? _error;
 
+  /// The keys of the folded sections the user has opened.
+  final _open = <String>{};
+
   static List<Object?> _sections(List<UiReviewSection> sections) => [
     for (final s in sections)
       [
         s.title,
+        s.summary,
         for (final l in s.lines) [l.text, l.strong, l.framed],
       ],
   ];
@@ -163,6 +167,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     super.didUpdateWidget(old);
     if (old.review.id != widget.review.id) {
       _error = null;
+      _open.clear();
     }
     if (_contentKey(old.review) != _contentKey(widget.review)) {
       // A review that changed (one that failed to apply is waiting again) can be answered.
@@ -173,14 +178,23 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
 
   Future<void> _answer(bool accept) async {
     if (_busy) return;
+    final ownCodeInstall = accept && widget.review.kind == 'source';
     setState(() {
       _busy = true;
       _error = null;
     });
+    // Held before the await: Rust can drop the card as it refuses the answer, and the text must
+    // still reach the user, outside the card.
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await widget.gateway.answerReview(widget.review, accept);
       // Answered: the card shows the outcome, or leaves with the review.
     } on UiError catch (e) {
+      // Rust drops an own-code card when it refuses its install, before or after the refusal gets
+      // here: the snack bar keeps the text readable either way.
+      if (!mounted || ownCodeInstall) {
+        messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -351,6 +365,29 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     );
   }
 
+  /// The line a folded section shows; a tap opens and closes it.
+  Widget _foldLine(String key, String summary, bool open) => Semantics(
+    button: true,
+    expanded: open,
+    child: InkWell(
+      onTap: () => setState(() => open ? _open.remove(key) : _open.add(key)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                summary,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+            Icon(open ? Icons.expand_less : Icons.expand_more, size: 20),
+          ],
+        ),
+      ),
+    ),
+  );
+
   /// A titled group of lines. Consecutive framed lines (the proposer's words) share one
   /// [AgentContentFrame].
   Widget _section(BuildContext context, UiReviewSection s) {
@@ -385,6 +422,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       );
     }
     flush();
+    final summary = s.summary;
+    final open = _open.contains(s.key);
     return Column(
       key: ValueKey('review-${s.key}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -399,7 +438,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
           ),
           const SizedBox(height: 4),
         ],
-        ...children,
+        if (summary != null) _foldLine(s.key, summary, open),
+        if (summary == null || open) ...children,
       ],
     );
   }

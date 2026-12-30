@@ -466,6 +466,8 @@ impl ExtensionStore {
                     stamp: tests_stamp,
                     origin,
                     created_ms: now_ms(),
+                    base: "",
+                    card_json: None,
                 },
             )
         });
