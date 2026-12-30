@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::agent::{Agent, AgentError};
-use crate::ext::bundle::{test_proposal, BuildFail, Tested};
+use crate::ext::bundle::{test_proposal, BuildFail, Staged, Tested};
 use crate::ext::proposal::{self, ProposalAnchor, ProposalCard};
 use crate::ext::{api_stamp, ExtError, ExtensionStore, TestError};
 use crate::policy::NoticeKind;
@@ -19,6 +19,12 @@ const NOUN: &str = "extension";
 pub(crate) fn card_updates(card_json: &str) -> Option<bool> {
     let card: serde_json::Value = serde_json::from_str(card_json).ok()?;
     Some(!card["previous"].is_null() || !card["diff_base"].is_null())
+}
+
+/// Whether the card `card_json` is of an extension with packages, which is installed beside the agent
+/// ([`crate::ext::install`]).
+pub(crate) fn card_has_packages(card_json: &str) -> bool {
+    serde_json::from_str::<ProposalCard>(card_json).is_ok_and(|card| card.packages.is_some())
 }
 
 /// The extension reviews of `agent`.
@@ -289,55 +295,7 @@ impl Kind for Extensions<'_> {
     }
 
     async fn apply(&self, review: &Review) -> Result<(), Failure> {
-        let store = self.agent.extensions().clone();
-        let id = review.id.clone();
-        let placed = tokio::task::spawn_blocking(move || store.place(&id, false))
-            .await
-            .map_err(|e| Failure {
-                reason: format!("Installing stopped: {e}"),
-                retry: true,
-            })?
-            .map_err(|e| Failure {
-                retry: matches!(e, ExtError::Io(_) | ExtError::Policy(_)),
-                reason: e.to_string(),
-            })?;
-        let store = self.store();
-        let finish = || {
-            self.finish(review).map_err(|e| Failure {
-                reason: e.to_string(),
-                retry: true,
-            })
-        };
-        let Err(e) = self.agent.activate(&placed.name, &placed.version).await else {
-            return finish();
-        };
-        let now = store
-            .all_versions()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|v| v.name == placed.name && v.version == placed.version);
-        // The load can fail on something after the version became the active one.
-        if now.as_ref().is_some_and(|v| v.active) {
-            log::warn!(target: "pidroid::review", "{} {}: {e}", placed.name, placed.version);
-            return finish();
-        }
-        // The version's own fault is recorded on it; anything else can pass.
-        let retry = now.is_some_and(|v| v.load_error.is_none());
-        if let Err(e) = store.delete(&placed.name, Some(&placed.version)) {
-            log::error!(target: "pidroid::review", "removing {} {}: {e}", placed.name, placed.version);
-        }
-        self.agent
-            .dismiss_failed_notices(&placed.name, &placed.version);
-        let mut reason = match e {
-            AgentError::Extension(ExtError::Invalid(why)) => why,
-            e => e.to_string(),
-        };
-        // After a failed update, the card says that the user still has the extension.
-        let kept = store.all_versions().unwrap_or_default();
-        if let Some(on) = kept.iter().find(|v| v.name == placed.name && v.active) {
-            reason = format!("{reason}\nVersion {} is still on.", on.version);
-        }
-        Err(Failure { reason, retry })
+        self.apply_built(review, None).await
     }
 
     async fn recover(&self, review: &Review) -> Result<Option<Failure>, String> {
@@ -347,21 +305,27 @@ impl Kind for Extensions<'_> {
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|v| v.name == review.item && v.version == review.version);
-        match placed {
+        let half_done = match placed {
             Some(v) if v.active => {
                 self.finish(review).map_err(|e| e.to_string())?;
                 return Ok(None);
             }
-            Some(v) => store
-                .delete(&v.name, Some(&v.version))
-                .map_err(|e| e.to_string())?,
-            None => {}
-        }
-        // The version the card compared with was on, and the half done one had taken its place.
+            Some(v) => {
+                store
+                    .delete(&v.name, Some(&v.version))
+                    .map_err(|e| e.to_string())?;
+                true
+            }
+            None => false,
+        };
+        // The version the card compared with was on, and the half done one had taken its place. With nothing placed,
+        // as in a download, what is off now the user turned off.
+        let has_packages = review.card_json.as_deref().is_some_and(card_has_packages);
         if let Some((was, _)) = review
             .base
             .strip_suffix("|on")
             .and_then(|b| b.split_once(':'))
+            .filter(|_| half_done || !has_packages)
         {
             if !store
                 .all_versions()
@@ -445,6 +409,85 @@ impl Kind for Extensions<'_> {
 }
 
 impl Extensions<'_> {
+    /// [`Kind::apply`], installing `built` as the version's build: the version then runs from it.
+    pub(crate) async fn apply_built(
+        &self,
+        review: &Review,
+        built: Option<Staged>,
+    ) -> Result<(), Failure> {
+        let store = self.agent.extensions().clone();
+        let (id, bundled) = (review.id.clone(), built.is_some());
+        let placed = tokio::task::spawn_blocking(move || store.place(&id, bundled))
+            .await
+            .map_err(|e| Failure {
+                reason: format!("Installing stopped: {e}"),
+                retry: true,
+            })?
+            .map_err(|e| Failure {
+                retry: matches!(e, ExtError::Io(_) | ExtError::Policy(_)),
+                reason: e.to_string(),
+            })?;
+        let store = self.store();
+        let finish = || {
+            self.finish(review).map_err(|e| Failure {
+                reason: e.to_string(),
+                retry: true,
+            })
+        };
+        let remove = || {
+            if let Err(e) = store.delete(&placed.name, Some(&placed.version)) {
+                log::error!(target: "pidroid::review", "removing {} {}: {e}", placed.name, placed.version);
+            }
+        };
+        if let Some(built) = built {
+            let builds = store.builds();
+            let (name, version) = (placed.name.clone(), placed.version.clone());
+            let kept =
+                tokio::task::spawn_blocking(move || builds.keep(built, &name, &version)).await;
+            if let Err(e) = kept.map_err(std::io::Error::other).and_then(|k| k) {
+                remove();
+                return Err(Failure {
+                    reason: self
+                        .still_on(&placed.name, format!("Its build could not be kept: {e}")),
+                    retry: true,
+                });
+            }
+        }
+        let Err(e) = self.agent.activate(&placed.name, &placed.version).await else {
+            return finish();
+        };
+        let now = store
+            .all_versions()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|v| v.name == placed.name && v.version == placed.version);
+        // The load can fail on something after the version became the active one.
+        if now.as_ref().is_some_and(|v| v.active) {
+            log::warn!(target: "pidroid::review", "{} {}: {e}", placed.name, placed.version);
+            return finish();
+        }
+        // The version's own fault is recorded on it; anything else can pass.
+        let retry = now.is_some_and(|v| v.load_error.is_none());
+        remove();
+        self.agent
+            .dismiss_failed_notices(&placed.name, &placed.version);
+        let reason = match e {
+            AgentError::Extension(ExtError::Invalid(why)) => why,
+            e => e.to_string(),
+        };
+        let reason = self.still_on(&placed.name, reason);
+        Err(Failure { reason, retry })
+    }
+
+    /// `reason`, saying after a failed update that the user still has the extension.
+    pub(crate) fn still_on(&self, name: &str, reason: String) -> String {
+        let kept = self.store().all_versions().unwrap_or_default();
+        match kept.iter().find(|v| v.name == name && v.active) {
+            Some(on) => format!("{reason}\nVersion {} is still on.", on.version),
+            None => reason,
+        }
+    }
+
     /// The user's no to `review`: it ends and the conversation that proposed it is told.
     pub(crate) fn dismiss(&self, review: &Review) -> Result<(), ExtError> {
         let note = format!(

@@ -35,3 +35,8 @@ import 'types.dart';
 /// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
 Future<void> answerAsk({required String id, required UiAnswer answer}) =>
     RustLib.instance.api.crateUiApiApprovalAnswerAsk(id: id, answer: answer);
+
+/// **Stop** on a review that is being installed: its download, build or test ends, nothing is installed, and it waits
+/// again. Once the version is being placed, or with nothing under way, it does nothing.
+Future<void> stopReview({required String id}) =>
+    RustLib.instance.api.crateUiApiApprovalStopReview(id: id);

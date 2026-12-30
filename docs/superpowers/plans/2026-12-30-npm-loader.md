@@ -484,13 +484,19 @@ waiting, with reason `Stopped.` and retry on for Stop. Failures: `PackageError`,
 failed test give their own text; retry is true except for a refused package, a build refusal and a failed test.
 Progress changes call the store's `touch()`.
 
-- [ ] **Step 1: failing tests** in `tests/ext_packages.rs`: approve downloads, installs and the tool runs; with the
+- [x] **Step 1: failing tests** in `tests/ext_packages.rs`: approve downloads, installs and the tool runs; with the
   mock stopped it fails naming the package, the previous version still on, then succeeds on retry; wrong bytes; a
   failing test installs nothing and leaves no build; a second turn of `App::shutdown` returns while a download
   stalls; Stop during a stalled download ends within seconds, nothing in either `staging/`; the platform saw
   `service: true` during and `OFF` after.
-- [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes, with `ext_propose` and `app`. **Step 5:** commit
+- [x] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes, with `ext_propose` and `app`. **Step 5:** commit
   `Extensions: install from a lock`.
+
+**As built.** `Running.stop` is a `Stopper` (a flag with a wake-up), so a stalled download ends at once. **Stop** works
+until the version is about to be placed; `App::install_state` gives the card the progress line and whether it can
+still stop. A failure says which version is still on. `recover` turns the previous version back on only when something
+of the new one was placed, or the review has no packages: during a download the user may have turned it off. The bridge
+is regenerated for `stop_review`.
 
 ### Task 12: The card
 

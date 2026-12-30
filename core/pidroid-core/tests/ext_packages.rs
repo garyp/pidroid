@@ -13,12 +13,13 @@ use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
 use pidroid_core::jsbuild::packages::{tarball_url, REGISTRY};
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::waker::RecordingPlatform;
+use pidroid_core::ui::{api::types::UiReview, Answer};
+use pidroid_core::waker::{RecordingPlatform, WakePlan};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
-use test_support::{MockRegistry, ScriptedServer};
+use test_support::{MockRegistry, ScriptedServer, Served};
 
-use crate::common::review::{proposals, Proposal};
+use crate::common::review::{answer, proposals, Proposal};
 use crate::common::{self, script, tool_results, within, ByKind};
 use crate::packages::{store_in, Tgz};
 
@@ -313,16 +314,131 @@ async fn proposing(dir: &Path, snap: &Snapshot) -> (Arc<App>, ScriptedServer, Mo
     for (path, bytes) in &snap.files {
         std::fs::write(draft.join(path), bytes).unwrap();
     }
-    let model =
-        ScriptedServer::start(vec![("/v1/messages", vec![script(PROPOSE), script(HELLO)])]).await;
-    let registry = MockRegistry::start(vec![]).await;
+    let (app, model, registry, _platform) = app_over(dir, vec![]).await;
+    (app, model, registry)
+}
+
+/// The registry's answers for packages `name` 1.0.0.
+fn serving(files: &[(&str, &[u8])]) -> Vec<(String, Served)> {
+    files
+        .iter()
+        .map(|(name, bytes)| {
+            (
+                tarball_url(name, "1.0.0")[REGISTRY.len()..].to_string(),
+                Served::Ok(bytes.to_vec()),
+            )
+        })
+        .collect()
+}
+
+/// A running app over `dir`, whose model proposes the draft and then answers, and whose registry answers `served`.
+async fn app_over(
+    dir: &Path,
+    served: Vec<(String, Served)>,
+) -> (
+    Arc<App>,
+    ScriptedServer,
+    MockRegistry,
+    Arc<RecordingPlatform>,
+) {
+    let mut scripts = vec![script(PROPOSE)];
+    scripts.extend((0..4).map(|_| script(HELLO)));
+    let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let registry = MockRegistry::start(served).await;
     let mut cfg = common::test_config(dir, &model.origin());
     cfg.converter = Arc::new(ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")));
     cfg.origin_rewrites
         .push((REGISTRY.into(), registry.origin()));
-    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    let platform = RecordingPlatform::new();
+    let app = App::new(AppConfig::new(cfg, platform.clone()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    (app, model, registry)
+    (app, model, registry, platform)
+}
+
+/// Proposes `snap` to an app whose registry answers `served`: the app, the card and what was served.
+async fn proposed(
+    dir: &Path,
+    snap: &Snapshot,
+    served: Vec<(String, Served)>,
+) -> (
+    Arc<App>,
+    UiReview,
+    MockRegistry,
+    Arc<RecordingPlatform>,
+    ScriptedServer,
+) {
+    let draft = dir.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &snap.files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let (app, model, registry, platform) = app_over(dir, served).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let card = proposals(&app, 1).await.remove(0);
+    (app, card.ui, registry, platform, model)
+}
+
+/// Every version of the greeter installed, and whether it is on.
+async fn versions(app: &App) -> Vec<(String, bool)> {
+    app.with_agent(async |a| {
+        a.extensions()
+            .all_versions()
+            .unwrap()
+            .into_iter()
+            .map(|v| (v.version, v.active))
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+/// Nothing is left of a download or a build that did not finish.
+async fn nothing_staged(dir: &Path) {
+    let empty = |d: &Path| std::fs::read_dir(d).map_or(true, |mut e| e.next().is_none());
+    within("nothing staged", async {
+        while !(empty(&dir.join("packages/staging")) && empty(&dir.join("ext-builds/.staging"))) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+/// Allows the card `review` and returns at once.
+async fn allow(app: &App, review: &UiReview) {
+    let card_digest = review.card_digest.clone();
+    app.answer_ask(
+        &review.id,
+        Answer::Review {
+            accept: true,
+            card_digest,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Waits until the registry was asked for something and the install says what it is doing.
+async fn downloading(app: &App, registry: &MockRegistry, id: &str) -> (String, bool) {
+    within("downloading", async {
+        loop {
+            match app.install_state(id) {
+                Some(state) if !registry.requests().is_empty() => return state,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+}
+
+fn stalled(name: &str, bytes: &[u8]) -> Vec<(String, Served)> {
+    let mut served = serving(&[(name, bytes)]);
+    served[0].1 = Served::Stall {
+        send: 10,
+        body: bytes.to_vec(),
+    };
+    served
 }
 
 /// Proposes `snap`: the app and the card.
@@ -451,5 +567,208 @@ test("greets", () => expect(1).toBe(2));
         .await
         .unwrap();
     assert!(result.contains("greets"), "{result}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn allowing_downloads_builds_and_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hello from lib");
+    let served = serving(&[("lib", &lib)]);
+    let (app, card, registry, platform, _model) =
+        proposed(dir.path(), &greeter("1.0.0", &lib), served).await;
+    assert_eq!(registry.requests().len(), 0);
+    platform.plans.lock().unwrap().clear();
+    answer(&app, &card.id, true).await.unwrap();
+    assert_eq!(registry.requests().len(), 1);
+    assert_eq!(versions(&app).await, [("1.0.0".to_string(), true)]);
+    assert!(build_dir(dir.path()).join("build.json").is_file());
+    within("the install ended", async {
+        while app.install_state(&card.id).is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The service ran while it installed, and stopped after.
+    within("plan off", async {
+        while app.last_plan() != Some(WakePlan::OFF) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(platform.plans.lock().unwrap().iter().any(|p| p.service));
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    runs(dir.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_cannot_be_downloaded_leaves_the_old_version_on_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    install_bundled(dir.path(), &greeter("0.9.0", &lib));
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let (app, card, _registry, _platform, _model) = proposed(dir.path(), &snap, vec![]).await;
+    let why = answer(&app, &card.id, true).await.unwrap_err();
+    assert_eq!(
+        why,
+        "Could not add extra@1.0.0: the npm registry does not have it.\nVersion 0.9.0 is still on."
+    );
+    assert_eq!(versions(&app).await, [("0.9.0".to_string(), true)]);
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let (app, _model, _registry, _platform) =
+        app_over(dir.path(), serving(&[("extra", &extra)])).await;
+    answer(&app, &card.id, true).await.unwrap();
+    let mut now = versions(&app).await;
+    now.sort();
+    assert_eq!(
+        now,
+        [("0.9.0".to_string(), false), ("1.0.0".to_string(), true)]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_of_other_bytes_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (asked, served) = (lib("hi"), lib("other"));
+    let (app, card, _registry, _platform, _model) = proposed(
+        dir.path(),
+        &greeter("1.0.0", &asked),
+        serving(&[("lib", &served)]),
+    )
+    .await;
+    let why = answer(&app, &card.id, true).await.unwrap_err();
+    assert_eq!(
+        why,
+        "Could not add lib@1.0.0: the download did not match what was expected."
+    );
+    assert!(versions(&app).await.is_empty());
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_test_after_the_download_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("");
+    let (app, card, _registry, _platform, _model) = proposed(
+        dir.path(),
+        &greeter("1.0.0", &lib),
+        serving(&[("lib", &lib)]),
+    )
+    .await;
+    let why = answer(&app, &card.id, true).await.unwrap_err();
+    assert!(why.contains("greets"), "{why}");
+    assert!(versions(&app).await.is_empty());
+    assert!(!dir.path().join("ext-builds/greeter").exists());
+    nothing_staged(dir.path()).await;
+    let reviews = app.watch_inbox().borrow().reviews();
+    assert!(reviews[0].blocked, "{reviews:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_a_stalled_download_and_the_card_can_be_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    let (app, card, registry, _platform, _model) =
+        proposed(dir.path(), &greeter("1.0.0", &lib), stalled("lib", &lib)).await;
+    allow(&app, &card).await;
+    let (progress, can_stop) = downloading(&app, &registry, &card.id).await;
+    assert_eq!(progress, "Downloading 1 of 1: lib@1.0.0");
+    assert!(can_stop);
+    app.stop_apply(&card.id);
+    let mut inbox = app.watch_inbox();
+    let seen = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        inbox.wait_for(|i| {
+            i.reviews()
+                .iter()
+                .any(|r| !r.applying && r.reason.is_some())
+        }),
+    )
+    .await
+    .expect("stopped within 10 s")
+    .unwrap()
+    .clone();
+    let review = seen.reviews().remove(0);
+    assert_eq!(review.reason.as_deref(), Some("Stopped."));
+    assert!(!review.blocked);
+    assert!(app.install_state(&card.id).is_none());
+    assert!(versions(&app).await.is_empty());
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutting_down_ends_a_stalled_download_and_the_card_waits_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    let (app, card, registry, _platform, _model) =
+        proposed(dir.path(), &greeter("1.0.0", &lib), stalled("lib", &lib)).await;
+    allow(&app, &card).await;
+    downloading(&app, &registry, &card.id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), app.shutdown())
+        .await
+        .expect("shut down within 10 s")
+        .unwrap();
+    assert!(app.install_state(&card.id).is_none());
+    nothing_staged(dir.path()).await;
+
+    let (app, _model, _registry, _platform) = app_over(dir.path(), vec![]).await;
+    let mut inbox = app.watch_inbox();
+    let seen = within(
+        "recovered",
+        inbox.wait_for(|i| {
+            i.reviews()
+                .iter()
+                .any(|r| !r.applying && r.reason.is_some())
+        }),
+    )
+    .await
+    .unwrap()
+    .clone();
+    assert_eq!(
+        seen.reviews()[0].reason.as_deref(),
+        Some("PiDroid stopped while installing this.")
+    );
+    assert!(versions(&app).await.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Nothing was placed yet, so the version the user turned off meanwhile stays off.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_cut_off_in_its_download_turns_nothing_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    install_bundled(dir.path(), &greeter("0.9.0", &lib));
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let (app, card, registry, _platform, _model) =
+        proposed(dir.path(), &snap, stalled("extra", &extra)).await;
+    allow(&app, &card).await;
+    downloading(&app, &registry, &card.id).await;
+    app.with_agent(async |a| a.deactivate("greeter").await.unwrap())
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let (app, _model, _registry, _platform) = app_over(dir.path(), vec![]).await;
+    let mut inbox = app.watch_inbox();
+    within(
+        "recovered",
+        inbox.wait_for(|i| {
+            i.reviews()
+                .iter()
+                .any(|r| !r.applying && r.reason.is_some())
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(versions(&app).await, [("0.9.0".to_string(), false)]);
     within("shutdown", app.shutdown()).await.unwrap();
 }

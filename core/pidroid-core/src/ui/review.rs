@@ -6,15 +6,17 @@ use std::sync::{Arc, PoisonError};
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
+use crate::awake::AwakeHold;
 use crate::datadir::{diff_cache_dir, diff_guard_dir};
+use crate::ext::install::{prepare_install, stopped, Run};
 use crate::ext::proposal::{clean, diffed, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
-use crate::ext::review::{rebuild, Extensions, Standing};
+use crate::ext::review::{card_has_packages, rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::card::{CardFile, FileStatus};
 use crate::jsbuild::proposal_recovery::proposal_sides;
 use crate::jsbuild::{history, InstallError, SourceCard, StagedSource};
 use crate::review::diff::{self, memory_budget, Spool};
-use crate::review::{self, Kind, Review, Start, State};
+use crate::review::{self, Failure, Kind, Review, Start, State};
 use crate::ui::api::types::{
     UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
 };
@@ -857,6 +859,13 @@ impl App {
         let Some(app) = self.arc() else {
             return Ok(None);
         };
+        if review.card_json.as_deref().is_some_and(card_has_packages) {
+            // Listed and held while the slot is still held here, so no suspend or shutdown comes in between.
+            let run = self.installs.start(id);
+            let awake = self.cfg.agent.awake.hold();
+            tokio::spawn(app.install(review, run, awake));
+            return Ok(None);
+        }
         tokio::spawn(async move {
             let slot = app.slot().await;
             // With no agent, the row stays applying, and the next start settles it.
@@ -867,6 +876,75 @@ impl App {
             agent.deliver_review_notes().await;
         });
         Ok(None)
+    }
+
+    /// What the install of review `id` is doing and whether it can still be stopped; `None` when none is under way.
+    pub fn install_state(&self, id: &str) -> Option<(String, bool)> {
+        self.installs.state(id)
+    }
+
+    /// Stops the install of review `id` while nothing of it is placed yet; the review then waits again. Stop is not an
+    /// answer: it does nothing to a review that is not being installed.
+    pub fn stop_apply(&self, id: &str) {
+        self.installs.stop(id);
+    }
+
+    /// Applies `review`, whose extension has packages: downloads, builds and tests holding no agent slot, then
+    /// installs on the agent it started with. Without that agent the review stays applying, and the next start
+    /// returns it to waiting.
+    async fn install(self: Arc<Self>, review: Review, run: Run, _awake: AwakeHold) {
+        let deps = {
+            let slot = self.agent.read().await;
+            let Some(agent) = slot.as_ref() else { return };
+            agent.install_deps().await
+        };
+        let (store, prepared) = match deps {
+            Ok(deps) => {
+                let progress = |text: String| {
+                    run.progress(&text);
+                    deps.store.touch();
+                };
+                let prepared = prepare_install(&deps, &review, &progress, &run.stop).await;
+                (deps.store.clone(), prepared)
+            }
+            Err(e) => {
+                let slot = self.agent.read().await;
+                let Some(agent) = slot.as_ref() else { return };
+                let failure = Failure {
+                    reason: e.to_string(),
+                    retry: true,
+                };
+                drop(run);
+                review::failed(&Extensions { agent }, &review, &failure);
+                return;
+            }
+        };
+        let slot = self.agent.read().await;
+        let Some(agent) = slot
+            .as_ref()
+            .filter(|a| Arc::ptr_eq(a.extensions(), &store))
+        else {
+            return;
+        };
+        let kind = Extensions { agent };
+        let applied = match prepared {
+            Ok(built) if run.commit() => {
+                store.touch();
+                kind.apply_built(&review, Some(built)).await
+            }
+            prepared => {
+                let failure = prepared.err().unwrap_or_else(stopped);
+                Err(Failure {
+                    reason: kind.still_on(&review.item, failure.reason),
+                    ..failure
+                })
+            }
+        };
+        drop(run);
+        if let Err(failure) = applied {
+            review::failed(&kind, &review, &failure);
+        }
+        agent.deliver_review_notes().await;
     }
 
     /// Delivers the waiting notes to their conversations in the background.
@@ -883,7 +961,9 @@ impl App {
 
     /// After a start: settles the reviews as `left` by the last process, once the installed versions were re-tested.
     /// A start whose agent closed first leaves them to the next one.
-    pub(crate) fn resume_reviews(self: &Arc<Self>, agent: &Agent, left: Vec<Review>) {
+    pub(crate) fn resume_reviews(self: &Arc<Self>, agent: &Agent, mut left: Vec<Review>) {
+        // One being installed by this process is not left over.
+        left.retain(|r| !self.installs.contains(&r.id));
         let app = self.clone();
         let mut retested = agent.retests_done();
         let store = Arc::downgrade(agent.extensions());

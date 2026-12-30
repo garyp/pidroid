@@ -78,6 +78,7 @@ use crate::egress::{
 };
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::bundle::{BuildDeps, BuildFail, Staged};
+use crate::ext::install::InstallDeps;
 use crate::ext::manifest::OLD_STYLE_MARK;
 use crate::ext::{
     api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
@@ -85,7 +86,7 @@ use crate::ext::{
     TranspileError,
 };
 use crate::gateway::ModelBudget;
-use crate::jsbuild::packages::PackageStore;
+use crate::jsbuild::packages::{FetchEnv, PackageStore};
 use crate::mcp::McpState;
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
@@ -3092,6 +3093,20 @@ impl Agent {
     /// Closed once the re-test pass of this start ended.
     pub(crate) fn retests_done(&self) -> watch::Receiver<()> {
         self.retests_done.clone()
+    }
+
+    /// What an install of an extension with packages is made with.
+    pub(crate) async fn install_deps(&self) -> Result<InstallDeps, AgentError> {
+        Ok(InstallDeps {
+            env: FetchEnv {
+                broker: self.settings.broker.clone(),
+                fetch: self.private_fetch().await?,
+                converter: self.settings.converter.clone(),
+            },
+            build: self.build_deps(),
+            store: self.extensions().clone(),
+            tests: self.extension_tests().clone(),
+        })
     }
 
     /// What this agent builds extensions with packages with.

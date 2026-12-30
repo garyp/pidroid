@@ -84,8 +84,13 @@ pub(crate) async fn carry_out<K: Kind>(kind: &K, review: &Review) {
     let Err(failure) = kind.apply(review).await else {
         return;
     };
+    failed(kind, review, &failure);
+}
+
+/// Returns review `review`, which could not be applied, to waiting with why.
+pub(crate) fn failed<K: Kind>(kind: &K, review: &Review, failure: &Failure) {
     // Only a failure that trying again cannot help leaves nothing to do but dismiss.
-    if let Err(e) = kind.failed(review, &failure, !failure.retry) {
+    if let Err(e) = kind.failed(review, failure, !failure.retry) {
         log::error!(target: "pidroid::review", "review {}: {e}", review.id);
     }
 }

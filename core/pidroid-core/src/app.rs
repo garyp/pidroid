@@ -70,6 +70,9 @@
 //! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
 //! cancels the alarm, so nothing restarts the process by itself.
 //!
+//! **Installs** (`crate::ext::install`) run beside the agent, holding the app awake. Closing the
+//! agent ([`App::shutdown`], a failed agent's close) takes it out of the slot first, then ends them.
+//!
 //! **Core work** (`crate::awake`). While core work the user started holds the app awake, the plan
 //! is computed as if the wake were active, so the service and the wakelock are on, the agent is not
 //! closed for waiting on the user, and the awake cap's window runs as for any work. A user Stop
@@ -133,6 +136,7 @@ use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval};
 use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::export::{ExportError, ExportSummary};
+use crate::ext::install::Installs;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::NoticeKind;
 use crate::policy::PolicyError;
@@ -610,6 +614,8 @@ pub struct App {
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
+    /// The installs of extensions with packages under way.
+    pub(crate) installs: Installs,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty, except while
     /// suspended, when it holds the closed agent's last report.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
@@ -745,6 +751,7 @@ impl App {
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
+            installs: Installs::default(),
             wake: Mutex::new(None),
             approvals: Mutex::new(None),
             suspending: AtomicBool::new(false),
@@ -1185,6 +1192,7 @@ impl App {
         *self.wake.lock().unwrap() = None;
         *self.approvals.lock().unwrap() = None;
         self.suspended.store(false, Ordering::SeqCst);
+        self.stop_installs().await;
         let closed = match agent {
             Some(agent) => agent.close().await,
             None => Ok(()),
@@ -1192,6 +1200,18 @@ impl App {
         self.set_status(AppStatus::Paused);
         self.reapply().await;
         Ok(closed?)
+    }
+
+    /// Ends the installs under way, which hold parts of the agent being closed. Each review stays applying, and the
+    /// next start returns it to waiting. The caller has taken the agent out of the slot.
+    async fn stop_installs(&self) {
+        let bound = self.cfg.agent.close_timeout;
+        if tokio::time::timeout(bound, self.installs.stop_all())
+            .await
+            .is_err()
+        {
+            log::error!(target: LOG, "an install did not end within {bound:?}");
+        }
     }
 
     /// Test-only: how often [`Agent::resume`] was called, retries included.
@@ -1465,6 +1485,7 @@ impl App {
         let failed = slot.take();
         drop(slot);
         *self.wake.lock().unwrap() = None;
+        self.stop_installs().await;
         if let Some(agent) = failed {
             if let Err(e) = agent.close().await {
                 log::error!(target: LOG, "closing the failed agent: {e}");
