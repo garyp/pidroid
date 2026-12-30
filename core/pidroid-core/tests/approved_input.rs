@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{script, test_config, tool_calls_sse, within};
+use common::{script, test_config, tool_calls_sse, within, Answers};
 use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;

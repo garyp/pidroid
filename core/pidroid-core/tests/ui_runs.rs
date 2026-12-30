@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{inline, install, script, test_config, within};
+use common::{inline, install, script, test_config, within, Answers};
 use pidroid_core::agent::{BootGate, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Defaults;
@@ -24,6 +24,7 @@ use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRow};
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage, UiSlots};
+use pidroid_core::ui::Answer;
 use pidroid_core::ui_runs::{
     read_custom_input, read_live_runs, read_questions, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
@@ -619,7 +620,7 @@ async fn shows(dir: &Path, n: u32) -> UiCustomInput {
 fn waiting(dir: &Path) -> i64 {
     let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
     c.query_row(
-        "SELECT COUNT(*) FROM ext_runs WHERE conversation = ?1 AND input_n IS NOT NULL",
+        "SELECT COUNT(*) FROM asks WHERE conversation = ?1 AND kind = 'dialog' AND state = 'waiting'",
         [FIRST],
         |r| r.get(0),
     )
@@ -761,6 +762,56 @@ async fn answer_after_agent_close_resumes_run() {
     .await;
     assert_eq!(shown(dir.path()), None);
     assert!(server.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An answer the runtime refuses leaves the dialog in every slot push, so the view holding what
+/// the user typed stays.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn refused_answer_keeps_dialog_in_every_push() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    let (tx, mut pushes) = tokio::sync::mpsc::unbounded_channel();
+    app.watch_ui_slots(FIRST, &tokio::runtime::Handle::current(), move |s| {
+        tx.send(s).is_ok()
+    })
+    .unwrap();
+    let shown_first = within("the slots", pushes.recv()).await.unwrap();
+    assert!(shown_first.custom_input.is_some());
+    // The Inbox shows the dialog too: every value it takes is collected.
+    let mut inbox = app.watch_inbox();
+    within("the question", inbox.wait_for(|i| !i.questions.is_empty()))
+        .await
+        .unwrap();
+    let (inbox_tx, mut inboxes) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while inbox.changed().await.is_ok() {
+            let _ = inbox_tx.send(inbox.borrow_and_update().clone());
+        }
+    });
+    within(
+        "the fault",
+        app.with_agent_reopened(async |a| a.debug_fail_storage_commits(1)),
+    )
+    .await
+    .unwrap();
+    // As the UI answers it: through the app, which keeps the dialog on screen meanwhile.
+    let refused = within("answer", app.answer_custom_input(&first.run_id, 1, None)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(shown(dir.path()).as_ref(), Some(&first));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(push) = pushes.try_recv() {
+        assert!(push.custom_input.is_some(), "a push without the dialog");
+    }
+    while let Ok(value) = inboxes.try_recv() {
+        assert!(!value.questions.is_empty(), "an Inbox without the dialog");
+    }
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -1726,7 +1777,7 @@ async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
     drop(app);
     rusqlite::Connection::open(policy_db(dir.path()))
         .unwrap()
-        .execute("DELETE FROM ext_runs", [])
+        .execute_batch("DELETE FROM ext_runs; DELETE FROM asks;")
         .unwrap();
     let app = running(dir.path(), &server).await;
     let got = told(&server).await;
@@ -1877,6 +1928,240 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     })
     .await;
     assert!(told(&server).await.contains("picked 1"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Stores `answer` to the question shown as a process that died before it told the runtime leaves it (no agent
+/// running).
+fn answer_stored(dir: &Path, answer: &Value) {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    let n = c
+        .execute(
+            "UPDATE asks SET state = 'answered', answer_json = ?1 WHERE kind = 'dialog'",
+            [answer.to_string()],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+/// How many rows `asks` has.
+fn asks(dir: &Path) -> i64 {
+    let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
+    c.query_row("SELECT COUNT(*) FROM asks", [], |r| r.get(0))
+        .unwrap()
+}
+
+async fn no_asks(dir: &Path) {
+    within("nothing waiting", async {
+        while asks(dir) != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+/// An answer the last process stored and did not deliver reaches the run at the next start, once; the question does
+/// not show again.
+#[tokio::test]
+async fn a_stored_answer_is_delivered_at_the_next_start() {
+    for (answer, told_text) in [
+        (
+            json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option-1"}),
+            "The user answered: green",
+        ),
+        (Value::Null, "The user dismissed the question."),
+    ] {
+        let server = asking_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path(), &server).await;
+        asked(dir.path(), &app).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+        drop(app);
+        answer_stored(dir.path(), &answer);
+        assert_eq!(shown(dir.path()), None);
+
+        let app = running(dir.path(), &server).await;
+        let got = told(&server).await;
+        assert!(got.contains(told_text), "{got}");
+        assert!(!got.contains("option-1"), "{got}");
+        no_asks(dir.path()).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+        drop(app);
+        let app = running(dir.path(), &server).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+        assert_eq!(server.requests().len(), 2, "told once");
+    }
+}
+
+/// An answer the runtime has, whose process died before it ended the dialog, is not taken twice: the run stays at its
+/// next dialog.
+#[tokio::test]
+async fn an_answer_delivered_before_the_process_died_changes_nothing() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    within("answer", app.answer_custom_input(&first.run_id, 1, None))
+        .await
+        .unwrap();
+    let second = shows(dir.path(), 2).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute(
+            "INSERT INTO asks(id, kind, state, task_id, conversation, surface_json, answer_json) \
+             VALUES (?1 || ':1', 'dialog', 'answered', ?1, ?2, '{}', '{\"name\":\"late\",\"context\":{}}')",
+            [first.run_id.as_str(), FIRST],
+        )
+        .unwrap();
+
+    let app = running(dir.path(), &server).await;
+    within("the delivered answer's end", async {
+        while asks(dir.path()) != 1 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert_eq!(shown(dir.path()), Some(second));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A stored answer waits for an installed extension that is tested again first, and reaches it then.
+#[tokio::test]
+async fn a_stored_answer_waits_for_its_extension() {
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    answer_stored(dir.path(), &choose(1).unwrap());
+    set_tests_stamp(dir.path(), "quiz", "old");
+    let gate = BootGate::default();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_ext_tests_hold = Some(gate.clone());
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.set_ui_visible(true);
+    within("the held re-test", gate.reached.notified()).await;
+    assert_eq!((asks(dir.path()), server.requests().len()), (1, 1));
+
+    gate.release.notify_one();
+    let got = told(&server).await;
+    assert!(got.contains("picked 1"), "{got}");
+    no_asks(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A stored answer to a question whose extension was turned off meanwhile is not given to anything: the call is told
+/// there was none.
+#[tokio::test]
+async fn a_stored_answer_to_a_turned_off_extension_is_lost() {
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    answer_stored(dir.path(), &choose(1).unwrap());
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute("UPDATE extensions SET active = 0", [])
+        .unwrap();
+    let app = running(dir.path(), &server).await;
+    let got = told(&server).await;
+    assert!(!got.contains("picked"), "{got}");
+    no_asks(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A runtime that refuses an answer did not store it: the user sees the error, and the question waits again.
+#[tokio::test]
+async fn an_answer_the_runtime_refuses_leaves_the_question_waiting() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    let refused = within(
+        "the refused answer",
+        app.with_agent(async |a| {
+            a.answer_custom_input(&question.run_id, 1, Some(&json!({"context": {}})))
+                .await
+                .map_err(|e| e.to_string())
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("an answer is an action with a name")),
+        "{refused:?}"
+    );
+    assert_eq!(shown(dir.path()), Some(question.clone()));
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("The user answered: green"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An ask is named by its kind and id: an answer of another kind to a question's id answers nothing.
+#[tokio::test]
+async fn an_answer_of_another_kind_is_refused() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    let id = format!("{}:1", question.run_id);
+    for answer in [
+        Answer::Approval(ApprovalAnswer::Allow(GrantScope::Always)),
+        Answer::Picked {
+            scope: GrantScope::Always,
+            ids: vec!["1".into()],
+        },
+        Answer::Review {
+            accept: true,
+            card_digest: String::new(),
+        },
+    ] {
+        let refused = within("the answer", app.answer_ask(&id, answer.clone())).await;
+        assert!(refused.is_err(), "{answer:?}");
+    }
+    assert_eq!(shown(dir.path()), Some(question));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A question 2.5.0 left waiting shows after the update and takes its answer.
+#[tokio::test]
+async fn a_2_5_0_question_is_answered_after_the_update() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let question = asked(dir.path(), &app).await;
+    let listed = read_questions(&policy_db(dir.path())).unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    common::as_2_5_0(&policy_db(dir.path()));
+    let app = running(dir.path(), &server).await;
+    assert_eq!(shows(dir.path(), 1).await, question);
+    assert_eq!(read_questions(&policy_db(dir.path())).unwrap(), listed);
+    within(
+        "answer",
+        app.answer_custom_input(&question.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("The user answered: green"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

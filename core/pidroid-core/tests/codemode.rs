@@ -10,7 +10,7 @@
 
 use crate::common;
 
-use common::{framed, script, tool_results, within};
+use common::{framed, script, tool_results, within, Answers};
 
 use std::collections::BTreeSet;
 use std::path::Path;

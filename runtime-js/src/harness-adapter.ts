@@ -1351,8 +1351,8 @@ export async function runExtension(
 /**
  * Delivers the answer to run `taskId`'s dialog `n` (src/runs' `answerRun`): `action` is the tapped component's action
  * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
- * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`). A delivery wakes the run, so it starts the
- * scheduler, as a submit does. The task may be a tool call (`ask_user`), whose turn goes on to a model request: its model
+ * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`); an error means that nothing was stored, so nothing
+ * may fail after the signal. `Harness.signal` starts the scheduler itself, as a submit does. The task may be a tool call (`ask_user`), whose turn goes on to a model request: its model
  * is waited for first, as for an approval (`deliverApproval`).
  */
 export async function answerRun(taskId: string, n: number, action: unknown, modelAwaited?: boolean): Promise<string> {
@@ -1368,9 +1368,7 @@ export async function answerRun(taskId: string, n: number, action: unknown, mode
   }
   if (modelAwaited !== true) await awaitTaskModel(String(id));
   const { harness } = booted();
-  const result = await answerRunTask(harness, id as TaskId, n, answer);
-  harness.resume();
-  return result;
+  return answerRunTask(harness, id as TaskId, n, answer);
 }
 
 /**

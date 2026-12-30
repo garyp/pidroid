@@ -442,17 +442,21 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         )?;
         take(
             "reviews",
-            "id, kind, item, state, version, digest, card_json, base, stamp, reason, retry, \
+            "id, kind, item, preparing, version, digest, card_json, base, stamp, reason, retry, \
              blocked, replaced, conversation, call_id, created_ms, attempts",
             "kind = 'extension'",
         )?;
+        take(
+            "asks",
+            "id, kind, state, task_id, conversation, created_ms, surface_json, answer_json",
+            "kind = 'review'",
+        )?;
         if base_is_backup {
             // These conversations are the backup's: an id of the device's names another one there.
-            tx.execute(
-                "UPDATE main.reviews SET conversation = NULL, call_id = NULL",
-                [],
-            )
-            .map_err(sql)?;
+            run(
+                "UPDATE main.reviews SET conversation = NULL, call_id = NULL;
+                 UPDATE main.asks SET conversation = NULL WHERE kind = 'review';",
+            )?;
         } else {
             take("review_notes", "id, conversation, text, line", "true")?;
         }
@@ -481,8 +485,9 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
     } else if parts.contains(&Extensions) {
         // A run of an extension that is replaced, and what it was asking, end.
         run(
-            "DELETE FROM main.approvals WHERE (answer IS NULL OR delivered = 0)
-               AND task_id IN (SELECT task_id FROM main.ext_runs);
+            "DELETE FROM main.approvals WHERE task_id IN (SELECT task_id FROM main.ext_runs)
+               AND id IN (SELECT id FROM main.asks WHERE kind = 'approval');
+             DELETE FROM main.asks WHERE task_id IN (SELECT task_id FROM main.ext_runs);
              DELETE FROM main.ext_runs;",
         )?;
     }
@@ -521,16 +526,19 @@ mod tests {
                        VALUES ('read', '/fs/{who}', 'exact', 'allow', 'conversation', '1', 1);
                      INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms)
                        VALUES ('{who}-asked', '{who}-task', 't', '{{}}', 1, 1);
-                     INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms,
-                         answer, delivered)
-                       VALUES ('{who}-done', '{who}-other', 't', '{{}}', 1, 1, 'allow', 1);
+                     INSERT INTO approvals(id, task_id, tool, request_json, attempt, created_ms, answer)
+                       VALUES ('{who}-done', '{who}-other', 't', '{{}}', 1, 1, 'allow');
+                     INSERT INTO asks(id, kind, state, task_id, conversation)
+                       VALUES ('{who}-asked', 'approval', 'waiting', '{who}-task', '1'),
+                         ('{who}-task:1', 'dialog', 'waiting', '{who}-task', '1'),
+                         ('{who}', 'review', 'waiting', NULL, '1');
                      INSERT INTO ext_runs(task_id, ext, version, tool, conversation, thread,
                          token_hash, created_ms)
                        VALUES ('{who}-task', 'e', '1', 't', '1', '1', 'h', 1);
                      INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq)
                        VALUES ('{who}', '1', 'd', '{{}}', 1, 1);
-                     INSERT INTO reviews(id, kind, item, state, version, digest, created_ms)
-                       VALUES ('{who}', 'extension', '{who}', 'waiting', '1', 'd', 1);
+                     INSERT INTO reviews(id, kind, item, version, digest, conversation, created_ms)
+                       VALUES ('{who}', 'extension', '{who}', '1', 'd', '1', 1);
                      INSERT INTO source_proposals(slot, state, description, commit_id, digest,
                          base_commit, messages_json, outside_src)
                        VALUES (1, 'waiting', '{who}', 'c', 'd', 'b', '[]', 0);
@@ -561,7 +569,7 @@ mod tests {
             .with_tx(|tx| {
                 tx.execute_batch(
                     "DELETE FROM grants WHERE scope <> 'always';
-                     DELETE FROM approvals WHERE answer IS NULL;
+                     DELETE FROM approvals WHERE answer IS NULL; DELETE FROM asks;
                      DELETE FROM settings WHERE key = 'install_id';
                      DELETE FROM budget_usage; DELETE FROM reviews; DELETE FROM review_notes; DELETE FROM ext_runs;
                      DELETE FROM source_proposals; DELETE FROM skill_proposals;
@@ -594,6 +602,10 @@ mod tests {
                 "SELECT substr(path, 5) FROM grants WHERE scope <> 'always' ORDER BY 1",
             ),
             ("approvals", "SELECT id FROM approvals ORDER BY 1"),
+            (
+                "asks",
+                "SELECT id || ifnull('@' || conversation, '') FROM asks ORDER BY 1",
+            ),
             ("runs", "SELECT task_id FROM ext_runs"),
             ("extensions", "SELECT name FROM extensions"),
             ("proposals", "SELECT id FROM reviews"),
@@ -616,7 +628,7 @@ mod tests {
         .collect()
     }
 
-    fn row(v: &[&str; 16]) -> Vec<(&'static str, String)> {
+    fn row(v: &[&str; 17]) -> Vec<(&'static str, String)> {
         [
             "audit",
             "notices",
@@ -624,6 +636,7 @@ mod tests {
             "always",
             "scoped",
             "approvals",
+            "asks",
             "runs",
             "extensions",
             "proposals",
@@ -646,8 +659,8 @@ mod tests {
         assert_eq!(
             composed(&Part::ALL),
             row(&[
-                "a", "a", "a", "a", "", "a-done", "", "a", "", "", "", "", "", "\"a\"", "\"d\"",
-                "d"
+                "a", "a", "a", "a", "", "a-done", "", "", "a", "", "", "", "", "", "\"a\"",
+                "\"d\"", "d"
             ]),
         );
         assert_eq!(
@@ -659,6 +672,7 @@ mod tests {
                 "a",
                 "d",
                 "d-asked,d-done",
+                "d-asked@1,d-task:1@1,d@1",
                 "d-task",
                 "d",
                 "d",
@@ -674,14 +688,14 @@ mod tests {
         assert_eq!(
             composed(&[Conversations]),
             row(&[
-                "a", "a", "a", "d", "", "a-done", "", "d", "d", "d", "d", "d", "", "\"d\"",
+                "a", "a", "a", "d", "", "a-done", "d", "", "d", "d", "d", "d", "d", "", "\"d\"",
                 "\"d\"", "d"
             ]),
         );
         assert_eq!(
             composed(&[Extensions]),
             row(&[
-                "d", "d", "d", "d", "d", "d-done", "", "a", "", "", "d", "d", "d", "\"d\"",
+                "d", "d", "d", "d", "d", "d-done", "", "", "a", "", "", "d", "d", "d", "\"d\"",
                 "\"d\"", "d"
             ]),
         );
@@ -694,6 +708,7 @@ mod tests {
                 "d",
                 "d",
                 "d-asked,d-done",
+                "d-asked@1,d-task:1@1,d@1",
                 "d-task",
                 "d",
                 "d",

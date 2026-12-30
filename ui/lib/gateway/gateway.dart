@@ -97,11 +97,6 @@ abstract interface class Gateway {
   /// failed), for any conversation, as Rust sends them; none is stored or sent again.
   Stream<UiRunNotice> runNotices();
 
-  /// Answers dialog [n] of extension run [runId] (`UiSlots.customInput`): [actionJson] is
-  /// the tapped component's action, `null` a cancel. Throws `invalid` when that dialog is not
-  /// showing any more.
-  Future<void> answerCustomInput(String runId, int n, String? actionJson);
-
   /// The commands extensions registered, for the composer's `/` sheet, in extension load
   /// order: each one's [UiCommand.label] (`/review`; `/review:1` and `/review:2` when two
   /// extensions register `review`) and its untrusted description (show it inside `AgentContentFrame`). The list
@@ -338,26 +333,9 @@ abstract interface class Gateway {
   Future<String> pinSurface(UiSurfaceInput input);
   Future<void> unpinSurface(String id);
 
-  /// Answers approval [id]. With [allow], [reach] is what it covers: the request, the
-  /// request's whole origin ([UiReach.site], on a card whose `siteAllowed` is true) or the
-  /// origin's registrable domain and its subdomains ([UiReach.siteAndSubdomains], on a card
-  /// with a `domain`); Rust refuses either elsewhere.
-  Future<void> answerApproval(
-    String id, {
-    required bool allow,
-    required UiScope scope,
-    UiReach reach = UiReach.page,
-  });
-
-  /// Answers picker card [id] with the user's pick: allows the items [ids] (ids the card's
-  /// `choices` offer) for [scope], each its own grant. Throws [UiError] (`invalid`: not a
-  /// picker card, no item, more than the card allows, an id it does not offer). Deny is
-  /// [answerApproval] with `allow` false.
-  Future<void> answerPickedApproval(
-    String id, {
-    required UiScope scope,
-    required List<String> ids,
-  });
+  /// The user's answer to what waits under [id] (trusted UI only): exactly one part of [answer] is set, that of the
+  /// ask's kind. [AskAnswers] has a call for each kind.
+  Future<void> answerAsk(String id, UiAnswer answer);
   Future<void> dismissNotice(int id);
 
   /// Retries the conversation of `RunFailed` notice [id], then dismisses the notice. Throws
@@ -491,11 +469,6 @@ abstract interface class Gateway {
   /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.
   Future<List<UiToolView>> toolViews();
 
-  /// Answers review [id] from its card (trusted UI only): [accept] applies exactly what the card
-  /// showed, and returns once it is being applied (the card shows the outcome); otherwise it is
-  /// dismissed. Throws [UiError] (`invalid`: unknown, answered or changed since it was shown).
-  Future<void> answerReview(String id, bool accept);
-
   /// Answers the source-change card [id] (trusted UI only): [install] records the approval
   /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws
   /// [UiError] (`invalid`, with plain text: the card was answered or replaced, or PiDroid's
@@ -556,4 +529,62 @@ abstract interface class Gateway {
   /// they were before the update and starts again; the status after. Throws [UiError]
   /// (`invalid`: there is no copy; `failed` with the user's text).
   Future<UiStatus> restorePreupdateCopy();
+}
+
+/// [Gateway.answerAsk] for each kind of ask.
+extension AskAnswers on Gateway {
+  /// Answers approval [id]. With [allow], [reach] is what it covers: the request, the
+  /// request's whole origin ([UiReach.site], on a card whose `siteAllowed` is true) or the
+  /// origin's registrable domain and its subdomains ([UiReach.siteAndSubdomains], on a card
+  /// with a `domain`); Rust refuses either elsewhere.
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+    UiReach reach = UiReach.page,
+  }) => answerAsk(
+    id,
+    UiAnswer(
+      approval: UiApprovalAnswer(allow: allow, scope: scope, reach: reach),
+    ),
+  );
+
+  /// Answers picker card [id] with the user's pick: allows the items [ids] (ids the card's
+  /// `choices` offer) for [scope], each its own grant. Throws [UiError] (`invalid`: not a
+  /// picker card, no item, more than the card allows, an id it does not offer). Deny is
+  /// [answerApproval] with `allow` false.
+  Future<void> answerPickedApproval(
+    String id, {
+    required UiScope scope,
+    required List<String> ids,
+  }) => answerAsk(
+    id,
+    UiAnswer(
+      approval: UiApprovalAnswer(
+        allow: true,
+        scope: scope,
+        reach: UiReach.page,
+        picked: ids,
+      ),
+    ),
+  );
+
+  /// Answers dialog [n] of extension run [runId] (`UiSlots.customInput`): [actionJson] is
+  /// the tapped component's action, `null` a cancel. Throws `invalid` when that dialog is not
+  /// showing any more.
+  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
+      answerAsk(
+        '$runId:$n',
+        UiAnswer(dialog: UiDialogAnswer(actionJson: actionJson)),
+      );
+
+  /// Answers [review] as its card showed it: [accept] applies exactly that, and returns once it is being applied (the
+  /// card shows the outcome); otherwise it is dismissed. Throws [UiError] (`invalid`: unknown, answered, or changed
+  /// since it was shown).
+  Future<void> answerReview(UiReview review, bool accept) => answerAsk(
+    review.id,
+    UiAnswer(
+      review: UiReviewAnswer(accept: accept, cardDigest: review.cardDigest),
+    ),
+  );
 }

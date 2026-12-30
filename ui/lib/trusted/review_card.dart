@@ -79,7 +79,7 @@ mixin CutInstall<T extends StatefulWidget> on State<T> {
 /// built every field from its own snapshot and wrote every label; strings the proposer supplied
 /// (what it says about itself, names, the source diff) are shown as untrusted plain text: no
 /// Markdown, no links. Its only actions are the yes button (**Install**, or **Try again**) and
-/// **Dismiss**, which answer this review's id through the trusted [Gateway.answerReview]; a
+/// **Dismiss**, which answer this review's id through the trusted [Gateway.answerAsk]; a
 /// double tap sends one call. A review that cannot be applied offers **Dismiss** alone.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
@@ -125,6 +125,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
   /// What the card shows, as Rust built it ([ArmedButtons.contentKey]).
   static String _contentKey(UiReview p) => jsonEncode([
     p.id,
+    p.cardDigest,
     p.asks,
     p.title,
     p.says,
@@ -163,7 +164,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       _error = null;
     });
     try {
-      await widget.gateway.answerReview(widget.review.id, accept);
+      await widget.gateway.answerReview(widget.review, accept);
       // Answered: the card shows the outcome, or leaves with the review.
     } on UiError catch (e) {
       if (!mounted) return;

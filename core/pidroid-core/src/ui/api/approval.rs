@@ -1,44 +1,74 @@
-//! The trusted approval channel's only entry from the UI: the user's answer to a pending
-//! approval card. The runtime has no path here (spec §7.3).
+//! The only way an answer of the user's to something that waits (an approval, an extension's dialog, a review)
+//! enters: the trusted UI. The runtime has no path here (spec §7.3).
 
 use flutter_rust_bridge::frb;
 
-use crate::broker::{ApprovalAnswer, GrantScope};
-use crate::ui::api::types::{UiReach, UiScope};
+use crate::app::AppError;
+use crate::broker::ApprovalAnswer;
+use crate::ui::api::types::{UiAnswer, UiReach, UiScope};
 use crate::ui::api::{run, UiError};
+use crate::ui::Answer;
 
-/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
-/// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
-/// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
-/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
-/// With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
-/// takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
-/// for Once or on a card without one). A deny ignores any other `reach`. A second answer is `already_answered`, which the UI treats as done.
-pub async fn answer_approval(
-    id: String,
-    allow: bool,
-    scope: UiScope,
-    reach: UiReach,
-) -> Result<(), UiError> {
-    run(|app| async move {
-        app.answer_approval(&id, answer_of(allow, scope, reach))
-            .await
-    })
-    .await
+/// Answers what waits under `id`: an approval's id, a dialog's `<run_id>:<n>` ([`UiCustomInput`]) or a review's.
+/// Throws `invalid` for an `answer` that does not have exactly one part.
+///
+/// - `approval`: allow or deny, for `scope`. With `allow`, `reach` says what it
+///   covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
+///   `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
+///   subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
+///   With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
+///   takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
+///   for Once or on a card without one). A deny ignores any other `reach`. With `picked`, on a picker card, allows
+///   those items, each its own grant: `invalid` for a card without a picker, no item, more than the card allows, or an
+///   id it does not offer (a covered item included). A second answer is `already_answered`, which the UI treats as
+///   done.
+/// - `dialog`: `invalid` when that dialog is not the one its conversation shows now (answered already, or its run
+///   ended), and for a malformed action.
+/// - `review`: with `accept`, returns once it is being applied (the outcome shows on the card); otherwise the
+///   assistant that made the proposal is told. `invalid` when it was answered or replaced, or its card was built again
+///   since the user saw it.
+///
+/// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
+pub async fn answer_ask(id: String, answer: UiAnswer) -> Result<(), UiError> {
+    run(move |app| async move { app.answer_ask(&id, parse_answer(answer)?).await }).await
 }
 
-/// Answers picker card `id` with the user's pick: allows the items `ids` (ids the card's
-/// `choices` offer) for `scope`, each its own grant (`Once`: for this call only). `invalid` for
-/// a card without a picker, no item, more than the card allows, or an id it does not offer (a
-/// covered item included); a second answer is `already_answered`. A plain Allow on the card
-/// takes its ticked items ([`answer_approval`]); Deny is [`answer_approval`] with `allow`
-/// false.
-pub async fn answer_picked_approval(
-    id: String,
-    scope: UiScope,
-    ids: Vec<String>,
-) -> Result<(), UiError> {
-    run(|app| async move { app.answer_picked_approval(&id, scope.into(), ids).await }).await
+fn parse_answer(answer: UiAnswer) -> Result<Answer, AppError> {
+    let invalid = |why: &str| AppError::Invalid(why.into());
+    Ok(match answer {
+        UiAnswer {
+            approval: Some(a),
+            dialog: None,
+            review: None,
+        } => match a.picked {
+            Some(_) if !a.allow => return Err(invalid("a pick is an allow")),
+            Some(ids) => Answer::Picked {
+                scope: a.scope.into(),
+                ids,
+            },
+            None => Answer::Approval(answer_of(a.allow, a.scope, a.reach)),
+        },
+        UiAnswer {
+            approval: None,
+            dialog: Some(d),
+            review: None,
+        } => Answer::Dialog(
+            d.action_json
+                .map(|json| {
+                    serde_json::from_str(&json).map_err(|_| invalid("an answer is a JSON action"))
+                })
+                .transpose()?,
+        ),
+        UiAnswer {
+            approval: None,
+            dialog: None,
+            review: Some(r),
+        } => Answer::Review {
+            accept: r.accept,
+            card_digest: r.card_digest,
+        },
+        _ => return Err(invalid("an answer is of one kind")),
+    })
 }
 
 /// The broker's answer for a card's button.
@@ -57,6 +87,74 @@ pub fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::GrantScope;
+    use crate::ui::api::types::{UiApprovalAnswer, UiDialogAnswer, UiReviewAnswer};
+
+    #[test]
+    fn an_answer_is_of_exactly_one_kind() {
+        let none = UiAnswer {
+            approval: None,
+            dialog: None,
+            review: None,
+        };
+        let approval = |allow, picked: Option<Vec<String>>| UiAnswer {
+            approval: Some(UiApprovalAnswer {
+                allow,
+                scope: UiScope::Always,
+                reach: UiReach::Page,
+                picked,
+            }),
+            ..none.clone()
+        };
+        let dialog = |json: Option<&str>| UiAnswer {
+            dialog: Some(UiDialogAnswer {
+                action_json: json.map(str::to_owned),
+            }),
+            ..none.clone()
+        };
+        let review = UiReviewAnswer {
+            accept: true,
+            card_digest: "d".into(),
+        };
+        assert_eq!(
+            parse_answer(approval(true, None)).unwrap(),
+            Answer::Approval(ApprovalAnswer::Allow(GrantScope::Always))
+        );
+        assert_eq!(
+            parse_answer(approval(true, Some(vec!["1".into()]))).unwrap(),
+            Answer::Picked {
+                scope: GrantScope::Always,
+                ids: vec!["1".into()]
+            }
+        );
+        assert_eq!(parse_answer(dialog(None)).unwrap(), Answer::Dialog(None));
+        assert_eq!(
+            parse_answer(dialog(Some(r#"{"name":"ok"}"#))).unwrap(),
+            Answer::Dialog(Some(serde_json::json!({"name": "ok"})))
+        );
+        assert_eq!(
+            parse_answer(UiAnswer {
+                review: Some(review.clone()),
+                ..none.clone()
+            })
+            .unwrap(),
+            Answer::Review {
+                accept: true,
+                card_digest: "d".into()
+            }
+        );
+        for bad in [
+            none.clone(),
+            approval(false, Some(vec![])),
+            dialog(Some("not json")),
+            UiAnswer {
+                review: Some(review),
+                ..dialog(None)
+            },
+        ] {
+            assert!(matches!(parse_answer(bad), Err(AppError::Invalid(_))));
+        }
+    }
 
     #[test]
     fn answer_of_each_reach() {

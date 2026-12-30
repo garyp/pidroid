@@ -70,7 +70,7 @@
 //! grant: the trees are install state; nor an Allow on an extension's own path that overlaps a Deny
 //! dropped with the grants for one chat), keeps of the settings only the default model and the spending
 //! limits, and drops pending or
-//! undelivered approvals and pending extension proposals (installed versions keep their pins,
+//! undelivered approvals, everything that waits for the user ([`crate::asks`]) and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
 //! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before
 //! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files) and
@@ -439,6 +439,8 @@ fn write_archive(
         if rel == POLICY_DB {
             crate::ui::drafts::leave_out(&dst)
                 .map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
+            crate::asks::leave_out(&dst)
+                .map_err(|e| ExportError::Io(format!("leaving out questions and answers: {e}")))?;
         }
     }
 
@@ -1338,9 +1340,13 @@ fn stage(
                 [],
             )?;
             tx.execute(
-                "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
+                "DELETE FROM approvals WHERE answer IS NULL
+                   OR id IN (SELECT id FROM asks WHERE kind = 'approval')",
                 [],
             )?;
+            // What waited, or was answered and not carried out, belongs to calls and staged files this device
+            // does not have.
+            tx.execute("DELETE FROM asks", [])?;
             // Of the settings only the user's own come back; the others, and the usage
             // counts, are the exporting device's state.
             tx.execute(

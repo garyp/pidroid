@@ -1,6 +1,6 @@
 //! Proposals (plan 2a Task 8, spec §7.10): the agent's draft, snapshotted and staged with the
 //! card the user reviews in the conversation or the Inbox. Only the user's answer, through the trusted UI
-//! (`App::answer_review`), installs it; the runtime can only propose
+//! (`App::answer_ask`), installs it; the runtime can only propose
 //! (`ext_propose`).
 //!
 //! The card is built here, in Rust, from the staged snapshot and the active version: every

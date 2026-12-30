@@ -361,6 +361,7 @@ UiReview updateProposal({
   bool applying = false,
   bool replaced = false,
   int attempt = 0,
+  String cardDigest = 'digest_1',
 }) {
   final cut = [
     for (final k in skills)
@@ -370,6 +371,7 @@ UiReview updateProposal({
     createdMs: createdMs,
     attempt: attempt,
     id: 'prop_1',
+    cardDigest: cardDigest,
     kind: 'extension',
     conversationId: conversationId,
     callId: callId,

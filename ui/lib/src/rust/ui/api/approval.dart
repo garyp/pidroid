@@ -10,39 +10,28 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
+// These functions are ignored because they are not marked as `pub`: `parse_answer`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `answer_of`
 
-/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
-/// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
-/// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
-/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
-/// With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
-/// takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
-/// for Once or on a card without one). A deny ignores any other `reach`. A second answer is `already_answered`, which the UI treats as done.
-Future<void> answerApproval({
-  required String id,
-  required bool allow,
-  required UiScope scope,
-  required UiReach reach,
-}) => RustLib.instance.api.crateUiApiApprovalAnswerApproval(
-  id: id,
-  allow: allow,
-  scope: scope,
-  reach: reach,
-);
-
-/// Answers picker card `id` with the user's pick: allows the items `ids` (ids the card's
-/// `choices` offer) for `scope`, each its own grant (`Once`: for this call only). `invalid` for
-/// a card without a picker, no item, more than the card allows, or an id it does not offer (a
-/// covered item included); a second answer is `already_answered`. A plain Allow on the card
-/// takes its ticked items ([`answer_approval`]); Deny is [`answer_approval`] with `allow`
-/// false.
-Future<void> answerPickedApproval({
-  required String id,
-  required UiScope scope,
-  required List<String> ids,
-}) => RustLib.instance.api.crateUiApiApprovalAnswerPickedApproval(
-  id: id,
-  scope: scope,
-  ids: ids,
-);
+/// Answers what waits under `id`: an approval's id, a dialog's `<run_id>:<n>` ([`UiCustomInput`]) or a review's.
+/// Throws `invalid` for an `answer` that does not have exactly one part.
+///
+/// - `approval`: allow or deny, for `scope`. With `allow`, `reach` says what it
+///   covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
+///   `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
+///   subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`).
+///   With [`UiReach::Wider`], on a card whose extension offers a wider scope, `allow` or deny
+///   takes that scope ([`ApprovalAnswer::AllowWider`], [`ApprovalAnswer::DenyWider`]; `invalid`
+///   for Once or on a card without one). A deny ignores any other `reach`. With `picked`, on a picker card, allows
+///   those items, each its own grant: `invalid` for a card without a picker, no item, more than the card allows, or an
+///   id it does not offer (a covered item included). A second answer is `already_answered`, which the UI treats as
+///   done.
+/// - `dialog`: `invalid` when that dialog is not the one its conversation shows now (answered already, or its run
+///   ended), and for a malformed action.
+/// - `review`: with `accept`, returns once it is being applied (the outcome shows on the card); otherwise the
+///   assistant that made the proposal is told. `invalid` when it was answered or replaced, or its card was built again
+///   since the user saw it.
+///
+/// [`UiCustomInput`]: crate::ui::api::types::UiCustomInput
+Future<void> answerAsk({required String id, required UiAnswer answer}) =>
+    RustLib.instance.api.crateUiApiApprovalAnswerAsk(id: id, answer: answer);

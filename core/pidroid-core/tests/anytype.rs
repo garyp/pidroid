@@ -830,7 +830,7 @@ async fn port_check_connect_outlives_the_callers_runtime() {
 
 mod lifecycle {
     use super::common::anytype::{FakeAnytypeHost, Scripted};
-    use super::common::{script, test_config, tool_calls_sse, within};
+    use super::common::{script, test_config, tool_calls_sse, within, Answers};
     use super::{code, KEY, KEY2};
 
     use std::io::Read;

@@ -8,7 +8,7 @@
 use crate::common;
 use crate::common::review::{answer, proposals, Proposal};
 
-use common::{script, within};
+use common::{as_2_5_0, script, within};
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use pidroid_core::ext::{api_stamp, read_draft};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
+use pidroid_core::ui::Answer;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
@@ -1092,7 +1093,7 @@ async fn no_runtime_path_installs() {
         }
     }
     // An extension proposal is applied by `ExtensionStore::place`, which only the review kind calls, after
-    // `App::answer_review` moved it to applying. `GenerationStore` (PiDroid's own JS overlay generations) has an
+    // `App::answer_ask` moved it to applying. `GenerationStore` (PiDroid's own JS overlay generations) has an
     // `install` of its own, whose callers must import that type.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut placers, mut appliers, mut answerers, mut gen_callers) =
@@ -1115,7 +1116,7 @@ async fn no_runtime_path_installs() {
         if text.contains("carry_out(&") {
             appliers.push(rel.clone());
         }
-        if text.contains(".answer_review(") {
+        if text.contains(".answer_ask(") {
             answerers.push(rel.clone());
         }
         if text.contains("GenerationStore")
@@ -1126,7 +1127,9 @@ async fn no_runtime_path_installs() {
     }
     assert_eq!(placers, ["ext/review.rs"]);
     assert_eq!(appliers, ["ui/review.rs"]);
-    assert_eq!(answerers, ["ui/api/mod.rs"]);
+    answerers.sort();
+    // The bridge, a tap inside a dialog, and an approval notification's action.
+    assert_eq!(answerers, ["jni/mod.rs", "ui/api/approval.rs", "ui/app.rs"]);
     // `GenerationStore::install` / `activate`, none reachable from the JS runtime (no host fn names jsbuild):
     // `install.rs` (the user's approval of the source card, via `answer_source_proposal`, and Settings'
     // `set_js_generation`) and `reconcile.rs` (the core's own boot-time reconciliation after an update).
@@ -1639,6 +1642,21 @@ async fn turning_the_extension_off_keeps_the_card() {
         rebuilt.diff
     );
     assert_eq!(changes(&rebuilt)[0].2, "added");
+    // An answer to the card as it was before is an answer to something else, a no as much as a yes.
+    assert_ne!(rebuilt.ui.card_digest, update.ui.card_digest);
+    for accept in [true, false] {
+        let stale = Answer::Review {
+            accept,
+            card_digest: update.ui.card_digest.clone(),
+        };
+        let refused = within("the stale answer", app.answer_ask(&update.id, stale)).await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "invalid: This proposal changed since you saw it. Look at it again."
+        );
+    }
+    let after = proposals(&app, 1).await.remove(0);
+    assert_eq!(after.ui, rebuilt.ui);
     assert_eq!(rebuilt.tests, update.tests);
     assert_eq!(rebuilt.call_id, update.call_id);
     assert!(notices_of(&app, NoticeKind::ReviewWithdrawn)
@@ -1663,7 +1681,7 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let (app, update) = update_waiting(dir.path(), &server).await;
     within("shutdown", app.shutdown()).await.unwrap();
-    policy_sql(dir.path(), "UPDATE reviews SET state = 'applying';");
+    policy_sql(dir.path(), "UPDATE asks SET state = 'answered';");
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "back to waiting", |i| {
         i.reviews.iter().any(|r| !r.applying && r.reason.is_some())
@@ -1689,7 +1707,7 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     .unwrap()
     .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
-    saved.restore("applying");
+    saved.restore_applying();
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "waiting again", |i| {
         i.reviews.iter().any(|r| !r.applying)
@@ -1718,7 +1736,7 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     .await
     .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
-    saved.restore("applying");
+    saved.restore_applying();
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     until("the row gone", || {
         count(dir.path(), "SELECT COUNT(*) FROM reviews") == 0
@@ -1754,7 +1772,10 @@ struct KeptReview {
 fn keep_review(dir: &Path, id: &str) -> KeptReview {
     let files = tempfile::tempdir().unwrap();
     copy_tree(&dir.join("ext-staging").join(id), files.path());
-    policy_sql(dir, "CREATE TABLE kept_review AS SELECT * FROM reviews;");
+    policy_sql(
+        dir,
+        "CREATE TABLE kept_review AS SELECT * FROM reviews; CREATE TABLE kept_ask AS SELECT * FROM asks;",
+    );
     KeptReview {
         dir: dir.to_path_buf(),
         id: id.to_owned(),
@@ -1763,17 +1784,16 @@ fn keep_review(dir: &Path, id: &str) -> KeptReview {
 }
 
 impl KeptReview {
-    fn restore(self, state: &str) {
+    fn restore_applying(self) {
         copy_tree(
             self.files.path(),
             &self.dir.join("ext-staging").join(&self.id),
         );
         policy_sql(
             &self.dir,
-            &format!(
-                "DELETE FROM reviews; INSERT INTO reviews SELECT * FROM kept_review; DROP TABLE kept_review; \
-                 UPDATE reviews SET state = '{state}';"
-            ),
+            "DELETE FROM reviews; INSERT INTO reviews SELECT * FROM kept_review; DROP TABLE kept_review; \
+             DELETE FROM asks; INSERT INTO asks SELECT * FROM kept_ask; DROP TABLE kept_ask; \
+             UPDATE asks SET state = 'answered';",
         );
     }
 }
@@ -1791,21 +1811,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Makes the `policy.db` of a stopped app as PiDroid 2.5.0 left it: each review an `ext_proposals` row.
-fn as_2_5_0(dir: &Path) {
-    policy_sql(
-        dir,
-        "CREATE TABLE ext_proposals (
-             id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT NOT NULL, digest TEXT NOT NULL,
-             card_json TEXT NOT NULL, tests_stamp TEXT NOT NULL, created_ms INTEGER NOT NULL);
-         INSERT INTO ext_proposals
-             SELECT id, item, version, digest, card_json, stamp, created_ms FROM reviews;
-         DROP TABLE reviews;
-         DROP TABLE review_notes;
-         PRAGMA user_version = 18;",
-    );
-}
-
 /// A proposal 2.5.0 left waiting is a waiting review, whose card the next start builds again, in the same conversation
 /// and under the same call.
 #[tokio::test]
@@ -1816,7 +1821,7 @@ async fn a_2_5_0_proposal_gets_its_card_again() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     within("shutdown", app.shutdown()).await.unwrap();
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let again = proposals(&app, 1).await.remove(0);
     assert_eq!(again.id, card.id);
@@ -1844,7 +1849,7 @@ async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     within("shutdown", app.shutdown()).await.unwrap();
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     // The staged snapshot and its pin change together: tests that fail now.
     let staged = dir.path().join("ext-staging").join(&card.id);
     std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
@@ -1908,7 +1913,7 @@ async fn a_review_left_preparing_is_dropped_at_the_next_start() {
     within("shutdown", app.shutdown()).await.unwrap();
     policy_sql(
         dir.path(),
-        "UPDATE reviews SET state = 'preparing', card_json = NULL;",
+        "UPDATE reviews SET preparing = 1, card_json = NULL; DELETE FROM asks;",
     );
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     until("the row gone", || {
@@ -1926,7 +1931,7 @@ async fn a_2_5_0_update_of_a_version_that_fails_its_retest_stays() {
     let server = model(&[Turn::Propose, Turn::Propose]).await;
     let (app, update) = update_waiting(dir.path(), &server).await;
     within("shutdown", app.shutdown()).await.unwrap();
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     let installed = dir.path().join("vfs/extensions/greeter/1.0.0");
     std::fs::write(
         installed.join("test.ts"),
@@ -1978,7 +1983,7 @@ async fn a_blocked_update_of_an_off_extension_only_says_it_is_off() {
         .await
         .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     let staged = dir.path().join("ext-staging").join(&update.id);
     std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
     let digest: String = read_draft(&staged)
@@ -2008,7 +2013,7 @@ async fn a_blocked_update_says_it_is_one() {
     let server = model(&[Turn::Propose, Turn::Propose, Turn::Say]).await;
     let (app, update) = update_waiting(dir.path(), &server).await;
     within("shutdown", app.shutdown()).await.unwrap();
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     let staged = dir.path().join("ext-staging").join(&update.id);
     std::fs::write(staged.join("test.ts"), GREETER_TEST.replace("Hello", "Bye")).unwrap();
     let digest: String = read_draft(&staged)
@@ -2103,7 +2108,7 @@ async fn a_review_prepared_at_the_start_is_told() {
     within("shutdown", app.shutdown()).await.unwrap();
     until_told(&platform, &[]).await;
     // 2.5.0's row has no card this build can show: the start prepares it.
-    as_2_5_0(dir.path());
+    as_2_5_0(&dir.path().join("policy/policy.db"));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     until_told(&platform, &told).await;
     within("shutdown", app.shutdown()).await.unwrap();

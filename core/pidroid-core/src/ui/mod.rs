@@ -17,6 +17,7 @@ frb_hidden! {
     mod signin;
 }
 
+pub use app::Answer;
 pub(crate) use app::ConvFeed;
 
 /// Test-only: the trusted card the UI gets for pending approval `p` (`UiInbox::approvals`).

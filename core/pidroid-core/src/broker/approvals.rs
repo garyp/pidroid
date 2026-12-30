@@ -1,12 +1,13 @@
 //! Approvals: the `beforeTool` gate, answers from the trusted channel, and their delivery
 //! (spec §7.3 "Approvals").
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +21,7 @@ use super::{
     item_path, items_request, site, Attribution, Broker, BrokerError, CardExtras, Covered,
     GrantScope, GrantSpec, HopPin, LiveCall, Picker, StoredPin, FOLDER_LEASE_MS, LEASE_MS,
 };
+use crate::asks;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 use crate::ui::conversation::{
@@ -276,7 +278,7 @@ fn open_task_leases(tx: &Connection, task_id: &str, now: u64) -> Result<(), Poli
 /// How many approvals wait for the user.
 fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
     Ok(tx.query_row(
-        "SELECT COUNT(*) FROM approvals WHERE answer IS NULL",
+        "SELECT COUNT(*) FROM asks WHERE kind = 'approval' AND state = 'waiting'",
         [],
         |r| r.get(0),
     )?)
@@ -289,7 +291,7 @@ fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
 /// `picker` (`approvals.choices`, its elicitation schema, and `approvals.covered`).
 #[allow(clippy::too_many_arguments)]
 fn insert_approval(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     task_id: &str,
     tool: &str,
     req: &Request,
@@ -330,7 +332,97 @@ fn insert_approval(
             input,
         ],
     )?;
+    asks::asked(
+        tx,
+        asks::New {
+            kind: asks::Kind::Approval,
+            id: &id.0,
+            task: Some(task_id),
+            conversation: at.conversation.as_deref(),
+            created_ms: Some(now as i64),
+            surface: None,
+        },
+    )?;
+    check_asks(tx, task_id)?;
     Ok(id)
+}
+
+/// Stores the user's answer to approval `id`, which waits.
+fn store_answer(
+    tx: &Transaction<'_>,
+    id: &ApprovalId,
+    task_id: &str,
+    decision: &str,
+    scope: GrantScope,
+    now: u64,
+) -> Result<(), PolicyError> {
+    tx.execute(
+        "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
+        params![id.0, decision, scope.as_str(), now as i64],
+    )?;
+    if let Err(why) = asks::answered(tx, asks::Kind::Approval, &id.0, None)? {
+        return Err(PolicyError::Corrupt(format!(
+            "approval {} is unanswered, but {why:?}",
+            id.0
+        )));
+    }
+    check_asks(tx, task_id)
+}
+
+/// Which waiting approvals [`cancel_waiting`] cancels.
+#[derive(Clone, Copy)]
+pub(super) enum Cancel<'a> {
+    /// Those of a tool call or run.
+    Task(&'a str),
+    One(&'a ApprovalId),
+}
+
+/// Cancels the approvals `which` names that wait for the user, and ends their asks: an answer can no longer come. How
+/// many it cancelled.
+pub(super) fn cancel_waiting(
+    tx: &Transaction<'_>,
+    which: Cancel<'_>,
+    now: u64,
+) -> Result<usize, PolicyError> {
+    let (column, value) = match which {
+        Cancel::Task(task) => ("task_id", task),
+        Cancel::One(id) => ("id", id.0.as_str()),
+    };
+    let cancelled = tx
+        .prepare_cached(&format!(
+            "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2 \
+             WHERE {column} = ?1 AND answer IS NULL RETURNING id, task_id"
+        ))?
+        .query_map(params![value, now as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, _) in &cancelled {
+        asks::ended(tx, asks::Kind::Approval, id)?;
+    }
+    // Checked once every ask is ended: until then a task's other approvals disagree with theirs.
+    let tasks: BTreeSet<&str> = cancelled.iter().map(|(_, task)| task.as_str()).collect();
+    for task_id in tasks {
+        check_asks(tx, task_id)?;
+    }
+    Ok(cancelled.len())
+}
+
+/// Debug builds: that the approvals of `task_id` without an answer are those that wait (`approvals.answer` overlaps with
+/// `asks.state`).
+fn check_asks(tx: &Connection, task_id: &str) -> Result<(), PolicyError> {
+    if cfg!(debug_assertions) {
+        let apart: Option<String> = tx
+            .query_row(
+                "SELECT a.id FROM approvals a WHERE a.task_id = ?1 AND (a.answer IS NULL) <> \
+                 EXISTS(SELECT 1 FROM asks WHERE kind = 'approval' AND asks.id = a.id AND state = 'waiting')",
+                [task_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        debug_assert_eq!(apart, None, "an approval's answer and its ask disagree");
+    }
+    Ok(())
 }
 
 fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
@@ -674,7 +766,7 @@ impl Broker {
     /// would find, filing nothing.
     pub(super) fn denied_now(
         &self,
-        tx: &Connection,
+        tx: &Transaction<'_>,
         call: &LiveCall,
         req: &Request,
         pin: Option<HopPin>,
@@ -692,7 +784,7 @@ impl Broker {
     /// stored on this task's approval for `req`).
     fn plan_request(
         &self,
-        tx: &Connection,
+        tx: &Transaction<'_>,
         task_id: &str,
         req: &Request,
         pin: Option<HopPin>,
@@ -791,7 +883,7 @@ impl Broker {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_approval(
         &self,
-        tx: &Connection,
+        tx: &Transaction<'_>,
         call: &LiveCall,
         req: &Request,
         pin: Option<HopPin>,
@@ -1022,10 +1114,7 @@ impl Broker {
                     Ok(specs) => specs,
                     Err(e) => return Ok(Err(e)),
                 };
-                tx.execute(
-                    "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
-                    params![id.0, decision, scope.as_str(), now as i64],
-                )?;
+                store_answer(tx, id, &task_id, decision, scope, now)?;
                 for spec in &specs {
                     insert_grant(tx, spec, None, now, Some(id))?;
                 }
@@ -1098,10 +1187,7 @@ impl Broker {
             // A folder lease answers for the files below, whose requests have no arguments.
             let pin = (allow && !site && scope == GrantScope::Once && !request.is_folder())
                 .then(|| request.args_text());
-            tx.execute(
-                "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
-                params![id.0, decision, scope.as_str(), now as i64],
-            )?;
+            store_answer(tx, id, &task_id, decision, scope, now)?;
             insert_grant(tx, &spec, pin, now, Some(id))?;
             Ok(Ok((
                 Answered {
@@ -1135,7 +1221,8 @@ impl Broker {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
                  pinned_ip, uses_keys, thread, choices, covered FROM approvals \
-                 WHERE answer IS NULL ORDER BY created_ms, rowid",
+                 WHERE id IN (SELECT id FROM asks WHERE kind = 'approval' AND state = 'waiting') \
+                 ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -1237,7 +1324,8 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, answer FROM approvals \
-                 WHERE answer IS NOT NULL AND delivered = 0 ORDER BY answered_ms, rowid",
+                 WHERE id IN (SELECT id FROM asks WHERE kind = 'approval' AND state = 'answered') \
+                 ORDER BY answered_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok(Answered {
@@ -1250,7 +1338,7 @@ impl Broker {
         })
     }
 
-    /// Marks an answer delivered. An unknown or unanswered approval is refused.
+    /// The answer to `id` was delivered: its ask ends. An unknown or unanswered approval is refused.
     pub fn mark_delivered(&self, id: &ApprovalId) -> Result<(), BrokerError> {
         self.policy.with_tx(|tx| {
             let answer: Option<Option<String>> = tx
@@ -1262,7 +1350,7 @@ impl Broker {
                 None => Err(BrokerError::UnknownApproval(id.0.clone())),
                 Some(None) => Err(BrokerError::Unanswered(id.0.clone())),
                 Some(Some(_)) => {
-                    tx.execute("UPDATE approvals SET delivered = 1 WHERE id = ?1", [&id.0])?;
+                    asks::ended(tx, asks::Kind::Approval, &id.0)?;
                     Ok(())
                 }
             })
@@ -1683,9 +1771,9 @@ impl Broker {
     }
 
     /// Ends task `task_id` (its tool call or extension run ended): its lease token, its leases
-    /// (ruling O9) and its stored run record ([`crate::ui_runs`]) end, and its pending approvals are
-    /// cancelled, so they leave the
-    /// pending list (and its cap) and are never delivered. A host call of it still waiting on a
+    /// (ruling O9) and its stored run record ([`crate::ui_runs`]) end, its pending approvals are
+    /// cancelled, and everything it asked the user ends ([`asks::end_task`]), so it leaves the
+    /// pending list (and its cap) and no answer to it is delivered. A host call of it still waiting on a
     /// card ends `CapabilityRequired` ([`Broker::ask`]). Returns how many approvals it
     /// cancelled.
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
@@ -1710,11 +1798,8 @@ impl Broker {
                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
                 [task_id],
             )?;
-            let cancelled = tx.execute(
-                "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
-                 WHERE task_id = ?1 AND answer IS NULL",
-                params![task_id, now as i64],
-            )?;
+            let cancelled = cancel_waiting(tx, Cancel::Task(task_id), now)?;
+            asks::end_task(tx, task_id)?;
             // Its leases are over, so nothing is left to run under what it was asked about.
             tx.execute(
                 "UPDATE approvals SET input_digest = NULL WHERE task_id = ?1",

@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -46,6 +46,27 @@ class UiAgentChoice {
           modelId == other.modelId &&
           thinkingLevel == other.thinkingLevel &&
           available == other.available;
+}
+
+/// The user's answer to something that waits, for `answer_ask`. Exactly one is set, and it is of the ask's kind.
+class UiAnswer {
+  final UiApprovalAnswer? approval;
+  final UiDialogAnswer? dialog;
+  final UiReviewAnswer? review;
+
+  const UiAnswer({this.approval, this.dialog, this.review});
+
+  @override
+  int get hashCode => approval.hashCode ^ dialog.hashCode ^ review.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiAnswer &&
+          runtimeType == other.runtimeType &&
+          approval == other.approval &&
+          dialog == other.dialog &&
+          review == other.review;
 }
 
 /// The Anytype bridge apps installed ([`crate::app::App::anytype_find`]), by package: those
@@ -157,7 +178,7 @@ class UiApproval {
   final bool onceAllowed;
 
   /// Whether "This conversation" and "1 hour" (the same conversation, for an hour) are offered
-  /// (Rust's one test for it, which `answer_approval` applies too): the call is attributed to
+  /// (Rust's one test for it, which an answer applies too): the call is attributed to
   /// a conversation's thread, the card is not a local-network hop, and its request is neither
   /// once-only (share) nor a `request_grant`.
   final bool conversationAllowed;
@@ -175,7 +196,7 @@ class UiApproval {
   final bool localNetwork;
 
   /// The registrable domain "Allow site and subdomains" covers, when the card offers it
-  /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
+  /// (Rust's one test for it, which an answer applies too); `None` hides the button.
   final String? domain;
 
   /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
@@ -202,7 +223,7 @@ class UiApproval {
   final String? choicesTitle;
 
   /// A picker card's items to choose from, in Rust's order, the ones `ticked` shown checked;
-  /// answered by `answer_picked_approval`. Empty on every other card.
+  /// answered with [`UiApprovalAnswer::picked`]. Empty on every other card.
   final List<UiChoice> choices;
 
   /// A picker card's items already allowed: shown ticked and disabled with their scope
@@ -211,7 +232,7 @@ class UiApproval {
   final List<UiCovered> covered;
 
   /// The most items one answer on a picker card may pick (the schema's `maxItems`, which
-  /// `answer_picked_approval` enforces): the card disables further ticks at it. 0 on every
+  /// an answer's [`UiApprovalAnswer::picked`] is held to): the card disables further ticks at it. 0 on every
   /// other card.
   final PlatformInt64 maxPick;
 
@@ -304,6 +325,38 @@ class UiApproval {
           choices == other.choices &&
           covered == other.covered &&
           maxPick == other.maxPick;
+}
+
+/// An answer on an approval card.
+class UiApprovalAnswer {
+  final bool allow;
+  final UiScope scope;
+  final UiReach reach;
+
+  /// The items the user picked on a picker card ([`UiPendingApproval::choices`]), with `allow`: each gets its own
+  /// permission (`Once`: for this call only), and `reach` is not looked at. `None` takes the card as it is.
+  final List<String>? picked;
+
+  const UiApprovalAnswer({
+    required this.allow,
+    required this.scope,
+    required this.reach,
+    this.picked,
+  });
+
+  @override
+  int get hashCode =>
+      allow.hashCode ^ scope.hashCode ^ reach.hashCode ^ picked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiApprovalAnswer &&
+          runtimeType == other.runtimeType &&
+          allow == other.allow &&
+          scope == other.scope &&
+          reach == other.reach &&
+          picked == other.picked;
 }
 
 /// One audit row, for Settings → Activity.
@@ -765,7 +818,7 @@ class UiCovered {
 
 /// A dialog of an extension run ([`crate::ui_runs`]): an A2UI surface shown in place of its
 /// conversation's composer until the user answers it
-/// ([`crate::app::App::answer_custom_input`]) or cancels it. Taps inside it use the surface
+/// ([`crate::ui::api::answer_ask`]) or cancels it. Taps inside it use the surface
 /// key `custom:<run_id>:<n>`.
 class UiCustomInput {
   /// The run's Durable task id.
@@ -1126,6 +1179,24 @@ class UiDeviceSource {
           title == other.title &&
           permission == other.permission &&
           disclosure == other.disclosure;
+}
+
+/// An answer to a dialog ([`UiCustomInput`]).
+class UiDialogAnswer {
+  /// The tapped component's A2UI action, JSON; `None` dismisses the dialog.
+  final String? actionJson;
+
+  const UiDialogAnswer({this.actionJson});
+
+  @override
+  int get hashCode => actionJson.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiDialogAnswer &&
+          runtimeType == other.runtimeType &&
+          actionJson == other.actionJson;
 }
 
 /// One line of a source diff, without its newline.
@@ -2948,8 +3019,11 @@ class UiReturnedSend {
 /// wrote every label and built every field from its own snapshot; strings that the proposer supplied have card-unsafe
 /// characters replaced: show them as untrusted plain text.
 class UiReview {
-  /// For `answer_review`.
+  /// For `answer_ask`.
   final String id;
+
+  /// Names the card as it is: an answer carries it, and is refused when the card was built again since.
+  final String cardDigest;
 
   /// What is reviewed: `extension`.
   final String kind;
@@ -3011,6 +3085,7 @@ class UiReview {
 
   const UiReview({
     required this.id,
+    required this.cardDigest,
     required this.kind,
     this.conversationId,
     this.callId,
@@ -3036,6 +3111,7 @@ class UiReview {
   @override
   int get hashCode =>
       id.hashCode ^
+      cardDigest.hashCode ^
       kind.hashCode ^
       conversationId.hashCode ^
       callId.hashCode ^
@@ -3063,6 +3139,7 @@ class UiReview {
       other is UiReview &&
           runtimeType == other.runtimeType &&
           id == other.id &&
+          cardDigest == other.cardDigest &&
           kind == other.kind &&
           conversationId == other.conversationId &&
           callId == other.callId &&
@@ -3083,6 +3160,28 @@ class UiReview {
           attempt == other.attempt &&
           replaced == other.replaced &&
           createdMs == other.createdMs;
+}
+
+/// An answer on a review card ([`UiReview`]).
+class UiReviewAnswer {
+  /// Apply exactly what the card showed; otherwise the proposal is dismissed.
+  final bool accept;
+
+  /// The [`UiReview::card_digest`] of the card the user answered.
+  final String cardDigest;
+
+  const UiReviewAnswer({required this.accept, required this.cardDigest});
+
+  @override
+  int get hashCode => accept.hashCode ^ cardDigest.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiReviewAnswer &&
+          runtimeType == other.runtimeType &&
+          accept == other.accept &&
+          cardDigest == other.cardDigest;
 }
 
 /// One line of a review card; an empty one is a gap.

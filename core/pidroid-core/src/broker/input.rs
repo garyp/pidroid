@@ -4,9 +4,10 @@
 //! files, and refuses a different one once the call was let run or the user answered. It checks
 //! the integrity of values the runtime reports: it is no boundary against code in the runtime.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+use super::approvals::{cancel_waiting, Cancel};
 use super::Broker;
 use crate::policy::PolicyError;
 
@@ -66,7 +67,7 @@ impl Broker {
     /// input.
     pub(super) fn bind_input(
         &self,
-        tx: &Connection,
+        tx: &Transaction<'_>,
         task_id: &str,
         input: Option<InputDigest>,
     ) -> Result<Binding, PolicyError> {
@@ -91,11 +92,7 @@ impl Broker {
             if answered(tx, task_id, "deny")? {
                 return Ok(Binding::Denied);
             }
-            cancelled = tx.execute(
-                "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
-                 WHERE task_id = ?1 AND answer IS NULL",
-                params![task_id, self.clock.now_ms() as i64],
-            )? > 0;
+            cancelled = cancel_waiting(tx, Cancel::Task(task_id), self.clock.now_ms())? > 0;
         }
         let mut leases = self.lock_leases();
         match input {

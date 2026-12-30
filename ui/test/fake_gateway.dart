@@ -225,10 +225,6 @@ class FakeGateway implements Gateway {
   @override
   Stream<UiRunNotice> runNotices() => runNoticesController.stream;
 
-  @override
-  Future<void> answerCustomInput(String runId, int n, String? actionJson) =>
-      _call('answerCustomInput($runId, $n, $actionJson)', null);
-
   /// What [commands] answers. Not recorded in [calls]: every chat page and `/` sheet reads it.
   List<UiCommand> nextCommands = const [];
 
@@ -715,27 +711,36 @@ class FakeGateway implements Gateway {
   @override
   Future<void> unpinSurface(String id) => _call('unpinSurface($id)', null);
 
-  @override
-  Future<void> answerApproval(
-    String id, {
-    required bool allow,
-    required UiScope scope,
-    UiReach reach = UiReach.page,
-  }) => _call(
-    'answerApproval($id, allow: $allow, scope: ${scope.name}'
-    '${reach == UiReach.page ? '' : ', reach: ${reach.name}'})',
-    null,
-  );
+  /// The answers given, oldest first; [calls] names each by the call of [AskAnswers] that gave it.
+  final List<UiAnswer> answers = [];
 
   @override
-  Future<void> answerPickedApproval(
-    String id, {
-    required UiScope scope,
-    required List<String> ids,
-  }) => _call(
-    'answerPickedApproval($id, scope: ${scope.name}, ids: ${ids.join(',')})',
-    null,
-  );
+  Future<void> answerAsk(String id, UiAnswer answer) {
+    answers.add(answer);
+    final approval = answer.approval;
+    final dialog = answer.dialog;
+    final review = answer.review;
+    assert([approval, dialog, review].nonNulls.length == 1);
+    if (dialog != null) {
+      final [run, n] = id.split(':');
+      return _call('answerCustomInput($run, $n, ${dialog.actionJson})', null);
+    }
+    if (review != null) {
+      return _call('answerReview($id, ${review.accept})', null);
+    }
+    final UiApprovalAnswer(:allow, :scope, :reach, :picked) = approval!;
+    if (picked != null) {
+      return _call(
+        'answerPickedApproval($id, scope: ${scope.name}, ids: ${picked.join(',')})',
+        null,
+      );
+    }
+    return _call(
+      'answerApproval($id, allow: $allow, scope: ${scope.name}'
+      '${reach == UiReach.page ? '' : ', reach: ${reach.name}'})',
+      null,
+    );
+  }
 
   @override
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
@@ -934,10 +939,6 @@ class FakeGateway implements Gateway {
   @override
   Future<void> answerSourceProposal(String id, bool install) =>
       _call('answerSourceProposal($id, $install)', null);
-
-  @override
-  Future<void> answerReview(String id, bool accept) =>
-      _call('answerReview($id, $accept)', null);
 
   @override
   Future<void> answerSkillProposal(String id, bool add) =>

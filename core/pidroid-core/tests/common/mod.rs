@@ -2,11 +2,13 @@
 
 #![allow(dead_code)]
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
+use pidroid_core::app::{App, AppError};
 use pidroid_core::broker::capability::{Defaults, Mode};
 use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::{
@@ -20,7 +22,85 @@ use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::{Message, QuickJsFactory, RuntimeFactory};
 use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
+use pidroid_core::ui::Answer;
 use serde_json::{json, Value};
+
+/// Makes the `policy.db` at `policy` of a stopped app what PiDroid 2.5.0 would have left: each review an
+/// `ext_proposals` row, and each ask in the columns that held what waits.
+pub fn as_2_5_0(policy: &Path) {
+    rusqlite::Connection::open(policy)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE ext_proposals (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, version TEXT NOT NULL, digest TEXT NOT NULL,
+                 card_json TEXT NOT NULL, tests_stamp TEXT NOT NULL, created_ms INTEGER NOT NULL);
+             INSERT INTO ext_proposals
+                 SELECT id, item, version, digest, card_json, stamp, created_ms FROM reviews;
+             DROP TABLE reviews;
+             DROP TABLE review_notes;
+             ALTER TABLE approvals ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;
+             UPDATE approvals SET delivered = 1 WHERE id NOT IN (SELECT id FROM asks WHERE kind = 'approval');
+             CREATE INDEX approvals_pending ON approvals(answer, delivered);
+             ALTER TABLE ext_runs ADD COLUMN input_n INTEGER;
+             ALTER TABLE ext_runs ADD COLUMN input_json TEXT;
+             ALTER TABLE ext_runs ADD COLUMN input_seq INTEGER;
+             UPDATE ext_runs SET input_n = CAST(substr(a.id, length(a.task_id) + 2) AS INTEGER),
+                     input_json = json_set(a.surface_json, '$.atMs', a.created_ms), input_seq = a.seq
+                 FROM asks a WHERE a.kind = 'dialog' AND a.task_id = ext_runs.task_id;
+             DROP TABLE asks;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+}
+
+/// The user's answers, each through [`App::answer_ask`].
+pub trait Answers {
+    /// Answers approval `id`.
+    fn answer_approval(
+        &self,
+        id: &str,
+        answer: ApprovalAnswer,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+    /// Answers picker card `id`, allowing its items `ids` for `scope`.
+    fn answer_picked_approval(
+        &self,
+        id: &str,
+        scope: GrantScope,
+        ids: Vec<String>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+    /// Answers dialog `n` of run `run_id`; `None` dismisses it.
+    fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<Value>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send;
+}
+
+impl Answers for App {
+    async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
+        self.answer_ask(id, Answer::Approval(answer)).await
+    }
+
+    async fn answer_picked_approval(
+        &self,
+        id: &str,
+        scope: GrantScope,
+        ids: Vec<String>,
+    ) -> Result<(), AppError> {
+        self.answer_ask(id, Answer::Picked { scope, ids }).await
+    }
+
+    async fn answer_custom_input(
+        &self,
+        run_id: &str,
+        n: u32,
+        action: Option<Value>,
+    ) -> Result<(), AppError> {
+        self.answer_ask(&format!("{run_id}:{n}"), Answer::Dialog(action))
+            .await
+    }
+}
 
 pub mod anytype;
 #[cfg(feature = "test-hooks")]

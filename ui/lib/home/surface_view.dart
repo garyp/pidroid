@@ -394,7 +394,10 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       text = "Couldn't send that to the agent.";
     }
     if (kDebugMode) debugPrint('PidroidUi surface $_name send failed: $text');
-    if (mounted) messenger?.showSnackBar(SnackBar(content: Text(text)));
+    // Said even if the surface is gone by now: the messenger outlives it.
+    if (messenger != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(text)));
+    }
   }
 
   void _unload() {

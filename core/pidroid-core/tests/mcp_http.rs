@@ -9,7 +9,7 @@
 
 use crate::common;
 
-use common::{framed, script, test_config, tool_calls_sse, unframed, within};
+use common::{framed, script, test_config, tool_calls_sse, unframed, within, Answers};
 
 use std::path::Path;
 use std::sync::Arc;

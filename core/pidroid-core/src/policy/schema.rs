@@ -34,9 +34,10 @@ use crate::broker::path;
 /// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
 /// (`crate::broker`). 17: the permissions an extension names; the schema is 16's, its stored
 /// permissions rewritten ([`name_permissions`]). 18: an extension's permissions on paths of its
-/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 19: the `reviews` table
-/// (`crate::review`) holds what `ext_proposals` held ([`SINCE_2_5_0`]).
-pub(crate) const VERSION: i64 = 19;
+/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 20: the `reviews` table
+/// (`crate::review`) holds what `ext_proposals` held, and the `asks` table (`crate::asks`) says what waits for the user
+/// ([`SINCE_2_5_0`]).
+pub(crate) const VERSION: i64 = 20;
 
 /// The version PiDroid 2.5.0 writes: [`RELEASE_2_3_0`]'s schema.
 pub const RELEASE_2_5_0: i64 = 18;
@@ -262,17 +263,18 @@ const SINCE_2_1_0: &str = r#"
     ALTER TABLE approvals ADD COLUMN input_digest BLOB;
 "#;
 
-/// What this build adds to [`RELEASE_2_5_0`]'s schema. A waiting extension proposal becomes a waiting review without a
-/// card, with the conversation and call it came from: the card is built anew from its staged files.
+/// What this build adds to [`RELEASE_2_5_0`]'s schema. A waiting extension proposal becomes a review without a card,
+/// with the conversation and call it came from: the card is built anew from its staged files, and is asked about then.
+/// What waited, and what was answered and not delivered, moves to `asks`, each kind in its order.
 const SINCE_2_5_0: &str = r#"
-    -- What the user is asked to review (crate::review), one row each; a review that ends is deleted. `state` is
-    -- preparing, waiting or applying. `card_json` is NULL while preparing, and on a waiting review whose card has
-    -- still to be built from its staged files. `base` is what the card compares with.
+    -- What the user is asked to review (crate::review), one row each; a review that ends is deleted. Whether it
+    -- waits or is being applied is its row in `asks`; it has none while `preparing`, nor while its card has still
+    -- to be built from its staged files (`card_json` is NULL then). `base` is what the card compares with.
     CREATE TABLE reviews (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
         item TEXT NOT NULL,
-        state TEXT NOT NULL,
+        preparing INTEGER NOT NULL DEFAULT 0,
         version TEXT NOT NULL,
         digest TEXT NOT NULL,
         card_json TEXT,
@@ -296,13 +298,47 @@ const SINCE_2_5_0: &str = r#"
         line TEXT NOT NULL
     );
 
-    INSERT INTO reviews(id, kind, item, state, version, digest, stamp, conversation, call_id, created_ms)
-        SELECT id, 'extension', name, 'waiting', version, digest, tests_stamp,
+    INSERT INTO reviews(id, kind, item, version, digest, stamp, conversation, call_id, created_ms)
+        SELECT id, 'extension', name, version, digest, tests_stamp,
             CASE WHEN json_valid(card_json) THEN json_extract(card_json, '$.anchor.conversation_id') END,
             CASE WHEN json_valid(card_json) THEN json_extract(card_json, '$.anchor.call_id') END,
             created_ms
         FROM ext_proposals;
     DROP TABLE ext_proposals;
+
+    -- What waits for the user (crate::asks): one row for each approval, dialog and review, until its answer was
+    -- carried out. `kind` is approval, dialog or review, and `id` the approval's, the review's, or `<task>:<n>` for
+    -- a dialog. `state` is waiting or answered. `seq` is the order of asking: a conversation's dialogs show by it.
+    -- `task_id` is the call or run that asks (NULL: a review). `surface_json` is a dialog's surface, and
+    -- `answer_json` its answer until it was delivered (`null`: dismissed). `created_ms` is NULL for a dialog stored
+    -- by a release that kept no time.
+    CREATE TABLE asks (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        task_id TEXT,
+        conversation TEXT,
+        created_ms INTEGER,
+        surface_json TEXT,
+        answer_json TEXT,
+        UNIQUE (kind, id)
+    );
+    CREATE INDEX asks_task ON asks(task_id);
+
+    INSERT INTO asks(id, kind, state, task_id, conversation, created_ms)
+        SELECT id, 'approval', CASE WHEN answer IS NULL THEN 'waiting' ELSE 'answered' END, task_id, conversation,
+            created_ms
+        FROM approvals WHERE answer IS NULL OR delivered = 0 ORDER BY created_ms, rowid;
+    INSERT INTO asks(id, kind, state, task_id, conversation, created_ms, surface_json)
+        SELECT task_id || ':' || input_n, 'dialog', 'waiting', task_id, conversation,
+            CASE WHEN json_valid(input_json) THEN json_extract(input_json, '$.atMs') END, input_json
+        FROM ext_runs WHERE input_n IS NOT NULL ORDER BY input_seq;
+    DROP INDEX approvals_pending;
+    ALTER TABLE approvals DROP COLUMN delivered;
+    ALTER TABLE ext_runs DROP COLUMN input_n;
+    ALTER TABLE ext_runs DROP COLUMN input_json;
+    ALTER TABLE ext_runs DROP COLUMN input_seq;
 "#;
 
 /// The statements that make the schema of `version`, one a release or this build writes.
@@ -335,8 +371,13 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
             })?
             .len(),
     };
+    let ours = statements(VERSION).expect("this build's own version");
+    // The rewrites below read and write 2.5.0's form of the tables, so they run before what this build adds.
+    let shipped = statements(RELEASE_2_5_0)
+        .expect("a release's version")
+        .len();
     let tx = c.transaction()?;
-    for batch in &statements(VERSION).expect("this build's own version")[have..] {
+    for batch in &ours[have..shipped] {
         tx.execute_batch(batch)?;
     }
     if current == RELEASE_2_0_0 {
@@ -350,6 +391,9 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     }
     if (1..=RELEASE_2_4_0).contains(&current) {
         own_paths(&tx)?;
+    }
+    for batch in &ours[shipped..] {
+        tx.execute_batch(batch)?;
     }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -789,16 +833,17 @@ mod tests {
         );
         assert_eq!(
             rows(
-                "SELECT id || ' ' || ifnull(answer, '-') || ' ' || delivered FROM approvals \
-                 ORDER BY rowid"
+                "SELECT a.id || ' ' || ifnull(answer, '-') || ' ' || ifnull(state, '-') FROM approvals a \
+                 LEFT JOIN asks ON asks.kind = 'approval' AND asks.id = a.id AND asks.task_id = a.task_id \
+                 ORDER BY a.rowid"
             ),
             [
-                "push cancelled 0",
-                "pages cancelled 0",
-                "opens cancelled 0",
-                "marked cancelled 0",
-                "answered allow 1",
-                "unreadable - 0",
+                "push cancelled answered",
+                "pages cancelled answered",
+                "opens cancelled answered",
+                "marked cancelled answered",
+                "answered allow -",
+                "unreadable - waiting",
             ]
         );
         let version: i64 = c
@@ -1014,15 +1059,16 @@ mod tests {
         assert_eq!(
             all(
                 &c,
-                "SELECT id || ' ' || ifnull(answer, '-') || ' ' || delivered FROM approvals \
-                 ORDER BY rowid"
+                "SELECT a.id || ' ' || ifnull(answer, '-') || ' ' || ifnull(state, '-') FROM approvals a \
+                 LEFT JOIN asks ON asks.kind = 'approval' AND asks.id = a.id AND asks.task_id = a.task_id \
+                 ORDER BY a.rowid"
             ),
             [
-                "bare cancelled 0",
-                "net cancelled 0",
-                "answered allow 1",
-                "marked cancelled 0",
-                "mcp - 0"
+                "bare cancelled answered",
+                "net cancelled answered",
+                "answered allow -",
+                "marked cancelled answered",
+                "mcp - waiting"
             ]
         );
     }
@@ -1067,8 +1113,15 @@ mod tests {
                INSERT INTO ext_proposals VALUES ('k', 'damaged', '3', 'f', 'not json', 'u', 7);
                INSERT INTO grants(verb, path, match_kind, mode, scope, conversation, label, created_ms)
                    VALUES ('call', '/ext/greeter/send', 'prefix', 'allow', 'conversation', '7', 'L', 5);
-               INSERT INTO approvals (id, task_id, tool, request_json, attempt, created_ms)
-                   VALUES ('a', '1', 'write', '{}', 0, 1);"#,
+               INSERT INTO approvals (id, task_id, tool, request_json, attempt, created_ms, conversation, answer, delivered)
+                   VALUES ('late', '1', 'write', '{}', 0, 9, '7', NULL, 0), ('a', '1', 'write', '{}', 0, 1, NULL, NULL, 0),
+                       ('allowed', '2', 'write', '{}', 0, 2, '7', 'allow', 0), ('denied', '2', 'write', '{}', 1, 3, '7', 'deny', 0),
+                       ('done', '3', 'write', '{}', 0, 4, '7', 'allow', 1), ('gone', '3', 'write', '{}', 1, 5, '7', 'cancelled', 1);
+               INSERT INTO ext_runs(task_id, ext, version, tool, conversation, thread, token_hash, notices, created_ms,
+                       input_n, input_json, input_seq)
+                   VALUES ('10', 'e', '1', 'run:e/x', '7', '7', 'h', 3, 5, 2, '{"catalogId":"c","atMs":80}', 4),
+                       ('11', 'e', '1', 'ask_user', '7', '7', '', 0, 6, 1, '{"catalogId":"d"}', 3),
+                       ('12', 'e', '1', 'run:e/y', '7', '7', 'h', 0, 7, NULL, NULL, NULL);"#,
         )
         .unwrap();
         c.pragma_update(None, "user_version", RELEASE_2_5_0)
@@ -1096,20 +1149,20 @@ mod tests {
     #[test]
     fn release_2_5_0_proposals_become_reviews_without_a_card() {
         let mut c = release_2_5_0();
-        let before = (rows_of(&c, "grants"), rows_of(&c, "approvals"));
+        let before = rows_of(&c, "grants");
         open_schema(&mut c).unwrap();
-        assert_eq!((rows_of(&c, "grants"), rows_of(&c, "approvals")), before);
+        assert_eq!(rows_of(&c, "grants"), before);
         assert_eq!(
             all(
                 &c,
-                "SELECT concat_ws('|', id, kind, item, state, version, digest, stamp, \
+                "SELECT concat_ws('|', id, kind, item, preparing, version, digest, stamp, \
                  ifnull(conversation, '-'), ifnull(call_id, '-'), created_ms, ifnull(card_json, '-'), base, blocked, \
                  retry, replaced) FROM reviews ORDER BY created_ms"
             ),
             [
-                "i|extension|greeter|waiting|1.0.0|d|s|7|toolu_1|5|-||0|0|0",
-                "j|extension|plain|waiting|2|e|t|-|-|6|-||0|0|0",
-                "k|extension|damaged|waiting|3|f|u|-|-|7|-||0|0|0",
+                "i|extension|greeter|0|1.0.0|d|s|7|toolu_1|5|-||0|0|0",
+                "j|extension|plain|0|2|e|t|-|-|6|-||0|0|0",
+                "k|extension|damaged|0|3|f|u|-|-|7|-||0|0|0",
             ]
         );
         let mut fresh = Connection::open_in_memory().unwrap();
@@ -1118,9 +1171,38 @@ mod tests {
         check_schema(&c).unwrap();
     }
 
+    /// What waits, and what was answered and not delivered, moves to `asks`, once and in its order; what is over does
+    /// not. A proposal is asked about once its card is built, so it has no row yet.
+    #[test]
+    fn release_2_5_0_asks_move_with_their_state() {
+        let mut c = release_2_5_0();
+        let kept = "SELECT concat_ws('|', id, task_id, created_ms, ifnull(answer, '-')) FROM approvals ORDER BY rowid";
+        let runs = "SELECT concat_ws('|', task_id, ext, version, tool, conversation, thread, token_hash, notices, \
+                    created_ms) FROM ext_runs ORDER BY rowid";
+        let before = (all(&c, kept), all(&c, runs));
+        open_schema(&mut c).unwrap();
+        assert_eq!((all(&c, kept), all(&c, runs)), before);
+        assert_eq!(
+            all(
+                &c,
+                "SELECT concat_ws('|', kind, id, state, task_id, ifnull(conversation, '-'), ifnull(created_ms, '-'), \
+                 ifnull(surface_json, '-'), ifnull(answer_json, '-')) FROM asks ORDER BY seq"
+            ),
+            [
+                "approval|a|waiting|1|-|1|-|-",
+                "approval|allowed|answered|2|7|2|-|-",
+                "approval|denied|answered|2|7|3|-|-",
+                "approval|late|waiting|1|7|9|-|-",
+                r#"dialog|11:1|waiting|11|7|-|{"catalogId":"d"}|-"#,
+                r#"dialog|10:2|waiting|10|7|80|{"catalogId":"c","atMs":80}|-"#,
+            ]
+        );
+    }
+
+    /// 19 is the version of builds between 2.5.0 and this one, which no release wrote.
     #[test]
     fn other_versions_are_refused() {
-        for v in [RELEASE_2_0_0 - 1, VERSION + 1] {
+        for v in [RELEASE_2_0_0 - 1, 19, VERSION + 1] {
             let mut c = Connection::open_in_memory().unwrap();
             c.pragma_update(None, "user_version", v).unwrap();
             assert!(matches!(open_schema(&mut c), Err(PolicyError::Corrupt(_))));

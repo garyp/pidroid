@@ -1243,6 +1243,17 @@ fn subscribe_bumps_on_approval_changes() {
     assert!(rx.has_changed().unwrap());
 }
 
+#[test]
+fn cancelling_a_task_cancels_each_approval_it_waits_on() {
+    let f = fixture();
+    let b = &f.broker;
+    let reqs = [files_write("/files/a"), files_write("/files/b")];
+    b.gate("t1", None, None, "write", &reqs, None).unwrap();
+    assert_eq!(b.pending().unwrap().len(), 2);
+    assert_eq!(b.cancel_task("t1").unwrap(), 2);
+    assert!(b.pending().unwrap().is_empty());
+}
+
 /// A denial (by default or by a deny grant) needs no prompt: it is audited, never noticed.
 #[test]
 fn denials_add_no_notice() {

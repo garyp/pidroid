@@ -6,7 +6,7 @@ use crate::agent::Agent;
 use crate::app::{App, AppError};
 use crate::ext::proposal::ProposalCard;
 use crate::ext::review::Extensions;
-use crate::review::{self, Kind, Review, State};
+use crate::review::{self, Kind, Review, Start, State};
 use crate::ui::api::types::{UiReview, UiReviewLine, UiReviewSection};
 
 /// The warning of an extension's card.
@@ -154,6 +154,7 @@ pub(crate) fn extension_card(
 
     UiReview {
         id: review.id.clone(),
+        card_digest: review.card_digest(),
         kind: review.kind.clone(),
         conversation_id: review.origin.conversation.clone(),
         call_id: review.origin.call_id.clone(),
@@ -178,20 +179,31 @@ pub(crate) fn extension_card(
 }
 
 impl App {
-    /// Answers review `id` (trusted UI only; no host function reaches this). `accept` moves it to applying and applies
-    /// exactly its snapshot in the background: the outcome shows on the card, which leaves when it is in place and
-    /// returns to waiting with the reason when it is not. Otherwise it ends and the proposing conversation is told.
-    /// A review that is not waiting, or no longer stands as its card showed it, is [`AppError::Invalid`].
-    pub async fn answer_review(&self, id: String, accept: bool) -> Result<(), AppError> {
-        let slot = self.slot().await;
-        let agent = self.running(&slot)?;
+    /// Answers review `id`, whose card had `card_digest` when the user saw it. `accept` moves it to applying and
+    /// applies exactly its snapshot in the background: the outcome shows on the card, which leaves when it is in place
+    /// and returns to waiting with the reason when it is not. Otherwise it ends and the proposing conversation is told.
+    /// A review that is not waiting, or whose card is not the one the user saw or no longer stands, is
+    /// [`AppError::Invalid`].
+    pub(crate) fn answer_review_in(
+        &self,
+        slot: &Option<Agent>,
+        id: &str,
+        accept: bool,
+        card_digest: &str,
+    ) -> Result<(), AppError> {
+        let agent = self.running(slot)?;
         let kind = Extensions { agent };
+        let gone = || AppError::Invalid(GONE.into());
+        let changed = || AppError::Invalid(CHANGED.into());
         let review = kind
             .reviews()
             .map_err(AppError::Failed)?
             .into_iter()
             .find(|r| r.id == id && r.state == State::Waiting)
-            .ok_or_else(|| AppError::Invalid(GONE.into()))?;
+            .ok_or_else(gone)?;
+        if review.card_digest() != card_digest {
+            return Err(changed());
+        }
         if !accept {
             kind.dismiss(&review)
                 .map_err(|e| AppError::Failed(e.to_string()))?;
@@ -200,14 +212,16 @@ impl App {
         }
         if !kind.stand(&review).map_err(AppError::Failed)? {
             self.deliver_review_notes();
-            return Err(AppError::Invalid(CHANGED.into()));
+            return Err(changed());
         }
         let started = agent
             .extensions()
-            .start_apply(&id)
+            .start_apply(id, card_digest)
             .map_err(|e| AppError::Failed(e.to_string()))?;
-        if !started {
-            return Err(AppError::Invalid(GONE.into()));
+        match started {
+            Start::Started => {}
+            Start::Gone => return Err(gone()),
+            Start::Changed => return Err(changed()),
         }
         let Some(app) = self.arc() else {
             return Ok(());

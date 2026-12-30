@@ -1392,7 +1392,8 @@ fn release_2_4_0_named_grants_move_to_own_paths() {
 
     let c = rusqlite::Connection::open(tmp.path().join("policy/policy.db")).unwrap();
     let mut stmt = c
-        .prepare("SELECT tool || ' ' || delivered FROM approvals WHERE answer = 'cancelled' ORDER BY rowid")
+        .prepare("SELECT tool || ' ' || (SELECT state FROM asks WHERE kind = 'approval' AND id = approvals.id) \
+             FROM approvals WHERE answer = 'cancelled' ORDER BY rowid")
         .unwrap();
     let woken: Vec<String> = stmt
         .query_map([], |r| r.get(0))
@@ -1401,7 +1402,12 @@ fn release_2_4_0_named_grants_move_to_own_paths() {
         .unwrap();
     assert_eq!(
         woken,
-        ["git 0", "web_search 0", "tinfoil_web_fetch 0", "greet 0"]
+        [
+            "git answered",
+            "web_search answered",
+            "tinfoil_web_fetch answered",
+            "greet answered"
+        ]
     );
     assert_eq!(woken.len(), WAITING_2_4_0.len());
     drop(PolicyStore::open(&tmp.path().join("policy/policy.db")).unwrap());
