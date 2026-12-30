@@ -313,21 +313,6 @@ Future<void> notificationTapped({
 }) =>
     RustLib.instance.api.crateUiApiNotificationTapped(taskId: taskId, key: key);
 
-/// Answers the custom input an extension run shows (`UiSlots.custom_input`): dialog `n` of run
-/// `run_id`, with `action_json` the tapped component's A2UI action (`{name, context}`), or
-/// `None` to cancel it (Android Back, the close button). Throws `invalid` when that dialog is not
-/// the one its conversation shows now (answered already, or its run ended), and for a malformed
-/// action.
-Future<void> answerCustomInput({
-  required String runId,
-  required int n,
-  String? actionJson,
-}) => RustLib.instance.api.crateUiApiAnswerCustomInput(
-  runId: runId,
-  n: n,
-  actionJson: actionJson,
-);
-
 /// The commands the extensions registered, for the composer's `/` sheet (its Commands section,
 /// before the prompts): each one's `id` for [`run_command`], its `label` (`/review`; when two
 /// extensions register `review`, `/review:1` and `/review:2` in load order), its description
@@ -517,11 +502,6 @@ Future<void> grantFromNotice({
   required PlatformInt64 id,
   required UiScope scope,
 }) => RustLib.instance.api.crateUiApiGrantFromNotice(id: id, scope: scope);
-
-/// Answers review `id`: `accept` applies exactly what its card showed and returns once it is being applied (the
-/// outcome shows on the card); otherwise the proposal is dismissed and the assistant that made it is told.
-Future<void> answerReview({required String id, required bool accept}) =>
-    RustLib.instance.api.crateUiApiAnswerReview(id: id, accept: accept);
 
 /// What there is to page of the diff `of`. Throws `invalid` when the change was replaced.
 Future<UiDiffSummary> diffSummary({required UiDiffOf of}) =>

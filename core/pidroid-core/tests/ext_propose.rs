@@ -1073,7 +1073,11 @@ async fn the_inbox_does_not_wait_for_a_card_to_be_compared_again() {
     // Answering the card as it was compares it again itself, holding nothing either.
     let answering = tokio::spawn({
         let (app, id) = (app.clone(), card.id.clone());
-        async move { app.answer_review(id, true).await }
+        let answer = Answer::Review {
+            accept: true,
+            card_digest: card.ui.card_digest.clone(),
+        };
+        async move { app.answer_ask(&id, answer).await }
     });
     let _waiting = until_waiting(waiting).await;
     tokio::time::timeout(Duration::from_secs(10), app.shutdown())
