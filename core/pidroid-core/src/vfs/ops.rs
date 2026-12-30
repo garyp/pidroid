@@ -151,7 +151,8 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
 }
 
 /// Writes `data` as the content of the file of `r`, or after its end with `append`. New content is written to the
-/// staging folder and then takes the file's place, so a failure (a full disk) leaves the old file, or none.
+/// staging folder and then takes the file's place, so a failure (a full disk) leaves the old file, or none. A reader or
+/// writer already open on the replaced file stays on the old one.
 fn write_file(
     vfs: &Vfs,
     r: &Resolved,
@@ -176,7 +177,7 @@ fn write_file(
                 if append {
                     return append_to(&file, &r.vfs, data);
                 }
-                return staged()?.place(disk).map_err(io);
+                return staged()?.replace(disk).map_err(io);
             }
             Err(e) if e.code == "not_found" => {}
             Err(e) => return Err(e),

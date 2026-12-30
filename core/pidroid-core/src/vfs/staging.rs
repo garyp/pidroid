@@ -88,16 +88,23 @@ impl Staged {
     /// Puts the file at `to`, replacing a file there, whose permissions it takes. It is written to storage first:
     /// otherwise a power cut can leave an empty file under the new name.
     pub fn place(self, to: &Path) -> io::Result<()> {
-        match std::fs::symlink_metadata(to) {
-            Ok(old) if old.is_file() => self.file.set_permissions(old.permissions())?,
-            _ => {}
-        }
         self.file.sync_all()?;
-        std::fs::rename(&self.path, to)?;
+        self.replace(to)?;
         if let Some(dir) = to.parent().and_then(|p| File::open(p).ok()) {
             let _ = dir.sync_all();
         }
         Ok(())
+    }
+
+    /// [`Staged::place`] without writing to storage: a power cut can then leave the file empty, as one after a write in
+    /// place can. A write of a whole file is not durable until `vfs_flush`, and syncing each one is slow where many
+    /// files are written in turn (a git switch).
+    pub fn replace(&self, to: &Path) -> io::Result<()> {
+        match std::fs::symlink_metadata(to) {
+            Ok(old) if old.is_file() => self.file.set_permissions(old.permissions())?,
+            _ => {}
+        }
+        std::fs::rename(&self.path, to)
     }
 
     /// Puts the file at `to` only where nothing is, else `AlreadyExists`. It is not synced: there is no old content

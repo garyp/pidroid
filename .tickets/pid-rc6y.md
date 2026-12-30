@@ -2,7 +2,7 @@
 id: pid-rc6y
 status: closed
 deps: []
-links: []
+links: [pid-v4do]
 created: 2026-12-30T16:58:47Z
 type: bug
 priority: 2
@@ -26,3 +26,7 @@ A write that fails for lack of room leaves the old content, or says that the fil
 **2026-12-30T20:06:44Z**
 
 Fixed for vfs_write on the disk mounts: new content is staged and renamed over the file (mode kept), a failed append is cut back, a failed new file does not appear. /shared is unchanged: a failed replace can damage the document, says so and keeps the new content in /workspace/recovered. Not covered: appendFile over 32 MiB keeps the pieces before the failing one; writer handles opened with r+, w or a write in place, as Node does. Real-ENOSPC test: a_full_file_system_keeps_the_old_content (ignored: needs root).
+
+**2026-12-30T22:12:38Z**
+
+2026-12-30, review: vfs_write does not sync the replacement (a write in place did not either, and vfs_flush is what makes one durable). 2,000 overwrites of 8 KiB on ext4: truncate and write 0.35 s, staged 0.69 s, staged with fsync 1.49 s; not measured on a phone.
