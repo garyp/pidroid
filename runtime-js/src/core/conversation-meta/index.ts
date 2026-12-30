@@ -1,5 +1,5 @@
 // The `conversation-meta` core module (plan 1d Task 10): the conversation list (id, title, created and updated times,
-// pinned, own folder) in one Pi Durable session document, `pidroid.conversations`.
+// pinned, archived, own folder) in one Pi Durable session document, `pidroid.conversations`.
 //
 // Upstream pattern (pi-durable 1.6.1 README "Your Own State" and "Busy Conversations"; `dist/harness/types.d.ts`
 // `HarnessOptions.conversationCreated`, `Conversation.admit`; `dist/types.d.ts` `watchDoc`; `test/examples/
@@ -33,6 +33,8 @@ export type ConversationMeta = {
   createdMs: number;
   updatedMs: number;
   pinned: boolean;
+  /** Left out of the list the user sees unless they ask for it; absent when not. It decides display only. */
+  archived?: true;
   /**
    * The conversation's own folder (`conversation-folder.ts`), kept while it works elsewhere; none for one that started
    * in another. Not pushed with the list.
@@ -192,10 +194,22 @@ export async function touch(tx: Tx, id: string, text: string, now = Date.now()):
 }
 
 /**
- * Renames and/or pins conversation `id` (from the trusted UI, through Rust). Throws `NotFound: …` when it is not
- * listed. A title cleaned to nothing is refused (`invalid: …`).
+ * In the commit that admits a message the user sent to conversation `id`: an archived one is not archived any more.
  */
-export async function setMeta(tx: Tx, id: string, patch: { title?: string; pinned?: boolean }): Promise<void> {
+export async function unarchive(tx: Tx, id: string): Promise<void> {
+  const doc = await tx.doc(ConversationsDoc);
+  const row = doc.items.find(it => it.id === id);
+  if (row?.archived) delete row.archived;
+}
+
+/** What the user changes on a conversation's row. */
+export type MetaPatch = { title?: string; pinned?: boolean; archived?: boolean };
+
+/**
+ * Renames, pins and/or archives conversation `id` (from the trusted UI, through Rust). Throws `NotFound: …` when it is
+ * not listed. A title cleaned to nothing is refused (`invalid: …`).
+ */
+export async function setMeta(tx: Tx, id: string, patch: MetaPatch): Promise<void> {
   const doc = await tx.doc(ConversationsDoc);
   const row = doc.items.find(it => it.id === id);
   if (!row) throw new Error(`NotFound: no conversation ${JSON.stringify(id.slice(0, 64))}`);
@@ -205,12 +219,19 @@ export async function setMeta(tx: Tx, id: string, patch: { title?: string; pinne
     row.title = title;
   }
   if (patch.pinned !== undefined) row.pinned = patch.pinned === true;
+  if (patch.archived === true) row.archived = true;
+  else if (patch.archived === false) delete row.archived;
 }
 
-/** The listed conversation updated last (`undefined` when none is listed). */
+/**
+ * The listed conversation updated last among those not archived, or among all when every one is (`undefined` when none
+ * is listed).
+ */
 export function newest(list: Conversations | undefined): string | undefined {
   let best: ConversationMeta | undefined;
-  for (const it of list?.items ?? []) if (!best || it.updatedMs > best.updatedMs) best = it;
+  for (const it of list?.items ?? []) {
+    if (!best || (!it.archived === !best.archived ? it.updatedMs > best.updatedMs : !it.archived)) best = it;
+  }
   return best?.id;
 }
 
@@ -226,6 +247,7 @@ async function push(list: Readonly<Conversations>): Promise<void> {
       createdMs: it.createdMs,
       updatedMs: it.updatedMs,
       pinned: it.pinned,
+      ...(it.archived ? { archived: true } : {}),
     }));
     await hostCall("ui_conversations", { items });
   } catch {

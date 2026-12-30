@@ -15,7 +15,7 @@ const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
     'export { bind, SEARCH_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
-    'export { conversationCreated, touch } from "./src/core/conversation-meta/index.ts";',
+    'export { conversationCreated, touch, setMeta } from "./src/core/conversation-meta/index.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
     'export { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
@@ -26,7 +26,7 @@ await bundleNode({
 const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
 const ctx = m.BACKGROUND_CONTEXT;
-const { search, said, isSpoken } = m.bind("test");
+const { list, search, said, isSpoken } = m.bind("test");
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
 
 async function setup() {
@@ -62,7 +62,8 @@ async function setup() {
   const exchange = (c, data) =>
     harness.commit(tx => tx.appendEntry(c.id, { kind: "pidroid.exchange", data: { asker: "Assistant", atMs: 5, ...data } }), ctx);
   const find = (words, options) => search(harness, words, ctx, { limit: 50, pick: "latest", ...options });
-  return { harness, faux, open, user, reply, write, exchange, find };
+  const archive = c => harness.commit(tx => m.setMeta(tx, String(c.id), { archived: true }), ctx);
+  return { harness, faux, open, archive, user, reply, write, exchange, find };
 }
 
 const excerpts = result => result.matches.map(match => match.said?.excerpt);
@@ -199,5 +200,33 @@ test("a_question_and_its_answer_count_against_the_search_budget", async () => {
   await s.exchange(c, { question: half, answer: { fields: [{ value: half }] } });
   const r = await s.find(["medlar"]);
   assert.deepEqual([r.matches.length, r.unsearched], [0, true]);
+  await s.harness.close(ctx);
+});
+
+test("archived_conversations_are_scanned_after_the_others_and_say_so", async () => {
+  const s = await setup();
+  const made = [];
+  // By title and by message, archived ones the latest.
+  for (const title of ["medlar one", "two", "medlar three", "four"]) {
+    const c = await s.open(title);
+    await s.user(c, "medlar");
+    made.push(c);
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  await s.archive(made[2]);
+  await s.archive(made[3]);
+  const ids = result => result.matches.map(match => match.conversation.id);
+  const [a, b, c, d] = made.map(it => String(it.id));
+  const all = await s.find(["medlar"]);
+  assert.deepEqual(ids(all), [b, a, d, c]);
+  assert.deepEqual(all.matches.map(match => match.conversation.archived), [false, false, true, true]);
+  // The limit is spent on the ones that are not archived first.
+  const two = await s.find(["medlar"], { limit: 2 });
+  assert.deepEqual(ids(two), [b, a]);
+  assert.equal(two.more, true);
+  // `list` keeps its order: the latest first.
+  const listed = await list(s.harness, ctx);
+  assert.deepEqual(listed.map(it => it.id), [d, c, b, a]);
+  assert.deepEqual(listed.map(it => it.archived), [true, true, false, false]);
   await s.harness.close(ctx);
 });

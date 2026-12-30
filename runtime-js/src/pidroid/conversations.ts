@@ -13,7 +13,7 @@ import { USER_INPUT_KIND } from "../core/attachments/index.ts";
 import { afterSkillBlock } from "../core/skills/block.ts";
 import { answerText, exchangeOf } from "../runs/index.ts";
 
-export type ListedConversation = { id: string; title: string; updatedMs: number };
+export type ListedConversation = { id: string; title: string; updatedMs: number; archived: boolean };
 
 const SPOKEN_KINDS = new Set([UserEntry.kind, AssistantEntry.kind, USER_INPUT_KIND]);
 
@@ -126,8 +126,8 @@ function find(patterns: RegExp[], text: string): number {
 }
 
 /**
- * The listed conversations whose title holds every one of `words`, or one of whose messages does (`said`), the one
- * updated last first. Case is ignored and each word is literal; no words find nothing.
+ * The listed conversations whose title holds every one of `words`, or one of whose messages does (`said`): those not
+ * archived first, then the archived ones, in each the one updated last first. Case is ignored and each word is literal; no words find nothing.
  */
 async function search(
   reader: SearchReader,
@@ -140,7 +140,9 @@ async function search(
   let budget = SEARCH_BUDGET_CHARS;
   let more = false;
   let unsearched = false;
-  const conversations = patterns.length === 0 ? [] : await list(reader, context);
+  // Archived ones last, each group latest first: the budget and the limit go to the others first.
+  const conversations =
+    patterns.length === 0 ? [] : (await list(reader, context)).sort((a, b) => Number(a.archived) - Number(b.archived));
   for (const conversation of conversations) {
     if (superseded?.()) break;
     if (budget <= 0) {
@@ -190,7 +192,7 @@ async function search(
 async function list(api: Pick<DocumentReader, "snapshot">, context: Context): Promise<ListedConversation[]> {
   const doc = await api.snapshot(ConversationsDoc, context);
   return (doc?.items ?? [])
-    .map(({ id, title, updatedMs }) => ({ id, title, updatedMs }))
+    .map(({ id, title, updatedMs, archived }) => ({ id, title, updatedMs, archived: archived === true }))
     .sort((a, b) => b.updatedMs - a.updatedMs);
 }
 
@@ -246,8 +248,8 @@ export function bind(ext: string): {
    */
   said(entry: EntryRecord): Said[];
   /**
-   * The listed conversations whose title holds every one of `words`, or one of whose spoken messages does, the one
-   * updated last first. A tool that searches asks the user first (`pidroid:permissions`): what it finds reaches the
+   * The listed conversations whose title holds every one of `words`, or one of whose spoken messages does: those not
+   * archived first, then the archived ones, in each the one updated last first. A tool that searches asks the user first (`pidroid:permissions`): what it finds reaches the
    * model.
    */
   search(reader: SearchReader, words: string[], context: Context, options: SearchOptions): Promise<SearchResult>;

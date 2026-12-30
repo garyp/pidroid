@@ -90,6 +90,7 @@ import {
   ConversationMetaExtension,
   ConversationsDoc,
   setOwnFolder,
+  unarchive,
   DEFAULT_TITLE,
   conversationCreated,
   newest,
@@ -98,6 +99,7 @@ import {
   listFull,
   unwatchConversations,
   watchConversations,
+  type MetaPatch,
 } from "./core/conversation-meta/index.ts";
 import { recoverRows } from "./core/conversation-meta/recover.ts";
 import { declareBuiltinSlots, installBuiltin } from "./core/install.ts";
@@ -975,8 +977,8 @@ export function selectConversation(id: string): Promise<void> {
   return switchUiFeed(() => conversationFor(id), feedWindow);
 }
 
-/** Renames and/or pins listed conversation `id`. Unknown id: `NotFound: …`. */
-export async function setConversationMeta(id: string, patch: { title?: string; pinned?: boolean }): Promise<void> {
+/** Renames, pins and/or archives listed conversation `id`. Unknown id: `NotFound: …`. */
+export async function setConversationMeta(id: string, patch: MetaPatch): Promise<void> {
   const { harness } = booted();
   const cid = String(conversationIdOf(id));
   const p = patch ?? {};
@@ -985,6 +987,7 @@ export async function setConversationMeta(id: string, patch: { title?: string; p
       setMeta(tx, cid, {
         ...(typeof p.title === "string" ? { title: p.title } : {}),
         ...(typeof p.pinned === "boolean" ? { pinned: p.pinned } : {}),
+        ...(typeof p.archived === "boolean" ? { archived: p.archived } : {}),
       }),
     BACKGROUND_CONTEXT,
   );
@@ -1116,7 +1119,7 @@ export async function debugConfiguredModel(id: string): Promise<{ provider: stri
  * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
  * the submission is unsettled. An unanswered submission throws `Unanswered: …`; an unknown conversation `NotFound: …`.
  *
- * The admission and the list's title and `updatedMs` are one commit (`Conversation.admit`, pi-durable README "Busy
+ * The admission and the list's title and `updatedMs`, and the end of an archived conversation's archiving, are one commit (`Conversation.admit`, pi-durable README "Busy
  * Conversations", example 34): both are stored or neither is. Input admitted behind a parked run queues in Durable's
  * inbox and changes nothing the watch would report, so the conversation's live state right after the commit is checked
  * first; a resubmitted `requestId` that has already settled reports its outcome instead.
@@ -1242,6 +1245,7 @@ async function admitNow(
     checkStopped();
     // Documents may be written before and after the admission; table writes may not come before it.
     await touch(tx, String(conversation.id), title);
+    await unarchive(tx, String(conversation.id));
     const id = await conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
     await send.record(tx, id);
     return id;

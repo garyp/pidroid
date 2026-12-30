@@ -15,7 +15,7 @@ const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
     'export { PastConversations, PAGE_CHARS, MAX_MATCHES } from "./src/builtins/past-conversations/index.ts";',
-    'export { conversationCreated, touch } from "./src/core/conversation-meta/index.ts";',
+    'export { conversationCreated, touch, setMeta } from "./src/core/conversation-meta/index.ts";',
     'export { bind } from "./src/pidroid/conversations.ts";',
     'export { default as pkg } from "./src/builtins/past-conversations/package.json";',
     'export { Approvals } from "./src/core/approvals/index.ts";',
@@ -509,5 +509,27 @@ test("a_scripts_refused_read_is_an_error_with_no_value", async () => {
   const s = await setup();
   const r = await s.nested(await s.open(), "read_conversation", { id: "999" });
   assert.equal(r.isError, true);
+  await s.harness.close(ctx);
+});
+
+test("archived_conversations_are_found_last_read_and_said_to_be_archived", async () => {
+  const s = await setup();
+  const kept = await s.open();
+  await s.say(kept, "garden one", "rhubarb");
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const gone = await s.open();
+  await s.say(gone, "garden two", "rhubarb");
+  await s.harness.commit(tx => m.setMeta(tx, String(gone.id), { archived: true }), ctx);
+  const now = await s.open();
+  const found = await s.call(now, "search_conversations", { query: "rhubarb" });
+  assert.match(found.text, new RegExp(`id ${gone.id} \\(\\d{4}-\\d\\d-\\d\\d, archived\\): garden two`));
+  assert.match(found.text, new RegExp(`id ${kept.id} \\(\\d{4}-\\d\\d-\\d\\d\\): garden one`));
+  assert.ok(found.text.indexOf("garden one") < found.text.indexOf("garden two"), found.text);
+  const values = (await s.nested(now, "search_conversations", { query: "rhubarb" })).value.conversations;
+  assert.deepEqual(values.map(c => [c.id, c.archived]), [[String(kept.id), false], [String(gone.id), true]]);
+  const read = await s.call(now, "read_conversation", { id: String(gone.id) });
+  assert.match(read.text, /^Conversation \d+ \(\d{4}-\d\d-\d\d, archived\): garden two/m);
+  assert.equal((await s.nested(now, "read_conversation", { id: String(gone.id) })).value.archived, true);
+  assert.equal((await s.nested(now, "read_conversation", { id: String(kept.id) })).value.archived, false);
   await s.harness.close(ctx);
 });
