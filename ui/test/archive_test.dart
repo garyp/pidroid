@@ -257,6 +257,35 @@ void main() {
     expect(find.text(_line), findsNothing);
   });
 
+  testWidgets('the_menu_item_does_what_it_says_after_a_push', (tester) async {
+    for (final (label, archived) in [('Archive', false), ('Unarchive', true)]) {
+      // A fresh shell for each case.
+      await tester.pumpWidget(const SizedBox());
+      final gateway = await _onChat(tester, [
+        meta('1', 'Trip', archived: archived),
+      ]);
+      await _tap(tester, find.byTooltip('Conversation options'));
+      // The list changes under the open menu (a send unarchives, say).
+      await _push(tester, gateway, [meta('1', 'Trip', archived: !archived)]);
+      await _tap(tester, find.widgetWithText(PopupMenuItem<String>, label));
+      expect(gateway.calls, [
+        'setConversationMeta(1, title: null, pinned: null, '
+            'archived: ${!archived})',
+      ]);
+    }
+  });
+
+  testWidgets('archiving_from_the_menu_leaves_the_composer_without_focus', (
+    tester,
+  ) async {
+    await _onChat(tester, [meta('1', 'Trip')]);
+    await _tap(tester, find.byType(TextField));
+    expect(tester.testTextInput.isVisible, isTrue);
+    await _tap(tester, find.byTooltip('Conversation options'));
+    await _tap(tester, find.text('Archive'));
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
   testWidgets('the_line_is_on_chat_only', (tester) async {
     await _onChat(tester, [meta('1', 'Trip', archived: true)]);
     expect(find.text(_line), findsOneWidget);

@@ -920,6 +920,13 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   bool _isArchived(String id) =>
       _conversations.any((m) => m.id == id && m.archived);
 
+  /// Archives conversation [id] from the menu. Archiving puts a chat away, so the composer
+  /// does not get its focus, and with it the keyboard, back: the shell takes the focus instead.
+  void _archive(String id) {
+    FocusScope.of(context).requestScopeFocus();
+    unawaited(setArchived(context, _gateway, id, archived: true));
+  }
+
   /// The app bar's conversation menu while Chat shows a conversation: Rename, Archive or
   /// Unarchive, Share and Save as Markdown, or a disabled `Starting…` while the runtime is not running.
   List<Widget>? _actions() {
@@ -932,8 +939,9 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
         tooltip: 'Conversation options',
         onSelected: (item) => switch (item) {
           'rename' => _rename(current),
-          'archive' => unawaited(
-            setArchived(context, _gateway, current, archived: !archived),
+          'archive' => _archive(current),
+          'unarchive' => unawaited(
+            setArchived(context, _gateway, current, archived: false),
           ),
           'share' => _shareMarkdown(current),
           'save' => _saveMarkdown(current),
@@ -943,8 +951,10 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
         itemBuilder: (_) => running
             ? [
                 const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                // The value holds what the label says: the list may change under the
+                // open menu.
                 PopupMenuItem(
-                  value: 'archive',
+                  value: archived ? 'unarchive' : 'archive',
                   child: Text(archived ? 'Unarchive' : 'Archive'),
                 ),
                 const PopupMenuItem(

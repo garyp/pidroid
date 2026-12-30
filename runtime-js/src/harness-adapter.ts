@@ -1119,10 +1119,11 @@ export async function debugConfiguredModel(id: string): Promise<{ provider: stri
  * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
  * the submission is unsettled. An unanswered submission throws `Unanswered: …`; an unknown conversation `NotFound: …`.
  *
- * The admission and the list's title and `updatedMs`, and the end of an archived conversation's archiving, are one commit (`Conversation.admit`, pi-durable README "Busy
- * Conversations", example 34): both are stored or neither is. Input admitted behind a parked run queues in Durable's
- * inbox and changes nothing the watch would report, so the conversation's live state right after the commit is checked
- * first; a resubmitted `requestId` that has already settled reports its outcome instead.
+ * The admission and the list's title and `updatedMs`, and the end of an archived conversation's archiving, are one
+ * commit (`Conversation.admit`, pi-durable README "Busy Conversations", example 34): both are stored or neither is.
+ * Input admitted behind a parked run queues in Durable's inbox and changes nothing the watch would report, so the
+ * conversation's live state right after the commit is checked first; a resubmitted `requestId` that has already settled
+ * reports its outcome instead.
  *
  * With `skill` (plan 2d Task 4: a skill chosen in the composer, owner answer 6), the message is upstream's skill block
  * followed by the typed text (`invocationContent`: `NotFound: no skill named <name> is on` unless it is on now;

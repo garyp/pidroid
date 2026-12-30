@@ -127,7 +127,8 @@ function find(patterns: RegExp[], text: string): number {
 
 /**
  * The listed conversations whose title holds every one of `words`, or one of whose messages does (`said`): those not
- * archived first, then the archived ones, in each the one updated last first. Case is ignored and each word is literal; no words find nothing.
+ * archived first, then the archived ones, in each the one updated last first. Case is ignored and each word is literal;
+ * no words find nothing.
  */
 async function search(
   reader: SearchReader,
@@ -249,8 +250,8 @@ export function bind(ext: string): {
   said(entry: EntryRecord): Said[];
   /**
    * The listed conversations whose title holds every one of `words`, or one of whose spoken messages does: those not
-   * archived first, then the archived ones, in each the one updated last first. A tool that searches asks the user first (`pidroid:permissions`): what it finds reaches the
-   * model.
+   * archived first, then the archived ones, in each the one updated last first. A tool that searches asks the user
+   * first (`pidroid:permissions`): what it finds reaches the model.
    */
   search(reader: SearchReader, words: string[], context: Context, options: SearchOptions): Promise<SearchResult>;
 } {
