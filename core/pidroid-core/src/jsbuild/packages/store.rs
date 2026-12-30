@@ -41,6 +41,8 @@ pub struct StoredPackage {
     pub files: PathBuf,
     /// The bytes of its files.
     pub bytes: u64,
+    /// The hash of its compressed file.
+    pub integrity: Integrity,
 }
 
 /// `meta.json`.
@@ -74,12 +76,14 @@ impl Staging {
 
 /// The package in `folder`, if it holds one of this format.
 fn read_entry(folder: &Path) -> Option<StoredPackage> {
+    let integrity = Integrity::from_hex(folder.file_name()?.to_str()?)?;
     let meta: Meta = serde_json::from_slice(&fs::read(folder.join("meta.json")).ok()?).ok()?;
     (meta.format == STORE_FORMAT).then(|| StoredPackage {
         name: meta.name,
         version: meta.version,
         files: folder.join("files"),
         bytes: meta.bytes,
+        integrity,
     })
 }
 

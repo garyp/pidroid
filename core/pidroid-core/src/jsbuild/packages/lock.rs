@@ -33,6 +33,28 @@ impl Integrity {
         Self(digest)
     }
 
+    /// The digest [`Self::hex`] wrote, and nothing else.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let digit = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
+        let mut digest = [0; 64];
+        if hex.len() != 2 * digest.len() {
+            return None;
+        }
+        for (byte, pair) in digest.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+        }
+        Some(Self(digest))
+    }
+
+    /// npm's form, `sha512-<base64>`.
+    pub fn sri(&self) -> String {
+        format!("sha512-{}", STANDARD.encode(self.0))
+    }
+
     pub fn hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -218,6 +240,16 @@ mod tests {
                 ..entry("yaml", "2.9.1")
             };
             assert!(e.check().is_err(), "{integrity}");
+        }
+    }
+
+    #[test]
+    fn an_integrity_is_read_back_from_its_hex() {
+        let integrity = Integrity::of([0xa7; 64]);
+        assert_eq!(Integrity::from_hex(&integrity.hex()), Some(integrity));
+        assert_eq!(Integrity::parse(&integrity.sri()), Some(integrity));
+        for hex in ["", "a7", &"g".repeat(128), &"A7".repeat(64), &"é".repeat(64)] {
+            assert_eq!(Integrity::from_hex(hex), None, "{hex}");
         }
     }
 
