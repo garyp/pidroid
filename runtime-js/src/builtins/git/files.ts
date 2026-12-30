@@ -174,6 +174,8 @@ export class Output {
         this.made = true;
         await removeStale(this.env, this.context, this.path.slice(0, this.path.lastIndexOf("/")), SHARED_TEMPORARY);
       }
+      // `writeFile`, which writes a small file, makes the folder too.
+      else must(await this.env.createDir(this.path.slice(0, this.path.lastIndexOf("/")), { recursive: true }, this.context));
       this.file = await envFs(this.env, this.context).promises.open(this.path, "w");
       this.made = true;
     }
