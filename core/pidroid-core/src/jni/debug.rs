@@ -643,7 +643,7 @@ fn over_limit(
         Ok(length)
     } else {
         Err(BundleError::Memory {
-            needed: bundle_memory_need(input_bytes, set_bytes),
+            needed: bundle_memory_need(input_bytes),
             free,
             started: true,
         })

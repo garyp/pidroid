@@ -25,7 +25,7 @@ use crate::convert::{Converter, Op, Watched};
 use crate::egress::PrivateFetch;
 use crate::staged::{TreeWriter, WriteError};
 
-pub use build::{build, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE};
+pub use build::{build, memory_reason, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE};
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use memory::{recorded_builds, BuildMemory, BuildOutcome};

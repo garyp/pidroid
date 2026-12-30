@@ -251,6 +251,7 @@ impl Kind for Extensions<'_> {
             Ok(Tested::AfterDownload) => None,
             Err(BuildFail::Version(e)) => Some(Err(TestError::Failed(e))),
             Err(BuildFail::Later(e)) => return Prepared::Later(e),
+            Err(e @ BuildFail::Memory { .. }) => return Prepared::Later(e.to_string()),
         };
         let (tests, failed) = match run {
             None => (proposal::TESTS_AFTER_DOWNLOAD.to_owned(), None),

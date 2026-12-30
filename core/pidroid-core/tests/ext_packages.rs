@@ -366,12 +366,30 @@ async fn app_over(
     MockRegistry,
     Arc<RecordingPlatform>,
 ) {
+    app_limited_to(dir, served, None).await
+}
+
+/// [`app_over`], whose converter is limited to `free` bytes of memory when given.
+async fn app_limited_to(
+    dir: &Path,
+    served: Vec<(String, Served)>,
+    free: Option<u64>,
+) -> (
+    Arc<App>,
+    ScriptedServer,
+    MockRegistry,
+    Arc<RecordingPlatform>,
+) {
     let mut scripts = vec![script(PROPOSE)];
     scripts.extend((0..4).map(|_| script(HELLO)));
     let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let registry = MockRegistry::start(served).await;
     let mut cfg = common::test_config(dir, &model.origin());
-    cfg.converter = Arc::new(ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")));
+    let child = ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert"));
+    cfg.converter = Arc::new(match free {
+        Some(free) => child.with_free_memory(free),
+        None => child,
+    });
     cfg.origin_rewrites
         .push((REGISTRY.into(), registry.origin()));
     let platform = RecordingPlatform::new();
@@ -738,6 +756,63 @@ test("greets", () => expect(1).toBe(2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_without_memory_gives_the_assistant_both_numbers_to_pass_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let draft = dir.path().join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &greeter("1.0.0", &lib).files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let (app, _model, _registry, _platform) =
+        app_limited_to(dir.path(), vec![], Some(1_000_000)).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    assert!(app.watch_inbox().borrow().reviews().is_empty());
+    let result = app
+        .with_agent(async |a| tool_results(a).await.pop().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        result.contains("Its packages need about 9 MB of memory to build, and 1 MB is free."),
+        "{result}"
+    );
+    assert!(
+        result.contains("Tell the user this, with both numbers"),
+        "{result}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_without_memory_says_what_to_do_on_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    let draft = dir.path().join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &greeter("1.0.0", &lib).files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let served = serving(&[("lib", &lib)]);
+    let (app, _model, _registry, _platform) =
+        app_limited_to(dir.path(), served, Some(1_000_000)).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let card = proposals(&app, 1).await.remove(0);
+    let why = answer(&app, &card.ui.id, true).await.unwrap_err();
+    assert_eq!(
+        why,
+        "This can't be installed right now. Its packages need about 9 MB of memory to build, and 1 MB is free. \
+         Close other apps and ask the assistant to propose it again, or ask it to use smaller packages."
+    );
+    assert!(versions(&app).await.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn allowing_downloads_builds_and_installs() {
     let dir = tempfile::tempdir().unwrap();
     let lib = lib("hello from lib");
@@ -1095,8 +1170,11 @@ fn backed_up(bytes: &[u8]) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_extension_is_built_from_the_backup_with_no_registry() {
     let from = installed().await;
+    // The record of this device's builds is not the user's data.
+    std::fs::write(from.path().join("build-memory.json"), "{}").unwrap();
     let to = tempfile::tempdir().unwrap();
     export_and_restore(from.path(), to.path(), &Part::ALL);
+    assert!(!to.path().join("build-memory.json").exists());
     assert_eq!(incoming(to.path()), [backed_up(&lib("hello from lib"))]);
     assert!(!to.path().join("packages/downloaded").exists());
     // A second backup, before anything was built, still carries it.

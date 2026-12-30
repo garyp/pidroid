@@ -553,6 +553,7 @@ void main() {
       reviewLine('Made for x ^2, PiDroid has 1.0.0.'),
     ],
     folded: [reviewLine('dep-a 1.0.0'), reviewLine('dep-b 2.0.0')],
+    foldedAt: 1,
   );
 
   testWidgets('the_other_packages_open_on_a_tap', (tester) async {
@@ -563,10 +564,19 @@ void main() {
       findsOneWidget,
     );
     expect(inCard(find.text('dep-a 1.0.0')), findsNothing);
+    expect(inCard(find.text('and 2 more they need')), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, 'Show all packages'));
     await tester.pumpAndSettle();
     expect(inCard(find.text('dep-a 1.0.0')), findsOneWidget);
     expect(inCard(find.text('dep-b 2.0.0')), findsOneWidget);
+    // The list takes the place of the line that stood for it, under the package that was asked for.
+    expect(inCard(find.text('and 2 more they need')), findsNothing);
+    double top(String text) => tester.getTopLeft(inCard(find.text(text))).dy;
+    expect(top('dep-a 1.0.0'), greaterThan(top('lib 1.0.0')));
+    expect(
+      top('dep-b 2.0.0'),
+      lessThan(top('Made for x ^2, PiDroid has 1.0.0.')),
+    );
   });
 
   testWidgets('an_install_under_way_shows_progress_and_stops', (tester) async {

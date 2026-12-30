@@ -2,7 +2,7 @@
 id: pid-1l8y
 status: in_progress
 deps: [pid-u2z3]
-links: [pid-ntft]
+links: [pid-ntft, pid-9lxn]
 created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
@@ -46,3 +46,7 @@ Plan Tasks 6 to 13 built on claude/npm-loader. Left: Task 14 (docs, emulator run
 **2026-12-30T12:33:54Z**
 
 2026-12-30: record of each limited build added (Diagnostics and bug report), docs written, rebased, scripts/pr-checks.sh green at be4f2168. Emulator run with real registry packages: install, progress, Stop, tools run, memory refusal, update from stored packages, older version on offline, backup, clear storage and offline restore with both tools running. Screenshots in the project files under pid-1l8y/. Left: fresh review, product acceptance, PR.
+
+**2026-12-30T16:55:17Z**
+
+2026-12-30, architect and product notes: the estimate that refuses a build is 28 bytes per input byte, down from 48 per package byte (real packages grew the converter's resident memory by 10 to 13 per input byte on the emulator; spike, Real packages). The card's memory refusal says what to do, with GB above 1,024 MB; a refused propose_extension gives the assistant both numbers to pass on; the opened package list takes the place of the line under the named packages. Emulator screenshots 30 to 35 in the project files under pid-1l8y/. pid-9lxn (try anyway) and pid-4lxn (Release 2.6.0, waits on pid-vdfw) filed.

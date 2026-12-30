@@ -312,7 +312,7 @@ fn a_set_that_cannot_fit_is_refused_at_once_with_both_numbers() {
     let (needed, free, started) = memory_of(runner.bundle_of(&tar, 1, PATIENT).map(drop));
     assert_eq!(
         (needed, free, started),
-        (bundle_memory_need(tar.len() as u64, 1), 10 << 20, false)
+        (bundle_memory_need(tar.len() as u64), 10 << 20, false)
     );
     let said = BundleError::Memory {
         needed,
@@ -324,10 +324,9 @@ fn a_set_that_cannot_fit_is_refused_at_once_with_both_numbers() {
 }
 
 #[test]
-fn a_set_of_packages_is_estimated_at_48_bytes_a_byte() {
-    assert_eq!(bundle_memory_need(1000, 0), 28_000);
-    assert_eq!(bundle_memory_need(1000, 600), 400 * 28 + 600 * 48);
-    assert_eq!(bundle_memory_need(u64::MAX, u64::MAX), u64::MAX);
+fn a_build_is_estimated_at_28_bytes_a_byte_of_input() {
+    assert_eq!(bundle_memory_need(1000), 28_000);
+    assert_eq!(bundle_memory_need(u64::MAX), u64::MAX);
 }
 
 #[cfg(target_os = "linux")]
@@ -335,7 +334,7 @@ fn a_set_of_packages_is_estimated_at_48_bytes_a_byte() {
 fn a_build_over_its_memory_limit_is_stopped_and_says_how_much() {
     let tar = tiny_tree("export const x = 1;\n").to_tar();
     // Enough by the estimate, far too little for the converter and its threads.
-    let free = bundle_memory_need(tar.len() as u64, 1) + 1;
+    let free = bundle_memory_need(tar.len() as u64) + 1;
     let got = runner().with_free_memory(free).bundle_of(&tar, 1, PATIENT);
     let (needed, said_free, started) = memory_of(got.map(drop));
     assert_eq!((said_free, started), (free, true));
@@ -453,7 +452,7 @@ fn a_panic_under_a_memory_limit_is_still_a_refusal() {
 fn a_real_build_that_runs_out_under_its_limit_is_never_a_refusal() {
     let Some(tree) = real_tree() else { return };
     let tar = tree.to_tar();
-    let need = bundle_memory_need(tar.len() as u64, 1);
+    let need = bundle_memory_need(tar.len() as u64);
     for step in 0..12u64 {
         let free = need + 1 + step * (24 << 20);
         match runner()

@@ -20,8 +20,8 @@ use super::store::{hex, ExtensionVersion};
 use super::{ExtTests, Manifest, Snapshot, TestError, TestReport};
 use crate::convert::Converter;
 use crate::jsbuild::packages::{
-    add_incoming, build, package_of, CheckedEntry, Consumer, Declared, Lock, PackageStore,
-    PackagesBuildError, StopOnDrop, LOCK_FILE,
+    add_incoming, build, memory_reason, package_of, CheckedEntry, Consumer, Declared, Lock,
+    PackageStore, PackagesBuildError, StopOnDrop, LOCK_FILE,
 };
 use crate::jsbuild::BaseTree;
 
@@ -70,7 +70,14 @@ pub enum BuildFail {
     /// The version's own fault: building the same files again gives the same answer.
     #[error("{0}")]
     Version(String),
-    /// Not its fault: a package is not stored, or memory, storage or the converter gave out.
+    /// Too little memory was free to build the packages.
+    #[error("{}", memory_reason(*needed, *free, *started))]
+    Memory {
+        needed: u64,
+        free: u64,
+        started: bool,
+    },
+    /// Not its fault: a package is not stored, or storage or the converter gave out.
     #[error("{0}")]
     Later(String),
 }
@@ -81,6 +88,15 @@ impl From<PackagesBuildError> for BuildFail {
             PackagesBuildError::Refused(_) | PackagesBuildError::TooLarge { .. } => {
                 Self::Version(e.to_string())
             }
+            PackagesBuildError::Memory {
+                needed,
+                free,
+                started,
+            } => Self::Memory {
+                needed,
+                free,
+                started,
+            },
             _ => Self::Later(e.to_string()),
         }
     }

@@ -3521,12 +3521,17 @@ class UiReviewSection {
   /// Lines the card shows only when the user asks for them.
   final List<UiReviewLine> folded;
 
+  /// Where the folded lines belong: opened, they take the place of this line of `lines`, which stands for them
+  /// until then. Unused with nothing folded.
+  final int foldedAt;
+
   const UiReviewSection({
     required this.key,
     this.title,
     this.summary,
     required this.lines,
     required this.folded,
+    required this.foldedAt,
   });
 
   @override
@@ -3535,7 +3540,8 @@ class UiReviewSection {
       title.hashCode ^
       summary.hashCode ^
       lines.hashCode ^
-      folded.hashCode;
+      folded.hashCode ^
+      foldedAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3546,7 +3552,8 @@ class UiReviewSection {
           title == other.title &&
           summary == other.summary &&
           lines == other.lines &&
-          folded == other.folded;
+          folded == other.folded &&
+          foldedAt == other.foldedAt;
 }
 
 /// A transient message from an extension run (a tap on its surface, or its command): its

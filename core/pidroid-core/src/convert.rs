@@ -57,21 +57,19 @@ pub const BUNDLE_CHILD_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The most encoded output a bundle may return: 32 MiB, four times the base tree's 7.6 MB output.
 pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
 
-/// The converter's memory for each byte of PiDroid's own code in a build's input, as its limit
-/// counts it: the base tree, real code with comments, needs between 24 and 28
-/// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`).
-const OWN_MEMORY_PER_BYTE: u64 = 28;
-/// The same for each byte of a set of packages, measured on dense generated code, the worst of
-/// what was tried.
-const SET_MEMORY_PER_BYTE: u64 = 48;
+/// The converter's memory for each byte of a build's input, as its limit counts it, PiDroid's own
+/// code and packages alike. On a 2.4 GiB emulator
+/// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`): the base tree, 16.8 MB of real code,
+/// needs between 24 and 28; builds with packages grew the converter's resident memory by 58 MB for
+/// 4.4 MB of input and by 180 MB for 18.3 MB, 10 to 13 a byte, and the limit counts about one and
+/// a half times the resident growth. So 28 covers real code with a fifth or more to spare. Densely
+/// generated code takes about 48: a set of it that is let through fails only its converter.
+const MEMORY_PER_BYTE: u64 = 28;
 
-/// What a build of `input_bytes` of input, `set_bytes` of them packages, is expected to need of
-/// the converter's memory, beyond what an idle converter holds.
-pub fn bundle_memory_need(input_bytes: u64, set_bytes: u64) -> u64 {
-    let set = set_bytes.min(input_bytes);
-    (input_bytes - set)
-        .saturating_mul(OWN_MEMORY_PER_BYTE)
-        .saturating_add(set.saturating_mul(SET_MEMORY_PER_BYTE))
+/// What a build of `input_bytes` of input is expected to need of the converter's memory, beyond
+/// what an idle converter holds.
+pub fn bundle_memory_need(input_bytes: u64) -> u64 {
+    input_bytes.saturating_mul(MEMORY_PER_BYTE)
 }
 
 /// The size of a build's input, a tar.
@@ -565,7 +563,7 @@ impl MemoryLimit {
     /// The limit for a build of `size`, or why it is not to be started.
     fn of(free: Option<u64>, size: BundleInput) -> Result<Option<Self>, BundleError> {
         let Some(free) = free else { return Ok(None) };
-        let needed = bundle_memory_need(size.bytes, size.set_bytes);
+        let needed = bundle_memory_need(size.bytes);
         if needed > free {
             return Err(BundleError::Memory {
                 needed,

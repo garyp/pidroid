@@ -444,6 +444,7 @@ UiReview updateProposal({
       UiReviewSection(
         key: 'capabilities',
         folded: const [],
+        foldedAt: 0,
         title: 'Capabilities',
         lines: [
           if (capabilities.isEmpty) reviewLine('None'),
@@ -455,6 +456,7 @@ UiReview updateProposal({
         UiReviewSection(
           key: 'providers',
           folded: const [],
+          foldedAt: 0,
           title: 'Model providers',
           lines: [
             for (final (n, p) in providers.indexed) ...[
@@ -466,6 +468,7 @@ UiReview updateProposal({
       UiReviewSection(
         key: 'files',
         folded: const [],
+        foldedAt: 0,
         lines: [reviewLine('Files: 3')],
       ),
     ],
@@ -478,6 +481,7 @@ UiReview updateProposal({
         UiReviewSection(
           key: 'skills',
           folded: const [],
+          foldedAt: 0,
           title: 'Skills',
           lines: [
             for (final k in skills)
@@ -503,6 +507,7 @@ UiReview updateProposal({
       UiReviewSection(
         key: 'checks',
         folded: const [],
+        foldedAt: 0,
         lines: [
           reviewLine('Tests: passed: 2 tests in 1.4 s'),
           reviewLine('Digest: 0123456789ab', mono: true),
@@ -591,12 +596,14 @@ UiReview sourceReview({
     UiReviewSection(
       key: 'commit',
       folded: const [],
+      foldedAt: 0,
       title: 'Commit 0a1b2c3d4e5f',
       lines: [reviewLine('\u2022 Greet the user by name', framed: true)],
     ),
     UiReviewSection(
       key: 'files',
       folded: const [],
+      foldedAt: 0,
       title: 'Files: 1',
       lines: [
         reviewLine(
@@ -621,6 +628,7 @@ UiReview sourceReview({
       UiReviewSection(
         key: 'checks',
         folded: const [],
+        foldedAt: 0,
         title: 'Checks',
         lines: [
           reviewLine('Build: passed'),
@@ -632,17 +640,20 @@ UiReview sourceReview({
       UiReviewSection(
         key: 'checks',
         folded: const [],
+        foldedAt: 0,
         summary: 'Checks: all 2 passed',
         lines: [reviewLine('Build: passed'), reviewLine('boot: passed')],
       ),
     UiReviewSection(
       key: 'applies',
       folded: const [],
+      foldedAt: 0,
       lines: [reviewLine('Applies when the agent is idle')],
     ),
     UiReviewSection(
       key: 'left-out',
       folded: const [],
+      foldedAt: 0,
       lines: [
         reviewLine(
           "This doesn't build on your installed change below.",

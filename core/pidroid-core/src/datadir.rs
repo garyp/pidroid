@@ -89,6 +89,7 @@
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
 //! | Package store entry | `packages/downloaded/<hex>/meta.json` (`format`) | [`crate::jsbuild::packages::STORE_FORMAT`] |
 //! | Extension build | `ext-builds/<name>/<version>/build.json` (`format`) | 1 ([`crate::ext::bundle`]); another is built again |
+//! | Build memory record | `build-memory.json` (`format`), never in a backup | 1 ([`crate::jsbuild::packages::recorded_builds`]); another is read as empty |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! `db/models.db` has no version: an entry the runtime cannot read counts as absent and is fetched

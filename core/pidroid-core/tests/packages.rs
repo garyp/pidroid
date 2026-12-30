@@ -778,7 +778,7 @@ async fn a_build_that_does_not_fit_in_memory_gives_both_numbers() {
     );
     let text = e.to_string();
     assert!(
-        text.starts_with("These packages need about ")
+        text.starts_with("Its packages need about ")
             && text.ends_with(" MB of memory to build, and 1 MB is free."),
         "{text}"
     );

@@ -499,7 +499,7 @@ the first version of this section; what changed is listed at the end.
      also counts what threads and allocators only reserve (`docs/agent-memory/rlimit-as-threads.md`). Say which
      Android versions get which.
    - Before starting, estimate the need from the set's size (about 48 bytes for each input byte, to be confirmed on
-     a phone) and compare it with the limit. If it cannot fit, say so at once with both numbers, which is the
+     a phone) (measured since on real packages: the estimate is 28 bytes for each input byte, `docs/superpowers/spikes/2026-12-29-bundle-memory.md`, "Real packages") and compare it with the limit. If it cannot fit, say so at once with both numbers, which is the
      product manager's condition, and do not start.
    - A bundle that starts from a user's Install runs under the foreground service, so that leaving the app does not
      expose the runtime to being killed with it.

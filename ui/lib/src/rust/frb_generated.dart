@@ -6421,14 +6421,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiReviewSection dco_decode_ui_review_section(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return UiReviewSection(
       key: dco_decode_String(arr[0]),
       title: dco_decode_opt_String(arr[1]),
       summary: dco_decode_opt_String(arr[2]),
       lines: dco_decode_list_ui_review_line(arr[3]),
       folded: dco_decode_list_ui_review_line(arr[4]),
+      foldedAt: dco_decode_u_32(arr[5]),
     );
   }
 
@@ -9635,12 +9636,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_summary = sse_decode_opt_String(deserializer);
     var var_lines = sse_decode_list_ui_review_line(deserializer);
     var var_folded = sse_decode_list_ui_review_line(deserializer);
+    var var_foldedAt = sse_decode_u_32(deserializer);
     return UiReviewSection(
       key: var_key,
       title: var_title,
       summary: var_summary,
       lines: var_lines,
       folded: var_folded,
+      foldedAt: var_foldedAt,
     );
   }
 
@@ -12610,6 +12613,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.summary, serializer);
     sse_encode_list_ui_review_line(self.lines, serializer);
     sse_encode_list_ui_review_line(self.folded, serializer);
+    sse_encode_u_32(self.foldedAt, serializer);
   }
 
   @protected

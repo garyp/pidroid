@@ -252,6 +252,13 @@ pub(crate) async fn prepare_install(
     let (staged, prepared) = built.map_err(|e| match e {
         BuildFail::Version(why) => failed(why, false),
         BuildFail::Later(why) => failed(why, true),
+        e @ BuildFail::Memory { .. } => failed(
+            format!(
+                "This can't be installed right now. {e} Close other apps and ask the assistant to propose it again, \
+                 or ask it to use smaller packages."
+            ),
+            true,
+        ),
     })?;
 
     progress("Testing".into());

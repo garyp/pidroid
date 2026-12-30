@@ -54,6 +54,7 @@ fn section(key: &str, title: Option<&str>, lines: Vec<UiReviewLine>) -> UiReview
         summary: None,
         lines,
         folded: vec![],
+        folded_at: 0,
     }
 }
 
@@ -99,6 +100,8 @@ fn size_text(bytes: u64) -> String {
 /// shared package is not the one asked for. The other packages are folded away.
 fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
     let mut lines: Vec<UiReviewLine> = packages.asked.iter().map(line).collect();
+    // The line that stands for the other packages follows the asked ones.
+    let folded_at = lines.len() as u32;
     let others = &packages.others;
     let needed = others.iter().filter(|l| !l.starts_with("− ")).count();
     if needed > 0 {
@@ -111,6 +114,8 @@ fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
             n => format!(" ({n} changed)"),
         };
         lines.push(line(format!("and {needed} more they need{changed}")));
+    } else if !others.is_empty() {
+        lines.push(line(format!("and {} no longer needed", others.len())));
     }
     lines.push(line("From npm."));
     let stored = packages.stored_bytes;
@@ -136,6 +141,7 @@ fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
     ));
     UiReviewSection {
         folded: others.iter().map(line).collect(),
+        folded_at,
         ..section("packages", Some("Packages"), lines)
     }
 }
@@ -1271,6 +1277,18 @@ mod packages_tests {
             texts(&section.folded),
             ["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]
         );
+        assert_eq!(section.folded_at, 3);
+    }
+
+    #[test]
+    fn packages_that_only_go_away_are_stood_for_by_a_line() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["lib 1.0.0"]),
+            others: strings(&["− c 1.0.0"]),
+            ..Default::default()
+        });
+        assert_eq!(texts(&section.lines)[1], "and 1 no longer needed");
+        assert_eq!(section.folded_at, 1);
     }
 
     #[test]

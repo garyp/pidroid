@@ -143,6 +143,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
         s.summary,
         for (final l in s.lines) [l.text, l.strong, l.framed],
         for (final l in s.folded) l.text,
+        s.foldedAt,
       ],
   ];
 
@@ -443,7 +444,17 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       framed.clear();
     }
 
-    for (final l in s.lines) {
+    // The folded lines and, until they are opened, the button that opens them sit where the line that stands for
+    // them is.
+    final folds = s.folded.isNotEmpty;
+    final opened = folds && _open.contains(s.key);
+    for (final (index, l) in [
+      for (final (i, line) in s.lines.indexed)
+        if (opened && i == s.foldedAt)
+          for (final f in s.folded) (i, f)
+        else
+          (i, line),
+    ]) {
       var style = l.strong ? body?.copyWith(fontWeight: FontWeight.w600) : body;
       if (l.mono) style = style?.copyWith(fontFamily: 'monospace');
       if (l.framed) {
@@ -454,12 +465,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       children.add(
         l.text.isEmpty ? const SizedBox(height: 6) : Text(l.text, style: style),
       );
-    }
-    flush();
-    if (s.folded.isNotEmpty) {
-      if (_open.contains(s.key)) {
-        children.addAll([for (final l in s.folded) Text(l.text, style: body)]);
-      } else {
+      if (folds && !opened && index == s.foldedAt) {
         children.add(
           Align(
             alignment: AlignmentDirectional.centerStart,
@@ -471,6 +477,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
         );
       }
     }
+    flush();
     final summary = s.summary;
     final open = _open.contains(s.key);
     return Column(

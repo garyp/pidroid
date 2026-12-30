@@ -7470,12 +7470,14 @@ impl SseDecode for crate::ui::api::types::UiReviewSection {
         let mut var_summary = <Option<String>>::sse_decode(deserializer);
         let mut var_lines = <Vec<crate::ui::api::types::UiReviewLine>>::sse_decode(deserializer);
         let mut var_folded = <Vec<crate::ui::api::types::UiReviewLine>>::sse_decode(deserializer);
+        let mut var_foldedAt = <u32>::sse_decode(deserializer);
         return crate::ui::api::types::UiReviewSection {
             key: var_key,
             title: var_title,
             summary: var_summary,
             lines: var_lines,
             folded: var_folded,
+            folded_at: var_foldedAt,
         };
     }
 }
@@ -10223,6 +10225,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReviewSection {
             self.summary.into_into_dart().into_dart(),
             self.lines.into_into_dart().into_dart(),
             self.folded.into_into_dart().into_dart(),
+            self.folded_at.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12993,6 +12996,7 @@ impl SseEncode for crate::ui::api::types::UiReviewSection {
         <Option<String>>::sse_encode(self.summary, serializer);
         <Vec<crate::ui::api::types::UiReviewLine>>::sse_encode(self.lines, serializer);
         <Vec<crate::ui::api::types::UiReviewLine>>::sse_encode(self.folded, serializer);
+        <u32>::sse_encode(self.folded_at, serializer);
     }
 }
 

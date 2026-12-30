@@ -6584,6 +6584,7 @@ async fn retest(
                 return Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
             }
             Err(BuildFail::Later(e)) => return Err(NotPassed::Unavailable(e)),
+            Err(e @ BuildFail::Memory { .. }) => return Err(NotPassed::Unavailable(e.to_string())),
         }
     } else {
         (settings.tests.run(&snap).await, None)

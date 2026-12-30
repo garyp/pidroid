@@ -110,3 +110,22 @@ A build's converter limits its own data (`RLIMIT_DATA`) to what it holds at its 
   (`jsbuild/pipeline.rs`); the converter holds the tar and the tree read from it at once, and could read the tar as
   it arrives.
 - Still to measure: a real phone, real package code, and the time on a slow one.
+
+## Real packages (2026-12-30)
+
+The same emulator model, the debug build, packages from registry.npmjs.org built by an install or a proposal; the
+figures are Settings → Diagnostics' (the converter's resident growth over what it held at its start).
+
+| Packages | Input | Resident growth | Per input byte |
+|---|---|---|---|
+| 0.6 MB | 1.0 MB | 29 MB | 29 (mostly the fixed cost) |
+| 3.6 MB | 4.4 MB | 58 MB | 13 |
+| 12.5 MB (`mathjs`, `rxjs`, `zod`) | 16.1 MB | 165 MB | 10 |
+| 13.9 MB (those and `lodash`) | 18.3 MB | 180 MB | 10 |
+
+The last one built under a limit of 559 MB, what was free; at 48 a package byte it would have been refused.
+
+The limit counts data, about one and a half times the resident growth (above), so real packages need about 15 to 20
+bytes of the limit for each byte of input, under the 24 to 28 the base tree needs. The estimate takes 28 for every byte
+of a build's input (`bundle_memory_need`). At 48 for each package byte it refused 13 MB of packages that were expected
+to need more than twice what a build of that size uses.

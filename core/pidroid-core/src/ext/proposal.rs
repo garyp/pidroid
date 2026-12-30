@@ -934,6 +934,12 @@ pub(crate) fn host_fn(
                 Err(BuildFail::Later(e)) => {
                     return Err(not_right_now("The extension could not be built", &e))
                 }
+                Err(e @ BuildFail::Memory { .. }) => {
+                    return Err(format!(
+                        "The extension could not be built right now. {e} Tell the user this, with both numbers. \
+                         They can close other apps and have you propose it again, or you can use smaller packages."
+                    ))
+                }
             };
             let line = match run {
                 None => TESTS_AFTER_DOWNLOAD.to_owned(),

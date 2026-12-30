@@ -9,9 +9,10 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-/// The record's file, in the data directory. This device's own: no backup carries it.
+/// The record's file, in the data directory. It is about this device, so it is kept out of backups: an export leaves
+/// it out, and the app takes no part in Android's backup.
 const FILE: &str = "build-memory.json";
-/// The format of the file; one of another is read as empty.
+/// The format of the file, which is never in a backup; one of another format is read as empty.
 const FORMAT: u32 = 1;
 /// The most builds kept, the oldest dropped. It bounds the file on storage (about 200 bytes a build) and the rows in
 /// Diagnostics; a phone builds once for each install, update and PiDroid release, so this covers months.

@@ -44,6 +44,49 @@ pub struct Consumer<'a> {
     pub lock: &'a Lock,
 }
 
+/// Why a build of packages had too little memory, in the words of the user's screens.
+pub fn memory_reason(needed: u64, free: u64, started: bool) -> String {
+    let (needed, free) = (memory_size(needed, true), memory_size(free, false));
+    match started {
+        false => {
+            format!("Its packages need about {needed} of memory to build, and {free} is free.")
+        }
+        true => format!(
+            "Building its packages ran out of memory: they were expected to need about {needed}, and {free} was free."
+        ),
+    }
+}
+
+/// `bytes` of memory as the user reads it: in MB, and in GB above 1,024 MB. A need is rounded `up`, so that rounding
+/// never makes what is free look like enough.
+fn memory_size(bytes: u64, up: bool) -> String {
+    let round = |n: u64, by: u64| match up {
+        true => n.div_ceil(by),
+        false => n / by,
+    };
+    let mb = round(bytes, 1_000_000);
+    if mb <= 1024 {
+        return format!("{mb} MB");
+    }
+    let tenths = round(mb.saturating_mul(10), 1024);
+    format!("{}.{} GB", tenths / 10, tenths % 10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_is_given_in_gb_above_1024_mb() {
+        assert_eq!(
+            memory_reason(3_526_300_000, 599_700_000, false),
+            "Its packages need about 3.5 GB of memory to build, and 599 MB is free."
+        );
+        assert_eq!(memory_size(1_024_000_000, true), "1024 MB");
+        assert_eq!(memory_size(1_025_000_000, false), "1.0 GB");
+    }
+}
+
 /// Why [`build`] made nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PackagesBuildError {
@@ -53,11 +96,7 @@ pub enum PackagesBuildError {
     /// The code does not build: the converter's text.
     #[error("{0}")]
     Refused(String),
-    #[error(
-        "These packages need about {} MB of memory to build, and {} MB is free.",
-        needed.div_ceil(1_000_000),
-        free / 1_000_000
-    )]
+    #[error("{}", memory_reason(*needed, *free, *started))]
     Memory {
         needed: u64,
         free: u64,

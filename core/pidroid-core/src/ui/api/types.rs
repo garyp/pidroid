@@ -1040,6 +1040,9 @@ pub struct UiReviewSection {
     pub lines: Vec<UiReviewLine>,
     /// Lines the card shows only when the user asks for them.
     pub folded: Vec<UiReviewLine>,
+    /// Where the folded lines belong: opened, they take the place of this line of `lines`, which stands for them
+    /// until then. Unused with nothing folded.
+    pub folded_at: u32,
 }
 
 /// One line of a review card; an empty one is a gap.
