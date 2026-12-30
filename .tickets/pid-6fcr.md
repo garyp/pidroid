@@ -2,7 +2,7 @@
 id: pid-6fcr
 status: open
 deps: []
-links: []
+links: [pid-qeor]
 created: 2026-12-29T16:19:30Z
 type: task
 priority: 4

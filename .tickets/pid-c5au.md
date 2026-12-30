@@ -26,3 +26,7 @@ The own-code journeys pass unchanged on the shared review, and an update keeps o
 **2026-12-30T03:57:11Z**
 
 The own-code approval card still cuts diffs at 3,000 lines; when it moves to the shared review card it uses the paged diff (review/diff.rs) so nothing is cut (product manager, 2026-12-30).
+
+**2026-12-30T05:08:10Z**
+
+The own-code card also still cuts commit messages (20 messages, 200 characters each; core/pidroid-core/src/jsbuild/card.rs). pid-c4ex leaves that to this ticket: the shared review card should show them whole or say what is left out.
