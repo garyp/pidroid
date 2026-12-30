@@ -171,7 +171,7 @@ List<String> _tokens(String line) => [
 
 /// What stands before a row that carries on a split line, so it does not read as a line of the file. It is drawn
 /// beside the text, not in it: a selection does not copy it.
-const continuedMark = '↪ ';
+const continuedMark = '↳ ';
 
 /// A diff on a proposal card: plain monospace text, added and removed lines on a tint, and the words that differ
 /// between a pair of them ([wordEmphasis]) on a stronger one, underlined. One
