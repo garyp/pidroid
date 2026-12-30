@@ -457,23 +457,32 @@ class _FileDiffPageState extends State<FileDiffPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SelectableText(widget.file.shown),
-                if (widget.switchable)
-                  SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: true, label: Text(asApprovedLabel)),
-                      ButtonSegment(value: false, label: Text(nowLabel)),
-                    ],
-                    selected: {_showApproved},
-                    onSelectionChanged: (s) =>
-                        setState(() => _showApproved = s.single),
-                  ),
-              ],
+          // A long path scrolls here, and leaves the diff its room.
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height / 4,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SelectableText(widget.file.shown),
+                  if (widget.switchable)
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(
+                          value: true,
+                          label: Text(asApprovedLabel),
+                        ),
+                        ButtonSegment(value: false, label: Text(nowLabel)),
+                      ],
+                      selected: {_showApproved},
+                      onSelectionChanged: (s) =>
+                          setState(() => _showApproved = s.single),
+                    ),
+                ],
+              ),
             ),
           ),
           Expanded(
