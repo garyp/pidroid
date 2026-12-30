@@ -1111,11 +1111,7 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
         if (open) _readEditsWaiting();
       },
       appBar: AppBar(
-        leading: Badge.count(
-          count: _waiting,
-          isLabelVisible: _waiting > 0,
-          child: const DrawerButton(),
-        ),
+        leading: _MenuButton(waiting: _waiting),
         title: _title(),
         actions: _actions(),
       ),
@@ -1422,6 +1418,29 @@ class _LinkApprovalState extends State<_LinkApproval> {
                 onText: (field, offset) =>
                     widget.gateway.approvalText(widget.id, field, offset),
               ),
+      ),
+    );
+  }
+}
+
+/// The app bar's menu button, with a badge counting what waits in the Inbox.
+class _MenuButton extends StatelessWidget {
+  const _MenuButton({required this.waiting});
+
+  final int waiting;
+
+  @override
+  Widget build(BuildContext context) {
+    // The app bar centres only a button that is its direct leading widget, and a badge passes
+    // loose constraints on: without this the button sits in the slot's top corner, with the
+    // badge above the bar, where it is clipped.
+    return Center(
+      child: InboxCountBadge(
+        count: waiting,
+        // Low enough to stay inside the bar at the largest label, and right of most of the
+        // icon.
+        offset: Offset.zero,
+        child: const DrawerButton(),
       ),
     );
   }

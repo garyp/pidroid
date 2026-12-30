@@ -140,14 +140,12 @@ class _ShellDrawerState extends State<ShellDrawer> {
           label: Text('Home'),
         ),
         NavigationDrawerDestination(
-          icon: Badge.count(
+          icon: InboxCountBadge(
             count: waiting,
-            isLabelVisible: waiting > 0,
             child: const Icon(Icons.inbox_outlined),
           ),
-          selectedIcon: Badge.count(
+          selectedIcon: InboxCountBadge(
             count: waiting,
-            isLabelVisible: waiting > 0,
             child: const Icon(Icons.inbox),
           ),
           label: const Text('Inbox'),
@@ -205,4 +203,37 @@ class _ShellDrawerState extends State<ShellDrawer> {
       ],
     );
   }
+}
+
+/// [child] with a badge counting what waits in the Inbox; no badge at zero.
+class InboxCountBadge extends StatelessWidget {
+  const InboxCountBadge({
+    super.key,
+    required this.count,
+    this.offset,
+    required this.child,
+  });
+
+  final int count;
+
+  /// As [Badge.offset].
+  final Offset? offset;
+
+  final Widget child;
+
+  /// The cap the app bar puts on its title's text scale: above it, the badge covers the icon
+  /// it sits on and reaches the text beside it.
+  static const _maxTextScale = 1.34;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
+    maxScaleFactor: _maxTextScale,
+    child: Badge.count(
+      count: count,
+      maxCount: 99,
+      isLabelVisible: count > 0,
+      offset: offset,
+      child: child,
+    ),
+  );
 }
