@@ -19,7 +19,7 @@ await bundleNode({
   nodeExternal: true,
   unchecked: true,
   contents: [
-    'export { RunExtension, answerRun, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
+    'export { EXCHANGE_KIND, RunExtension, answerRun, answerText, exchangeOf, failEndedRun, runsWaitingOnCards, startRun } from "./src/runs/index.ts";',
     'export { bindModelWait } from "./src/model-wait.ts";',
     'export { clearExtensionUi, setExtensionUi } from "./src/pidroid/ui.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
@@ -527,6 +527,80 @@ test("answers_replay_in_order_after_rerun", async () => {
   } finally {
     forget("acme");
   }
+});
+
+const exchange = {
+  asker: "Assistant",
+  question: "Sure?",
+  answer: { fields: [{ label: "Note", value: "a\nb" }, { value: "7" }], button: "Yes" },
+  atMs: 5,
+};
+
+test("an_exchange_is_written_once_with_the_answer_it_tells", async () => {
+  const calls = dialogHost();
+  onAction("acme", async (_action, c) => {
+    await c.ui.confirm("Sure?", "Really?");
+    await c.ui.confirm("Again?", "Really?");
+  });
+  try {
+    let held = [];
+    const settled = await dialogRun(tap("acme", "go"), async (harness, taskId) => {
+      const conversationId = (await harness.getTask(taskId, ctx)).conversationId;
+      const yes = answer("confirm", { ok: true });
+      await calls.shown(1);
+      assert.equal(await m.answerRun(harness, taskId, 1, yes, exchange), "delivered");
+      assert.equal(await m.answerRun(harness, taskId, 1, yes, { ...exchange, question: "duplicate" }), "duplicate");
+      await assert.rejects(m.answerRun(harness, taskId, 0, yes, { ...exchange, question: "refused" }));
+      await calls.shown(2);
+      // No exchange: a command's dialog, or one that nobody answered.
+      assert.equal(await m.answerRun(harness, taskId, 2, yes), "delivered");
+      await harness.waitForTask(taskId, ctx);
+      assert.equal(await m.answerRun(harness, taskId, 3, yes, { ...exchange, question: "closed" }), "closed");
+      assert.equal(await m.answerRun(harness, 999, 1, yes, { ...exchange, question: "not_found" }), "not_found");
+      held = (await entriesOf(harness, conversationId)).filter(e => e.kind === m.EXCHANGE_KIND);
+    });
+    assert.equal(settled.state.outcome.status, "completed", JSON.stringify(settled));
+    assert.deepEqual(held.map(e => e.data), [exchange]);
+    // The model never reads it, and no task wrote it.
+    assert.equal(held[0].model, undefined);
+    assert.equal(held[0].byTaskId, undefined);
+    assert.deepEqual(m.exchangeOf(held[0]), exchange);
+  } finally {
+    forget("acme");
+  }
+});
+
+test("only_the_core_s_well_formed_entries_are_exchanges", () => {
+  const entry = (data, more = {}) => ({ id: 1, conversationId: 2, kind: "pidroid.exchange", data, ...more });
+  const { answer: given, ...dismissed } = exchange;
+  assert.deepEqual(m.exchangeOf(entry(exchange)), exchange);
+  assert.deepEqual(m.exchangeOf(entry(dismissed)), dismissed);
+  // A task wrote it: any tool can.
+  assert.equal(m.exchangeOf(entry(exchange, { byTaskId: 7 })), undefined);
+  assert.equal(m.exchangeOf(entry(exchange, { kind: "pi.user" })), undefined);
+  const bad = [
+    undefined,
+    null,
+    "text",
+    [],
+    { ...exchange, asker: 1 },
+    { ...exchange, question: undefined },
+    { ...exchange, atMs: "5" },
+    { ...exchange, answer: null },
+    { ...exchange, answer: { ...given, fields: undefined } },
+    { ...exchange, answer: { fields: ["text"] } },
+    { ...exchange, answer: { fields: [{ value: 1 }] } },
+    { ...exchange, answer: { fields: [{ label: 1, value: "a" }] } },
+    { ...exchange, answer: { fields: [], button: 1 } },
+  ];
+  for (const data of bad) assert.equal(m.exchangeOf(entry(data)), undefined, JSON.stringify(data));
+});
+
+test("an_answer_as_text", () => {
+  assert.equal(m.answerText(exchange), "Note: a\nb\n7\nYes");
+  assert.equal(m.answerText({ ...exchange, answer: { fields: [{ value: "blue" }] } }), "blue");
+  assert.equal(m.answerText({ ...exchange, answer: { fields: [], button: "green" } }), "green");
+  assert.equal(m.answerText({ ...exchange, answer: undefined }), undefined);
 });
 
 test("prefix_before_dialog_reruns", async () => {

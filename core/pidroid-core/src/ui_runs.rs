@@ -29,7 +29,8 @@
 //! the agent and the process. A conversation shows one at a time, the oldest request first
 //! ([`read_custom_input`]); the others queue behind it. Rust takes an answer only to the
 //! dialog its conversation shows ([`RunRoutes::answer_input`]), stores it with the dialog, and ends the dialog once
-//! the runtime has the answer, so an answer survives the process too. A run's row, and
+//! the runtime has the answer, so an answer survives the process too. What a tool asked and the user did stays in the
+//! chat, as an entry that the runtime stores with the answer ([`RunRoutes::exchange`]). A run's row, and
 //! its dialogs, go when the run ends, and Rust aborts the runs of an extension that
 //! is turned off or replaced, and a conversation's runs on Stop
 //! ([`crate::agent::Agent::stop_turn`]).
@@ -44,13 +45,16 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use jiff::tz::TimeZone;
 use rusqlite::{params, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 
+use crate::agent::DialogEnd;
 use crate::asks::{self, Refusal};
 use crate::broker::Broker;
+use crate::exchange::{self, Exchange};
 use crate::ext::ExtTools;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
@@ -514,7 +518,7 @@ impl RunRoutes {
         };
         let surface = stored_json(&surface)?;
         let components = stored_json(surface["components"].as_str().unwrap_or_default())?;
-        Ok(crate::exchange::is_button(&components, id))
+        Ok(exchange::is_button(&components, id))
     }
 
     /// Stores the user's answer at `at_ms` to dialog `n` of task `task_id`'s run: the tapped button's `action`, or
@@ -538,6 +542,43 @@ impl RunRoutes {
                 Some(&answer),
             )
         })
+    }
+
+    /// What the chat keeps of dialog `n` of task `task_id`, which ended as `end`: the question and what the user did,
+    /// times told in `tz`. `None` unless a tool asked it in a conversation and the user answered or dismissed it.
+    pub(crate) fn exchange(
+        &self,
+        task_id: &str,
+        n: u32,
+        end: &DialogEnd,
+        tz: &TimeZone,
+    ) -> Result<Option<Exchange>, PolicyError> {
+        let (action, at_ms) = match end {
+            DialogEnd::Answered { action, at_ms } => (Some(action), *at_ms),
+            DialogEnd::Dismissed { at_ms } => (None, *at_ms),
+            DialogEnd::Lost => return Ok(None),
+        };
+        let row: Option<(String, String, String)> = self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT a.surface_json, r.ext, r.tool FROM asks a \
+                     JOIN ext_runs r ON r.task_id = a.task_id \
+                     WHERE a.kind = 'dialog' AND a.id = ?1 AND a.conversation IS NOT NULL",
+                    [asks::dialog_id(task_id, n)],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?)
+        })?;
+        let Some((surface, ext, tool)) = row else {
+            return Ok(None);
+        };
+        if CallKind::of(&tool) != CallKind::Tool {
+            return Ok(None);
+        }
+        let stored = stored_json(&surface)?;
+        exchange::read(&asker_of(&stored, &ext), &stored, action, at_ms, tz)
+            .map(Some)
+            .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))
     }
 
     /// The answer to dialog `n` could not be delivered: it waits again, in its place.
@@ -696,6 +737,13 @@ fn stored_json(stored: &str) -> Result<Value, PolicyError> {
     serde_json::from_str(stored).map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))
 }
 
+/// Who asks the stored dialog `stored` of `ext`'s run or tool call.
+fn asker_of(stored: &Value, ext: &str) -> String {
+    stored["asker"]
+        .as_str()
+        .map_or_else(|| extension_asker(ext), str::to_owned)
+}
+
 /// The dialog with ask id `id` that `stored` holds.
 fn stored_input(
     id: &str,
@@ -709,9 +757,7 @@ fn stored_input(
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
     Ok(UiCustomInput {
         run_id: run_id.to_owned(),
-        asker: v["asker"]
-            .as_str()
-            .map_or_else(|| extension_asker(&ext), str::to_owned),
+        asker: asker_of(&v, &ext),
         ext,
         from_tool: CallKind::of(tool) == CallKind::Tool,
         n,

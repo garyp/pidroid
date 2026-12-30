@@ -5697,7 +5697,7 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) -> Vec<String> {
 }
 
 /// How a dialog ends for the run or call that shows it.
-enum DialogEnd {
+pub(crate) enum DialogEnd {
     /// The user tapped a button, whose action this is.
     Answered { action: Value, at_ms: i64 },
     /// The user dismissed it.
@@ -5745,6 +5745,9 @@ mod dialog_end_tests {
 /// Until then its ask keeps the surface and the answer, so that telling the runtime again is always possible. A task
 /// that ended meanwhile is forgotten. An error of the live runtime means that it stored nothing. The runtime waits for
 /// the model of the task's conversation as for an approval ([`deliver_answer`]), unless `model_awaited`.
+/// With the answer goes what the chat keeps of the dialog ([`RunRoutes::exchange`]).
+///
+/// [`RunRoutes::exchange`]: crate::ui_runs::RunRoutes::exchange
 async fn end_dialog<Fut>(
     broker: &Broker,
     task_id: &str,
@@ -5756,7 +5759,15 @@ async fn end_dialog<Fut>(
 where
     Fut: Future<Output = Result<Value, AgentError>>,
 {
-    let v = call(json!([task_id, n, end.action(), model_awaited])).await?;
+    // The answer matters more than its trace in the chat: it goes also when that cannot be written.
+    let exchange = broker
+        .runs()
+        .exchange(task_id, n, end, &broker.clock().zone())
+        .unwrap_or_else(|e| {
+            log::error!(target: "pidroid::agent", "dialog {n} of {task_id} leaves no entry in the chat: {e}");
+            None
+        });
+    let v = call(json!([task_id, n, end.action(), model_awaited, exchange])).await?;
     match v.as_str() {
         Some("delivered" | "duplicate") => {}
         Some("closed" | "not_found") => {

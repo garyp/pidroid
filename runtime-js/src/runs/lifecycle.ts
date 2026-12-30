@@ -38,6 +38,8 @@ import type { NotifyLevel, RunContext } from "../pidroid/ui.ts";
 import { appendRunEnd, conversationCalls } from "./conversation.ts";
 import type { Conversation } from "./conversation.ts";
 import { dialogKey, dialogs, UiAnswerSignal } from "./dialogs.ts";
+import { EXCHANGE_KIND } from "./exchange.ts";
+import type { Exchange } from "./exchange.ts";
 import { memoCalls } from "./memo.ts";
 import type { MemoStore } from "./memo.ts";
 import { handlerFor, missing, pseudoTool } from "./request.ts";
@@ -260,8 +262,21 @@ export type UiAnswer = { value?: { name: string; context: Record<string, unknown
  * Delivers `answer` to run `taskId`'s dialog `n` (signal key `ui-<n>`): Durable's result (`delivered`, `duplicate` once
  * the dialog holds an answer, `closed` once the run ended, `not_found`). Rust checks that the dialog is the one its
  * conversation shows before it calls this.
+ *
+ * `exchange` (a tool's question and this answer) becomes an entry of the task's conversation in the same commit, once:
+ * only a `delivered` answer writes it. The task is read first and the entry written last, since Durable refuses a
+ * read after a write. Scheduling resumes before the commit, as in `Harness.signal`: nothing can fail after the commit,
+ * so an error means that nothing was stored.
  */
-export async function answerRun(harness: Harness, taskId: TaskId, n: number, answer: UiAnswer): Promise<string> {
+export async function answerRun(harness: Harness, taskId: TaskId, n: number, answer: UiAnswer, exchange?: Exchange): Promise<string> {
   if (!Number.isInteger(n) || n < 1) throw new Error("invalid: a dialog number is a positive integer");
-  return harness.signal(taskId, UiAnswerSignal, dialogKey(n), answer, BACKGROUND_CONTEXT);
+  harness.resume();
+  return harness.commit(async tx => {
+    const task = await tx.task(taskId);
+    const result = await tx.signal(taskId, UiAnswerSignal, dialogKey(n), answer);
+    if (result === "delivered" && task !== undefined && exchange !== undefined) {
+      await tx.appendEntry(task.conversationId, { kind: EXCHANGE_KIND, data: exchange });
+    }
+    return result;
+  }, BACKGROUND_CONTEXT);
 }

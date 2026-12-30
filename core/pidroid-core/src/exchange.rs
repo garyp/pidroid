@@ -56,16 +56,16 @@ pub(crate) struct Field {
     value: String,
 }
 
-/// The exchange of the dialog `stored` (an ask's `surface_json`), answered at `at_ms` with `action`
+/// The exchange of the dialog `stored` (an ask's `surface_json`) that `asker` asked, answered at `at_ms` with `action`
 /// (`{name, context, sourceComponentId}`; `None`: dismissed). A time the user picked is told in `tz`. An error quotes
 /// nothing of the dialog or the answer.
 pub(crate) fn read(
+    asker: &str,
     stored: &Value,
     action: Option<&Value>,
     at_ms: i64,
     tz: &TimeZone,
 ) -> Result<Exchange, String> {
-    let asker = stored["asker"].as_str().ok_or("the dialog has no asker")?;
     let components = json_text(&stored["components"]).ok_or("the components are unreadable")?;
     let data = json_text(&stored["data"]).ok_or("the data is unreadable")?;
     let surface = Surface::new(&components, &data)?;
@@ -515,7 +515,7 @@ mod tests {
     fn stored(components: &Value, data: &Value, title: Option<&str>) -> Value {
         json!({
             "components": components.to_string(), "data": data.to_string(),
-            "title": title, "asker": "Assistant",
+            "title": title,
         })
     }
 
@@ -526,7 +526,14 @@ mod tests {
     /// The exchange as it is stored.
     fn exchange(components: &Value, data: &Value, action: Option<&Value>) -> Value {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
-        let read = read(&stored(components, data, None), action, AT, &tz).unwrap();
+        let read = read(
+            "Assistant",
+            &stored(components, data, None),
+            action,
+            AT,
+            &tz,
+        )
+        .unwrap();
         serde_json::to_value(read).unwrap()
     }
 
@@ -954,7 +961,9 @@ mod tests {
         ] {
             let stored = stored(&form, &json!({"items": [{}]}), title);
             assert_eq!(
-                read(&stored, None, AT, &TimeZone::UTC).unwrap().question,
+                read("Assistant", &stored, None, AT, &TimeZone::UTC)
+                    .unwrap()
+                    .question,
                 want
             );
         }
@@ -1052,6 +1061,7 @@ mod tests {
             tap("question", json!({})),
         ] {
             assert!(read(
+                "Assistant",
                 &stored(&surface, &json!({}), None),
                 Some(&action),
                 AT,
