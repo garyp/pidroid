@@ -79,8 +79,18 @@
     },
     {
       "file": "node_modules/isomorphic-git/index.js",
+      "find": "writer.writeUInt32BE(this.entriesFlat.some(hasExtendedFlags) ? 3 : 2);\n    writer.writeUInt32BE(this.entriesFlat.length);",
+      "replace": "const sorted = this.entries;\n    const flat = sorted.flatMap(e => (e.stages.length > 1 ? e.stages.filter(x => x) : e));\n    writer.writeUInt32BE(flat.some(hasExtendedFlags) ? 3 : 2);\n    writer.writeUInt32BE(flat.length);"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
+      "find": "iterate = (walk, children) => Promise.all([...children].map(walk)),",
+      "replace": "iterate = async (walk, children) => {\n    const all = [...children];\n    const out = [];\n    for (let i = 0; i < all.length; i += 500) {\n      if (i > 0) await new Promise(resolve => setTimeout(resolve, 0));\n      out.push(...(await Promise.all(all.slice(i, i + 500).map(walk))));\n    }\n    return out;\n  },"
+    },
+    {
+      "file": "node_modules/isomorphic-git/index.js",
       "find": "let entryBuffers = [];\n    for (const entry of this.entries) {",
-      "replace": "let entryBuffers = [];\n    for (const entry of this.entries) {\n      if ((entryBuffers.length & 1023) === 1023) await new Promise(resolve => setTimeout(resolve, 0));"
+      "replace": "let entryBuffers = [];\n    for (const entry of sorted) {\n      if ((entryBuffers.length & 1023) === 1023) await new Promise(resolve => setTimeout(resolve, 0));"
     },
     {
       "file": "node_modules/isomorphic-git/index.js",

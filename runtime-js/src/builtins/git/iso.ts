@@ -18,8 +18,8 @@ export const MAX_INDEX_FILES = 10_000;
  */
 export const MAX_INDEX_BYTES = 2_500_000;
 /**
- * The most files and folders directly in one folder of such a commit. isomorphic-git works on all of them in one go:
- * with a slow phone's CPU slice, 4,000 stop the runtime.
+ * The most files and folders directly in one folder of such a commit. isomorphic-git holds and sorts all of them at
+ * once. It walks them in parts (build-config.json `patches`), and with a slow phone's CPU slice 4,000 work.
  */
 export const MAX_FOLDER_ENTRIES = 3_000;
 /** Something isomorphic-git would not have memory or time for. `index.ts` adds the command it was asked for. */

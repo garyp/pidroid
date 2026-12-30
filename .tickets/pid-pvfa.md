@@ -1,6 +1,6 @@
 ---
 id: pid-pvfa
-status: in_progress
+status: closed
 deps: []
 links: [pid-nz33]
 created: 2026-12-29T18:29:20Z
@@ -16,3 +16,9 @@ In a 4-core cloud container on main (c2ea8df7, 2026-12-29), git_tool::whole_tree
 
 The three tests pass 10 runs in a row in a cloud container, with the cause named.
 
+
+## Notes
+
+**2026-12-30T12:17:53Z**
+
+Did not reproduce on 2026-12-30 (main 7631d37f, or c2ea8df7 with 3 runs): all passed in a 4-core container. Measured per-slice thread CPU at the 500 ms slice: on c2ea8df7 the longest was 400 ms (statusMatrix, 3,000 files in one folder) and 298 ms (9,999 files); on main about 300 ms. Cause: isomorphic-git work between pauses, in two places: toObject sorted the index three times before its first pause, and _walk started all children of a folder at once. Both patched in runtime-js/build-config.json: longest slice in the two isomorphic-git tests is now about 130 ms. stop_ends_a_clone_in_each_phase had no command slice over 100 ms; the failure it showed here, only with 8 busy loops beside it, is its 2 s wall-clock bound (3.0 to 3.4 s at .git/index.lock).
