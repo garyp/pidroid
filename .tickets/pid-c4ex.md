@@ -1,6 +1,6 @@
 ---
 id: pid-c4ex
-status: in_progress
+status: closed
 deps: []
 links: [pid-5k3b]
 created: 2026-12-29T13:53:43Z
@@ -23,3 +23,7 @@ Each row marked SILENT that has no ticket of its own either shows everything or 
 **2026-12-29T15:13:13Z**
 
 Also: the file listing of grep and find (core/pidroid-core/src/vfs/list.rs) leaves out unreadable directories and files, and names that are not UTF-8, without saying so.
+
+**2026-12-30T08:15:24Z**
+
+Closed with both pull requests of docs/superpowers/plans/2026-12-30-pid-c4ex.md. Rows left to other tickets are in the plan's "Excluded, with owners" table; the own-code card's cuts are with pid-c5au.

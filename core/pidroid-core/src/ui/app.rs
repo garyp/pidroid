@@ -40,13 +40,13 @@ use crate::ui::api::types::{
     UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
-use crate::ui::inbox::approval_whole_text;
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, UiPush, EARLIER_PAGE,
     MAX_TITLE_BYTES,
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
+use crate::ui::inbox::approval_whole_text;
 use crate::ui::inbox::{
     alerts, approval_view, carried_tip, grant_view, notice_conversation, notice_view,
     review_alerts, say_changed,

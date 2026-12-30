@@ -1,9 +1,9 @@
 //! The UI's value types.
 
-use flutter_rust_bridge::frb;
 use crate::broker::GrantScope;
 use crate::surfaces::{StoredSurface, SurfaceInput};
 use crate::ui_slots::{SlotEntry, SlotName};
+use flutter_rust_bridge::frb;
 
 /// A surface pinned to Home, in Home order.
 #[derive(Debug, Clone, PartialEq, Eq)]

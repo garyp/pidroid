@@ -38,12 +38,12 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
+pub(crate) use approvals::CARD_AGENT_SAYS_CHARS;
 pub(crate) use approvals::{ext_of_tool, Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, REQUEST_GRANT,
 };
-pub(crate) use approvals::CARD_AGENT_SAYS_CHARS;
 use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
