@@ -247,7 +247,8 @@ export const scheduleList = defineTool({
   name: "schedule_list",
   description:
     "List this conversation's schedules with their ids, local due times and statuses. Unfinished ones are listed " +
-    "unless `include_finished` is true, which also lists finished and cancelled ones.",
+    "unless `include_finished` is true, which also lists finished and cancelled ones. Only the 20 most recently " +
+    "finished ones are kept.",
   parameters: obj({
     include_finished: opt(bool({ description: "Also list done, cancelled and failed schedules." })),
   }),

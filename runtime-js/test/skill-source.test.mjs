@@ -30,7 +30,7 @@ const write = (dir, rel, text) => {
 };
 const skill = name => `---\nname: ${name}\ndescription: Does ${name}.\n---\nBody of ${name}.\n`;
 const server = await startGitServer({
-  repos: ["many", "linked", "plain"],
+  repos: ["many", "linked", "plain", "badname"],
   seed(work) {
     const name = work.split(path.sep).pop().replace("-seed", "");
     if (name === "many") {
@@ -40,6 +40,9 @@ const server = await startGitServer({
     } else if (name === "linked") {
       write(work, "SKILL.md", skill("linked"));
       fs.symlinkSync("/etc/passwd", path.join(work, "p"));
+    } else if (name === "badname") {
+      write(work, "SKILL.md", skill("badname"));
+      write(work, `docs/${"n".repeat(150)} here`, "");
     }
   },
 });
@@ -135,5 +138,30 @@ test("a certificate problem keeps its own text", async () => {
     assert.match(result.error, /invalid peer certificate/);
   } finally {
     globalThis.fetch = real;
+  }
+});
+
+test("a file name PiDroid cannot take is named whole", async () => {
+  assert.equal((await fetch_("badname")).result.error, `The skill has a file name PiDroid cannot take: docs/${"n".repeat(150)} here`);
+});
+
+test("a long error is cut with the rest counted, and logged whole", async () => {
+  const staging = path.join(tmp, `j${n++}`);
+  fs.mkdirSync(staging);
+  const env = new m.NodeExecutionEnv({ cwd: staging });
+  const request = { url: "https://git.invalid/x.git", ref: "", folder: "", staging, authorization: null, lease: "x" };
+  const real = { fetch: globalThis.fetch, warn: console.warn };
+  const logged = [];
+  globalThis.fetch = async () => {
+    throw new Error("e".repeat(250));
+  };
+  console.warn = line => logged.push(line);
+  try {
+    const result = await m.fetchSkillInto(request, env, new AbortController().signal);
+    assert.equal(result.error, `Could not fetch the repository: ${"e".repeat(200)}\u2026 (50 more characters)`);
+    assert.deepEqual(logged, [`pidroid: fetching a skill: ${"e".repeat(250)}`]);
+  } finally {
+    globalThis.fetch = real.fetch;
+    console.warn = real.warn;
   }
 });

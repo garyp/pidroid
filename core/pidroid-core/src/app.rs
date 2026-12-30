@@ -2517,7 +2517,8 @@ impl McpView {
     fn of(state: &McpState, name: &str, on: bool) -> Self {
         // Tools, instructions and their digest from one read, so the digest is of what shows.
         let (observed, handshake, shown) = state.shown(name);
-        let auto = state.auto_allowed(name);
+        let auto: std::collections::HashSet<String> =
+            state.auto_allowed(name).into_iter().collect();
         Self {
             status: state.status(name),
             running: state.running(),

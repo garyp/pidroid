@@ -72,7 +72,7 @@ definePiDroidExtension({
 });
 ```
 
-- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Any other name refuses the version with `invalid: …`. `description` is a string, shown in the sheet (cut to 200 characters). The app lists at most 256 commands across all extensions: a report of more is refused whole, the `/` sheet keeps the previous list, and the runtime logs a warning.
+- **Name:** `^[a-z][a-z0-9-]{0,31}$`: a lowercase letter, then up to 31 lowercase letters, digits and `-`. Any other name refuses the version with `invalid: …`. `description` is a string, shown in the sheet (cut to 200 characters).
 - **Where it shows:** the `/` button next to the composer (or `/` typed first in an empty field) opens a sheet whose **Commands** section lists every extension's commands, each with its description and its extension's name, before the prompts and skills. Choosing one runs it at once, with the text in the composer as `args` (trimmed), and clears the composer.
 - **Clashes:** a name that only one extension has is listed bare, `/plan`. When several extensions have the same name, every one of them is listed with a suffix counted from 1 in extension load order: `/review:1`, `/review:2`.
 - **Runs:** each choice starts one run of the handler, a Durable task of PiDroid's (`pidroid.ext-run`) that belongs to the conversation. Commands run whether or not the agent is busy. The Stop button and a conversation's abort end the conversation's runs, as does disabling, uninstalling or replacing the extension.

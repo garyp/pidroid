@@ -11,7 +11,8 @@
 // against upstream's recorded text):
 // - no leading "\n\n": Durable tags the section (`<skills>\n…\n</skills>`), so the text starts at its first line;
 // - descriptions are cut at 1024 characters (`MAX_DESCRIPTION_LENGTH`), which upstream only warns about;
-// - only reviewed user skills that are on are listed, at most `MAX_LISTED_SKILLS`, built-ins first, then by name;
+// - only reviewed user skills that are on are listed, built-ins first, then by name (every one of them: the user
+//   turned each on, and upstream `formatSkillsForPrompt` has no cap either);
 // - only skills that are on compete for a name (`resolveIndex`): an unreviewed or turned-off skill never hides one;
 // - user skills are `/files/skills/<dir>/SKILL.md`, one level deep (plan 2d F5); deeper ones are not listed;
 // - re-rendered per request from a cached discovery (Durable re-renders sections before each request and resends
@@ -70,8 +71,6 @@ import { MAX_DESCRIPTION_LENGTH, type Skill, type SkillDiagnostic, skillFromText
 
 /** Where the user's skills live: `/files/skills/<dir>/SKILL.md`. */
 export const USER_SKILLS = "/files/skills";
-/** Skills listed in the prompt at most: built-ins first, then by name. */
-export const MAX_LISTED_SKILLS = 100;
 /** The caller name Rust's skill host functions require. */
 const SKILLS_EXT = "skills";
 /** `ui_skills` caps (Rust's `MAX_UI_SKILLS_BYTES`, `MAX_DIAGNOSTICS`, `MAX_DIAGNOSTIC_CHARS`). */
@@ -167,7 +166,7 @@ const byName = (a: Skill, b: Skill): number => (a.name < b.name ? -1 : a.name > 
  * or turned-off skill never hides an on one, and shows its own state in Settings, not "Name taken". Among on skills
  * the first of each name wins, and every later one is `takenBy` it. `on` is the winners, `disableModelInvocation`
  * skills included, for the composer's picker (Task 4); `listed` is what the prompt lists: `on` without those, built-ins
- * first, then by name, at most `MAX_LISTED_SKILLS`.
+ * first, then by name.
  */
 export function resolveIndex(
   skills: readonly Skill[],
@@ -184,7 +183,7 @@ export function resolveIndex(
   const on = skills.filter(s => isOn(s) && !takenBy.has(s));
   const visible = on.filter(s => !s.disableModelInvocation);
   const listed = [...visible.filter(s => s.source === "builtin"), ...visible.filter(s => s.source !== "builtin").sort(byName)];
-  return { listed: listed.slice(0, MAX_LISTED_SKILLS), on, takenBy };
+  return { listed, on, takenBy };
 }
 
 /**

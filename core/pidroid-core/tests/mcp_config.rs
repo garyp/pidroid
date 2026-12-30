@@ -1413,3 +1413,66 @@ fn mcp_meta_round_trip() {
     unknown.insert("registration".into(), "manual".into());
     assert_eq!(McpMeta::from_map(&unknown), None);
 }
+
+fn pins(tools: usize) -> mcp::McpPins {
+    mcp::McpPins {
+        tools: (0..tools)
+            .map(|i| (format!("tool_{i:05}"), [0; 32]))
+            .collect(),
+        instructions: None,
+    }
+}
+
+/// A server's tools are all kept and pinned, however many; what bounds the pins is the size
+/// of `mcp.json`, and a change past it is refused whole.
+#[test]
+fn many_tools_are_kept_and_pins_past_the_file_bound_are_refused() {
+    let listed = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"tools":
+        (0..300).map(|i| serde_json::json!({"name": format!("t{i}"), "inputSchema": {"type": "object"}}))
+            .collect::<Vec<_>>()}});
+    let tools = mcp::parse_tools_list("application/json", listed.to_string().as_bytes(), &1.into())
+        .unwrap();
+    let state = mcp::McpState::default();
+    state.record_page("docs", tools);
+    assert_eq!(state.observed("docs").0.len(), 300);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = McpStore::open(dir.path()).unwrap();
+    store
+        .save(server("docs", "https://docs.test/mcp"), None)
+        .unwrap();
+    store.set_read_only_auto("docs", Some(pins(300))).unwrap();
+    let kept = |dir: &Path| {
+        let store = McpStore::open(dir).unwrap();
+        store
+            .get("docs")
+            .unwrap()
+            .pins
+            .as_ref()
+            .unwrap()
+            .tools
+            .len()
+    };
+    assert_eq!(kept(dir.path()), 300);
+    match store.set_read_only_auto("docs", Some(pins(40_000))) {
+        Err(McpError::Invalid(m)) => assert_eq!(
+            m,
+            "PiDroid can't save this: the MCP server settings would pass 2 MB, mostly the record of \
+             tools allowed without asking. Nothing changed. To make room, turn off \"Allow read-only \
+             tools without asking\" for a server with many tools."
+        ),
+        other => panic!("expected an invalid refusal, got {other:?}"),
+    }
+    assert_eq!(kept(dir.path()), 300);
+    assert_eq!(
+        store
+            .get("docs")
+            .unwrap()
+            .pins
+            .as_ref()
+            .unwrap()
+            .tools
+            .len(),
+        300
+    );
+}

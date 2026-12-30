@@ -348,12 +348,21 @@ test("list_says_when_a_limit_or_the_closed_window_left_rows_out", async () => {
   assert.deepEqual(await count({ view: "closed", limit: 100 }), [25, false]);
   assert.deepEqual(await count({ view: "closed", type: "bug" }), [2, false]);
   assert.deepEqual(await count({ view: "closed", type: "bug", limit: 1 }), [1, true]);
-  assert.equal((await list(dir, { view: "closed" })).text.split("\n").length, 21);
+  // The text says what is left out: 20 rows, then the closing line.
+  const shown = (await list(dir, { view: "closed" })).text.split("\n");
+  assert.equal(shown.length, 22);
+  assert.equal(shown[20], "Showing 20 closed tickets; older ones are left out. Pass limit for more.");
+  assert.doesNotMatch((await list(dir, { view: "closed", limit: 100 })).text, /left out|were read/);
   const many = {};
   for (let i = 0; i < 76; i++) many[`o-${i}`] = file(`o-${i}`, "Open");
   seed(dir, many);
   // 101 files: the closed view reads only the 100 most recently changed.
-  assert.equal((await list(dir, { view: "closed", limit: 100 })).structured.truncated, true);
+  const windowed = await list(dir, { view: "closed", limit: 100 });
+  assert.equal(windowed.structured.truncated, true);
+  assert.match(windowed.text, /\nOnly the 100 most recently changed ticket files were read\.\n$/);
+  // JSON is left as it is.
+  const json = (await list(dir, { view: "closed", limit: 100, json: true })).text;
+  assert.equal(JSON.parse(json).tickets.length, 24);
 });
 
 test("list_caps_rows_strings_and_size", async () => {

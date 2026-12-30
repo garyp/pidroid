@@ -30,3 +30,7 @@ The own-code approval card still cuts diffs at 3,000 lines; when it moves to the
 **2026-12-30T05:08:10Z**
 
 The own-code card also still cuts commit messages (20 messages, 200 characters each; core/pidroid-core/src/jsbuild/card.rs). pid-c4ex leaves that to this ticket: the shared review card should show them whole or say what is left out.
+
+**2026-12-30T06:00:54Z**
+
+From pid-c4ex: core/jsbuild/card.rs still cuts without saying so (MAX_PATH_CHARS, MAX_SMOKE_DETAIL_CHARS, MAX_MESSAGE_CHARS; proposal.rs MAX_MESSAGES commit messages). pid-c4ex leaves these to this work, or they need a follow-up ticket.

@@ -12,24 +12,27 @@
 // `VfsExecutionEnv.grepFile`) with the `regex` crate, linear in its input, line by line, so a file may be of any size
 // (F15). The pattern runs on the whole line and the line shown is cut to 500 characters, around the match when the
 // head does not reach it. What is not searched (binary files, a `/shared` file or a line over 32 MiB, a `/shared` file
-// there is no room to read beside other reads, files past the listing's bounds) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
+// there is no room to read beside other reads, files past the listing's bounds, folders and files the listing left out
+// as unreadable or not UTF-8 names) is said in the text. Output is kept within Durable's caps as upstream's `pushLine` does
 // (`OutputBuffer`), so the closing notes survive Durable's `outputLimits` truncation (README "Tools").
 //
 // Where `listFiles` is `not_supported` (`/shared`, which the provider serves without git), the tools walk with
 // `listDir` instead: the same 50,000-entry bound, no gitignore.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import type { ExecutionEnv, FileError, FileListEntry, FileListing, Result } from "@earendil-works/pi-durable/env";
+import type { ExecutionEnv, FileError, FileListEntry, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import type { GrepFileLine, GrepFileResult, SearchEnv } from "pidroid:files";
 import {
   DEFAULT_MAX_BYTES,
   GREP_MAX_LINE_LENGTH,
+  LEFT_OUT_REASONS,
   LISTING_CUT,
   NOT_SEARCHED_REASONS,
   NotSearched,
   OutputBuffer,
+  leftOutLine,
   limitLine,
 } from "./search.ts";
 
@@ -42,6 +45,12 @@ const FIND_DEFAULT_LIMIT = 1000;
 const LS_DEFAULT_LIMIT = 500;
 /** Grep's context lines per side, at most (Rust's `MAX_GREP_CONTEXT`). */
 const MAX_CONTEXT = 100;
+/** Unreadable files kept by name; the rest are counted. */
+const MAX_NAMED_UNREAD = 10;
+const CONTEXT_LINE = `[context limited to ${MAX_CONTEXT} lines on each side]`;
+
+/** A listing of `SearchEnv`: Durable's, with `notSearched`. */
+type Listing = Extract<Awaited<ReturnType<NonNullable<SearchEnv["listFiles"]>>>, { ok: true }>["value"];
 
 const outputLimits = { maxBytes: DEFAULT_MAX_BYTES };
 
@@ -94,7 +103,7 @@ function byteOrder(a: string, b: string): number {
  * in name order, at most `MAX_LIST_ENTRIES`, symbolic links not followed, no gitignore; then `vfs_glob_match` (the
  * glob checked before the walk).
  */
-async function listUnder(env: SearchEnv, dir: string, glob: string | undefined, context: Context): Promise<FileListing> {
+async function listUnder(env: SearchEnv, dir: string, glob: string | undefined, context: Context): Promise<Listing> {
   const listed = await env.listFiles(dir, { hidden: true, gitignore: true, ...(glob === undefined ? {} : { glob }) }, context);
   if (listed.ok || listed.error.code !== "not_supported") return value(listed, dir);
   // A bad glob is "Invalid glob" before the walk, even when it would find nothing to match.
@@ -122,6 +131,20 @@ const truncated = () =>
   bool({ description: "The list was capped (limit, output size or a very large tree): narrow the search." });
 const kind = () => oneOf(["file", "directory", "symlink"]);
 
+/** What a result did not look at: the count, and the first of them by name with why. */
+const notSearched = (reasons: readonly string[], description: string) =>
+  opt(
+    obj(
+      {
+        count: int({ description: "Folders and files not searched, or searched only in part." }),
+        files: arr(obj({ path: str(), reason: oneOf([...reasons]) }), {
+          description: "Those not searched, by name; it may hold fewer than count, and more than the text names.",
+        }),
+      },
+      { description },
+    ),
+  );
+
 // What a script gets. Each list holds what the text output holds.
 const grepOutput = obj({
   lines: arr(
@@ -137,25 +160,16 @@ const grepOutput = obj({
     description:
       "The list was capped (limit, output size or a very large tree) or a file or line was too large to search: matches may be missing.",
   }),
-  notSearched: opt(
-    obj(
-      {
-        count: int({ description: "Files not searched, or searched only in part." }),
-        files: arr(obj({ path: str(), reason: oneOf([...NOT_SEARCHED_REASONS]) }), {
-          description: "Files not searched, by name; it may hold fewer than count, and more than the text names.",
-        }),
-      },
-      {
-        description:
-          "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads; they can be searched again) and files with a `longLine` (over 32MB).",
-      },
-    ),
+  notSearched: notSearched(
+    [...NOT_SEARCHED_REASONS, ...LEFT_OUT_REASONS],
+    "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads; they can be searched again), files with a `longLine` (over 32MB), and folders and files that are `unreadable` or whose `name` is not UTF-8.",
   ),
 });
 const findOutput = obj({
   root: str({ description: "The searched directory; each entry's path is relative to it." }),
   entries: arr(obj({ path: str(), kind: kind() })),
   truncated: truncated(),
+  notSearched: notSearched(LEFT_OUT_REASONS, "Folders and files left out: `unreadable` ones and those whose `name` is not UTF-8."),
 });
 const lsOutput = obj({
   path: str(),
@@ -198,9 +212,17 @@ const grep = defineTool({
     const info = value(await env.fileInfo(root, context), root);
     let files: string[];
     let listingCut = false;
+    let leftOut: Listing["notSearched"];
+    let listingLeft: Listing["notSearched"];
     if (info.kind === "directory") {
       const listing = await listUnder(env, root, args.glob || undefined, context);
       listingCut = listing.truncated;
+      // The listed folder itself is ".".
+      const at = (path: string) => (path === "." ? root : join(root, path));
+      listingLeft = listing.notSearched;
+      if (listing.notSearched) {
+        leftOut = { ...listing.notSearched, files: listing.notSearched.files.map(f => ({ ...f, path: at(f.path) })) };
+      }
       files = listing.entries.filter(e => e.kind === "file").map(e => join(root, e.path));
     } else {
       files = [root];
@@ -216,12 +238,27 @@ const grep = defineTool({
       if ("skipped" in found) left.add(file, found.skipped);
       else if (found.longLine !== undefined) left.add(file, "longLine", found.longLine);
     };
+    // Files the listing named but that cannot be opened or read, relative to `root`.
+    const unread: string[] = [];
+    let unreadCount = 0;
+    // One file's search; nothing for a listed file that cannot be read (counted) or has gone since the listing. A file
+    // named as `path` fails the call with its error instead.
+    const grepOne = async (file: string, options: Parameters<SearchEnv["grepFile"]>[1]) => {
+      const res = await env.grepFile(file, options, context);
+      if (!res.ok && info.kind === "directory") {
+        if (res.error.code === "not_found") return undefined;
+        if (res.error.code === "unknown") {
+          if (++unreadCount <= MAX_NAMED_UNREAD) unread.push(file.slice(join(root, "").length));
+          return undefined;
+        }
+      }
+      return value(res);
+    };
     let i = 0;
     for (; i < files.length && matches < limit; i++) {
       // One host call per file: the CPU slice ends between files.
-      const found = value(
-        await env.grepFile(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 }, context),
-      );
+      const found = await grepOne(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 });
+      if (found === undefined) continue;
       note(files[i], found);
       if ("skipped" in found || found.matches === 0) continue;
       matchedFiles++;
@@ -237,18 +274,35 @@ const grep = defineTool({
     // At the limit, only another match proves that results were cut off (upstream `grep.js`).
     for (; !truncated && matches >= limit && i < files.length; i++) {
       // No match is wanted, only whether one exists, so the search of a file stops at its first.
-      const found = value(await env.grepFile(files[i], { ...search, maxMatches: 0, maxBytes: 0 }, context));
+      const found = await grepOne(files[i], { ...search, maxMatches: 0, maxBytes: 0 });
+      if (found === undefined) continue;
       note(files[i], found);
       if (!("skipped" in found) && found.more) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
     const report = left.report();
+    if (unreadCount > 0) {
+      const add = (to: Listing["notSearched"], path: (rel: string) => string): NonNullable<Listing["notSearched"]> => ({
+        count: (to?.count ?? 0) + unreadCount,
+        files: [...(to?.files ?? []), ...unread.map(rel => ({ path: path(rel), reason: "unreadable" as const }))],
+      });
+      leftOut = add(leftOut, rel => join(root, rel));
+      listingLeft = add(listingLeft, rel => rel);
+    }
     const structuredOutput: Static<typeof grepOutput> = {
       lines,
-      truncated: truncated || out.cut || listingCut || left.textLeft,
-      ...(left.count > 0 ? { notSearched: { count: left.count, files: report.files } } : {}),
+      truncated: truncated || out.cut || listingCut || left.textLeft || leftOut !== undefined,
+      ...(left.count > 0 || leftOut
+        ? { notSearched: { count: left.count + (leftOut?.count ?? 0), files: [...report.files, ...(leftOut?.files ?? [])] } }
+        : {}),
     };
-    const notes = [...(listingCut ? [LISTING_CUT.grep] : []), ...report.notes];
+    const notes = [
+      ...((args.context ?? 0) >= MAX_CONTEXT + 1 ? [CONTEXT_LINE] : []),
+      ...(listingCut ? [LISTING_CUT.grep] : []),
+      ...report.notes,
+      // Named as the model knows them: relative to the searched folder.
+      ...(listingLeft ? [leftOutLine(listingLeft.count, listingLeft.files.map(f => f.path))] : []),
+    ];
     const text =
       matches === 0
         ? ["No matches found", ...notes].join("\n")
@@ -291,8 +345,17 @@ const find = defineTool({
       if (out.push(e.kind === "directory" ? `${e.path}/` : e.path)) entries.push({ path: e.path, kind: e.kind });
     }
     const details = { results, truncated };
-    const structuredOutput: Static<typeof findOutput> = { root, entries, truncated: truncated || out.cut || listing.truncated };
-    const notes = listing.truncated ? [LISTING_CUT.find] : [];
+    const left = listing.notSearched;
+    const structuredOutput: Static<typeof findOutput> = {
+      root,
+      entries,
+      truncated: truncated || out.cut || listing.truncated || left !== undefined,
+      ...(left ? { notSearched: left } : {}),
+    };
+    const notes = [
+      ...(listing.truncated ? [LISTING_CUT.find] : []),
+      ...(left ? [leftOutLine(left.count, left.files.map(f => f.path))] : []),
+    ];
     const text =
       results === 0
         ? ["No files found matching pattern", ...notes].join("\n")

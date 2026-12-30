@@ -52,9 +52,15 @@ pub const CONFIG_VERSION: u32 = 4;
 pub const MAX_MCP_SERVERS: usize = 16;
 /// The file's name inside the config directory.
 pub const CONFIG_FILE: &str = "mcp.json";
-/// Largest `mcp.json` read, exported or restored. 16 servers at every cap, each with 256 pinned
-/// tools (a name of at most 128 bytes, JSON-escaped, and 64 hex digits), fit in under 1.5 MiB.
+/// Largest `mcp.json` written, read, exported or restored: it is read whole into memory. A pin is
+/// a tool name (at most 128 bytes) and 64 hex digits, so it holds from about 10,000 pinned tools
+/// (longest names) to 25,000; a change that would pass it is refused ([`CONFIG_FULL`]).
 pub const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
+/// The refusal of a change that would take `mcp.json` past [`MAX_CONFIG_BYTES`].
+const CONFIG_FULL: &str =
+    "PiDroid can't save this: the MCP server settings would pass 2 MB, mostly \
+    the record of tools allowed without asking. Nothing changed. To make room, turn off \"Allow \
+    read-only tools without asking\" for a server with many tools.";
 /// Longest server name.
 const MAX_NAME_LEN: usize = 32;
 /// Longest URL, in bytes.
@@ -507,6 +513,9 @@ impl McpStore {
 
     fn commit(&mut self, next: Vec<McpServer>) -> Result<(), McpError> {
         let bytes = serialize(&next);
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err(McpError::Invalid(CONFIG_FULL.into()));
+        }
         let io = |e: std::io::Error| McpError::Io(format!("mcp.json: {e}"));
         let dir = self.path.parent().expect("mcp.json has a directory");
         std::fs::create_dir_all(dir).map_err(io)?;
@@ -601,11 +610,7 @@ fn check(
     {
         return invalid(DESCRIPTION_RULE.into());
     }
-    if s.read_only_auto != s.pins.is_some()
-        || s.pins
-            .as_ref()
-            .is_some_and(|p| p.tools.len() > super::MAX_MCP_TOOLS)
-    {
+    if s.read_only_auto != s.pins.is_some() {
         return invalid("A server's read-only pins do not match its setting".into());
     }
     let anytype = matches!(s.auth, Some(McpAuth::Anytype { .. }));

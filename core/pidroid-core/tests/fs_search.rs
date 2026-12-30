@@ -92,6 +92,23 @@ async fn grep_finds_in_files() {
     );
 }
 
+/// What the listing leaves out is said: here a name that is not UTF-8.
+#[tokio::test]
+async fn a_name_that_is_not_utf8_is_reported() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "/files/a.md", b"needle\n");
+    let bad = std::ffi::OsStr::from_bytes(b"bad\xff.md");
+    std::fs::write(dir.path().join("vfs/files").join(bad), "needle\n").unwrap();
+    let (text, details) = one_call(dir.path(), TOOL_GREP).await;
+    assert_eq!(
+        text,
+        "/files/a.md:1: needle\n\
+         [left out, could not be read or not a UTF-8 name: bad\u{FFFD}.md]"
+    );
+    assert_eq!(details["matches"], 1);
+}
+
 #[tokio::test]
 async fn gitignore_respected() {
     let dir = tempfile::tempdir().unwrap();

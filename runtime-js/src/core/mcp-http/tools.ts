@@ -23,8 +23,6 @@ import { declareToolTraits } from "../../approvals.ts";
 import type { createCallNamingFetch } from "./fetch.ts";
 import { ANYTYPE_NOT_CONNECTED, McpNotConnectedError, McpSignInNeededError, type McpConnection } from "./servers.ts";
 
-/** Most tools one server offers the agent; the rest are left out, in list order. */
-export const MAX_MCP_TOOLS = 256;
 /** Tool names PiDroid supports: the capability identifier rule (`broker/capability.rs` L149–157; MCP `tools.mdx` L217–224). */
 const TOOL_NAME = /^[A-Za-z0-9._-]{1,128}$/;
 /** Where full outputs and binary resources are saved (the VFS temp dir, `vfs/ops.rs` L21). */
@@ -42,18 +40,20 @@ export function isSupportedTool(tool: Tool): boolean {
 /**
  * Names `server`'s tools: tool name → `mcp__<server>__<tool>`, pi-mcp's `createMcpToolName`. `taken` maps each name
  * already given to its owner (`<server>\0<tool>`) across servers; it is updated, and a name stays its owner's. Tools
- * PiDroid does not offer (`isSupportedTool`) are left out, as are repeats of a name and tools past `MAX_MCP_TOOLS`.
+ * PiDroid does not offer (`isSupportedTool`) are left out, as are repeats of a name.
  *
  * Upstream `registerTools`, pi-coding-agent 1.8.0 `index.js` L292–307: like Codex, all tools whose names sanitize to the
  * same name get the hash suffix, so which one would keep the plain name does not depend on the order of the list.
  */
 export function assignToolNames(server: string, tools: Tool[], taken: Map<string, string>): Map<string, string> {
-  const kept: string[] = [];
-  for (const tool of tools) {
-    if (kept.length === MAX_MCP_TOOLS) break;
-    if (isSupportedTool(tool) && !kept.includes(tool.name)) kept.push(tool.name);
+  // Sets and counts, not searches: a server may list tens of thousands of tools.
+  const kept = new Set<string>();
+  for (const tool of tools) if (isSupportedTool(tool)) kept.add(tool.name);
+  const plain = new Map<string, number>();
+  for (const tool of kept) {
+    const name = createMcpToolName(server, tool);
+    plain.set(name, (plain.get(name) ?? 0) + 1);
   }
-  const plain = kept.map(tool => createMcpToolName(server, tool));
   const current = new Set<string>();
   const names = new Map<string, string>();
   for (const tool of kept) {
@@ -63,7 +63,7 @@ export function assignToolNames(server: string, tools: Tool[], taken: Map<string
       return (
         (existing !== undefined && existing !== owner) ||
         current.has(candidate) ||
-        plain.indexOf(candidate) !== plain.lastIndexOf(candidate)
+        (plain.get(candidate) ?? 0) > 1
       );
     });
     taken.set(name, owner);

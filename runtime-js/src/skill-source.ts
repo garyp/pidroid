@@ -48,6 +48,10 @@ const MAX_DEPTH = 8;
 const MAX_FOLDERS = 32;
 const MAX_TREE_ENTRIES = 20_000;
 const TIMEOUT_MS = 120_000;
+/** Characters of a failed fetch's error the screen shows. */
+const MAX_ERROR_CHARS = 200;
+/** Characters of a refused file's path the screen shows: a repository may name a file anything, at any length. */
+const MAX_PATH_CHARS = 500;
 const TOO_LARGE = "The repository is over 32 MB, too large to fetch.";
 const SEGMENT = /^[A-Za-z0-9._-]{1,64}$/;
 const COMMIT_ID = /^[0-9a-f]{40}$/;
@@ -226,7 +230,7 @@ async function writeFolder(
     for (const e of tree) {
       const rel = path === "" ? e.path : `${path}/${e.path}`;
       if (!SEGMENT.test(e.path) || e.path === "." || e.path === "..") {
-        throw new Refused(`The skill has a file name PiDroid cannot take: ${rel.slice(0, 100)}`);
+        throw new Refused(`The skill has a file name PiDroid cannot take: ${marked(rel, MAX_PATH_CHARS)}`);
       }
       if (depth >= MAX_DEPTH) throw new Refused(`The skill's folders are more than ${MAX_DEPTH} deep.`);
       if (e.type === "tree") {
@@ -249,6 +253,11 @@ async function writeFolder(
     }
   };
   await walk("", 0);
+}
+
+/** `text`, or its first `max` characters and how many follow. */
+function marked(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\u2026 (${text.length - max} more characters)`;
 }
 
 /** The work of [`fetchSkillSource`], on `env`, stopping when `signal` aborts. */
@@ -298,7 +307,8 @@ function explain(e: unknown, signal: AbortSignal, signedIn: boolean): string {
     console.warn(`pidroid: fetching a skill: ${text}`);
     return "Could not reach the repository. Check your connection and try again.";
   }
-  return `Could not fetch the repository: ${text.slice(0, 200)}`;
+  if (text.length > MAX_ERROR_CHARS) console.warn(`pidroid: fetching a skill: ${text}`);
+  return `Could not fetch the repository: ${marked(text, MAX_ERROR_CHARS)}`;
 }
 
 /** Rust's call: [`fetchSkillInto`] under the job's lease. */

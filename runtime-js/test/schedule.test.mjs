@@ -963,14 +963,14 @@ test("report_notifies_with_the_reply_summary", () =>
     assert.equal((await state()).items[0].status, "done");
   }));
 
-test("report text is the first paragraph, cut to 300 code points", () =>
+test("report text is the first paragraph, cut to 300 code points with a mark", () =>
   withSession(async ({ create, advance, faux, state }) => {
     const item = await create({ label: "Long", after: "2h", prompt: "p", report: true });
     const long = "😀".repeat(310);
     faux.setResponses([m.fauxAssistantMessage(`${long}\n\nmore`)]);
     await advance(AFTER_DUE, item.taskId);
     assert.equal(notified.length, 1);
-    assert.equal(notified[0].text, "😀".repeat(300));
+    assert.equal(notified[0].text, `${"😀".repeat(299)}…`);
     assert.equal((await state()).items[0].status, "done");
   }));
 

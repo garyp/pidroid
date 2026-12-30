@@ -167,12 +167,11 @@ test("bad_tool_names_skipped_and_collisions_hashed", () => {
     ["a_b", "mcp__docs__a_b_63617bb9"],
   ]);
   assert.equal(tools.filter(t => !m.isSupportedTool(t)).length, 4, "skipped and counted");
-  assert.equal(m.MAX_MCP_TOOLS, 256);
-  const many = Array.from({ length: 300 }, (_, i) => tool(`t${i}`));
-  const capped = m.assignToolNames("docs", many, new Map());
-  assert.equal(capped.size, 256);
-  assert.equal(capped.get("t255"), "mcp__docs__t255");
-  assert.equal(capped.has("t256"), false);
+  // However many the server lists: they are deferred behind `tool_search`.
+  const many = Array.from({ length: 5000 }, (_, i) => tool(`t${i}`));
+  const all = m.assignToolNames("docs", many, new Map());
+  assert.equal(all.size, 5000);
+  assert.equal(all.get("t4999"), "mcp__docs__t4999");
 });
 
 test("undeclarable_input_schemas_skipped", () => {
@@ -965,3 +964,11 @@ test("insufficient_scope_after_earlier_renewal_gets_text_when_dropped_first", as
   assert.ok(h.asked.length >= 2 && h.asked.length <= 3 && h.asked.every(x => x === "docs"), JSON.stringify(h.asked));
 });
 
+
+test("instructions_past_8_kib_are_marked_as_cut", () => {
+  assert.equal(m.namespaceInstructions("Use docs."), "Use docs.");
+  const whole = "i".repeat(8192);
+  assert.equal(m.namespaceInstructions(whole), whole);
+  // Cut between characters, never inside one.
+  assert.equal(m.namespaceInstructions(`${"i".repeat(8191)}\u00e9 more`), `${"i".repeat(8191)}\n[instructions cut at 8 KiB]`);
+});

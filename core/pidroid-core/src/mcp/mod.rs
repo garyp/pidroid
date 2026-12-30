@@ -41,6 +41,7 @@ pub(crate) mod host;
 pub mod oauth;
 pub mod observe;
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -88,8 +89,6 @@ pub const TOOLS_CHANGED: &str = "The server's tools changed; look again.";
 /// Most tool names an `McpChanged` notice names; the rest are counted.
 const MAX_CHANGED_NAMED: usize = 3;
 
-/// Most tools Rust keeps per server (plan 2e "Caps and values", `MAX_MCP_TOOLS`).
-pub const MAX_MCP_TOOLS: usize = 256;
 /// Longest reason a server is not reachable, in characters, as Settings shows it.
 pub const MAX_REASON_CHARS: usize = 300;
 
@@ -682,8 +681,9 @@ impl Inner {
                 }
             }
             if o.listed && !o.listing {
+                let listed: HashSet<&str> = o.tools.iter().map(|t| t.name.as_str()).collect();
                 for name in pins.tools.keys() {
-                    if !o.tools.iter().any(|t| &t.name == name) {
+                    if !listed.contains(name.as_str()) {
                         changed.push(name.clone());
                     }
                 }
@@ -808,6 +808,12 @@ impl Inner {
                 }
                 entry.listed = true;
                 entry.listing = page.more;
+                let mut at: HashMap<String, usize> = entry
+                    .tools
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (t.name.clone(), i))
+                    .collect();
                 for tool in page.tools {
                     if !is_identifier(&tool.name) {
                         entry.skipped = entry.skipped.saturating_add(1);
@@ -820,10 +826,12 @@ impl Inner {
                     {
                         changed.push(tool.name.clone());
                     }
-                    if let Some(t) = entry.tools.iter_mut().find(|t| t.name == tool.name) {
-                        *t = tool;
-                    } else if entry.tools.len() < MAX_MCP_TOOLS {
-                        entry.tools.push(tool);
+                    match at.entry(tool.name.clone()) {
+                        Entry::Occupied(i) => entry.tools[*i.get()] = tool,
+                        Entry::Vacant(free) => {
+                            free.insert(entry.tools.len());
+                            entry.tools.push(tool);
+                        }
                     }
                 }
             }
@@ -1574,9 +1582,8 @@ impl McpState {
     /// Records one page of `server`'s `tools/list` answer, as egress read it, whatever request
     /// JS sent (F4). A page read after the last page of a list starts a new list; one read
     /// while a list is under way (the last page had a `nextCursor`) adds to it. A tool whose
-    /// name breaks the capability identifier rule is left out and counted as skipped; tools
-    /// past [`MAX_MCP_TOOLS`] are left out; a name seen already in this list takes the later
-    /// tool. Each tool is checked against its pin as its page arrives, and a list's last page
+    /// name breaks the capability identifier rule is left out and counted as skipped; a name
+    /// seen already in this list takes the later tool. Each tool is checked against its pin as its page arrives, and a list's last page
     /// also checks that no pinned tool went ([`Inner::apply`]).
     ///
     /// `page` `None` (an answer that could not be read: too large, malformed, an error, or
