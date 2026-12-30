@@ -1327,10 +1327,10 @@ class UiDiffLine {
 
 /// Which diff to page.
 class UiDiffOf {
-  /// `review` or `js_version`.
+  /// `review`, `skill_proposal`, `skill_import` or `js_version`.
   final String kind;
 
-  /// The review's id, or the version's number.
+  /// The review's, proposal's or staged skill review's id, or the version's number.
   final String id;
 
   /// For `js_version`: the change, one of its `commit` or `approved`; `None` for the whole version.
@@ -3808,12 +3808,17 @@ class UiSkillProposal {
   /// Every file, in path order.
   final List<UiSkillFile> files;
 
-  /// A unified diff from the skill now at `/files/skills/<name>` (or of the new files,
-  /// whole), capped as an extension's install card is.
-  final String diffFromCurrent;
+  /// The first rows of the diff from the skill now at `/files/skills/<name>` (or of the new files, whole).
+  final List<UiDiffLine> preview;
 
-  /// How many diff lines were left out.
-  final PlatformInt64 diffTruncated;
+  /// The rows of the whole diff; more than `preview` holds when there is more to page.
+  final PlatformInt64 diffRows;
+
+  /// Names the whole diff (`diff_summary`).
+  final String diffDigest;
+
+  /// Files whose change cannot be shown.
+  final PlatformInt64 diffUnreadable;
 
   /// Files under `scripts/` that PiDroid cannot run (not `.js`).
   final PlatformInt64 scripts;
@@ -3831,8 +3836,10 @@ class UiSkillProposal {
     required this.skillMd,
     required this.skillMdMoreBytes,
     required this.files,
-    required this.diffFromCurrent,
-    required this.diffTruncated,
+    required this.preview,
+    required this.diffRows,
+    required this.diffDigest,
+    required this.diffUnreadable,
     required this.scripts,
     required this.replaces,
     this.createdMs,
@@ -3846,8 +3853,10 @@ class UiSkillProposal {
       skillMd.hashCode ^
       skillMdMoreBytes.hashCode ^
       files.hashCode ^
-      diffFromCurrent.hashCode ^
-      diffTruncated.hashCode ^
+      preview.hashCode ^
+      diffRows.hashCode ^
+      diffDigest.hashCode ^
+      diffUnreadable.hashCode ^
       scripts.hashCode ^
       replaces.hashCode ^
       createdMs.hashCode;
@@ -3863,8 +3872,10 @@ class UiSkillProposal {
           skillMd == other.skillMd &&
           skillMdMoreBytes == other.skillMdMoreBytes &&
           files == other.files &&
-          diffFromCurrent == other.diffFromCurrent &&
-          diffTruncated == other.diffTruncated &&
+          preview == other.preview &&
+          diffRows == other.diffRows &&
+          diffDigest == other.diffDigest &&
+          diffUnreadable == other.diffUnreadable &&
           scripts == other.scripts &&
           replaces == other.replaces &&
           createdMs == other.createdMs;
@@ -3906,11 +3917,17 @@ class UiSkillReview {
   /// Where the files were fetched from, when from a git URL.
   final UiSkillOrigin? origin;
 
-  /// For a fetched skill that replaces one of yours, a unified diff from the installed files.
-  final String? changes;
+  /// For a fetched skill that replaces one of yours, the first rows of the diff from the installed files.
+  final List<UiDiffLine> preview;
 
-  /// Lines the diff's caps left out.
-  final PlatformInt64 changesMoreLines;
+  /// The rows of the whole diff.
+  final PlatformInt64 diffRows;
+
+  /// Names the whole diff (`diff_summary`); empty when nothing is compared.
+  final String diffDigest;
+
+  /// Files whose change cannot be shown.
+  final PlatformInt64 diffUnreadable;
 
   const UiSkillReview({
     required this.id,
@@ -3924,8 +3941,10 @@ class UiSkillReview {
     required this.replaces,
     required this.hash,
     this.origin,
-    this.changes,
-    required this.changesMoreLines,
+    required this.preview,
+    required this.diffRows,
+    required this.diffDigest,
+    required this.diffUnreadable,
   });
 
   @override
@@ -3941,8 +3960,10 @@ class UiSkillReview {
       replaces.hashCode ^
       hash.hashCode ^
       origin.hashCode ^
-      changes.hashCode ^
-      changesMoreLines.hashCode;
+      preview.hashCode ^
+      diffRows.hashCode ^
+      diffDigest.hashCode ^
+      diffUnreadable.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3960,8 +3981,10 @@ class UiSkillReview {
           replaces == other.replaces &&
           hash == other.hash &&
           origin == other.origin &&
-          changes == other.changes &&
-          changesMoreLines == other.changesMoreLines;
+          preview == other.preview &&
+          diffRows == other.diffRows &&
+          diffDigest == other.diffDigest &&
+          diffUnreadable == other.diffUnreadable;
 }
 
 /// An item of a package that is not imported, and why (Rust's text).

@@ -1,0 +1,282 @@
+//! The paged diffs of a skill: a proposal's card and a fetched skill's review hold the start of the diff against the
+//! installed files, and the diff screen reads all of it from a spool (`review::diff`)
+//! (`docs/superpowers/specs/2026-12-29-diffs-of-any-length.md` 4.3). Everything here reads files and may compare
+//! them: call it on a blocking thread.
+
+use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+
+use super::{lock, read_with, Skills, Snapshot, StagedReview, LOG, SKILL_RULES};
+use crate::ext::proposal::{card_diff, unshown, CardDiff};
+use crate::review::diff::{self, Files, Spool};
+use crate::ui::api::types::UiDiffLine;
+
+/// What a proposal compares with the installed files.
+struct Proposal {
+    name: String,
+    snapshot: Snapshot,
+}
+
+/// What is installed under a skill's name.
+#[derive(Default)]
+pub(super) struct Installed {
+    pub there: bool,
+    /// Its files; `None` when there are none or they cannot be read.
+    snapshot: Option<Snapshot>,
+}
+
+impl Installed {
+    pub fn digest(&self) -> Option<[u8; 32]> {
+        self.snapshot.as_ref().map(Snapshot::digest)
+    }
+}
+
+pub(super) fn preview(card: &CardDiff) -> Vec<UiDiffLine> {
+    card.preview
+        .iter()
+        .map(|r| UiDiffLine {
+            kind: r.kind.clone(),
+            text: r.text.clone(),
+            continued: r.continued,
+        })
+        .collect()
+}
+
+pub(super) fn count(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+impl Skills {
+    /// Where the spools are, and the memory that comparing files may take.
+    fn diff_place(&self) -> (PathBuf, u64) {
+        match self.extensions.get() {
+            Some(store) => (store.diff_dir(), store.diff_memory()),
+            // Skills with no extension store: the VFS is a directory of the data directory.
+            None => (
+                crate::datadir::diff_cache_dir(self.vfs_root.parent().unwrap_or(&self.vfs_root)),
+                diff::memory_budget(),
+            ),
+        }
+    }
+
+    /// Removes the spool named `digest`, if it names one. A diff screen that asks for it again is refused, its
+    /// proposal or review being gone.
+    pub(super) fn remove_spool(&self, digest: &str) {
+        diff::remove(&self.diff_place().0, digest);
+    }
+
+    /// The diff of the files `new` of skill `name` against the `installed` ones (`compares`), or of the new ones
+    /// whole.
+    pub(super) fn proposal_card_diff(
+        &self,
+        name: &str,
+        installed: &Installed,
+        compares: bool,
+        new: &Snapshot,
+    ) -> CardDiff {
+        let none = Files::new();
+        // One that cannot be read shows as gone.
+        let (old, note) = match &installed.snapshot {
+            _ if !(compares && installed.there) => (&none, None),
+            Some(files) => (&files.files, None),
+            None => (
+                &none,
+                Some(format!(
+                    "(Your skill {name} could not be read, so every file shows as new.)"
+                )),
+            ),
+        };
+        let (dir, memory) = self.diff_place();
+        card_diff(&dir, memory, note.as_deref(), old, &new.files)
+    }
+
+    /// The diff of a fetched skill that replaces `name`: against the installed files `old`, or a line saying they
+    /// cannot be read (`None`).
+    pub(super) fn import_card_diff(
+        &self,
+        name: &str,
+        old: Option<&Files>,
+        new: &Snapshot,
+    ) -> CardDiff {
+        let (dir, memory) = self.diff_place();
+        match old {
+            Some(old) => card_diff(&dir, memory, None, old, &new.files),
+            None => {
+                let note = format!(
+                    "(Your skill {name} could not be read, so it cannot be compared: Turn on replaces it.)"
+                );
+                card_diff(&dir, memory, Some(&note), &Files::new(), &Files::new())
+            }
+        }
+    }
+
+    /// What is installed under `name`, from one read.
+    pub(super) fn installed(&self, name: &str) -> Installed {
+        let path = self.user_root().join(name);
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Installed::default();
+        }
+        let snapshot = read_with(&path, &SKILL_RULES)
+            .map_err(|e| {
+                log::warn!(target: LOG, "comparing {name}: {}", self.vfs_text(&e.to_string()));
+            })
+            .ok();
+        Installed {
+            there: true,
+            snapshot,
+        }
+    }
+
+    /// [`Skills::compare_proposal`] for each. One whose comparison panics is listed with a card that says its diff
+    /// cannot be shown.
+    pub(super) fn compare_all(&self, proposals: Vec<(String, bool)>) {
+        for (id, compares) in proposals {
+            let compared = catch_unwind(AssertUnwindSafe(|| self.compare_proposal(&id, compares)));
+            if compared.is_err() {
+                log::error!(target: LOG, "comparing a skill proposal panicked");
+                self.put_unshown_on_card(&id);
+            }
+        }
+    }
+
+    fn put_unshown_on_card(&self, id: &str) {
+        let Some(proposal) = self.proposal(id) else {
+            return;
+        };
+        let installed =
+            catch_unwind(AssertUnwindSafe(|| self.installed(&proposal.name))).unwrap_or_default();
+        let card = unshown(None, &Files::new(), &proposal.snapshot.files);
+        self.put_on_card(id, &card, &installed);
+    }
+
+    /// Compares proposal `id` with what is installed, if `compares`, and puts the diff on its card, which is listed
+    /// from then on.
+    fn compare_proposal(&self, id: &str, compares: bool) {
+        let Some(proposal) = self.proposal(id) else {
+            return;
+        };
+        #[cfg(test)]
+        if lock(&self.compare_panics).as_ref() == Some(&proposal.name) {
+            panic!("comparing {} (test)", proposal.name);
+        }
+        let installed = self.installed(&proposal.name);
+        let card =
+            self.proposal_card_diff(&proposal.name, &installed, compares, &proposal.snapshot);
+        self.put_on_card(id, &card, &installed);
+    }
+
+    /// The name and files of proposal `id`.
+    fn proposal(&self, id: &str) -> Option<Proposal> {
+        let list = lock(&self.proposals);
+        let (view, staged) = list.iter().find(|(p, _)| p.id == id)?;
+        Some(Proposal {
+            name: view.name.clone(),
+            snapshot: staged.snapshot.clone()?,
+        })
+    }
+
+    /// Puts `card`, made when `installed` was there, on proposal `id`.
+    pub(super) fn put_on_card(&self, id: &str, card: &CardDiff, installed: &Installed) {
+        let mut list = lock(&self.proposals);
+        let Some((view, staged)) = list.iter_mut().find(|(p, _)| p.id == id) else {
+            // Answered or replaced while it was compared.
+            drop(list);
+            self.remove_spool(&card.digest);
+            return;
+        };
+        if view.diff_digest != card.digest {
+            self.remove_spool(&view.diff_digest);
+        }
+        staged.replaces = installed.there;
+        staged.base = installed.digest();
+        view.replaces = installed.there;
+        view.preview = preview(card);
+        view.diff_rows = count(card.rows);
+        view.diff_digest.clone_from(&card.digest);
+        view.diff_unreadable = count(card.unreadable.len() as u64);
+        drop(list);
+        self.proposal_changes.send_modify(|n| *n += 1);
+    }
+
+    /// The spool of the diff that proposal `id` shows, which has to be `digest` when given; made again when it is
+    /// gone. `None` when it is not that diff any more: the proposal is gone, or the installed files changed, and then
+    /// the card gets the diff against them.
+    pub(crate) fn proposal_spool(
+        &self,
+        id: &str,
+        digest: Option<&str>,
+    ) -> io::Result<Option<Spool>> {
+        let shown = lock(&self.proposals)
+            .iter()
+            .find(|(p, _)| p.id == id)
+            .map(|(p, _)| p.diff_digest.clone())
+            .filter(|d| !d.is_empty());
+        let Some(shown) = shown.filter(|s| digest.is_none_or(|d| d == s)) else {
+            return Ok(None);
+        };
+        let dir = self.diff_place().0;
+        if let Ok(spool) = Spool::at(&dir, &shown) {
+            return Ok(Some(spool));
+        }
+        let Some(proposal) = self.proposal(id) else {
+            return Ok(None);
+        };
+        let installed = self.installed(&proposal.name);
+        // As `attach_proposals` does: a skill already written would compare equal to itself.
+        let compares = installed.digest() != Some(proposal.snapshot.digest());
+        let card =
+            self.proposal_card_diff(&proposal.name, &installed, compares, &proposal.snapshot);
+        if card.digest != shown {
+            self.put_on_card(id, &card, &installed);
+            return Ok(None);
+        }
+        Spool::at(&dir, &shown).map(Some)
+    }
+
+    /// The spool of the diff that the staged review `id` shows, as [`Skills::proposal_spool`]. `None` when the review
+    /// is gone or the installed files are not the ones it compared with.
+    pub(crate) fn import_spool(&self, id: &str, digest: Option<&str>) -> io::Result<Option<Spool>> {
+        let staged = lock(&self.staged)
+            .iter()
+            .find_map(|(i, review)| match review {
+                StagedReview::Skill(s) if i == id => {
+                    let shown = s.diff.clone()?;
+                    Some((shown, s.key.clone(), s.snapshot.clone()?))
+                }
+                _ => None,
+            });
+        let Some((shown, key, snapshot)) = staged else {
+            return Ok(None);
+        };
+        if digest.is_some_and(|d| d != shown) {
+            return Ok(None);
+        }
+        let dir = self.diff_place().0;
+        if let Ok(spool) = Spool::at(&dir, &shown) {
+            return Ok(Some(spool));
+        }
+        let super::SkillKey::User(name) = &key else {
+            return Ok(None);
+        };
+        let installed = self.installed(name).snapshot;
+        let card = self.import_card_diff(name, installed.as_ref().map(|s| &s.files), &snapshot);
+        if card.digest != shown {
+            self.remove_spool(&card.digest);
+            return Ok(None);
+        }
+        Spool::at(&dir, &shown).map(Some)
+    }
+
+    /// Removes the spool of a staged review that ends.
+    pub(super) fn drop_review_spool(&self, review: &StagedReview) {
+        if let StagedReview::Skill(s) = review {
+            if let Some(digest) = &s.diff {
+                self.remove_spool(digest);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

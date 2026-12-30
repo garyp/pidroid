@@ -98,6 +98,7 @@ class _SkillsPageState extends State<SkillsPage> {
         MaterialPageRoute(
           builder: (_) => SkillReviewPage(
             gateway: widget.gateway,
+            host: widget.host,
             review: review,
             imported: imported,
           ),
@@ -137,7 +138,9 @@ class _SkillsPageState extends State<SkillsPage> {
   });
 
   Future<void> _addFromGit() => Navigator.of(context).push<bool>(
-    MaterialPageRoute(builder: (_) => AddSkillPage(gateway: widget.gateway)),
+    MaterialPageRoute(
+      builder: (_) => AddSkillPage(gateway: widget.gateway, host: widget.host),
+    ),
   );
 
   /// Says what came of a row's action where it can be seen however far the list is scrolled.

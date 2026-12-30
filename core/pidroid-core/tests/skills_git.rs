@@ -10,6 +10,7 @@ use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::skills::source::{parse_input, RefKind};
 use pidroid_core::skills::SkillKey;
+use pidroid_core::ui::api::types::UiDiffOf;
 use pidroid_core::waker::RecordingPlatform;
 use test_support::ScriptedServer;
 
@@ -62,7 +63,9 @@ async fn add_check_and_update_a_skill_from_git() {
     server.commit_skill("New body.");
     let update = fetch("skills/trip-notes", Some(key.clone())).await.unwrap();
     let review = update.review.unwrap();
-    assert!(review.changes.as_ref().unwrap().contains("+New body."));
+    assert!(review.preview.iter().any(|r| r.text == "+New body."));
+    assert_eq!(review.diff_rows, review.preview.len() as i64);
+    assert_eq!(review.diff_unreadable, 0);
     assert!(installed(dir.path()).unwrap().contains("Body."));
     agent.skills().approve_review(&review.id).unwrap();
     assert!(installed(dir.path()).unwrap().contains("New body."));
@@ -100,7 +103,7 @@ async fn add_check_and_update_a_skill_from_git() {
 /// The fetch calls no model, so it needs no provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skill_is_added_with_no_model_provider() {
-    let server = GitServer::start();
+    let mut server = GitServer::start();
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
     cfg.origin_rewrites
@@ -116,6 +119,48 @@ async fn a_skill_is_added_with_no_model_provider() {
     .review
     .unwrap();
     assert_eq!(review.name, "trip-notes");
+    assert_eq!(review.diff_digest, "", "nothing to compare with");
+
+    // An update's whole diff is paged by the review's id, until the review is used.
+    within("turn on", app.approve_skill(&review.id))
+        .await
+        .unwrap();
+    server.commit_skill("New body.");
+    let review = within("update", app.update_skill_from_git("user/trip-notes", None))
+        .await
+        .unwrap()
+        .review
+        .unwrap();
+    let of = UiDiffOf {
+        kind: "skill_import".into(),
+        id: review.id.clone(),
+        commit: None,
+        path: None,
+    };
+    let summary = within("summary", app.diff_summary(of.clone()))
+        .await
+        .unwrap();
+    assert_eq!(summary.digest, review.diff_digest);
+    let rows = within(
+        "chunk",
+        app.diff_chunk(of.clone(), summary.digest.clone(), 0),
+    )
+    .await
+    .unwrap();
+    assert!(rows.iter().any(|r| r.text == "+New body."), "{rows:?}");
+    // Made again after the cache is lost.
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    within("again", app.diff_summary(of.clone())).await.unwrap();
+
+    within("turn on", app.approve_skill(&review.id))
+        .await
+        .unwrap();
+    assert!(!dir
+        .path()
+        .join("cache/diffs")
+        .join(&summary.digest)
+        .exists());
+    assert!(within("used", app.diff_summary(of)).await.is_err());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

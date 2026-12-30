@@ -3,7 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/settings/add_skill_page.dart';
 import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/diff_screen.dart';
 
+import 'fake_gateway.dart';
 import 'skills_page_test.dart';
 
 const origin = UiSkillOrigin(
@@ -36,7 +39,7 @@ UiSkill fromGit(String kind) {
   );
 }
 
-UiSkillReview fetched({String? changes}) {
+UiSkillReview fetched({String? changes, int rows = 1, int unreadable = 0}) {
   final r = review(name: 'a', replaces: changes != null);
   return UiSkillReview(
     id: r.id,
@@ -50,8 +53,13 @@ UiSkillReview fetched({String? changes}) {
     replaces: r.replaces,
     hash: r.hash,
     origin: origin,
-    changes: changes,
-    changesMoreLines: 0,
+    preview: [
+      if (changes != null)
+        UiDiffLine(kind: 'added', text: changes, continued: false),
+    ],
+    diffRows: changes == null ? 0 : rows,
+    diffDigest: changes == null ? '' : 'digest1',
+    diffUnreadable: unreadable,
   );
 }
 
@@ -139,6 +147,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Changes from what you have'), findsOneWidget);
     expect(find.text('+new line'), findsOneWidget);
+  });
+
+  Future<FakeGateway> reviewUpdate(
+    WidgetTester tester,
+    UiSkillReview review,
+  ) async {
+    final (gateway, _) = await pumpPage(tester, [fromGit('branch')]);
+    gateway.nextFetch = UiSkillFetch(
+      review: review,
+      folders: const [],
+      upToDate: false,
+    );
+    await tester.tap(rowButton('user/a', 'Check for update'));
+    await tester.pumpAndSettle();
+    return gateway;
+  }
+
+  testWidgets('show_all_opens_the_whole_diff_of_the_update', (tester) async {
+    final gateway = await reviewUpdate(
+      tester,
+      fetched(changes: '+new line', rows: 5000),
+    );
+    gateway.nextDiffChunks = [
+      const [
+        UiDiffLine(kind: 'added', text: '+the last line', continued: false),
+      ],
+    ];
+    await tester.tap(find.text('Show all (5000 lines)'));
+    await tester.pumpAndSettle();
+    expect(find.text('+the last line'), findsOneWidget);
+    final screen = tester.widget<DiffScreen>(find.byType(DiffScreen));
+    expect(screen.of, const UiDiffOf(kind: 'skill_import', id: 'r1'));
+    expect(screen.digest, 'digest1');
+  });
+
+  testWidgets('turning_on_with_a_file_not_shown_takes_two_taps', (
+    tester,
+  ) async {
+    final gateway = await reviewUpdate(
+      tester,
+      fetched(changes: '+new line', unreadable: 1),
+    );
+    expect(find.text("1 file can't be shown"), findsOneWidget);
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Install without seeing 1 file'),
+    );
+    await tester.pump();
+    expect(gateway.calls.where((c) => c.startsWith('approveSkill')), isEmpty);
+    await tester.pump(Arming.delay);
+    await tester.tap(find.widgetWithText(FilledButton, 'Tap again to install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('approveSkill(r1)'));
   });
 
   testWidgets('change_version_of_a_tag_asks_for_the_ref', (tester) async {

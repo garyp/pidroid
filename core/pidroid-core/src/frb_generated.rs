@@ -7496,8 +7496,10 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
         let mut var_skillMd = <String>::sse_decode(deserializer);
         let mut var_skillMdMoreBytes = <i64>::sse_decode(deserializer);
         let mut var_files = <Vec<crate::ui::api::types::UiSkillFile>>::sse_decode(deserializer);
-        let mut var_diffFromCurrent = <String>::sse_decode(deserializer);
-        let mut var_diffTruncated = <i64>::sse_decode(deserializer);
+        let mut var_preview = <Vec<crate::ui::api::types::UiDiffLine>>::sse_decode(deserializer);
+        let mut var_diffRows = <i64>::sse_decode(deserializer);
+        let mut var_diffDigest = <String>::sse_decode(deserializer);
+        let mut var_diffUnreadable = <i64>::sse_decode(deserializer);
         let mut var_scripts = <i64>::sse_decode(deserializer);
         let mut var_replaces = <bool>::sse_decode(deserializer);
         let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
@@ -7508,8 +7510,10 @@ impl SseDecode for crate::ui::api::types::UiSkillProposal {
             skill_md: var_skillMd,
             skill_md_more_bytes: var_skillMdMoreBytes,
             files: var_files,
-            diff_from_current: var_diffFromCurrent,
-            diff_truncated: var_diffTruncated,
+            preview: var_preview,
+            diff_rows: var_diffRows,
+            diff_digest: var_diffDigest,
+            diff_unreadable: var_diffUnreadable,
             scripts: var_scripts,
             replaces: var_replaces,
             created_ms: var_createdMs,
@@ -7532,8 +7536,10 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
         let mut var_hash = <String>::sse_decode(deserializer);
         let mut var_origin =
             <Option<crate::ui::api::types::UiSkillOrigin>>::sse_decode(deserializer);
-        let mut var_changes = <Option<String>>::sse_decode(deserializer);
-        let mut var_changesMoreLines = <i64>::sse_decode(deserializer);
+        let mut var_preview = <Vec<crate::ui::api::types::UiDiffLine>>::sse_decode(deserializer);
+        let mut var_diffRows = <i64>::sse_decode(deserializer);
+        let mut var_diffDigest = <String>::sse_decode(deserializer);
+        let mut var_diffUnreadable = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiSkillReview {
             id: var_id,
             key: var_key,
@@ -7546,8 +7552,10 @@ impl SseDecode for crate::ui::api::types::UiSkillReview {
             replaces: var_replaces,
             hash: var_hash,
             origin: var_origin,
-            changes: var_changes,
-            changes_more_lines: var_changesMoreLines,
+            preview: var_preview,
+            diff_rows: var_diffRows,
+            diff_digest: var_diffDigest,
+            diff_unreadable: var_diffUnreadable,
         };
     }
 }
@@ -10278,8 +10286,10 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillProposal {
             self.skill_md.into_into_dart().into_dart(),
             self.skill_md_more_bytes.into_into_dart().into_dart(),
             self.files.into_into_dart().into_dart(),
-            self.diff_from_current.into_into_dart().into_dart(),
-            self.diff_truncated.into_into_dart().into_dart(),
+            self.preview.into_into_dart().into_dart(),
+            self.diff_rows.into_into_dart().into_dart(),
+            self.diff_digest.into_into_dart().into_dart(),
+            self.diff_unreadable.into_into_dart().into_dart(),
             self.scripts.into_into_dart().into_dart(),
             self.replaces.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
@@ -10313,8 +10323,10 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSkillReview {
             self.replaces.into_into_dart().into_dart(),
             self.hash.into_into_dart().into_dart(),
             self.origin.into_into_dart().into_dart(),
-            self.changes.into_into_dart().into_dart(),
-            self.changes_more_lines.into_into_dart().into_dart(),
+            self.preview.into_into_dart().into_dart(),
+            self.diff_rows.into_into_dart().into_dart(),
+            self.diff_digest.into_into_dart().into_dart(),
+            self.diff_unreadable.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12900,8 +12912,10 @@ impl SseEncode for crate::ui::api::types::UiSkillProposal {
         <String>::sse_encode(self.skill_md, serializer);
         <i64>::sse_encode(self.skill_md_more_bytes, serializer);
         <Vec<crate::ui::api::types::UiSkillFile>>::sse_encode(self.files, serializer);
-        <String>::sse_encode(self.diff_from_current, serializer);
-        <i64>::sse_encode(self.diff_truncated, serializer);
+        <Vec<crate::ui::api::types::UiDiffLine>>::sse_encode(self.preview, serializer);
+        <i64>::sse_encode(self.diff_rows, serializer);
+        <String>::sse_encode(self.diff_digest, serializer);
+        <i64>::sse_encode(self.diff_unreadable, serializer);
         <i64>::sse_encode(self.scripts, serializer);
         <bool>::sse_encode(self.replaces, serializer);
         <Option<i64>>::sse_encode(self.created_ms, serializer);
@@ -12922,8 +12936,10 @@ impl SseEncode for crate::ui::api::types::UiSkillReview {
         <bool>::sse_encode(self.replaces, serializer);
         <String>::sse_encode(self.hash, serializer);
         <Option<crate::ui::api::types::UiSkillOrigin>>::sse_encode(self.origin, serializer);
-        <Option<String>>::sse_encode(self.changes, serializer);
-        <i64>::sse_encode(self.changes_more_lines, serializer);
+        <Vec<crate::ui::api::types::UiDiffLine>>::sse_encode(self.preview, serializer);
+        <i64>::sse_encode(self.diff_rows, serializer);
+        <String>::sse_encode(self.diff_digest, serializer);
+        <i64>::sse_encode(self.diff_unreadable, serializer);
     }
 }
 

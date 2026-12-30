@@ -10,8 +10,9 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
+import 'diff_screen.dart';
 import 'review_card.dart'
-    show CutInstall, collapsedDiffLines, cutInstallAgain, cutInstallLabel;
+    show CutInstall, cutInstallAgain, unreadableInstallLabel, unreadableNote;
 import 'trusted_frame.dart';
 
 /// The Inbox card of a skill the agent proposed (`propose_skill`, plan 2d Task 6), drawn in a
@@ -23,9 +24,9 @@ import 'trusted_frame.dart';
 /// [Gateway.answerSkillProposal]; a double tap sends one call.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
-/// ([CardShield]) on [host] while it is on screen. When Rust cut lines of the diff, the
-/// install button reads "Install without seeing N lines" and needs a second tap
-/// ([CutInstall]).
+/// ([CardShield]) on [host] while it is on screen. The card shows the start of the diff;
+/// **Show all** opens the rest ([DiffScreen]). When some files cannot be shown, the install button
+/// reads "Install without seeing N files" and needs a second tap ([CutInstall]).
 class SkillCard extends StatefulWidget {
   const SkillCard({
     super.key,
@@ -47,7 +48,6 @@ class SkillCard extends StatefulWidget {
 class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
   /// An answer is in flight or was given; both buttons stay disabled.
   bool _busy = false;
-  bool _showAll = false;
   String? _error;
 
   /// What the card shows, as Rust staged it ([ArmedButtons.contentKey]).
@@ -60,8 +60,12 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     [
       for (final f in p.files) [f.path, f.bytes.toString()],
     ],
-    p.diffFromCurrent,
-    p.diffTruncated.toString(),
+    [
+      for (final l in p.preview) [l.kind, l.text, l.continued],
+    ],
+    p.diffRows.toString(),
+    p.diffDigest,
+    p.diffUnreadable.toString(),
     p.scripts.toString(),
     p.replaces,
   ]);
@@ -71,7 +75,6 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     super.didUpdateWidget(old);
     if (old.proposal.id != widget.proposal.id) {
       _busy = false;
-      _showAll = false;
       _error = null;
     }
     if (_contentKey(old.proposal) != _contentKey(widget.proposal)) {
@@ -97,6 +100,22 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
     }
   }
 
+  /// The whole diff, as of the digest the card was built with.
+  void _openDiff(String title) {
+    final p = widget.proposal;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DiffScreen(
+          of: UiDiffOf(kind: 'skill_proposal', id: p.id),
+          digest: p.diffDigest,
+          title: title,
+          gateway: widget.gateway,
+          host: widget.host,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.proposal;
@@ -112,12 +131,8 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
         : 'Add skill ${p.name}?';
     final more = p.skillMdMoreBytes.toInt();
     final scripts = p.scripts.toInt();
-    final lines = p.diffFromCurrent.split('\n');
-    final collapsed = !_showAll && lines.length > collapsedDiffLines;
-    final diff = collapsed
-        ? lines.take(collapsedDiffLines).join('\n')
-        : p.diffFromCurrent;
-    final truncated = p.diffTruncated.toInt();
+    final rows = p.diffRows.toInt();
+    final unreadable = p.diffUnreadable.toInt();
     return ArmedButtons(
       shieldHost: widget.host,
       contentKey: _contentKey(p),
@@ -171,29 +186,34 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
                 // files cannot reorder the lines around it.
                 child: Directionality(
                   textDirection: TextDirection.ltr,
-                  child: DiffText(
-                    unifiedDiffLines(diff),
+                  child: DiffText.rows(
+                    p.preview,
                     textKey: const ValueKey('skill-diff'),
                   ),
                 ),
               ),
             ),
-            if (collapsed)
+            // With files not shown, the screen may still make them: a diff there was no room to store is made when
+            // it is asked for.
+            if (rows > p.preview.length || unreadable > 0)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
-                  onPressed: () => setState(() => _showAll = true),
-                  child: Text('Show all (${lines.length} lines)'),
+                  onPressed: () => _openDiff(title),
+                  child: Text(
+                    rows > p.preview.length
+                        ? 'Show all ($rows lines)'
+                        : 'Show all',
+                  ),
                 ),
               ),
-            if (truncated > 0)
-              Text('$truncated more lines not shown', style: body),
+            if (unreadable > 0) Text(unreadableNote(unreadable), style: body),
             if (_error case final error?) ...[
               const SizedBox(height: 8),
               Text(error, style: body?.copyWith(color: scheme.error)),
             ],
             const SizedBox(height: 12),
-            // Wraps: "Install without seeing N lines" may not fit beside Dismiss.
+            // Wraps: "Install without seeing N files" may not fit beside Dismiss.
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 8,
@@ -207,15 +227,15 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
                   onPressed: !armed || _busy
                       ? null
                       : () => tapInstall(
-                          cut: truncated > 0,
+                          cut: unreadable > 0,
                           install: () => _answer(true),
                         ),
                   child: Text(
-                    truncated == 0
-                        ? (p.replaces ? 'Update' : 'Add')
-                        : confirming
+                    confirming
                         ? cutInstallAgain
-                        : cutInstallLabel(truncated),
+                        : unreadable > 0
+                        ? unreadableInstallLabel(unreadable)
+                        : (p.replaces ? 'Update' : 'Add'),
                   ),
                 ),
               ],

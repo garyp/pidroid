@@ -16,7 +16,7 @@ use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::runtime::Message;
 use pidroid_core::skills::{SkillKey, SkillState, Skills};
-use pidroid_core::ui::api::types::{UiInbox, UiSkillProposal};
+use pidroid_core::ui::api::types::{UiDiffOf, UiInbox, UiSkillProposal};
 use pidroid_core::vfs::{Vfs, WatchBackend};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -190,6 +190,53 @@ async fn proposed(app: &App) -> UiSkillProposal {
     inbox.skills[0].clone()
 }
 
+/// The whole diff of the skill proposal `id`, as the diff screen reads it: one line per source line.
+async fn whole_diff(app: &App, id: &str) -> String {
+    let of = diff_of(id);
+    let summary = within("summary", app.diff_summary(of.clone()))
+        .await
+        .unwrap();
+    let mut out = String::new();
+    for n in 0..summary.chunks {
+        let rows = within(
+            "chunk",
+            app.diff_chunk(of.clone(), summary.digest.clone(), n),
+        )
+        .await
+        .unwrap();
+        for row in rows {
+            if !row.continued && !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&row.text);
+        }
+    }
+    out
+}
+
+fn diff_of(id: &str) -> UiDiffOf {
+    UiDiffOf {
+        kind: "skill_proposal".into(),
+        id: id.into(),
+        commit: None,
+        path: None,
+    }
+}
+
+/// The proposals of `agent`, once `n` of them have their diffs (a start compares them in the background).
+async fn listed(agent: &Agent, n: usize) -> Vec<UiSkillProposal> {
+    within("the proposals", async {
+        loop {
+            let proposals = agent.skills().proposals();
+            if proposals.len() == n {
+                return proposals;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
+
 async fn state(app: &App, name: &str) -> SkillState {
     let key = SkillKey::User(name.into());
     app.with_agent(async |a| a.skills().state(&key))
@@ -225,17 +272,12 @@ async fn propose_stages_snapshot_not_draft() {
     );
     assert_eq!(card.scripts, 1);
     assert!(!card.replaces);
-    assert!(
-        card.diff_from_current.contains("+++ b/SKILL.md"),
-        "{}",
-        card.diff_from_current
-    );
-    assert!(
-        card.diff_from_current.contains("+Pack light."),
-        "{}",
-        card.diff_from_current
-    );
-    assert_eq!(card.diff_truncated, 0);
+    let diff = whole_diff(&app, &card.id).await;
+    assert!(diff.contains("+++ b/SKILL.md"), "{diff}");
+    assert!(diff.contains("+Pack light."), "{diff}");
+    assert_eq!(card.diff_unreadable, 0);
+    assert_eq!(card.diff_rows, diff.lines().count() as i64);
+    assert_eq!(card.preview.len() as i64, card.diff_rows);
     // Nothing is written before Add.
     assert!(!skill(dir.path(), "trip").exists());
 
@@ -333,7 +375,7 @@ async fn add_replaces_existing_skill() {
     let app = running(dir.path(), &server).await;
     let card = proposed(&app).await;
     assert!(card.replaces);
-    let diff = &card.diff_from_current;
+    let diff = whole_diff(&app, &card.id).await;
     assert!(diff.contains("-Pack heavy."), "{diff}");
     assert!(diff.contains("+Pack light."), "{diff}");
     assert!(diff.contains("--- a/old-only.md"), "{diff}");
@@ -496,6 +538,72 @@ async fn at_most_eight_proposals_wait() {
     assert_eq!(names, ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s0"]);
 }
 
+/// A diff of any length is read in full from a card that holds only its start; its spool goes with the proposal.
+#[tokio::test]
+async fn a_long_diff_pages_in_full_and_goes_with_the_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let body: String = (0..4_000).map(|i| format!("step {i}\n")).collect();
+    let md = format!("{TRIP_MD}{body}");
+    write_files(&draft(dir.path(), "trip"), &[("SKILL.md", md.as_bytes())]);
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let card = proposed(&app).await;
+    assert_eq!(card.preview.len(), 40);
+    assert!(card.diff_rows > 4_000, "{}", card.diff_rows);
+    assert!(whole_diff(&app, &card.id).await.contains("+step 3999"));
+    let spool = dir.path().join("cache/diffs").join(&card.diff_digest);
+    assert!(spool.exists());
+
+    within("dismiss", app.answer_skill_proposal(card.id.clone(), false))
+        .await
+        .unwrap();
+    assert!(!spool.exists());
+    assert!(within("gone", app.diff_summary(diff_of(&card.id)))
+        .await
+        .is_err());
+}
+
+/// A spool made again that no longer compares what the card showed is refused, and the card gets the new diff.
+#[tokio::test]
+async fn a_diff_of_changed_files_is_refused_and_put_on_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        &skill(dir.path(), "trip"),
+        &[("SKILL.md", TRIP_MD.as_bytes())],
+    );
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let card = proposed(&app).await;
+
+    write_files(&skill(dir.path(), "trip"), &[("SKILL.md", b"Edited.\n")]);
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    let err = within("stale", app.diff_summary(diff_of(&card.id)))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("was replaced"), "{err}");
+    let inbox = inbox_until(&app, "the new diff", |i| {
+        i.skills.iter().any(|s| s.diff_digest != card.diff_digest)
+    })
+    .await;
+    assert_eq!(inbox.skills[0].id, card.id);
+    assert!(whole_diff(&app, &card.id).await.contains("-Edited."));
+}
+
+/// A file too large to compare is counted on the card.
+#[tokio::test]
+async fn a_file_too_large_to_compare_is_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    app.with_agent(async |a| a.extensions().debug_set_diff_memory(0))
+        .await
+        .unwrap();
+    let card = proposed(&app).await;
+    assert_eq!(card.diff_unreadable, 3);
+}
+
 async fn restart(dir: &Path, server: &ScriptedServer) -> Agent {
     within("start again", async {
         loop {
@@ -533,7 +641,7 @@ async fn restart_keeps_proposals_and_ends_propose_interrupted() {
     std::fs::remove_dir_all(draft(dir.path(), "trip")).unwrap();
 
     let agent = restart(dir.path(), &server).await;
-    assert_eq!(agent.skills().proposals(), staged);
+    assert_eq!(listed(&agent, 1).await, staged);
     agent.skills().answer_proposal(&staged[0].id, true).unwrap();
     assert_eq!(tree(&skill(dir.path(), "trip")), files);
     within("close", agent.close()).await.unwrap();
@@ -620,9 +728,11 @@ async fn restart_compares_a_stored_proposal_again() {
     within("close", agent.close()).await.unwrap();
 
     let db = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    // As the last release stored a waiting proposal: its diff a string, and no preview.
     assert_eq!(
         db.execute(
-            "UPDATE skill_proposals SET view_json = json_set(view_json, '$.diff_from_current', '+word wo')",
+            "UPDATE skill_proposals SET view_json = json_set(json_remove(view_json, '$.preview', '$.diff_rows', \
+             '$.diff_digest', '$.diff_unreadable'), '$.diff_from_current', '+word wo', '$.diff_truncated', 0)",
             [],
         )
         .unwrap(),
@@ -631,6 +741,184 @@ async fn restart_compares_a_stored_proposal_again() {
     drop(db);
 
     let agent = restart(dir.path(), &server).await;
-    assert_eq!(agent.skills().proposals(), staged);
+    assert_eq!(listed(&agent, 1).await, staged);
     within("close", agent.close()).await.unwrap();
+}
+
+/// A skill agent and its `propose_skill`, without a model.
+fn proposer(dir: &Path) -> (Arc<Skills>, pidroid_core::runtime::HostFn) {
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let skills = Skills::open(&dir.join("config"), &dir.join("vfs")).unwrap();
+    let vfs = Vfs::new(
+        dir.join("vfs"),
+        common::granted_broker(&[]),
+        WatchBackend::Native,
+    );
+    let f = skills.propose_host_fn(vfs);
+    (skills, f)
+}
+
+async fn call_propose(f: &pidroid_core::runtime::HostFn, name: &str) -> Result<(), String> {
+    let args = json!({"ext": "skills", "name": name});
+    f(Message::json(args.to_string())).await.map(|_| ())
+}
+
+/// The names of the diff spools.
+fn spools(dir: &Path) -> Vec<String> {
+    let mut l: Vec<String> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|e| e.file_type().is_file())
+        .filter(|e| {
+            e.path()
+                .parent()
+                .is_some_and(|p| p.ends_with("cache/diffs"))
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    l.sort();
+    l
+}
+
+const CHANGED: &str =
+    "The skill on your phone changed after this card was made. The changes shown are now up to date. Look again before you update.";
+
+/// Add writes over the installed files only if they are the ones the card compared with; otherwise the card shows the
+/// diff against them, and can be answered again.
+#[tokio::test]
+async fn add_is_refused_when_the_installed_skill_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        &skill(dir.path(), "trip"),
+        &[("SKILL.md", TRIP_MD.as_bytes())],
+    );
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let card = proposed(&app).await;
+
+    write_files(&skill(dir.path(), "trip"), &[("SKILL.md", b"Edited.\n")]);
+    let edited = tree(&skill(dir.path(), "trip"));
+    let err = within("add", app.answer_skill_proposal(card.id.clone(), true))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains(CHANGED), "{err}");
+    assert_eq!(tree(&skill(dir.path(), "trip")), edited);
+    let inbox = inbox_until(&app, "the new diff", |i| {
+        i.skills.iter().any(|s| s.diff_digest != card.diff_digest)
+    })
+    .await;
+    assert_eq!(inbox.skills[0].id, card.id);
+    assert!(whole_diff(&app, &card.id).await.contains("-Edited."));
+
+    within("add again", app.answer_skill_proposal(card.id, true))
+        .await
+        .unwrap();
+    assert_eq!(
+        tree(&skill(dir.path(), "trip")),
+        tree(&draft(dir.path(), "trip"))
+    );
+}
+
+/// A skill that appeared under a proposal's name makes its card an update; Dismiss is never refused.
+#[tokio::test]
+async fn add_is_refused_when_a_skill_appeared_and_dismiss_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let card = proposed(&app).await;
+    assert!(!card.replaces);
+
+    write_files(&skill(dir.path(), "trip"), &[("SKILL.md", b"Mine.\n")]);
+    let err = within("add", app.answer_skill_proposal(card.id.clone(), true))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains(CHANGED), "{err}");
+    let inbox = inbox_until(&app, "an update", |i| i.skills.iter().any(|s| s.replaces)).await;
+    assert!(whole_diff(&app, &inbox.skills[0].id)
+        .await
+        .contains("-Mine."));
+
+    write_files(
+        &skill(dir.path(), "trip"),
+        &[("SKILL.md", b"Mine again.\n")],
+    );
+    within("dismiss", app.answer_skill_proposal(card.id, false))
+        .await
+        .unwrap();
+    assert_eq!(skills_dir(dir.path()), ["trip"]);
+    inbox_until(&app, "the card gone", |i| i.skills.is_empty()).await;
+}
+
+/// What the card compared with is taken again at each start.
+#[tokio::test]
+async fn add_after_a_restart_is_refused_when_the_installed_skill_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        &skill(dir.path(), "trip"),
+        &[("SKILL.md", TRIP_MD.as_bytes())],
+    );
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let agent = restart(dir.path(), &server).await;
+    within("submit", agent.submit("propose it", "r1", None))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+
+    let agent = restart(dir.path(), &server).await;
+    let id = listed(&agent, 1).await[0].id.clone();
+    write_files(&skill(dir.path(), "trip"), &[("SKILL.md", b"Edited.\n")]);
+    let err = agent.skills().answer_proposal(&id, true).unwrap_err();
+    assert_eq!(err.to_string(), CHANGED);
+    agent.skills().answer_proposal(&id, true).unwrap();
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A proposal past the limit is refused before anything is compared.
+#[tokio::test]
+async fn a_proposal_past_the_limit_leaves_no_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_skills, f) = proposer(dir.path());
+    for i in 0..9 {
+        let name = format!("s{i}");
+        let md = format!("---\nname: {name}\ndescription: D.\n---\n");
+        write_files(&draft(dir.path(), &name), &[("SKILL.md", md.as_bytes())]);
+    }
+    for i in 0..8 {
+        call_propose(&f, &format!("s{i}")).await.unwrap();
+    }
+    let before = spools(dir.path());
+    assert_eq!(before.len(), 8);
+    call_propose(&f, "s8").await.unwrap_err();
+    assert_eq!(spools(dir.path()), before);
+}
+
+/// A proposal that cannot be stored leaves no spool.
+#[tokio::test]
+async fn a_proposal_that_cannot_be_saved_leaves_no_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    trip_draft(dir.path());
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let db = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_proposals BEFORE INSERT ON skill_proposals \
+         BEGIN SELECT RAISE(ABORT, 'full'); END",
+    )
+    .unwrap();
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let results = tool_results(&app).await;
+    assert!(
+        results
+            .last()
+            .unwrap()
+            .contains("could not save the proposal"),
+        "{results:?}"
+    );
+    assert_eq!(spools(dir.path()), Vec::<String>::new());
 }

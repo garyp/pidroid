@@ -156,4 +156,47 @@ mod tests {
         assert_eq!(loaded.len(), 1, "the stored row loads");
         assert_eq!(loaded[0].view.files[0].path, "SKILL.md");
     }
+
+    /// The card's preview is made again at each start, so it is not stored: a change to [`UiDiffLine`] cannot make a
+    /// row unloadable.
+    #[test]
+    fn the_preview_is_not_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let store = ProposalStore::new(policy.clone());
+        let snapshot = Snapshot {
+            files: BTreeMap::from([("SKILL.md".to_string(), b"hello".to_vec())]),
+        };
+        let hash = snapshot.digest();
+        let view = r#"{"id":"p1","name":"demo","description":"d","skill_md":"hello","skill_md_more_bytes":0,"files":[{"path":"SKILL.md","bytes":5}],"preview":[{"kind":"added"}],"diff_rows":1,"diff_digest":"x","diff_unreadable":0,"scripts":0,"replaces":false,"created_ms":1}"#;
+        policy
+            .with_tx(|tx| {
+                tx.execute(
+                    "INSERT INTO skill_proposals(id, name, view_json, digest, replaces, created_ms) \
+                     VALUES ('p1', 'demo', ?1, ?2, 0, 1)",
+                    params![view, crate::ext::store::hex(&hash)],
+                )?;
+                tx.execute(
+                    "INSERT INTO skill_proposal_files(proposal, path, bytes) VALUES ('p1', 'SKILL.md', ?1)",
+                    [b"hello".as_slice()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1, "a preview of another shape is not read");
+        let mut stored = loaded.remove(0);
+        stored.view.preview = vec![crate::ui::api::types::UiDiffLine {
+            kind: "added".into(),
+            text: "+hello".into(),
+            continued: false,
+        }];
+        store.save(&stored).unwrap();
+        let json: String = policy
+            .with_tx(|tx| {
+                Ok(tx.query_row("SELECT view_json FROM skill_proposals", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert!(!json.contains("preview"), "{json}");
+    }
 }

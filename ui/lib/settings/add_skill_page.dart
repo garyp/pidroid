@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import 'settings_page.dart';
 import 'skill_review_page.dart';
 
@@ -27,9 +28,12 @@ import 'skill_review_page.dart';
 /// holds no skill, the folders that do are listed to pick from. Nothing is written before the
 /// review's Turn on. Pops `true` once the skill is on.
 class AddSkillPage extends StatefulWidget {
-  const AddSkillPage({super.key, required this.gateway});
+  const AddSkillPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+
+  /// For the review's diff screen.
+  final Host host;
 
   @override
   State<AddSkillPage> createState() => _AddSkillPageState();
@@ -75,6 +79,7 @@ class _AddSkillPageState extends State<AddSkillPage> {
           MaterialPageRoute(
             builder: (_) => SkillReviewPage(
               gateway: widget.gateway,
+              host: widget.host,
               review: review,
               imported: true,
             ),
