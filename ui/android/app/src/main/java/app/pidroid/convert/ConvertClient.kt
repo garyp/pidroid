@@ -15,8 +15,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import android.util.Log
-import app.pidroid.trusted.ProcessFacts
 import app.pidroid.DebugHooks
+import app.pidroid.trusted.ProcessFacts
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
