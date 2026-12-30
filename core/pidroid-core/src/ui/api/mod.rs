@@ -165,6 +165,8 @@ impl From<AppError> for UiError {
                 | SkillsError::NotFound(_)
                 | SkillsError::NotASkill(_)
                 | SkillsError::ChangedWhileReviewing
+                | SkillsError::ProposalChanged
+                | SkillsError::StillComparing
                 | SkillsError::NotImportable(_)
                 | SkillsError::PackageRefused(_)
                 | SkillsError::Fetch(_),

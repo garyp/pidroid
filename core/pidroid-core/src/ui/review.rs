@@ -21,7 +21,7 @@ const TRUST_WARNING: &str =
 
 /// The answer for a review that is no longer the one the user saw.
 const GONE: &str = "That proposal was already answered or replaced.";
-const CHANGED: &str = "This proposal changed since you saw it. Look at it again.";
+pub(crate) const CHANGED: &str = "This proposal changed since you saw it. Look at it again.";
 
 fn line(text: impl Into<String>) -> UiReviewLine {
     UiReviewLine {

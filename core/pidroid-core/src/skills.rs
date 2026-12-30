@@ -77,6 +77,7 @@ use tokio::sync::watch;
 use crate::broker::capability::card_unsafe;
 use crate::broker::capability::FsOp;
 use crate::ext::manifest::{is_name, is_version};
+use crate::ext::proposal::CardDiff;
 use crate::ext::proposal::CardSkill;
 use crate::ext::snapshot::EXTENSION_RULES;
 use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
@@ -307,6 +308,12 @@ pub enum SkillsError {
     /// [`Skills::approve_review`]: the files differ from the ones the review showed.
     #[error("Changed while reviewing; review again")]
     ChangedWhileReviewing,
+    /// [`Skills::answer_proposal`]: the installed skill is not the one the card compared with.
+    #[error("{}", crate::ui::review::CHANGED)]
+    ProposalChanged,
+    /// [`Skills::answer_proposal`]: the card has no diff yet.
+    #[error("PiDroid is still comparing this skill. Try Add again in a moment.")]
+    StillComparing,
     /// [`Skills::import`]: neither a skill nor a Pi package (plan 2f Copy, "Refusals").
     #[error("Not a skill or Pi package: {0}")]
     NotImportable(String),
@@ -1191,6 +1198,12 @@ pub struct Skills {
     /// waits for the second before it reads the draft.
     #[cfg(feature = "test-hooks")]
     hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// Test-only: run once, when [`Skills::review_fetched`] has read the installed skill.
+    #[cfg(test)]
+    after_current_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: the proposed skill whose comparison panics.
+    #[cfg(test)]
+    compare_panics: Mutex<Option<String>>,
     /// The installed extensions, whose active versions' skills are listed (plan 2d Task 7;
     /// [`Skills::attach_extensions`]). None: no extension skills.
     extensions: OnceLock<Arc<ExtensionStore>>,
@@ -1220,8 +1233,8 @@ struct Staged {
     replaces: bool,
     /// Where `snapshot` came from, when from a git URL.
     source: Option<SkillSource>,
-    /// The installed files the review compared with: Turn on is refused when they are no
-    /// longer these.
+    /// The installed files the review or proposal card compared with: Turn on and Add are
+    /// refused when they are no longer these.
     base: Option<[u8; 32]>,
     /// The diff an import's review shows (`review::diff`), when it shows one.
     diff: Option<String>,
@@ -1240,6 +1253,21 @@ struct StagedPackage {
     skills: Vec<(String, Snapshot, [u8; 32])>,
     /// Name and text.
     prompts: Vec<(String, String)>,
+}
+
+fn no_longer_waiting() -> SkillsError {
+    SkillsError::NotFound("This proposal is no longer waiting".into())
+}
+
+/// Refuses a proposal of `name` when [`MAX_PENDING_PROPOSALS`] of other names wait.
+fn room_for(waiting: &[(UiSkillProposal, Staged)], name: &str) -> Result<(), String> {
+    if waiting.iter().filter(|(p, _)| p.name != name).count() < MAX_PENDING_PROPOSALS {
+        return Ok(());
+    }
+    Err(format!(
+        "LimitExceeded: at most {MAX_PENDING_PROPOSALS} skill proposals may wait for an answer; ask the user to \
+         answer one first"
+    ))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1267,6 +1295,10 @@ impl Skills {
             proposal_changes: watch::Sender::new(0),
             #[cfg(feature = "test-hooks")]
             hold: Mutex::new(None),
+            #[cfg(test)]
+            after_current_read: Mutex::new(None),
+            #[cfg(test)]
+            compare_panics: Mutex::new(None),
             extensions: OnceLock::new(),
             ext_skills: Mutex::new(HashMap::new()),
         }))
@@ -1327,11 +1359,7 @@ impl Skills {
         let _ = self.kept.set(kept);
         if !to_compare.is_empty() {
             let skills = self.clone();
-            tokio::task::spawn_blocking(move || {
-                for (id, compares) in to_compare {
-                    skills.compare_proposal(&id, compares);
-                }
-            });
+            tokio::task::spawn_blocking(move || skills.compare_all(to_compare));
         }
     }
 
@@ -1663,6 +1691,10 @@ impl Skills {
             .then(|| read_with(&target, &SKILL_RULES).ok())
             .flatten();
         let base = current.as_ref().map(Snapshot::digest);
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.after_current_read).take() {
+            hook();
+        }
         if updating.is_some() && base == Some(hash) {
             let _one = lock(&self.writing);
             let mut record = lock(&self.record);
@@ -1683,7 +1715,7 @@ impl Skills {
         review.origin = Some(source.view());
         let mut shown = None;
         if replaces {
-            let card = self.import_card_diff(&name, &snapshot);
+            let card = self.import_card_diff(&name, current.as_ref().map(|s| &s.files), &snapshot);
             review.preview = diff::preview(&card);
             review.diff_rows = diff::count(card.rows);
             review.diff_unreadable = diff::count(card.unreadable.len() as u64);
@@ -2032,6 +2064,11 @@ impl Skills {
     /// away since it was staged). Turn on and Add share it.
     fn write_and_record(&self, staged: Staged) -> Result<(), SkillsError> {
         let _one = lock(&self.writing);
+        self.write_and_record_locked(staged)
+    }
+
+    /// [`Skills::write_and_record`], with `writing` held.
+    fn write_and_record_locked(&self, staged: Staged) -> Result<(), SkillsError> {
         let path = match &staged.key {
             SkillKey::User(dir) => self.user_root().join(dir),
             SkillKey::Ext { extension, skill } => {
@@ -2156,10 +2193,28 @@ impl Skills {
                 "{path}/SKILL.md: description exceeds {MAX_DESCRIPTION_CHARS} characters ({len})"
             ));
         }
+        // Refused before anything is compared.
+        room_for(&lock(&self.proposals), name)?;
+        let installed = self.installed(name);
+        let card = self.proposal_card_diff(name, &installed, true, &snapshot);
+        let digest = card.digest.clone();
+        let staged = self.stage_proposal(name, snapshot, &installed, card);
+        if staged.is_err() {
+            self.remove_unused_spool(&digest);
+        }
+        staged
+    }
+
+    /// Stores and lists the proposal of `snapshot`, whose diff against `installed` is `card`.
+    fn stage_proposal(
+        &self,
+        name: &str,
+        snapshot: Snapshot,
+        installed: &diff::Installed,
+        card: CardDiff,
+    ) -> Result<UiSkillProposal, String> {
         let hash = snapshot.digest();
-        let target = self.user_root().join(name);
-        let replaces = std::fs::symlink_metadata(&target).is_ok();
-        let card = self.proposal_card_diff(name, replaces, &snapshot);
+        let replaces = installed.there;
         let review = review_view(name, &snapshot, hash, replaces);
         let mut id = [0u8; 12];
         getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
@@ -2185,17 +2240,13 @@ impl Skills {
             hash,
             replaces,
             source: None,
-            base: None,
+            base: installed.digest(),
             diff: None,
         };
         {
             let mut list = lock(&self.proposals);
-            if list.iter().filter(|(p, _)| p.name != name).count() >= MAX_PENDING_PROPOSALS {
-                return Err(format!(
-                    "LimitExceeded: at most {MAX_PENDING_PROPOSALS} skill proposals may wait for \
-                     an answer; ask the user to answer one first"
-                ));
-            }
+            // Again: others may have been staged while this one was compared.
+            room_for(&list, name)?;
             // Stored before it shows, in place of an earlier proposal of the name.
             if let Some(kept) = self.kept.get() {
                 let stored = proposal_store::Stored {
@@ -2238,25 +2289,65 @@ impl Skills {
     /// The user's answer to proposal `id` in the Inbox (trusted UI only; used once): `add`
     /// writes its snapshot, reads it back and records it reviewed and on ([`Skills::write_and_record`],
     /// as Turn on does for an import); otherwise it is dropped and nothing is written.
-    /// [`SkillsError::NotFound`] when it is no longer waiting (answered or replaced).
+    /// [`SkillsError::NotFound`] when it is no longer waiting (answered or replaced). Add is refused, and the
+    /// proposal stays, while its diff is being made ([`SkillsError::StillComparing`]) and when the installed skill
+    /// is not the one the diff compared with ([`SkillsError::ProposalChanged`], after which the card shows the diff
+    /// against it).
     pub fn answer_proposal(&self, id: &str, add: bool) -> Result<(), SkillsError> {
-        let staged = {
-            let mut list = lock(&self.proposals);
-            let at = list.iter().position(|(p, _)| p.id == id).ok_or_else(|| {
-                SkillsError::NotFound("This proposal is no longer waiting".into())
-            })?;
-            let (view, staged) = list.remove(at);
-            self.remove_spool(&view.diff_digest);
-            staged
+        if !add {
+            self.take_proposal(id)?;
+            self.forget_proposal(id);
+            return Ok(());
+        }
+        let writing = lock(&self.writing);
+        let (name, snapshot, seen) = {
+            let list = lock(&self.proposals);
+            let (view, staged) = list
+                .iter()
+                .find(|(p, _)| p.id == id)
+                .ok_or_else(no_longer_waiting)?;
+            if view.diff_digest.is_empty() {
+                return Err(SkillsError::StillComparing);
+            }
+            let seen = (staged.replaces, staged.base);
+            (view.name.clone(), staged.snapshot.clone(), seen)
         };
+        let installed = self.installed(&name);
+        if (installed.there, installed.digest()) != seen {
+            drop(writing);
+            if let Some(snapshot) = snapshot {
+                let compares = installed.digest() != Some(snapshot.digest());
+                let card = self.proposal_card_diff(&name, &installed, compares, &snapshot);
+                self.put_on_card(id, &card, &installed);
+            }
+            return Err(SkillsError::ProposalChanged);
+        }
+        let staged = self.take_proposal(id)?;
+        let written = self.write_and_record_locked(staged);
+        self.forget_proposal(id);
+        written
+    }
+
+    /// Takes proposal `id` off the list, with its spool.
+    fn take_proposal(&self, id: &str) -> Result<Staged, SkillsError> {
+        let (view, staged) = {
+            let mut list = lock(&self.proposals);
+            let at = list
+                .iter()
+                .position(|(p, _)| p.id == id)
+                .ok_or_else(no_longer_waiting)?;
+            list.remove(at)
+        };
+        self.remove_spool(&view.diff_digest);
         self.proposal_changes.send_modify(|n| *n += 1);
-        if add {
-            let written = self.write_and_record(staged);
-            self.forget_proposal(id);
-            written
-        } else {
-            self.forget_proposal(id);
-            Ok(())
+        Ok(staged)
+    }
+
+    /// Removes the spool named `digest` unless a waiting proposal shows it.
+    fn remove_unused_spool(&self, digest: &str) {
+        let list = lock(&self.proposals);
+        if !list.iter().any(|(p, _)| p.diff_digest == digest) {
+            self.remove_spool(digest);
         }
     }
 

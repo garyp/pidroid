@@ -416,22 +416,27 @@ pub(crate) fn card_diff(
         },
         Err(e) => {
             log::warn!(target: "pidroid::review", "spooling a diff: {e}");
-            let paths: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
-            CardDiff {
-                preview: vec![CardRow {
-                    kind: "context".into(),
-                    text: NOT_STORED.into(),
-                    continued: false,
-                }],
-                rows: 1,
-                digest: diff::digest_of(note, old, new),
-                unreadable: paths
-                    .into_iter()
-                    .filter(|p| old.get(*p) != new.get(*p))
-                    .map(|p| clean(p))
-                    .collect(),
-            }
+            unshown(note, old, new)
         }
+    }
+}
+
+/// The card of a diff that cannot be shown: a row saying so, and every changed file unreadable.
+pub(crate) fn unshown(note: Option<&str>, old: &diff::Files, new: &diff::Files) -> CardDiff {
+    let paths: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    CardDiff {
+        preview: vec![CardRow {
+            kind: "context".into(),
+            text: NOT_STORED.into(),
+            continued: false,
+        }],
+        rows: 1,
+        digest: diff::digest_of(note, old, new),
+        unreadable: paths
+            .into_iter()
+            .filter(|p| old.get(*p) != new.get(*p))
+            .map(|p| clean(p))
+            .collect(),
     }
 }
 

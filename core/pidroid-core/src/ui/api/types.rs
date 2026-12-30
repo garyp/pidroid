@@ -933,7 +933,8 @@ pub struct UiSkillProposal {
     /// Every file, in path order.
     pub files: Vec<UiSkillFile>,
     /// The first rows of the diff from the skill now at `/files/skills/<name>` (or of the new files, whole).
-    #[serde(default)]
+    // Not stored: each start compares a stored proposal again, and a row must not depend on [`UiDiffLine`]'s shape.
+    #[serde(skip)]
     pub preview: Vec<UiDiffLine>,
     /// The rows of the whole diff; more than `preview` holds when there is more to page.
     #[serde(default)]
