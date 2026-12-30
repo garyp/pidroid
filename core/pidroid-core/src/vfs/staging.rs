@@ -140,7 +140,7 @@ impl Vfs {
         }
     }
 
-    /// `file` if it is a file that can be read by offset, else a copy of its content that has no name.
+    /// `file` if it is a file that can be read by offset, else a copy of its content that has no name. It is at its start.
     pub(super) fn seekable(
         &self,
         what: &str,
@@ -159,7 +159,11 @@ impl Vfs {
                 format!("{what}: the file ended early"),
             ));
         }
-        staged.file.try_clone().map_err(|e| FsError::io(what, &e))
+        // The clone shares the position, which the copy left at the end.
+        staged
+            .rewind()
+            .and_then(|()| staged.file.try_clone())
+            .map_err(|e| FsError::io(what, &e))
     }
 
     /// Moves the marked `staged`, the new content of the document `vfs`, to a free name in `/workspace/recovered`, and
