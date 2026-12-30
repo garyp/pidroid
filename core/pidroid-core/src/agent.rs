@@ -46,6 +46,7 @@
 //! [`AgentConfig::storage_backoff`]`[attempt - 1]`. Calls made meanwhile wait for the outcome;
 //! once [`AgentState::Terminal`], every call fails with [`AgentError::Terminal`].
 
+use jiff::tz::TimeZone;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -3649,8 +3650,8 @@ impl Agent {
     }
 
     /// Takes the user's answer to dialog `n` of extension run or tool call `run_id` (spec §5.6): `answer` is the
-    /// tapped component's action (its `name` and `context` go to the handler; what else it holds is kept with the
-    /// dialog), `None` a dismissal. Only the dialog its conversation shows takes one
+    /// tapped component's action (its `name` and `context` go to the handler; its `sourceComponentId` has to name a button of
+    /// the dialog and is kept with it), `None` a dismissal. Only the dialog its conversation shows takes one
     /// ([`crate::ui_runs::RunRoutes::answer_input`]); any other is `Ok(false)` and nothing is
     /// sent. The answer is stored first, then the runtime signals the run's task ([`end_dialog`]), which wakes and
     /// reruns its handler. A runtime that says it did not take the answer leaves the dialog waiting again, with its
@@ -3677,11 +3678,21 @@ impl Agent {
                 .into());
             }
         }
-        let stored = answer.cloned().unwrap_or(Value::Null);
-        if runs.answer_input(run_id, n, &stored)?.is_err() {
+        if let Some(answer) = answer {
+            let button = answer["sourceComponentId"].as_str().unwrap_or_default();
+            if !runs.has_button(run_id, n, button)? {
+                return Err(
+                    ExtError::Invalid("That button isn't part of the question.".into()).into(),
+                );
+            }
+        }
+        let at_ms = self.broker().clock().now_ms();
+        let zone = self.broker().clock().zone();
+        if runs.answer_input(run_id, n, answer, at_ms, &zone)?.is_err() {
             return Ok(false);
         }
-        let end = DialogEnd::of(stored);
+        let at_ms = i64::try_from(at_ms).unwrap_or(i64::MAX);
+        let end = DialogEnd::of(answer.cloned(), at_ms, zone);
         let told = end_dialog(self.broker(), run_id, n, &end, false, |args| {
             self.call("answerRun", args)
         })
@@ -5689,30 +5700,38 @@ async fn sweep_tool_dialogs(settings: &Settings, parts: &Parts) -> Vec<String> {
 }
 
 /// How a dialog ends for the run or call that shows it.
-enum DialogEnd {
-    /// The user tapped: the stored answer.
-    Answered(Value),
+pub(crate) enum DialogEnd {
+    /// The user tapped a button, whose action this is, with the device in time zone `zone`.
+    Answered {
+        action: Value,
+        at_ms: i64,
+        zone: TimeZone,
+    },
     /// The user dismissed it.
-    Dismissed,
+    Dismissed { at_ms: i64 },
     /// Nothing can answer it: its extension was turned off or replaced, or a restore dropped it. The run is told
     /// what a dismissal tells it, but the user did not dismiss it.
     Lost,
 }
 
 impl DialogEnd {
-    /// The user's stored answer (`null`: dismissed).
-    fn of(answer: Value) -> Self {
-        match answer {
-            Value::Null => Self::Dismissed,
-            answer => Self::Answered(answer),
+    /// The user's answer at `at_ms` in `zone` (`None`: dismissed).
+    fn of(action: Option<Value>, at_ms: i64, zone: TimeZone) -> Self {
+        match action {
+            None => Self::Dismissed { at_ms },
+            Some(action) => Self::Answered {
+                action,
+                at_ms,
+                zone,
+            },
         }
     }
 
     /// What the run's handler gets.
     fn action(&self) -> Value {
         match self {
-            Self::Answered(a) => json!({"name": a["name"], "context": a["context"]}),
-            Self::Dismissed | Self::Lost => Value::Null,
+            Self::Answered { action: a, .. } => json!({"name": a["name"], "context": a["context"]}),
+            Self::Dismissed { .. } | Self::Lost => Value::Null,
         }
     }
 }
@@ -5725,11 +5744,10 @@ mod dialog_end_tests {
     fn a_run_is_told_the_name_and_context_only() {
         let tap = json!({"name": "ok", "context": {"a": 1}, "sourceComponentId": "send"});
         assert_eq!(
-            DialogEnd::of(tap).action(),
+            DialogEnd::of(Some(tap), 1, TimeZone::UTC).action(),
             json!({"name": "ok", "context": {"a": 1}})
         );
-        assert!(matches!(DialogEnd::of(Value::Null), DialogEnd::Dismissed));
-        assert_eq!(DialogEnd::Dismissed.action(), Value::Null);
+        assert_eq!(DialogEnd::of(None, 1, TimeZone::UTC).action(), Value::Null);
         assert_eq!(DialogEnd::Lost.action(), Value::Null);
     }
 }
@@ -5738,6 +5756,9 @@ mod dialog_end_tests {
 /// Until then its ask keeps the surface and the answer, so that telling the runtime again is always possible. A task
 /// that ended meanwhile is forgotten. An error of the live runtime means that it stored nothing. The runtime waits for
 /// the model of the task's conversation as for an approval ([`deliver_answer`]), unless `model_awaited`.
+/// With the answer goes what the chat keeps of the dialog ([`RunRoutes::exchange`]).
+///
+/// [`RunRoutes::exchange`]: crate::ui_runs::RunRoutes::exchange
 async fn end_dialog<Fut>(
     broker: &Broker,
     task_id: &str,
@@ -5749,7 +5770,15 @@ async fn end_dialog<Fut>(
 where
     Fut: Future<Output = Result<Value, AgentError>>,
 {
-    let v = call(json!([task_id, n, end.action(), model_awaited])).await?;
+    // The answer matters more than its trace in the chat: it goes also when that cannot be written.
+    let exchange = broker
+        .runs()
+        .exchange(task_id, n, end)
+        .unwrap_or_else(|e| {
+            log::error!(target: "pidroid::agent", "dialog {n} of {task_id} leaves no entry in the chat: {e}");
+            None
+        });
+    let v = call(json!([task_id, n, end.action(), model_awaited, exchange])).await?;
     match v.as_str() {
         Some("delivered" | "duplicate") => {}
         Some("closed" | "not_found") => {
@@ -5826,7 +5855,7 @@ async fn deliver_dialogs(
     model_awaited: bool,
 ) {
     futures::future::join_all(dialogs.iter().map(|d| async move {
-        let end = DialogEnd::of(d.answer.clone());
+        let end = DialogEnd::of(d.action.clone(), d.at_ms, d.zone.clone());
         tell_dialog(settings, parts, &d.task_id, d.n, &end, model_awaited).await;
     }))
     .await;

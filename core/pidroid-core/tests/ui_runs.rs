@@ -17,7 +17,7 @@ use common::{inline, install, script, test_config, within, Answers};
 use pidroid_core::agent::{BootGate, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Defaults;
-use pidroid_core::broker::{ApprovalAnswer, Broker, GrantScope, ManualClock};
+use pidroid_core::broker::{ApprovalAnswer, Broker, Clock, GrantScope, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtTools, ExtensionStore};
 use pidroid_core::policy::PolicyStore;
@@ -718,7 +718,9 @@ async fn answer_after_agent_close_resumes_run() {
         app.answer_custom_input(
             &first.run_id,
             1,
-            Some(json!({"name": "select", "context": {"index": 1}})),
+            Some(
+                json!({"name": "select", "context": {"index": 1}, "sourceComponentId": "option_1"}),
+            ),
         ),
     )
     .await
@@ -731,7 +733,7 @@ async fn answer_after_agent_close_resumes_run() {
         .answer_custom_input(
             &first.run_id,
             1,
-            Some(json!({"name": "select", "context": {}})),
+            Some(json!({"name": "select", "context": {}, "sourceComponentId": "option_1"})),
         )
         .await
         .unwrap_err();
@@ -746,7 +748,7 @@ async fn answer_after_agent_close_resumes_run() {
         app.answer_custom_input(
             &second.run_id,
             2,
-            Some(json!({"name": "submit", "context": {"value": "Ann"}})),
+            Some(json!({"name": "submit", "context": {"value": "Ann"}, "sourceComponentId": "ok"})),
         ),
     )
     .await
@@ -865,13 +867,14 @@ async fn second_dialog_queues() {
     .await;
     // A tap inside the custom input answers it.
     let key = format!("custom:{b_id}:1");
+    let select = |index: u32| {
+        let mut tap = action(&key, "select", json!({"index": index}));
+        tap["action"]["sourceComponentId"] = json!(format!("option_{index}"));
+        tap
+    };
     let out = within(
         "tap",
-        app.submit_ui_message(msg(
-            &key,
-            Some(FIRST),
-            &action(&key, "select", json!({"index": 0})),
-        )),
+        app.submit_ui_message(msg(&key, Some(FIRST), &select(0))),
     )
     .await
     .unwrap();
@@ -880,11 +883,7 @@ async fn second_dialog_queues() {
     assert_eq!(next.run_id, a.run_id);
     // A stale tap is dropped.
     let out = app
-        .submit_ui_message(msg(
-            &key,
-            Some(FIRST),
-            &action(&key, "select", json!({"index": 1})),
-        ))
+        .submit_ui_message(msg(&key, Some(FIRST), &select(1)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
@@ -1674,8 +1673,15 @@ async fn told(server: &ScriptedServer) -> String {
     String::from_utf8_lossy(&server.requests()[1].body).into_owned()
 }
 
+/// A tap on option `index` of `ask_user`'s dialog.
 fn choose(index: u32) -> Option<Value> {
-    Some(json!({"name": "choose", "context": {"index": index}}))
+    let button = format!("option_{index}");
+    Some(json!({"name": "choose", "context": {"index": index}, "sourceComponentId": button}))
+}
+
+/// A tap on the button of `quiz`'s dialog.
+fn go() -> Option<Value> {
+    Some(json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "root"}))
 }
 
 /// The dialog waits across a restart of the whole app, and its answer reaches the model.
@@ -1729,7 +1735,9 @@ async fn ask_user_is_answered_after_a_restart() {
 async fn ask_user_takes_typed_text_and_a_cancel() {
     for (answer, told_text) in [
         (
-            Some(json!({"name": "send", "context": {"value": " blue "}})),
+            Some(
+                json!({"name": "send", "context": {"value": " blue "}, "sourceComponentId": "send"}),
+            ),
             "The user answered: blue",
         ),
         (None, "The user dismissed the question."),
@@ -1839,12 +1847,9 @@ async fn an_installed_extension_s_dialog_names_it() {
     let dialog = asked(dir.path(), &app).await;
     assert_eq!(dialog.ext, "quiz");
     assert_eq!(dialog.asker, "Assistant (quiz extension)");
-    within(
-        "answer",
-        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
-    )
-    .await
-    .unwrap();
+    within("answer", app.answer_custom_input(&dialog.run_id, 1, go()))
+        .await
+        .unwrap();
     assert!(told(&server).await.contains("picked 1"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -1903,7 +1908,7 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     within("the held re-test", gate.reached.notified()).await;
 
     let early = app
-        .answer_custom_input(&dialog.run_id, 1, choose(1))
+        .answer_custom_input(&dialog.run_id, 1, go())
         .await
         .unwrap_err();
     assert_eq!(
@@ -1914,7 +1919,7 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
 
     gate.release.notify_one();
     within("the re-test", async {
-        while let Err(e) = app.answer_custom_input(&dialog.run_id, 1, choose(1)).await {
+        while let Err(e) = app.answer_custom_input(&dialog.run_id, 1, go()).await {
             assert!(e.to_string().contains("loaded yet"), "{e}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1924,6 +1929,9 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The time of the answers of [`answer_stored`].
+const ANSWERED_MS: i64 = 1_798_000_000_000;
+
 /// Stores `answer` to the dialog shown as a process that died before it told the runtime leaves it (no agent
 /// running).
 fn answer_stored(dir: &Path, answer: &Value) {
@@ -1931,7 +1939,7 @@ fn answer_stored(dir: &Path, answer: &Value) {
     let n = c
         .execute(
             "UPDATE asks SET state = 'answered', answer_json = ?1 WHERE kind = 'dialog'",
-            [answer.to_string()],
+            [json!({"action": answer, "atMs": ANSWERED_MS, "zone": "UTC"}).to_string()],
         )
         .unwrap();
     assert_eq!(n, 1);
@@ -1959,7 +1967,7 @@ async fn no_asks(dir: &Path) {
 async fn a_stored_answer_is_delivered_at_the_next_start() {
     for (answer, told_text) in [
         (
-            json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option-1"}),
+            json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option_1"}),
             "The user answered: green",
         ),
         (Value::Null, "The user dismissed the question."),
@@ -1976,7 +1984,7 @@ async fn a_stored_answer_is_delivered_at_the_next_start() {
         let app = running(dir.path(), &server).await;
         let got = told(&server).await;
         assert!(got.contains(told_text), "{got}");
-        assert!(!got.contains("option-1"), "{got}");
+        assert!(!got.contains("option_1"), "{got}");
         no_asks(dir.path()).await;
         within("shutdown", app.shutdown()).await.unwrap();
         drop(app);
@@ -2007,8 +2015,13 @@ async fn an_answer_delivered_before_the_process_died_changes_nothing() {
         .unwrap()
         .execute(
             "INSERT INTO asks(id, kind, state, task_id, conversation, surface_json, answer_json) \
-             VALUES (?1 || ':1', 'dialog', 'answered', ?1, ?2, '{}', '{\"name\":\"late\",\"context\":{}}')",
-            [first.run_id.as_str(), FIRST],
+             VALUES (?1 || ':1', 'dialog', 'answered', ?1, ?2, '{}', ?3)",
+            [
+                first.run_id.as_str(),
+                FIRST,
+                &json!({"action": {"name": "late", "context": {}}, "atMs": ANSWERED_MS, "zone": "UTC"})
+                    .to_string(),
+            ],
         )
         .unwrap();
 
@@ -2033,7 +2046,7 @@ async fn a_stored_answer_waits_for_its_extension() {
     asked(dir.path(), &app).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    answer_stored(dir.path(), &choose(1).unwrap());
+    answer_stored(dir.path(), &go().unwrap());
     set_tests_stamp(dir.path(), "quiz", "old");
     let gate = BootGate::default();
     let mut cfg = test_config(dir.path(), &server.origin());
@@ -2062,7 +2075,7 @@ async fn a_stored_answer_to_a_turned_off_extension_is_lost() {
     asked(dir.path(), &app).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    answer_stored(dir.path(), &choose(1).unwrap());
+    answer_stored(dir.path(), &go().unwrap());
     rusqlite::Connection::open(policy_db(dir.path()))
         .unwrap()
         .execute("UPDATE extensions SET active = 0", [])
@@ -2084,9 +2097,13 @@ async fn an_answer_the_runtime_refuses_leaves_the_dialog_waiting() {
     let refused = within(
         "the refused answer",
         app.with_agent(async |a| {
-            a.answer_custom_input(&dialog.run_id, 1, Some(&json!({"context": {}})))
-                .await
-                .map_err(|e| e.to_string())
+            a.answer_custom_input(
+                &dialog.run_id,
+                1,
+                Some(&json!({"context": {}, "sourceComponentId": "send"})),
+            )
+            .await
+            .map_err(|e| e.to_string())
         }),
     )
     .await
@@ -2098,6 +2115,38 @@ async fn an_answer_the_runtime_refuses_leaves_the_dialog_waiting() {
         "{refused:?}"
     );
     assert_eq!(shown(dir.path()), Some(dialog.clone()));
+    within(
+        "answer",
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("The user answered: green"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An answer says which button was tapped, and one that names none of the dialog's is not taken.
+#[tokio::test]
+async fn an_answer_from_no_button_is_refused() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let dialog = asked(dir.path(), &app).await;
+    for id in [Value::Null, json!("nothing"), json!("question")] {
+        let answer = json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": id});
+        let refused = within(
+            "the refused answer",
+            app.answer_custom_input(&dialog.run_id, 1, Some(answer)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "That button isn't part of the question.",
+            "{id}"
+        );
+        assert_eq!(shown(dir.path()), Some(dialog.clone()), "{id}");
+    }
     within(
         "answer",
         app.answer_custom_input(&dialog.run_id, 1, choose(1)),
@@ -2161,11 +2210,7 @@ async fn a_2_5_0_dialog_is_answered_after_the_update() {
 /// A script's call of `ask_user` asks and gets the answer.
 #[tokio::test]
 async fn ask_user_from_codemode() {
-    let server = calling(&[(
-        "codemode",
-        json!({"code": "const r = await tools.ask_user({question: \"Which colour?\", options: [\"red\", \"green\"]}); text(r);"}),
-    )])
-    .await;
+    let server = calling(&[asking_script()]).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let dialog = asked(dir.path(), &app).await;
@@ -2229,6 +2274,353 @@ async fn parallel_dialogs_are_answered_one_at_a_time() {
     assert!(got.contains("The user answered: red"), "{got}");
     assert!(got.contains("The user answered: large"), "{got}");
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- The question and its answer in the transcript ----
+
+/// The entries that tell a question and its answer, oldest first, as `harness.db` stores them.
+fn exchange_entries(dir: &Path) -> Vec<Value> {
+    let c = rusqlite::Connection::open(dir.join("db/harness.db")).unwrap();
+    let mut stmt = c
+        .prepare(
+            "SELECT record FROM entries WHERE json_extract(record, '$.kind') = 'pidroid.exchange' \
+             ORDER BY id",
+        )
+        .unwrap();
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    rows.map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+        .collect()
+}
+
+/// The data of the one exchange entry, checked to be the core's own and in the first conversation.
+fn one_exchange(dir: &Path) -> Value {
+    let entries = exchange_entries(dir);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entry = &entries[0];
+    assert_eq!(entry["conversationId"].to_string(), FIRST, "{entry}");
+    assert!(entry.get("byTaskId").is_none(), "{entry}");
+    assert!(entry.get("model").is_none(), "{entry}");
+    entry["data"].clone()
+}
+
+/// `exchange` without its time, which has to be about now.
+fn just_now(mut exchange: Value) -> Value {
+    let at = exchange.as_object_mut().unwrap().remove("atMs");
+    let now = i64::try_from(SystemClock.now_ms()).unwrap();
+    let at = at.and_then(|at| at.as_i64()).unwrap();
+    assert!((now - 120_000..=now).contains(&at), "{at}");
+    exchange
+}
+
+/// A script that calls `ask_user`.
+fn asking_script() -> (&'static str, Value) {
+    let code = "const r = await tools.ask_user({question: \"Which colour?\", options: [\"red\", \"green\"]}); text(r);";
+    ("codemode", json!({ "code": code }))
+}
+
+/// Whichever tool asked, the question and the answer become one entry in the chat, and the model gets the answer
+/// once, in the tool's result.
+#[tokio::test]
+async fn an_answered_question_leaves_one_entry() {
+    let ask = json!({"question": "Which colour?", "options": ["red", "green"]});
+    for (call, answer, asker, question, button, result) in [
+        (
+            ("ask_user", ask),
+            choose(1),
+            "Assistant",
+            "Which colour?",
+            "green",
+            "The user answered: green",
+        ),
+        (
+            asking_script(),
+            choose(1),
+            "Assistant",
+            "Which colour?",
+            "green",
+            "The user answered: green",
+        ),
+        (
+            ("quiz", json!({})),
+            go(),
+            "Assistant (quiz extension)",
+            "Asked a question",
+            "Go",
+            "picked 1",
+        ),
+    ] {
+        let tool = call.0;
+        let server = calling(&[call]).await;
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &[quiz()]);
+        let app = running(dir.path(), &server).await;
+        let dialog = asked(dir.path(), &app).await;
+        assert!(exchange_entries(dir.path()).is_empty(), "{tool}");
+        within("answer", app.answer_custom_input(&dialog.run_id, 1, answer))
+            .await
+            .unwrap();
+        let got = told(&server).await;
+        assert_eq!(got.matches(result).count(), 1, "{tool}: {got}");
+        assert!(!got.contains("pidroid.exchange"), "{tool}: {got}");
+        within("shutdown", app.shutdown()).await.unwrap();
+        assert_eq!(
+            just_now(one_exchange(dir.path())),
+            json!({"asker": asker, "question": question, "answer": {"fields": [], "button": button}}),
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_dismissed_question_leaves_an_entry_without_an_answer() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let dialog = asked(dir.path(), &app).await;
+    within("dismiss", app.answer_custom_input(&dialog.run_id, 1, None))
+        .await
+        .unwrap();
+    told(&server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(
+        just_now(one_exchange(dir.path())),
+        json!({"asker": "Assistant", "question": "Which colour?"})
+    );
+}
+
+/// The process died between the tap and the delivery: the entry has the time of the tap, and later starts add none.
+#[tokio::test]
+async fn a_stored_answer_leaves_one_entry_at_the_next_start() {
+    for (answer, want) in [
+        (
+            choose(1).unwrap(),
+            json!({"asker": "Assistant", "question": "Which colour?", "atMs": ANSWERED_MS,
+                   "answer": {"fields": [], "button": "green"}}),
+        ),
+        (
+            Value::Null,
+            json!({"asker": "Assistant", "question": "Which colour?", "atMs": ANSWERED_MS}),
+        ),
+    ] {
+        let server = asking_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = running(dir.path(), &server).await;
+        asked(dir.path(), &app).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+        drop(app);
+        answer_stored(dir.path(), &answer);
+        for _ in 0..2 {
+            let app = running(dir.path(), &server).await;
+            told(&server).await;
+            no_asks(dir.path()).await;
+            within("shutdown", app.shutdown()).await.unwrap();
+            assert_eq!(one_exchange(dir.path()), want);
+        }
+    }
+}
+
+/// An answer whose surface cannot be read still reaches the call; only the entry is missing.
+#[tokio::test]
+async fn an_unreadable_question_is_answered_without_an_entry() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    answer_stored(dir.path(), &choose(1).unwrap());
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute("UPDATE asks SET surface_json = '{}'", [])
+        .unwrap();
+    let app = running(dir.path(), &server).await;
+    assert!(told(&server).await.contains("The user answered: green"));
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(exchange_entries(dir.path()).is_empty());
+}
+
+/// Two questions asked in one response: each entry has the answer to its own.
+#[tokio::test]
+async fn parallel_questions_keep_their_answers() {
+    let ask =
+        |question: &str, options: [&str; 2]| json!({"question": question, "options": options});
+    let server = calling(&[
+        ("ask_user", ask("Which colour?", ["red", "green"])),
+        ("ask_user", ask("Which size?", ["small", "large"])),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let first = asked(dir.path(), &app).await;
+    within("both waiting", async {
+        while waiting(dir.path()) < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let index = |q: &UiCustomInput| u32::from(q.components_json.contains("Which size?"));
+    within(
+        "first answer",
+        app.answer_custom_input(&first.run_id, 1, choose(index(&first))),
+    )
+    .await
+    .unwrap();
+    let second = shows(dir.path(), 1).await;
+    within(
+        "second answer",
+        app.answer_custom_input(&second.run_id, 1, choose(index(&second))),
+    )
+    .await
+    .unwrap();
+    told(&server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    let mut pairs: Vec<(String, String)> = exchange_entries(dir.path())
+        .iter()
+        .map(|e| {
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            (
+                text(&e["data"]["question"]),
+                text(&e["data"]["answer"]["button"]),
+            )
+        })
+        .collect();
+    pairs.sort();
+    let want = [("Which colour?", "red"), ("Which size?", "large")];
+    assert_eq!(pairs, want.map(|(q, a)| (q.to_owned(), a.to_owned())));
+}
+
+/// Only what the user did to a tool's question is told: not a tap's or a command's dialog, a Stop, or an extension
+/// that was turned off while it asked, whether or not the user had answered by then.
+#[tokio::test]
+async fn nothing_is_left_by_a_command_a_stop_or_a_turned_off_extension() {
+    // An extension's own dialog, answered and dismissed.
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    let tap = json!({"name": "select", "context": {"index": 1}, "sourceComponentId": "option_1"});
+    within(
+        "answer",
+        app.answer_custom_input(&first.run_id, 1, Some(tap)),
+    )
+    .await
+    .unwrap();
+    shows(dir.path(), 2).await;
+    within("dismiss", app.answer_custom_input(&first.run_id, 2, None))
+        .await
+        .unwrap();
+    answered(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(exchange_entries(dir.path()).is_empty(), "a tap's dialog");
+
+    // Stop.
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("stop", app.stop_turn(FIRST)).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(exchange_entries(dir.path()).is_empty(), "a Stop");
+
+    // Turned off while it asks.
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within(
+        "turning it off",
+        app.with_agent_reopened(async |a| a.deactivate("quiz").await),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    told(&server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(exchange_entries(dir.path()).is_empty(), "turned off");
+
+    // Turned off after the answer was stored and before it was delivered.
+    let server = calling(&[("quiz", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[quiz()]);
+    let app = running(dir.path(), &server).await;
+    asked(dir.path(), &app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    answer_stored(dir.path(), &go().unwrap());
+    rusqlite::Connection::open(policy_db(dir.path()))
+        .unwrap()
+        .execute("UPDATE extensions SET active = 0", [])
+        .unwrap();
+    let app = running(dir.path(), &server).await;
+    told(&server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(
+        exchange_entries(dir.path()).is_empty(),
+        "answered, then turned off"
+    );
+}
+
+/// Extension `vault`, whose `vault` tool asks for a password, filled in with an old one.
+fn vault() -> pidroid_core::ext::Snapshot {
+    inline(
+        "vault",
+        r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import { ask } from "pidroid:ui";
+const pw = { "@path": "/pw" };
+const surface = {
+  components: [
+    { id: "root", component: "Column", children: ["why", "echo", "field", "save"] },
+    { id: "why", component: "Text", text: "Unlock the vault" },
+    { id: "echo", component: "Text", text: pw },
+    { id: "field", component: "TextField", label: "Password", variant: "obscured", value: pw },
+    { id: "save", component: "Button", child: "label", action: { event: { name: "save", context: { pw } } } },
+    { id: "label", component: "Text", text: "Save" },
+  ],
+  data: { pw: "old-hunter2" },
+};
+export const E = defineExtension({ name: "vault", tools: [defineTool({
+  name: "vault",
+  description: "Asks",
+  parameters: obj({}),
+  replay: "safe",
+  execute: async (_args, api, context) => {
+    const asked = await ask(surface, {}, api, context);
+    if (asked.park) return asked.park;
+    return { output: [{ type: "text", text: `got ${String(asked.answer?.context.pw).length}` }] };
+  },
+})] });
+"#,
+    )
+}
+
+#[tokio::test]
+async fn a_typed_secret_is_not_in_the_entry() {
+    let server = calling(&[("vault", json!({}))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[vault()]);
+    let app = running(dir.path(), &server).await;
+    let dialog = asked(dir.path(), &app).await;
+    let save =
+        json!({"name": "save", "context": {"pw": "new-hunter2"}, "sourceComponentId": "save"});
+    within(
+        "answer",
+        app.answer_custom_input(&dialog.run_id, 1, Some(save)),
+    )
+    .await
+    .unwrap();
+    // The tool itself gets the value.
+    assert!(told(&server).await.contains("got 11"));
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(
+        just_now(one_exchange(dir.path())),
+        json!({"asker": "Assistant (vault extension)", "question": "Unlock the vault",
+               "answer": {"fields": [{"label": "Password", "value": "entered"}]}})
+    );
 }
 
 /// The `/` sheet lists the commands of the last run before this process's runtime has booted.

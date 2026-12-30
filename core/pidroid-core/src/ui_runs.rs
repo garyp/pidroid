@@ -29,7 +29,8 @@
 //! the agent and the process. A conversation shows one at a time, the oldest request first
 //! ([`read_custom_input`]); the others queue behind it. Rust takes an answer only to the
 //! dialog its conversation shows ([`RunRoutes::answer_input`]), stores it with the dialog, and ends the dialog once
-//! the runtime has the answer, so an answer survives the process too. A run's row, and
+//! the runtime has the answer, so an answer survives the process too. What a tool asked and the user did stays in the
+//! chat, as an entry that the runtime stores with the answer ([`RunRoutes::exchange`]). A run's row, and
 //! its dialogs, go when the run ends, and Rust aborts the runs of an extension that
 //! is turned off or replaced, and a conversation's runs on Stop
 //! ([`crate::agent::Agent::stop_turn`]).
@@ -44,13 +45,17 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use jiff::fmt::temporal::{DateTimeParser, DateTimePrinter};
+use jiff::tz::TimeZone;
 use rusqlite::{params, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 
+use crate::agent::DialogEnd;
 use crate::asks::{self, Refusal};
 use crate::broker::Broker;
+use crate::exchange::{self, Exchange};
 use crate::ext::ExtTools;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
@@ -202,7 +207,21 @@ pub(crate) struct AnsweredInput {
     pub(crate) ext: String,
     pub(crate) version: String,
     pub(crate) kind: CallKind,
-    pub(crate) answer: Value,
+    /// The tapped button's action; `None`: dismissed.
+    pub(crate) action: Option<Value>,
+    /// When the user answered.
+    pub(crate) at_ms: i64,
+    /// The device's time zone when the user answered.
+    pub(crate) zone: TimeZone,
+}
+
+/// An answer as its ask stores it (`asks.answer_json`).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAnswer {
+    action: Option<Value>,
+    at_ms: i64,
+    zone: String,
 }
 
 struct Pending {
@@ -487,8 +506,27 @@ impl RunRoutes {
         })
     }
 
-    /// Stores the user's `answer` (JSON, `null`: dismissed) to dialog `n` of task `task_id`'s run. Refused unless it
-    /// waits and is the one its conversation shows.
+    /// Whether `id` is a button of dialog `n` of task `task_id`'s run, as its surface is stored.
+    pub(crate) fn has_button(&self, task_id: &str, n: u32, id: &str) -> Result<bool, PolicyError> {
+        let surface: Option<String> = self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT surface_json FROM asks WHERE kind = 'dialog' AND id = ?1",
+                    [asks::dialog_id(task_id, n)],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?;
+        let Some(surface) = surface else {
+            return Ok(false);
+        };
+        let surface = stored_json(&surface)?;
+        let components = stored_json(surface["components"].as_str().unwrap_or_default())?;
+        Ok(exchange::is_button(&components, id))
+    }
+
+    /// Stores the user's answer at `at_ms`, with the device in time zone `tz`, to dialog `n` of task `task_id`'s run: the tapped button's `action`, or
+    /// `None` for a dismissal. Refused unless the dialog waits and is the one its conversation shows.
     ///
     /// The watchers are not told: the caller does once it knows whether the runtime took the answer, so that a
     /// refused one leaves the dialog on screen with what the user typed.
@@ -496,16 +534,64 @@ impl RunRoutes {
         &self,
         task_id: &str,
         n: u32,
-        answer: &Value,
+        action: Option<&Value>,
+        at_ms: u64,
+        tz: &TimeZone,
     ) -> Result<Result<(), Refusal>, PolicyError> {
+        // Its IANA name, or the offset of a zone without one.
+        let zone = DateTimePrinter::new()
+            .time_zone_to_string(tz)
+            .unwrap_or_else(|_| "UTC".to_owned());
+        let answer = json!({"action": action, "atMs": at_ms, "zone": zone}).to_string();
         self.policy.with_tx(|tx| {
             asks::answered(
                 tx,
                 asks::Kind::Dialog,
                 &asks::dialog_id(task_id, n),
-                Some(&answer.to_string()),
+                Some(&answer),
             )
         })
+    }
+
+    /// What the chat keeps of dialog `n` of task `task_id`, which ended as `end`: the question and what the user did.
+    /// `None` unless a tool asked it in a conversation and the user answered or dismissed it.
+    pub(crate) fn exchange(
+        &self,
+        task_id: &str,
+        n: u32,
+        end: &DialogEnd,
+    ) -> Result<Option<Exchange>, PolicyError> {
+        let (action, at_ms, tz) = match end {
+            DialogEnd::Answered {
+                action,
+                at_ms,
+                zone,
+            } => (Some(action), *at_ms, zone.clone()),
+            // No answer, so no time to tell.
+            DialogEnd::Dismissed { at_ms } => (None, *at_ms, TimeZone::UTC),
+            DialogEnd::Lost => return Ok(None),
+        };
+        let row: Option<(String, String, String)> = self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT a.surface_json, r.ext, r.tool FROM asks a \
+                     JOIN ext_runs r ON r.task_id = a.task_id \
+                     WHERE a.kind = 'dialog' AND a.id = ?1 AND a.conversation IS NOT NULL",
+                    [asks::dialog_id(task_id, n)],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?)
+        })?;
+        let Some((surface, ext, tool)) = row else {
+            return Ok(None);
+        };
+        if CallKind::of(&tool) != CallKind::Tool {
+            return Ok(None);
+        }
+        let stored = stored_json(&surface)?;
+        exchange::read(&asker_of(&stored, &ext), &stored, action, at_ms, &tz)
+            .map(Some)
+            .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))
     }
 
     /// The answer to dialog `n` could not be delivered: it waits again, in its place.
@@ -534,7 +620,7 @@ impl RunRoutes {
     pub(crate) fn undelivered_inputs(&self) -> Result<Vec<AnsweredInput>, PolicyError> {
         let rows = self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT a.id, r.ext, r.version, r.tool, ifnull(a.answer_json, 'null') FROM asks a \
+                "SELECT a.id, r.ext, r.version, r.tool, a.answer_json FROM asks a \
                  JOIN ext_runs r ON r.task_id = a.task_id \
                  WHERE a.kind = 'dialog' AND a.state = 'answered' ORDER BY a.seq",
             )?;
@@ -553,14 +639,19 @@ impl RunRoutes {
             .map(|(id, ext, version, tool, answer)| {
                 let (task, n) = asks::parse_dialog_id(&id)
                     .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
+                let answer: StoredAnswer = serde_json::from_str(&answer)
+                    .map_err(|_| PolicyError::Corrupt("a stored answer".into()))?;
                 Ok(AnsweredInput {
                     task_id: task.to_owned(),
                     n,
                     ext,
                     version,
                     kind: CallKind::of(&tool),
-                    answer: serde_json::from_str(&answer)
-                        .map_err(|e| PolicyError::Corrupt(format!("a stored answer: {e}")))?,
+                    action: answer.action,
+                    at_ms: answer.at_ms,
+                    zone: DateTimeParser::new()
+                        .parse_time_zone(&answer.zone)
+                        .unwrap_or(TimeZone::UTC),
                 })
             })
             .collect()
@@ -602,7 +693,7 @@ impl RunRoutes {
 }
 
 /// `text` cut to `max` characters, the last one `…` when it was longer.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }
@@ -657,6 +748,18 @@ pub(crate) fn read_custom_input_answering(
         .transpose()
 }
 
+/// The JSON that `stored`, part of a dialog, holds.
+fn stored_json(stored: &str) -> Result<Value, PolicyError> {
+    serde_json::from_str(stored).map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))
+}
+
+/// Who asks the stored dialog `stored` of `ext`'s run or tool call.
+fn asker_of(stored: &Value, ext: &str) -> String {
+    stored["asker"]
+        .as_str()
+        .map_or_else(|| extension_asker(ext), str::to_owned)
+}
+
 /// The dialog with ask id `id` that `stored` holds.
 fn stored_input(
     id: &str,
@@ -666,14 +769,11 @@ fn stored_input(
 ) -> Result<UiCustomInput, PolicyError> {
     let (run_id, n) = asks::parse_dialog_id(id)
         .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
-    let v: Value = serde_json::from_str(stored)
-        .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))?;
+    let v = stored_json(stored)?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
     Ok(UiCustomInput {
         run_id: run_id.to_owned(),
-        asker: v["asker"]
-            .as_str()
-            .map_or_else(|| extension_asker(&ext), str::to_owned),
+        asker: asker_of(&v, &ext),
         ext,
         from_tool: CallKind::of(tool) == CallKind::Tool,
         n,
@@ -1739,6 +1839,62 @@ mod tests {
         assert_eq!(routes.run("5").unwrap(), None);
         assert!(read_live_runs(&db, "2").unwrap().is_empty());
         assert_eq!(routes.bind("", "5", 0).unwrap(), None);
+    }
+
+    #[test]
+    fn the_answer_is_stored_with_its_time() {
+        for (action, at_ms) in [
+            (Some(json!({"name": "ok", "context": {}})), 5_u64),
+            (None, 6),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("policy.db");
+            let routes = RunRoutes::new(PolicyStore::open(&db).unwrap());
+            bound(&routes, "7", "2");
+            routes
+                .show_input("7", 1, &surface("a"), None, None, 0)
+                .unwrap();
+            routes
+                .answer_input(
+                    "7",
+                    1,
+                    action.as_ref(),
+                    at_ms,
+                    &TimeZone::get("Europe/Berlin").unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+            let stored: String = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row("SELECT answer_json FROM asks", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&stored).unwrap(),
+                json!({"action": action, "atMs": at_ms, "zone": "Europe/Berlin"})
+            );
+            let waiting = routes.undelivered_inputs().unwrap();
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(waiting[0].action, action);
+            assert_eq!(waiting[0].at_ms, i64::try_from(at_ms).unwrap());
+            assert_eq!(waiting[0].zone.iana_name(), Some("Europe/Berlin"));
+        }
+    }
+
+    /// A zone without a name, as a fixed offset has none, is kept too.
+    #[test]
+    fn the_answer_keeps_an_offset_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let routes = RunRoutes::new(PolicyStore::open(&dir.path().join("policy.db")).unwrap());
+        bound(&routes, "7", "2");
+        routes
+            .show_input("7", 1, &surface("a"), None, None, 0)
+            .unwrap();
+        let zone = TimeZone::fixed(jiff::tz::offset(-7));
+        routes
+            .answer_input("7", 1, None, 5, &zone)
+            .unwrap()
+            .unwrap();
+        assert_eq!(routes.undelivered_inputs().unwrap()[0].zone, zone);
     }
 
     #[test]

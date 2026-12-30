@@ -310,8 +310,8 @@ const SINCE_2_5_0: &str = r#"
     -- carried out. `kind` is approval, dialog or review, and `id` the approval's, the review's, or `<task>:<n>` for
     -- a dialog. `state` is waiting or answered. `seq` is the order of asking: a conversation's dialogs show by it.
     -- `task_id` is the call or run that asks (NULL: a review). `surface_json` is a dialog's surface, and
-    -- `answer_json` its answer until it was delivered (`null`: dismissed). `created_ms` is NULL for a dialog stored
-    -- by a release that kept no time.
+    -- `answer_json` its answer until it was delivered, `{action, atMs, zone}` (`action` is `null`: dismissed; `zone` is
+    -- the device's time zone at the answer). `created_ms` is NULL for a dialog stored by a release that kept no time.
     CREATE TABLE asks (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL,

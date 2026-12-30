@@ -94,7 +94,7 @@ pub(crate) struct New<'a> {
 pub(crate) enum Event<'a> {
     /// It is shown. One that waits and is shown again keeps its place and time.
     Asked(New<'a>),
-    /// The user answered. `answer` is a dialog's, JSON (`null`: dismissed); the other kinds keep theirs.
+    /// The user answered. `answer` is a dialog's, JSON; the other kinds keep theirs.
     Answered {
         kind: Kind,
         id: &'a str,

@@ -33,3 +33,7 @@ Product decisions (product manager, 2026-12-29): (1) Only questions asked by too
 **2026-12-29T21:37:47Z**
 
 2026-12-29: the design is version 2 after an independent review (docs/superpowers/references/2026-12-29-question-and-answer-independent-review.md); acceptance replaced with the revised design's. Known limit: an obscured value is kept out of the entry the core writes, but it still reaches the tool, which could repeat it in its result. The forged user entry the review found is pid-94ud.
+
+**2026-12-30T04:36:45Z**
+
+2026-12-30: a date or time in the answer shows as 2026-12-31 14:30 (the picked time, in the phone's zone when the user answered), not the locale format the app's input shows. Design section 5 says so.

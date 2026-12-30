@@ -489,7 +489,8 @@ async fn an_answered_dialog_waits_for_the_model_list() {
         .clone();
     let dialogs = shown.dialogs();
     let id = &dialogs[0].dialog.as_ref().unwrap().run_id;
-    let choice = json!({"name": "choose", "context": {"index": 1}});
+    let choice =
+        json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option_1"});
     within("answer", app.answer_custom_input(id, 1, Some(choice)))
         .await
         .unwrap();

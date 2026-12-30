@@ -48,6 +48,7 @@ pub mod convert_probe;
     pub mod diag;
     pub mod disk_space;
     pub mod egress;
+    mod exchange;
     pub mod export;
     pub mod ext;
     pub mod gateway;

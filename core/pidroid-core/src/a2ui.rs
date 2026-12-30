@@ -265,7 +265,7 @@ pub fn remove_pointer(data: &mut Value, pointer: &str) -> Result<(), String> {
 }
 
 /// A list index segment (decimal digits, no leading zero), or `None`.
-fn list_index(seg: &str) -> Option<usize> {
+pub(crate) fn list_index(seg: &str) -> Option<usize> {
     let digits = !seg.is_empty()
         && seg.bytes().all(|b| b.is_ascii_digit())
         && (seg == "0" || !seg.starts_with('0'));
@@ -392,7 +392,7 @@ fn index(seg: &str, len: usize, pointer: &str) -> Result<usize, String> {
 }
 
 /// A JSON Pointer segment unescaped; `None` when empty or for a `~` not followed by `0` or `1`.
-fn unescape(seg: &str) -> Option<String> {
+pub(crate) fn unescape(seg: &str) -> Option<String> {
     if seg.is_empty() {
         return None;
     }

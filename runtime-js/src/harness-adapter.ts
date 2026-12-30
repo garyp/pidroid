@@ -145,6 +145,7 @@ import {
   runsWaitingOnCards,
   startRun,
 } from "./runs/index.ts";
+import type { Exchange } from "./runs/index.ts";
 import { UiAnswerSignal } from "./runs/dialogs.ts";
 import { ScheduledFailure } from "./scheduled-failure.ts";
 import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap as deliverTap, onGatePark } from "./approvals.ts";
@@ -1391,10 +1392,17 @@ export async function runExtension(
  * Delivers the answer to run `taskId`'s dialog `n` (src/runs' `answerRun`): `action` is the tapped component's action
  * (`{name, context}`), or `null` for a cancel. Rust checked that the dialog is the one its conversation shows. Returns
  * Durable's result (`delivered`, `duplicate`, `closed`, `not_found`); an error means that nothing was stored, so nothing
- * may fail after the signal. `Harness.signal` starts the scheduler itself, as a submit does. The task may be a tool call (`ask_user`), whose turn goes on to a model request: its model
- * is waited for first, as for an approval (`deliverApproval`).
+ * may fail after the answer is stored. Answering starts the scheduler itself, as a submit does. The task may be a tool
+ * call, whose turn goes on to a model request: its model is waited for first, as for an approval (`deliverApproval`).
+ * `exchange`: the entry that tells a tool's question and this answer in the chat, stored with the answer.
  */
-export async function answerRun(taskId: string, n: number, action: unknown, modelAwaited?: boolean): Promise<string> {
+export async function answerRun(
+  taskId: string,
+  n: number,
+  action: unknown,
+  modelAwaited?: boolean,
+  exchange?: Exchange | null,
+): Promise<string> {
   booted();
   const id = Number(taskId);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid: a run's task id is a positive integer");
@@ -1407,7 +1415,7 @@ export async function answerRun(taskId: string, n: number, action: unknown, mode
   }
   if (modelAwaited !== true) await awaitTaskModel(String(id));
   const { harness } = booted();
-  return answerRunTask(harness, id as TaskId, n, answer);
+  return answerRunTask(harness, id as TaskId, n, answer, exchange ?? undefined);
 }
 
 /**
