@@ -100,6 +100,18 @@ const TIME_STYLES: Record<string, Opts> = {
 
 type Part = { type: string; value: string };
 
+/** The length of the Gregorian calendar's 400-year cycle. */
+const CYCLE_MS = 146_097 * 86_400_000;
+
+/** en-US's flexible day periods. */
+function flexiblePeriod(hour: number, minute: number, style: string): string {
+  if (hour === 12 && minute === 0) return style === "narrow" ? "n" : "noon";
+  if (hour < 12) return "in the morning";
+  if (hour >= 12 && hour < 18) return "in the afternoon";
+  if (hour >= 18 && hour < 21) return "in the evening";
+  return "at night";
+}
+
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /** A `timeZoneName`: the offset from UTC, since the runtime has no table of zone abbreviations. */
@@ -146,15 +158,19 @@ class DateTimeFormat {
     const ms = date.getTime();
     if (Number.isNaN(ms)) throw new RangeError("Invalid time value");
     const [zone, offset] = zones.zoneInfo(this.#zone ?? zones.systemZone(), ms);
-    const wall = new Date(ms + offset * 1000);
+    // The wall time can lie past the ends of `Date`'s range. The calendar repeats every 400 years, so take those
+    // fields from a cycle nearer 1970.
+    const local = ms + offset * 1000;
+    const shift = Math.abs(local) > 8.64e15 ? Math.sign(local) : 0;
+    const wall = new Date(local - shift * CYCLE_MS);
     const f = this.#f;
     const out: Part[] = [];
     const add = (type: string, value: string) => out.push({ type, value });
     const lit = (value: string) => out.length && add("literal", value);
 
-    const fullYear = wall.getUTCFullYear();
-    // With an era, years before 1 count back from 1 BC.
-    const eraYear = f.era !== undefined && fullYear <= 0 ? 1 - fullYear : fullYear;
+    const fullYear = wall.getUTCFullYear() + shift * 400;
+    // Years before 1 count back from 1 BC, with or without the era.
+    const eraYear = fullYear <= 0 ? 1 - fullYear : fullYear;
     const year = () => add("year", f.year === "2-digit" ? pad(((eraYear % 100) + 100) % 100) : String(eraYear));
     const day = () => add("day", f.day === "2-digit" ? pad(wall.getUTCDate()) : String(wall.getUTCDate()));
     const era = () => {
@@ -201,13 +217,13 @@ class DateTimeFormat {
       const long = this.#o.dateStyle === "full" || this.#o.dateStyle === "long" || (textual && f.month === "long");
       // A weekday alone takes no comma before the time.
       const onlyWeekday = out.every((p) => p.type === "weekday");
-      lit(long ? " at " : onlyWeekday ? " " : ", ");
+      if (TIME_FIELDS.some((k) => f[k] !== undefined)) lit(long ? " at " : onlyWeekday ? " " : ", ");
       const cycle = this.#hourCycle;
       const half = cycle === "h11" || cycle === "h12";
       const h = wall.getUTCHours();
       if (f.hour !== undefined) {
         const shown = cycle === "h12" ? h % 12 || 12 : cycle === "h11" ? h % 12 : cycle === "h24" ? h || 24 : h;
-        add("hour", f.hour === "2-digit" || (!half && f.minute !== undefined) ? pad(shown) : String(shown));
+        add("hour", f.hour === "2-digit" || !half ? pad(shown) : String(shown));
       }
       if (f.minute !== undefined) {
         if (f.hour !== undefined) add("literal", ":");
@@ -221,7 +237,10 @@ class DateTimeFormat {
         if (f.second !== undefined) add("literal", ".");
         add("fractionalSecond", pad(wall.getUTCMilliseconds(), 3).slice(0, f.fractionalSecondDigits));
       }
-      if (f.hour !== undefined && half) {
+      if (f.dayPeriod !== undefined && (f.hour === undefined || half)) {
+        lit(" ");
+        add("dayPeriod", flexiblePeriod(h, wall.getUTCMinutes(), f.dayPeriod));
+      } else if (f.hour !== undefined && half) {
         add("literal", " ");
         add("dayPeriod", h < 12 ? "AM" : "PM");
       }
@@ -239,7 +258,9 @@ class DateTimeFormat {
   }
   resolvedOptions() {
     const hour = this.#f.hour !== undefined ? { hourCycle: this.#hourCycle, hour12: this.#hourCycle === "h11" || this.#hourCycle === "h12" } : {};
-    return { locale: this.#l, calendar: "gregory", numberingSystem: "latn", ...this.#f, ...hour, timeZone: this.#zone ?? zones.systemZone() };
+    const { dateStyle, timeStyle } = this.#o;
+    const fields = dateStyle === undefined && timeStyle === undefined ? this.#f : JSON.parse(JSON.stringify({ dateStyle, timeStyle }));
+    return { locale: this.#l, calendar: "gregory", numberingSystem: "latn", ...fields, ...hour, timeZone: this.#zone ?? zones.systemZone() };
   }
   static supportedLocalesOf = NumberFormat.supportedLocalesOf;
 }

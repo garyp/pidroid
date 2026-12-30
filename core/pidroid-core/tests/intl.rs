@@ -121,6 +121,8 @@ async fn intl_knows_the_phones_zone() {
             new Date(tokyo).getHours(),
             unknown,
             Intl.supportedValuesOf("timeZone").includes("Asia/Tokyo"),
+            new Intl.DateTimeFormat("en-US", { timeZone: "+0530" }).resolvedOptions().timeZone,
+            new Date(8.64e15).toLocaleDateString("en-US"),
             ["systemZone", "zoneInfo", "zoneNames"].filter((k) => k in globalThis.__native),
         ];
     }"#;
@@ -135,6 +137,8 @@ async fn intl_knows_the_phones_zone() {
             10,
             "RangeError",
             true,
+            "+05:30",
+            "9/13/275760",
             []
         ])
     );

@@ -1,5 +1,5 @@
-//! Time-zone host calls: the JS runtime has no zone data, so extensions resolve local wall
-//! times and read the local date through these, in the zone the [`Clock`] reports.
+//! Time-zone host calls behind `pidroid:time`: extensions resolve local wall times, which `Date` and
+//! `Intl` can't do for a named zone, and read the local date, in the zone the [`Clock`] reports.
 
 use std::sync::Arc;
 

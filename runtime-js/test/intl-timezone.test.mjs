@@ -19,7 +19,9 @@ process.env.TZ = PHONE;
 /** Node writes U+202F before AM and PM; the runtime writes a space, which its `Date.parse` reads. */
 const plain = (s) => s.replace(/\u202f/g, " ");
 
-function zoneInfo(name, ms) {
+function zoneInfo(name, at) {
+  // The stand-in's own arithmetic has to stay inside `Date`'s range.
+  const ms = Math.max(-8.6e15, Math.min(8.6e15, at));
   const f = new Real.DateTimeFormat("en-US", { timeZone: name, hourCycle: "h23", era: "short", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
   const p = Object.fromEntries(f.formatToParts(ms).map((x) => [x.type, x.value]));
   const wall = new Date(0);
@@ -66,6 +68,8 @@ const OPTIONS = [
   { timeStyle: "medium" },
   { hour: "numeric", minute: "2-digit", fractionalSecondDigits: 3 },
   { weekday: "long" },
+  { hour: "numeric", hourCycle: "h23" },
+  { hour: "numeric", dayPeriod: "short" },
   { era: "short", year: "numeric", month: "long", day: "numeric" },
 ];
 
@@ -115,6 +119,13 @@ test("the zone is the phone's unless one is asked for", () => {
   assert.equal(new Ours.DateTimeFormat("en-US", { timeZone: "asia/tokyo" }).resolvedOptions().timeZone, "Asia/Tokyo");
   assert.throws(() => new Ours.DateTimeFormat("en-US", { timeZone: "Mars/Olympus" }), RangeError);
   assert.ok(Ours.supportedValuesOf("timeZone").includes("Asia/Tokyo"));
+});
+
+test("the ends of Date's range and years before 1", () => {
+  for (const [ms, timeZone] of [[8.64e15, "Europe/Berlin"], [-8.64e15, "America/New_York"], [Date.UTC(-1, 5, 1), "UTC"]]) {
+    const o = { timeZone, year: "numeric", month: "numeric", day: "numeric" };
+    assert.equal(new Ours.DateTimeFormat("en-US", o).format(ms), new Real.DateTimeFormat("en-US", o).format(ms), `${ms} ${timeZone}`);
+  }
 });
 
 test("zone names are offsets", () => {
