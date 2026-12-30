@@ -29,6 +29,7 @@ build = [
 
 [dependencies]
 serde_json = { workspace = true }
+serde = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 rolldown = { version = "=1.5.1", optional = true }
@@ -61,5 +62,10 @@ required-features = ["build"]
 name = "build"
 required-features = ["build"]
 
+[[test]]
+name = "extension"
+required-features = ["build"]
+
 [dev-dependencies]
+tempfile = { workspace = true }
 regex = { workspace = true }

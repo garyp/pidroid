@@ -3,7 +3,7 @@
 
 use pidroid_bundle::{build_agent, Tree};
 use pidroid_convert::{run, Op};
-use pidroid_convert_wire::{bundle_read_limit, decode_bundle};
+use pidroid_convert_wire::{bundle_read_limit, decode_bundle, BUNDLED};
 
 /// A tiny tree that builds: an entry that imports one module and `import()`s another (so the
 /// build has a chunk), and a config with nothing banned or required.
@@ -106,4 +106,29 @@ fn bundle_op_refuses_a_bad_tar() {
         .expect("well formed")
         .expect_err("a refusal");
     assert!(refused.contains("tree"), "{refused}");
+}
+
+#[test]
+fn a_tree_with_a_build_request_is_built_as_an_extension() {
+    let mut tree = tiny_tree(ENTRY);
+    tree.files.insert(
+        pidroid_bundle::BUILD_REQUEST.into(),
+        br#"{"entries":["index.ts"],"test":null,"shared":{}}"#.to_vec(),
+    );
+    tree.files.insert(
+        "ext/index.ts".into(),
+        b"export const x: string = 'an extension';\n".to_vec(),
+    );
+    let wire = run(
+        Op::Bundle {
+            max_out: MAX_OUT,
+            memory: 0,
+        },
+        &tree.to_tar(),
+    )
+    .expect("the op runs");
+    // An extension's build is read file by file, not as the agent's [`decode_bundle`] reads it.
+    assert_eq!(wire[0], BUNDLED, "{}", String::from_utf8_lossy(&wire));
+    assert_eq!(&wire[1..11], b"\x06\0\0\0e0.mjs");
+    assert!(String::from_utf8_lossy(&wire).contains("an extension"));
 }
