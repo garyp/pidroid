@@ -15,7 +15,7 @@
 //
 // Durable's extension has no guideline, so the one pi-coding-agent 1.12.0 gives the model for this tool
 // (`dist/extensions/codemode/tool.js` L43–48, `codemodeToolSystemPromptContribution.guidelines`) is added verbatim as
-// the section `codemode_guideline`. PiDroid installs the tool by default, as every PiDroid model is a cloud model (plan
+// the section `codemode_guideline`, with a note on time zones after it. PiDroid installs the tool by default, as every PiDroid model is a cloud model (plan
 // 2c "Scope decisions"); pi-coding-agent registers it inactive until `defaultTools` names it (`docs/settings.md` L49).
 // Other tools stay offered to the model next to it, as with upstream's default `codemode.mode` `on` (L46).
 //
@@ -35,6 +35,10 @@ import { recordCodemodeRenders } from "../a2ui/index.ts";
 export const CODEMODE_GUIDELINE =
   "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 
+/** A script's VM is upstream's deterministic one, in UTC and without `Intl`, so the model has to hand it local time. */
+const CODEMODE_TIME_NOTE =
+  "Codemode scripts run in UTC, whatever the phone's time zone, and have no `Intl`. When a script needs a local date or time, take the phone's zone and today's date from this prompt and write them into the script, with the offset (2027-01-04T21:00:00+01:00).";
+
 const sandbox = createSandbox();
 const upstream = createCodemodeExtension({ sandbox, models: true });
 
@@ -53,7 +57,7 @@ const tools = (upstream.tools ?? []).map(tool =>
 export const Codemode: Extension = {
   ...upstream,
   tools,
-  sections: [...(upstream.sections ?? []), section("codemode_guideline", () => CODEMODE_GUIDELINE)],
+  sections: [...(upstream.sections ?? []), section("codemode_guideline", () => `${CODEMODE_GUIDELINE}\n${CODEMODE_TIME_NOTE}`)],
 };
 
 /**

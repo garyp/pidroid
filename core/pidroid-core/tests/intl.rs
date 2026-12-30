@@ -94,3 +94,52 @@ async fn intl_members_work() {
         failures.join("\n")
     );
 }
+
+/// `Intl` in the runtime, over the engine's zone natives and the phone's zone (`TZ` here; nextest runs each test in a
+/// process of its own). `toLocaleString`'s output is what dayjs hands back to `Date`, so QuickJS has to parse it.
+#[tokio::test]
+async fn intl_knows_the_phones_zone() {
+    std::env::set_var("TZ", "Europe/Berlin");
+    let (entry, chunks) = pidroid_core::jsbuild::test_support::base_sources()
+        .expect("the base builds (the real tree is needed)");
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HashMap::new(),
+        std::sync::Arc::new(AgentChunks::from_source(NoModules, chunks)),
+    )
+    .unwrap();
+    rt.load_module("agent", entry).await.unwrap();
+    let probe = r#"export async function f() {
+        const d = new Date(Date.UTC(2027, 2, 28, 1, 30));
+        const tokyo = d.toLocaleString("en-US", { timeZone: "Asia/Tokyo" });
+        let unknown;
+        try { new Intl.DateTimeFormat("en-US", { timeZone: "Mars/Olympus" }); } catch (e) { unknown = e.name; }
+        return [
+            Intl.DateTimeFormat().resolvedOptions().timeZone,
+            d.getTimezoneOffset(),
+            tokyo,
+            new Date(tokyo).getHours(),
+            unknown,
+            Intl.supportedValuesOf("timeZone").includes("Asia/Tokyo"),
+            new Intl.DateTimeFormat("en-US", { timeZone: "+0530" }).resolvedOptions().timeZone,
+            new Date(8.64e15).toLocaleDateString("en-US"),
+            ["systemZone", "zoneInfo", "zoneNames"].filter((k) => k in globalThis.__native),
+        ];
+    }"#;
+    rt.load_module("probe", probe.to_string()).await.unwrap();
+    let out = rt.call("probe", "f", "[]".into()).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&out.json).unwrap(),
+        serde_json::json!([
+            "Europe/Berlin",
+            -120,
+            "3/28/2027, 10:30:00 AM",
+            10,
+            "RangeError",
+            true,
+            "+05:30",
+            "9/13/275760",
+            []
+        ])
+    );
+}

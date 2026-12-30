@@ -46,6 +46,8 @@ const AFTER: &str = include_str!("fixtures/codemode_after.sse");
 
 /// Upstream's guideline, verbatim (pi-coding-agent 1.8.0 `tool.js` L44; plan 2c "Copy").
 const GUIDELINE: &str = "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
+/// What the section adds on time, since a script and an extension would give different local dates.
+const TIME_NOTE: &str = "Codemode scripts run in UTC, whatever the phone's time zone, and have no `Intl`. When a script needs a local date or time, take the phone's zone and today's date from this prompt and write them into the script, with the offset (2027-01-04T21:00:00+01:00).";
 
 /// One test at a time within a process. nextest runs each test in its own process, so this no longer
 /// serialises anything; the "timing" test group in .config/nextest.toml does (the Stop test tells
@@ -180,7 +182,8 @@ async fn prompt_has_codemode_section_and_guideline() {
     let mut texts = vec![];
     strings(&body["system"], &mut texts);
     let system = texts.join("\n");
-    let guideline = format!("<codemode_guideline>\n{GUIDELINE}\n</codemode_guideline>");
+    let guideline =
+        format!("<codemode_guideline>\n{GUIDELINE}\n{TIME_NOTE}\n</codemode_guideline>");
     assert_eq!(system.matches(&guideline).count(), 1, "{system}");
     let section = system
         .split("<codemode>")

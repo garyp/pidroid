@@ -104,7 +104,7 @@ test("codemode_doc_matches_pidroid", () => {
   );
   assert.ok(limits.includes("- A script that waits on a promise that can never settle"));
   assert.ok(limits.includes("- Scripts cannot start other `codemode` scripts."));
-  assert.ok(limits.includes("- Scripts run in UTC: Date shows UTC whatever the phone's time zone."));
+  assert.ok(limits.includes("- Scripts run in UTC: Date shows UTC whatever the phone's time zone, and there is no `Intl`."));
   assert.ok(!page.includes("PI_CODEMODE_MAX_WORKERS") && !page.includes("On Bun"));
   // The deadline is armed before the remote is asked for a VM (pi-codemode `runtime/execution.js` L142–146, L173), so
   // the wait for a slot counts against `timeout_ms`.

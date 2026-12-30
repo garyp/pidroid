@@ -1,4 +1,4 @@
-// `pidroid:time`: the phone's clock and time zone. The runtime has no zone data, so each function is a host call
+// `pidroid:time`: the phone's clock and time zone. Only the core turns a wall time into an instant, so each function is a host call
 // (core/pidroid-core/src/zone.rs), and a host error's text is the rejection's.
 import { hostCall } from "../host.ts";
 
