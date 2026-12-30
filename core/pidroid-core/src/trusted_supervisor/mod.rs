@@ -179,6 +179,8 @@ struct Loop {
     facts_at: Option<Instant>,
     /// Set while the app is at the front and the process is not yet known to answer.
     wanted: Option<Instant>,
+    /// The clock's last reading by [`Self::paused`].
+    seen: Instant,
     /// The app process was frozen since `wanted`.
     wanted_frozen: bool,
     /// The app is at the front.
@@ -212,6 +214,7 @@ impl Loop {
             retry_at,
             facts_at: None,
             wanted: None,
+            seen: retry_at,
             wanted_frozen: false,
             at_front: false,
             returned: false,
@@ -232,9 +235,9 @@ impl Loop {
             if outstanding.is_some() {
                 wait = wait.min(self.timing.tick);
             }
-            let before = self.now();
             let msg = rx.recv_timeout(wait);
-            if let (Some(during), Some(length)) = (outstanding, self.paused_since(before, wait)) {
+            let length = self.paused(wait);
+            if let (Some(during), Some(length)) = (outstanding, length) {
                 self.frozen(during, length);
             }
             match msg {
@@ -284,9 +287,12 @@ impl Loop {
         }
     }
 
-    /// How long the app process was frozen, when a wait of `wait` begun at `before` shows it.
-    fn paused_since(&self, before: Instant, wait: Duration) -> Option<Duration> {
-        let late = self.now().saturating_duration_since(before + wait);
+    /// How long the app process was frozen, when the time since the last call is longer than a
+    /// wait of `wait` explains. Measured from call to call, so that no freeze falls between.
+    fn paused(&mut self, wait: Duration) -> Option<Duration> {
+        let now = self.now();
+        let late = now.saturating_duration_since(self.seen + wait);
+        self.seen = now;
         (late > self.timing.paused_after).then_some(late)
     }
 
@@ -345,15 +351,19 @@ impl Loop {
             }
             return;
         };
+        // A deadline is judged by the reading that was checked for a freeze: a later one could
+        // include a freeze not yet seen.
         if r.ready.is_none() {
-            if r.asked + self.timing.ready_within <= now {
+            if r.asked + self.timing.ready_within <= self.seen {
                 self.ended("it did not load");
             }
             return;
         }
         match &mut r.ping {
             None if r.next_ping <= now => self.ping(false),
-            Some(p) if p.sent + self.timing.dead_after <= now => self.ended("no answer to a ping"),
+            Some(p) if p.sent + self.timing.dead_after <= self.seen => {
+                self.ended("no answer to a ping")
+            }
             Some(p) if !p.counted && p.sent + self.timing.slow_after <= now => {
                 p.counted = true;
                 self.record.unanswered += 1;
@@ -368,6 +378,7 @@ impl Loop {
     /// seen; returns what it gave and whether there was one.
     fn spawn_watched(&mut self) -> (Result<ChildProcess, String>, bool) {
         let (tx, rx) = std::sync::mpsc::channel();
+        self.seen = self.now();
         let platform = self.platform.clone();
         let asked = std::thread::Builder::new()
             .name("pidroid-trusted-spawn".into())
@@ -380,13 +391,12 @@ impl Loop {
         }
         let mut frozen = false;
         loop {
-            let before = self.now();
             let got = rx.recv_timeout(self.timing.tick);
             let waited = match got {
                 Err(RecvTimeoutError::Timeout) => self.timing.tick,
                 _ => Duration::ZERO,
             };
-            if let Some(length) = self.paused_since(before, waited) {
+            if let Some(length) = self.paused(waited) {
                 frozen = true;
                 self.frozen("start", length);
             }
