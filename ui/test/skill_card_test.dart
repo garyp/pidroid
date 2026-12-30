@@ -24,6 +24,7 @@ UiSkillProposal _proposal({
   int diffRows = 4,
   String md = _md,
   bool more = false,
+  List<UiDiffLine>? preview,
 }) => UiSkillProposal(
   id: 'sk_1',
   name: 'trip',
@@ -33,12 +34,22 @@ UiSkillProposal _proposal({
     UiSkillFile(path: 'SKILL.md', bytes: 60),
     UiSkillFile(path: 'scripts/pack.py', bytes: 14),
   ],
-  preview: const [
-    UiDiffLine(kind: 'header', text: '--- a/SKILL.md', continued: false),
-    UiDiffLine(kind: 'header', text: '+++ b/SKILL.md', continued: false),
-    UiDiffLine(kind: 'hunk', text: '@@ -0,0 +1 @@', continued: false),
-    UiDiffLine(kind: 'added', text: '+**Pack**', continued: false),
-  ],
+  preview:
+      preview ??
+      const [
+        UiDiffLine(
+          kind: 'header',
+          text: '--- a/scripts/pack.py',
+          continued: false,
+        ),
+        UiDiffLine(
+          kind: 'header',
+          text: '+++ b/scripts/pack.py',
+          continued: false,
+        ),
+        UiDiffLine(kind: 'hunk', text: '@@ -0,0 +1 @@', continued: false),
+        UiDiffLine(kind: 'added', text: '+**Pack**', continued: false),
+      ],
   diffRows: diffRows,
   diffDigest: 'digest1',
   diffUnreadable: diffUnreadable,
@@ -221,6 +232,25 @@ void main() {
     expect(find.text('Show all'), findsNothing);
     await _pump(tester, card(letterSpacing: 20));
     expect(find.text('Show all'), findsOneWidget);
+  });
+
+  // A new skill of SKILL.md alone: the preview shows it, and no empty diff stands under the file list.
+  testWidgets('a_new_skill_with_no_other_file_shows_no_diff', (tester) async {
+    Widget card({bool replaces = false}) => SingleChildScrollView(
+      child: SkillCard(
+        proposal: _proposal(replaces: replaces, preview: const [], diffRows: 0),
+        gateway: FakeGateway(),
+        host: FakeHost(),
+      ),
+    );
+    await _pump(tester, card());
+    expect(find.text('New files'), findsNothing);
+    expect(find.byKey(const ValueKey('skill-diff-frame')), findsNothing);
+    expect(find.text(_md), findsOneWidget);
+    // An update's changes stand whatever they hold.
+    await _pump(tester, card(replaces: true));
+    expect(find.text('Changes'), findsOneWidget);
+    expect(find.byKey(const ValueKey('skill-diff-frame')), findsOneWidget);
   });
 
   testWidgets('skill_card_update_dismiss_and_error', (tester) async {

@@ -283,8 +283,12 @@ async fn propose_stages_snapshot_not_draft() {
     assert_eq!(card.scripts, 1);
     assert!(!card.replaces);
     let diff = whole_diff(&app, &card.id).await;
-    assert!(diff.contains("+++ b/SKILL.md"), "{diff}");
-    assert!(diff.contains("+Pack light."), "{diff}");
+    // A new skill's SKILL.md is what the preview shows, so the diff is of the other files.
+    assert!(!diff.contains("SKILL.md"), "{diff}");
+    assert!(!diff.contains("+Pack light."), "{diff}");
+    assert!(diff.contains("+++ b/references/notes.md"), "{diff}");
+    assert!(diff.contains("+- passport"), "{diff}");
+    assert!(diff.contains("+++ b/scripts/pack.py"), "{diff}");
     assert_eq!(card.diff_unreadable, 0);
     assert_eq!(card.diff_rows, diff.lines().count() as i64);
     assert_eq!(card.preview.len() as i64, card.diff_rows);
@@ -553,8 +557,13 @@ async fn at_most_eight_proposals_wait() {
 async fn a_long_diff_pages_in_full_and_goes_with_the_proposal() {
     let dir = tempfile::tempdir().unwrap();
     let body: String = (0..4_000).map(|i| format!("step {i}\n")).collect();
-    let md = format!("{TRIP_MD}{body}");
-    write_files(&draft(dir.path(), "trip"), &[("SKILL.md", md.as_bytes())]);
+    write_files(
+        &draft(dir.path(), "trip"),
+        &[
+            ("SKILL.md", TRIP_MD.as_bytes()),
+            ("references/steps.md", body.as_bytes()),
+        ],
+    );
     let server = model(&[propose("trip")]).await;
     let app = running(dir.path(), &server).await;
     let card = proposed(&app).await;
@@ -611,7 +620,32 @@ async fn a_file_too_large_to_compare_is_counted() {
         .await
         .unwrap();
     let card = proposed(&app).await;
-    assert_eq!(card.diff_unreadable, 3);
+    // SKILL.md is not compared for a new skill: the preview shows it.
+    assert_eq!(card.diff_unreadable, 2);
+}
+
+/// A new skill of SKILL.md alone has nothing to show beside the preview, and is added all the same.
+#[tokio::test]
+async fn a_new_skill_of_skill_md_alone_has_an_empty_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    write_files(
+        &draft(dir.path(), "trip"),
+        &[("SKILL.md", TRIP_MD.as_bytes())],
+    );
+    let server = model(&[propose("trip")]).await;
+    let app = running(dir.path(), &server).await;
+    let card = proposed(&app).await;
+    assert_eq!(card.skill_md.text, TRIP_MD);
+    assert_eq!(card.preview, vec![]);
+    assert_eq!((card.diff_rows, card.diff_unreadable), (0, 0));
+    assert_eq!(whole_diff(&app, &card.id).await, "");
+    within("add", app.answer_skill_proposal(card.id, true))
+        .await
+        .unwrap();
+    assert_eq!(
+        tree(&skill(dir.path(), "trip")),
+        vec![("SKILL.md".to_string(), TRIP_MD.as_bytes().to_vec())]
+    );
 }
 
 async fn restart(dir: &Path, server: &ScriptedServer) -> Agent {
@@ -894,7 +928,11 @@ async fn a_proposal_past_the_limit_leaves_no_spool() {
     for i in 0..9 {
         let name = format!("s{i}");
         let md = format!("---\nname: {name}\ndescription: D.\n---\n");
-        write_files(&draft(dir.path(), &name), &[("SKILL.md", md.as_bytes())]);
+        // A file of its own, so each proposal's diff has a spool of its own.
+        write_files(
+            &draft(dir.path(), &name),
+            &[("SKILL.md", md.as_bytes()), ("n.md", name.as_bytes())],
+        );
     }
     for i in 0..8 {
         call_propose(&f, &format!("s{i}")).await.unwrap();

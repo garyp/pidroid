@@ -569,11 +569,13 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 
 - **Preconditions:** the J29 data dir.
 - **Steps:** `pidroid-call:write` `/workspace/skill-drafts/j30-trip/SKILL.md` (`name: j30-trip`,
-  `description: Journey 30 trip planner.`, body `Pack light.`; no card: the workspace);
+  `description: Journey 30 trip planner.`, body `Pack light.`; no card: the workspace) and
+  `packing.md` beside it (`- passport`);
   `pidroid-call:propose_skill {"name": "j30-trip"}`; Inbox → `Add skill j30-trip?` → **Add**. In
   a new conversation `pidroid-probe:<name>j30-trip`; then Settings → Skills.
 - **Expected:** the tool answers `Proposed skill j30-trip; the user reviews it in the Inbox.`;
-  the card shows the `SKILL.md` text (in an agent frame inside the trusted card); after Add the
+  the card shows the `SKILL.md` text (in an agent frame inside the trusted card) and a diff of
+  `packing.md` alone, `SKILL.md` not repeated in it; after Add the
   card is gone and the probe answers `Probe found`; Settings shows the row `On`. The needle is
   the opening tag and the name, as in J29.
 - **Crosses:** JS (`propose_skill`: upstream's `validateName`, `fs:/workspace:read` declared on

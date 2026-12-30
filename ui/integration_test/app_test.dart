@@ -2493,7 +2493,7 @@ void journeys() {
   pidroidTest('skill_propose_add', (tester) async {
     // J30 (plan 2d Task 6, owner answer 3): the agent drafts a skill in
     // /workspace/skill-drafts (no card: the workspace) and proposes it; the Inbox card shows
-    // its SKILL.md, and Add writes exactly that snapshot to /files/skills, reviewed and on, so
+    // its SKILL.md, once, and the diff of its other file, and Add writes exactly that snapshot to /files/skills, reviewed and on, so
     // the next request lists it and Settings → Skills shows On.
     const name = 'j30-trip';
     const skillMd =
@@ -2503,6 +2503,11 @@ void journeys() {
     var before = await callTool(tester, 'write', {
       'path': '/workspace/skill-drafts/$name/SKILL.md',
       'content': skillMd,
+    });
+    await answerWithoutCard(tester, before, 'Tool result:');
+    before = await callTool(tester, 'write', {
+      'path': '/workspace/skill-drafts/$name/packing.md',
+      'content': '- passport\n',
     });
     await answerWithoutCard(tester, before, 'Tool result:');
     before = await callTool(tester, 'propose_skill', {'name': name});
@@ -2523,6 +2528,18 @@ void journeys() {
       find.descendant(of: card, matching: find.text(skillMd)),
       timeout: const Duration(seconds: 5),
     );
+    final diff = tester
+        .widget<Text>(
+          find.descendant(
+            of: card,
+            matching: find.byKey(const ValueKey('skill-diff')),
+          ),
+        )
+        .textSpan!
+        .toPlainText();
+    if (!diff.contains('+- passport') || diff.contains('SKILL.md')) {
+      throw StateError("the new skill's diff is $diff");
+    }
     await waitArmed(tester, card);
     cardAnswered(tester, card);
     await tap(
