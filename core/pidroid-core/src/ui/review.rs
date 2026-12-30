@@ -13,6 +13,7 @@ use crate::ext::proposal::{clean, diffed, sides, CardRow, ProposalCard, NOT_STOR
 use crate::ext::review::{card_has_packages, rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::card::{CardFile, FileStatus};
+use crate::jsbuild::packages::PackagesSummary;
 use crate::jsbuild::proposal_recovery::proposal_sides;
 use crate::jsbuild::{history, InstallError, SourceCard, StagedSource};
 use crate::review::diff::{self, memory_budget, Spool};
@@ -52,6 +53,7 @@ fn section(key: &str, title: Option<&str>, lines: Vec<UiReviewLine>) -> UiReview
         title: title.map(str::to_owned),
         summary: None,
         lines,
+        folded: vec![],
     }
 }
 
@@ -83,6 +85,59 @@ fn reason(review: &Review) -> Option<String> {
     } else {
         why.clone()
     })
+}
+
+/// A size as a card says it.
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} kB", bytes.div_ceil(1_000)),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+/// What the card says of the packages an extension brings: what it asks for, how much more that is, and where a
+/// shared package is not the one asked for. The other packages are folded away.
+fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
+    let mut lines: Vec<UiReviewLine> = packages.asked.iter().map(line).collect();
+    let others = &packages.others;
+    let needed = others.iter().filter(|l| !l.starts_with("− ")).count();
+    if needed > 0 {
+        let changed = others
+            .iter()
+            .filter(|l| l.starts_with("+ ") || l.starts_with("− ") || l.contains(" → "))
+            .count();
+        let changed = match changed {
+            0 => String::new(),
+            n => format!(" ({n} changed)"),
+        };
+        lines.push(line(format!("and {needed} more they need{changed}")));
+    }
+    lines.push(line("From npm."));
+    let stored = packages.stored_bytes;
+    match packages.to_download {
+        0 => lines.push(line(format!(
+            "Nothing to download: {} is already on the phone.",
+            size_text(stored)
+        ))),
+        n => {
+            let noun = if n == 1 { "package" } else { "packages" };
+            lines.push(line(format!(
+                "Download size: not known yet for {n} {noun}."
+            )));
+            if stored > 0 {
+                let stored = size_text(stored);
+                lines.push(line(format!("Already on the phone: {stored}.")));
+            }
+        }
+    }
+    lines.extend(packages.warnings.iter().map(line));
+    lines.push(line(
+        "This code runs as part of the extension, with the extension's permissions and no more.",
+    ));
+    UiReviewSection {
+        folded: others.iter().map(line).collect(),
+        ..section("packages", Some("Packages"), lines)
+    }
 }
 
 /// The card of extension review `review`, whose stored card is `card`; `secrets` gives its secret entries' lines.
@@ -127,6 +182,9 @@ pub(crate) fn extension_card(
         sections.push(section("off", None, vec![strong]));
     }
     sections.push(section("capabilities", Some("Capabilities"), capabilities));
+    if let Some(packages) = &card.packages {
+        sections.push(packages_section(packages));
+    }
     if !card.providers.is_empty() {
         let lines = entries(card.providers.iter().map(|p| p.lines.as_slice()));
         sections.push(section("providers", Some("Model providers"), lines));
@@ -202,6 +260,8 @@ pub(crate) fn extension_card(
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
+        progress: None,
+        can_stop: false,
         attempt: review.attempts,
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
@@ -341,6 +401,8 @@ pub(crate) fn source_card(
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
+        progress: None,
+        can_stop: false,
         attempt: review.attempts,
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
@@ -1172,5 +1234,67 @@ mod tests {
                 "| Louder beeps",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod packages_tests {
+    use super::*;
+
+    fn strings(of: &[&str]) -> Vec<String> {
+        of.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn texts(lines: &[UiReviewLine]) -> Vec<&str> {
+        lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_packages_section_says_what_the_user_needs_and_folds_the_rest() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["+ extra 1.0.0", "lib 1.0.0 → 2.0.0", "same 1.0.0"]),
+            others: strings(&["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]),
+            stored_bytes: 1_234_567,
+            to_download: 2,
+            warnings: strings(&["Made for x ^2, PiDroid has 1.0.0."]),
+        });
+        assert_eq!(section.title.as_deref(), Some("Packages"));
+        assert_eq!(
+            texts(&section.lines),
+            [
+                "+ extra 1.0.0",
+                "lib 1.0.0 → 2.0.0",
+                "same 1.0.0",
+                "and 2 more they need (2 changed)",
+                "From npm.",
+                "Download size: not known yet for 2 packages.",
+                "Already on the phone: 1.2 MB.",
+                "Made for x ^2, PiDroid has 1.0.0.",
+                "This code runs as part of the extension, with the extension's permissions and no more.",
+            ]
+        );
+        assert_eq!(
+            texts(&section.folded),
+            ["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]
+        );
+    }
+
+    #[test]
+    fn packages_already_on_the_phone_are_sized() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["lib 1.0.0"]),
+            stored_bytes: 1_500,
+            ..Default::default()
+        });
+        assert_eq!(
+            texts(&section.lines),
+            [
+                "lib 1.0.0",
+                "From npm.",
+                "Nothing to download: 2 kB is already on the phone.",
+                "This code runs as part of the extension, with the extension's permissions and no more.",
+            ]
+        );
+        assert!(section.folded.is_empty());
     }
 }

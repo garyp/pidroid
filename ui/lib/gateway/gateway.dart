@@ -365,6 +365,10 @@ abstract interface class Gateway {
   /// The user's answer to what waits under [id] (trusted UI only): exactly one part of [answer] is set, that of the
   /// ask's kind. [AskAnswers] has a call for each kind.
   Future<void> answerAsk(String id, UiAnswer answer);
+
+  /// Stops review [id] while it is being installed: nothing of it is installed and it waits again. Once the version is
+  /// being placed it does nothing.
+  Future<void> stopReview(String id);
   Future<void> dismissNotice(int id);
 
   /// Retries the conversation of `RunFailed` notice [id], then dismisses the notice. Throws

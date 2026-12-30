@@ -15,6 +15,10 @@ import 'settings_page.dart';
 /// whole extension goes. A version's load
 /// error is Rust's text, shown as plain text. Every value here is the store's (Rust-checked
 /// names and versions), refreshed on each [Gateway.watchExtensions] event; one change runs at
+/// Under an older version that turning on would hand what a newer one wrote.
+const olderVersionNote =
+    'Data written by a newer version may not be readable by this one.';
+
 /// a time.
 class ExtensionsPage extends StatefulWidget {
   const ExtensionsPage({super.key, required this.gateway});
@@ -55,6 +59,15 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   void dispose() {
     _sub?.cancel();
     super.dispose();
+  }
+
+  /// Whether [v] runs with its packages and was installed before the version of [e] that is on.
+  static bool _olderWithPackages(UiExtension e, UiExtensionVersion v) {
+    final versions = [for (final each in e.versions) each.version];
+    final active = e.active;
+    return v.bundled &&
+        active != null &&
+        versions.indexOf(v.version) < versions.indexOf(active);
   }
 
   Future<void> _setActive(String name, String? version) =>
@@ -180,6 +193,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                             'Installed ${formatTime(v.installedMs)} · '
                             '${v.digest12}',
                           ),
+                          if (_olderWithPackages(e, v))
+                            const Text(olderVersionNote),
                           if (v.loadError case final err?)
                             Text(
                               err,

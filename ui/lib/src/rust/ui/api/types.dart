@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -751,44 +751,28 @@ class UiConversation {
           conversationId == other.conversationId;
 }
 
-/// A conversation's matching messages, for one a search found by a message, its title matching or not. Every field is runtime-reported: `excerpt` is untrusted text
+/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
 /// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
 class UiConversationHit {
   final String id;
 
   /// `user` or `assistant`, whoever said `excerpt`.
   final String who;
-
-  /// Empty when counting stopped before reaching a matching message, as it can for a
-  /// conversation the title of which matches: `entry_id` is then the oldest entry looked at.
   final String excerpt;
 
   /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
   final String entryId;
-
-  /// How many other entries of the conversation match, for [`crate::app::App::search_conversation`].
-  final int others;
-
-  /// The budget for counting ran out before all of them were counted: `others` is a lower bound.
-  final bool uncounted;
 
   const UiConversationHit({
     required this.id,
     required this.who,
     required this.excerpt,
     required this.entryId,
-    required this.others,
-    required this.uncounted,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^
-      who.hashCode ^
-      excerpt.hashCode ^
-      entryId.hashCode ^
-      others.hashCode ^
-      uncounted.hashCode;
+      id.hashCode ^ who.hashCode ^ excerpt.hashCode ^ entryId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -798,56 +782,7 @@ class UiConversationHit {
           id == other.id &&
           who == other.who &&
           excerpt == other.excerpt &&
-          entryId == other.entryId &&
-          others == other.others &&
-          uncounted == other.uncounted;
-}
-
-/// One of a conversation's other matches: [`UiConversationHit`]'s fields, untrusted like them.
-class UiConversationMatch {
-  /// `user` or `assistant`, whoever said `excerpt`.
-  final String who;
-  final String excerpt;
-  final String entryId;
-
-  const UiConversationMatch({
-    required this.who,
-    required this.excerpt,
-    required this.entryId,
-  });
-
-  @override
-  int get hashCode => who.hashCode ^ excerpt.hashCode ^ entryId.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiConversationMatch &&
-          runtimeType == other.runtimeType &&
-          who == other.who &&
-          excerpt == other.excerpt &&
           entryId == other.entryId;
-}
-
-/// A page of [`crate::app::App::search_conversation`], newest first.
-class UiConversationMatches {
-  final List<UiConversationMatch> matches;
-
-  /// The entry id the next page is asked for before; `None` when there are no older matches.
-  final String? next;
-
-  const UiConversationMatches({required this.matches, this.next});
-
-  @override
-  int get hashCode => matches.hashCode ^ next.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiConversationMatches &&
-          runtimeType == other.runtimeType &&
-          matches == other.matches &&
-          next == other.next;
 }
 
 /// One row of the conversation list ([`crate::app::App::watch_conversations`]): pinned rows
@@ -1714,11 +1649,15 @@ class UiExtensionVersion {
   /// Why its last load failed (Rust's text, cut and card-safe), if it did.
   final String? loadError;
 
+  /// It runs from a build with its npm packages.
+  final bool bundled;
+
   const UiExtensionVersion({
     required this.version,
     required this.digest12,
     required this.installedMs,
     this.loadError,
+    required this.bundled,
   });
 
   @override
@@ -1726,7 +1665,8 @@ class UiExtensionVersion {
       version.hashCode ^
       digest12.hashCode ^
       installedMs.hashCode ^
-      loadError.hashCode;
+      loadError.hashCode ^
+      bundled.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1736,7 +1676,8 @@ class UiExtensionVersion {
           version == other.version &&
           digest12 == other.digest12 &&
           installedMs == other.installedMs &&
-          loadError == other.loadError;
+          loadError == other.loadError &&
+          bundled == other.bundled;
 }
 
 /// A custom provider's model list from its server (Fetch models): untrusted ids, already
@@ -1941,17 +1882,23 @@ class UiInbox {
   final List<UiNotice> notices;
   final List<UiSkillProposal> skills;
 
+  /// The source change the user is asked to approve: at most one, a newer proposal
+  /// replaces it.
+  final UiSourceProposal? source;
+
   const UiInbox({
     required this.asks,
     required this.notices,
     required this.skills,
+    this.source,
   });
 
   static Future<UiInbox> default_() =>
       RustLib.instance.api.crateUiApiTypesUiInboxDefault();
 
   @override
-  int get hashCode => asks.hashCode ^ notices.hashCode ^ skills.hashCode;
+  int get hashCode =>
+      asks.hashCode ^ notices.hashCode ^ skills.hashCode ^ source.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1960,7 +1907,8 @@ class UiInbox {
           runtimeType == other.runtimeType &&
           asks == other.asks &&
           notices == other.notices &&
-          skills == other.skills;
+          skills == other.skills &&
+          source == other.source;
 }
 
 /// One row of the conversation, oldest first.
@@ -3166,6 +3114,30 @@ class UiProvider {
           canRefreshModels == other.canRefreshModels;
 }
 
+/// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
+/// them as untrusted plain text.
+class UiProviderCard {
+  /// `added`, `removed` or `same`.
+  final String change;
+
+  /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
+  /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
+  final List<String> lines;
+
+  const UiProviderCard({required this.change, required this.lines});
+
+  @override
+  int get hashCode => change.hashCode ^ lines.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiProviderCard &&
+          runtimeType == other.runtimeType &&
+          change == other.change &&
+          lines == other.lines;
+}
+
 /// A provider's state for Settings → Providers (spec C20). Nothing reports
 /// `SignedIn` or `Expired` yet.
 enum UiProviderStatus {
@@ -3288,7 +3260,7 @@ class UiReview {
   /// Names the card as it is: an answer carries it, and is refused when the card was built again since.
   final String cardDigest;
 
-  /// What is reviewed: `extension`, or `source` (PiDroid's own code).
+  /// What is reviewed: `extension`.
   final String kind;
 
   /// The conversation it was proposed in, when a tool call of one did: its card also shows there, under the call.
@@ -3343,6 +3315,12 @@ class UiReview {
   /// The user said yes and it is being applied.
   final bool applying;
 
+  /// What applying it is doing, when that takes a while: `Downloading 2 of 5: yaml@2.9.1`.
+  final String? progress;
+
+  /// `stop_review` would still stop it.
+  final bool canStop;
+
   /// How often the user has said yes: a card that failed the same way twice differs by it.
   final PlatformInt64 attempt;
 
@@ -3374,6 +3352,8 @@ class UiReview {
     required this.canRetry,
     required this.blocked,
     required this.applying,
+    this.progress,
+    required this.canStop,
     required this.attempt,
     required this.replaced,
     this.createdMs,
@@ -3402,6 +3382,8 @@ class UiReview {
       canRetry.hashCode ^
       blocked.hashCode ^
       applying.hashCode ^
+      progress.hashCode ^
+      canStop.hashCode ^
       attempt.hashCode ^
       replaced.hashCode ^
       createdMs.hashCode;
@@ -3432,6 +3414,8 @@ class UiReview {
           canRetry == other.canRetry &&
           blocked == other.blocked &&
           applying == other.applying &&
+          progress == other.progress &&
+          canStop == other.canStop &&
           attempt == other.attempt &&
           replaced == other.replaced &&
           createdMs == other.createdMs;
@@ -3496,25 +3480,25 @@ class UiReviewLine {
 
 /// A titled group of lines on a review card.
 class UiReviewSection {
-  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-  /// `skills`, `checks`, `applies`.
+  /// Names the section for tests: `off`, `capabilities`, `providers`, `packages`,
+  /// `secrets`, `files`, `skills`, `checks`.
   final String key;
   final String? title;
-
-  /// When set, the section shows this line alone, and `lines` open on a tap.
-  final String? summary;
   final List<UiReviewLine> lines;
+
+  /// Lines the card shows only when the user asks for them.
+  final List<UiReviewLine> folded;
 
   const UiReviewSection({
     required this.key,
     this.title,
-    this.summary,
     required this.lines,
+    required this.folded,
   });
 
   @override
   int get hashCode =>
-      key.hashCode ^ title.hashCode ^ summary.hashCode ^ lines.hashCode;
+      key.hashCode ^ title.hashCode ^ lines.hashCode ^ folded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3523,8 +3507,8 @@ class UiReviewSection {
           runtimeType == other.runtimeType &&
           key == other.key &&
           title == other.title &&
-          summary == other.summary &&
-          lines == other.lines;
+          lines == other.lines &&
+          folded == other.folded;
 }
 
 /// A transient message from an extension run (a tap on its surface, or its command): its
@@ -4323,6 +4307,186 @@ class UiSlots {
           customInput == other.customInput &&
           liveRuns == other.liveRuns &&
           askingTasks == other.askingTasks;
+}
+
+/// One smoke test of a proposed source change.
+class UiSmokeStep {
+  final String name;
+  final bool ok;
+  final String detail;
+
+  const UiSmokeStep({
+    required this.name,
+    required this.ok,
+    required this.detail,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ ok.hashCode ^ detail.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSmokeStep &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          ok == other.ok &&
+          detail == other.detail;
+}
+
+/// One file of a proposed source change.
+class UiSourceFile {
+  final String path;
+
+  /// Its size after the change; 0 when deleted.
+  final PlatformInt64 bytes;
+
+  /// The first 12 hex digits of the APK's version of the file (SHA-256); empty when the APK has none.
+  final String baseHash12;
+
+  /// `edited`, `new` or `deleted`.
+  final String status;
+
+  const UiSourceFile({
+    required this.path,
+    required this.bytes,
+    required this.baseHash12,
+    required this.status,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^ bytes.hashCode ^ baseHash12.hashCode ^ status.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSourceFile &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          bytes == other.bytes &&
+          baseHash12 == other.baseHash12 &&
+          status == other.status;
+}
+
+/// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
+/// smoke tests. The description, the paths, the diff and the smoke details come from the agent or
+/// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
+/// plain text. A change that failed its build or smoke tests never gets a card.
+class UiSourceProposal {
+  /// For `answer_source_proposal`; new for every proposal.
+  final String id;
+
+  /// The agent's words, at most 300 characters.
+  final String description;
+
+  /// Every file that differs from the source in use now, in path order.
+  final List<UiSourceFile> files;
+
+  /// A unified diff of each, against the source in use now, cut by the extension card's rules.
+  final List<UiDiffLine> diff;
+
+  /// Diff lines the card leaves out, past the caps.
+  final PlatformInt64 truncated;
+
+  /// The candidate built (always true on a card).
+  final bool buildOk;
+
+  /// The smoke tests, in order.
+  final List<UiSmokeStep> smoke;
+
+  /// Always true: an installed change applies when the agent is idle.
+  final bool appliesWhenIdle;
+
+  /// The built-in model providers the change adds, changes or drops.
+  final List<UiProviderCard> providers;
+
+  /// The declared secrets' card entries, lines as [`UiProviderCard::lines`] (untrusted plain text).
+  final List<UiProviderCard> secrets;
+
+  /// The first 12 characters of the commit of the build this change is made on (the APK's).
+  final String fromCommit;
+
+  /// The first 12 characters of the proposed commit.
+  final String commit;
+
+  /// The first lines of the commit messages since the shipped commit, oldest first: agent text, cleaned and cut.
+  final List<String> messages;
+
+  /// How many changed files outside `runtime-js/src` (anywhere in the repository) the commit has; they are not installed.
+  final PlatformInt64 outsideSrc;
+
+  /// When the proposal was made, in Unix milliseconds; `None` if none was recorded.
+  final PlatformInt64? createdMs;
+
+  /// The description of an earlier change of the user's that installing this one would lose; `None` when it loses none.
+  final String? leftOut;
+
+  /// That earlier change is not running: it waits to be checked against an updated PiDroid.
+  final bool leftOutWaiting;
+
+  const UiSourceProposal({
+    required this.id,
+    required this.description,
+    required this.files,
+    required this.diff,
+    required this.truncated,
+    required this.buildOk,
+    required this.smoke,
+    required this.appliesWhenIdle,
+    required this.providers,
+    required this.secrets,
+    required this.fromCommit,
+    required this.commit,
+    required this.messages,
+    required this.outsideSrc,
+    this.createdMs,
+    this.leftOut,
+    required this.leftOutWaiting,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      description.hashCode ^
+      files.hashCode ^
+      diff.hashCode ^
+      truncated.hashCode ^
+      buildOk.hashCode ^
+      smoke.hashCode ^
+      appliesWhenIdle.hashCode ^
+      providers.hashCode ^
+      secrets.hashCode ^
+      fromCommit.hashCode ^
+      commit.hashCode ^
+      messages.hashCode ^
+      outsideSrc.hashCode ^
+      createdMs.hashCode ^
+      leftOut.hashCode ^
+      leftOutWaiting.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSourceProposal &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          description == other.description &&
+          files == other.files &&
+          diff == other.diff &&
+          truncated == other.truncated &&
+          buildOk == other.buildOk &&
+          smoke == other.smoke &&
+          appliesWhenIdle == other.appliesWhenIdle &&
+          providers == other.providers &&
+          secrets == other.secrets &&
+          fromCommit == other.fromCommit &&
+          commit == other.commit &&
+          messages == other.messages &&
+          outsideSrc == other.outsideSrc &&
+          createdMs == other.createdMs &&
+          leftOut == other.leftOut &&
+          leftOutWaiting == other.leftOutWaiting;
 }
 
 /// A surface pinned to Home, in Home order.

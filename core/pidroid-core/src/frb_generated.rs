@@ -6695,11 +6695,13 @@ impl SseDecode for crate::ui::api::types::UiExtensionVersion {
         let mut var_digest12 = <String>::sse_decode(deserializer);
         let mut var_installedMs = <i64>::sse_decode(deserializer);
         let mut var_loadError = <Option<String>>::sse_decode(deserializer);
+        let mut var_bundled = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiExtensionVersion {
             version: var_version,
             digest12: var_digest12,
             installed_ms: var_installedMs,
             load_error: var_loadError,
+            bundled: var_bundled,
         };
     }
 }
@@ -7394,6 +7396,8 @@ impl SseDecode for crate::ui::api::types::UiReview {
         let mut var_canRetry = <bool>::sse_decode(deserializer);
         let mut var_blocked = <bool>::sse_decode(deserializer);
         let mut var_applying = <bool>::sse_decode(deserializer);
+        let mut var_progress = <Option<String>>::sse_decode(deserializer);
+        let mut var_canStop = <bool>::sse_decode(deserializer);
         let mut var_attempt = <i64>::sse_decode(deserializer);
         let mut var_replaced = <bool>::sse_decode(deserializer);
         let mut var_createdMs = <Option<i64>>::sse_decode(deserializer);
@@ -7419,6 +7423,8 @@ impl SseDecode for crate::ui::api::types::UiReview {
             can_retry: var_canRetry,
             blocked: var_blocked,
             applying: var_applying,
+            progress: var_progress,
+            can_stop: var_canStop,
             attempt: var_attempt,
             replaced: var_replaced,
             created_ms: var_createdMs,
@@ -7461,11 +7467,13 @@ impl SseDecode for crate::ui::api::types::UiReviewSection {
         let mut var_title = <Option<String>>::sse_decode(deserializer);
         let mut var_summary = <Option<String>>::sse_decode(deserializer);
         let mut var_lines = <Vec<crate::ui::api::types::UiReviewLine>>::sse_decode(deserializer);
+        let mut var_folded = <Vec<crate::ui::api::types::UiReviewLine>>::sse_decode(deserializer);
         return crate::ui::api::types::UiReviewSection {
             key: var_key,
             title: var_title,
             summary: var_summary,
             lines: var_lines,
+            folded: var_folded,
         };
     }
 }
@@ -9298,6 +9306,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtensionVersion
             self.digest12.into_into_dart().into_dart(),
             self.installed_ms.into_into_dart().into_dart(),
             self.load_error.into_into_dart().into_dart(),
+            self.bundled.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10133,6 +10142,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReview {
             self.can_retry.into_into_dart().into_dart(),
             self.blocked.into_into_dart().into_dart(),
             self.applying.into_into_dart().into_dart(),
+            self.progress.into_into_dart().into_dart(),
+            self.can_stop.into_into_dart().into_dart(),
             self.attempt.into_into_dart().into_dart(),
             self.replaced.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
@@ -10203,6 +10214,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReviewSection {
             self.title.into_into_dart().into_dart(),
             self.summary.into_into_dart().into_dart(),
             self.lines.into_into_dart().into_dart(),
+            self.folded.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -12459,6 +12471,7 @@ impl SseEncode for crate::ui::api::types::UiExtensionVersion {
         <String>::sse_encode(self.digest12, serializer);
         <i64>::sse_encode(self.installed_ms, serializer);
         <Option<String>>::sse_encode(self.load_error, serializer);
+        <bool>::sse_encode(self.bundled, serializer);
     }
 }
 
@@ -12924,6 +12937,8 @@ impl SseEncode for crate::ui::api::types::UiReview {
         <bool>::sse_encode(self.can_retry, serializer);
         <bool>::sse_encode(self.blocked, serializer);
         <bool>::sse_encode(self.applying, serializer);
+        <Option<String>>::sse_encode(self.progress, serializer);
+        <bool>::sse_encode(self.can_stop, serializer);
         <i64>::sse_encode(self.attempt, serializer);
         <bool>::sse_encode(self.replaced, serializer);
         <Option<i64>>::sse_encode(self.created_ms, serializer);
@@ -12955,6 +12970,7 @@ impl SseEncode for crate::ui::api::types::UiReviewSection {
         <Option<String>>::sse_encode(self.title, serializer);
         <Option<String>>::sse_encode(self.summary, serializer);
         <Vec<crate::ui::api::types::UiReviewLine>>::sse_encode(self.lines, serializer);
+        <Vec<crate::ui::api::types::UiReviewLine>>::sse_encode(self.folded, serializer);
     }
 }
 

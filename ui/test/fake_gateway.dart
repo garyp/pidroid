@@ -802,6 +802,9 @@ class FakeGateway implements Gateway {
   }
 
   @override
+  Future<void> stopReview(String id) => _call('stopReview($id)', null);
+
+  @override
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
 
   @override

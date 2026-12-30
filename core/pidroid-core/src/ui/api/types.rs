@@ -1016,6 +1016,10 @@ pub struct UiReview {
     pub blocked: bool,
     /// The user said yes and it is being applied.
     pub applying: bool,
+    /// What applying it is doing, when that takes a while: `Downloading 2 of 5: yaml@2.9.1`.
+    pub progress: Option<String>,
+    /// `stop_review` would still stop it.
+    pub can_stop: bool,
     /// How often the user has said yes: a card that failed the same way twice differs by it.
     pub attempt: i64,
     /// It took the place of an earlier proposal for the same thing.
@@ -1027,13 +1031,15 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-    /// `skills`, `checks`, `applies`.
+    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+    /// `files`, `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,
     /// When set, the section shows this line alone, and `lines` open on a tap.
     pub summary: Option<String>,
     pub lines: Vec<UiReviewLine>,
+    /// Lines the card shows only when the user asks for them.
+    pub folded: Vec<UiReviewLine>,
 }
 
 /// One line of a review card; an empty one is a gap.
@@ -1070,6 +1076,8 @@ pub struct UiExtensionVersion {
     pub installed_ms: i64,
     /// Why its last load failed (Rust's text, cut and card-safe), if it did.
     pub load_error: Option<String>,
+    /// It runs from a build with its npm packages.
+    pub bundled: bool,
 }
 
 /// How long an answer or a grant lasts.

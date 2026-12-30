@@ -404,6 +404,9 @@ UiReview updateProposal({
   bool replaced = false,
   int attempt = 0,
   String cardDigest = 'digest_1',
+  UiReviewSection? packages,
+  String? progress,
+  bool canStop = false,
 }) {
   final cut = [
     for (final k in skills)
@@ -422,6 +425,8 @@ UiReview updateProposal({
         UiDiffLine(kind: kind, text: text, continued: false),
   ];
   return UiReview(
+    progress: progress,
+    canStop: canStop,
     createdMs: createdMs,
     attempt: attempt,
     id: 'prop_1',
@@ -438,15 +443,18 @@ UiReview updateProposal({
     sections: [
       UiReviewSection(
         key: 'capabilities',
+        folded: const [],
         title: 'Capabilities',
         lines: [
           if (capabilities.isEmpty) reviewLine('None'),
           for (final c in capabilities) reviewLine(c),
         ],
       ),
+      ?packages,
       if (providers.isNotEmpty)
         UiReviewSection(
           key: 'providers',
+          folded: const [],
           title: 'Model providers',
           lines: [
             for (final (n, p) in providers.indexed) ...[
@@ -455,7 +463,11 @@ UiReview updateProposal({
             ],
           ],
         ),
-      UiReviewSection(key: 'files', lines: [reviewLine('Files: 3')]),
+      UiReviewSection(
+        key: 'files',
+        folded: const [],
+        lines: [reviewLine('Files: 3')],
+      ),
     ],
     preview: rows.take(collapsedDiffLines).toList(),
     diffRows: diffRows ?? rows.length,
@@ -465,6 +477,7 @@ UiReview updateProposal({
       if (skills.isNotEmpty || skillNotes.isNotEmpty)
         UiReviewSection(
           key: 'skills',
+          folded: const [],
           title: 'Skills',
           lines: [
             for (final k in skills)
@@ -489,6 +502,7 @@ UiReview updateProposal({
         ),
       UiReviewSection(
         key: 'checks',
+        folded: const [],
         lines: [
           reviewLine('Tests: passed: 2 tests in 1.4 s'),
           reviewLine('Digest: 0123456789ab', mono: true),

@@ -2394,6 +2394,7 @@ fn extension_views(
             digest12: v.digest.chars().take(12).collect(),
             installed_ms: to_i64(v.installed_ms),
             load_error: v.load_error.clone(),
+            bundled: v.bundled,
         });
     }
     out
@@ -3562,7 +3563,11 @@ impl App {
             Ok(reviews) => reviews
                 .into_iter()
                 .filter_map(|r| {
-                    let card = review_view(&r, secrets)?;
+                    let mut card = review_view(&r, secrets)?;
+                    if let Some((progress, can_stop)) = self.install_state(&r.id) {
+                        card.progress = Some(progress);
+                        card.can_stop = can_stop;
+                    }
                     Some((r, card))
                 })
                 .collect(),

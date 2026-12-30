@@ -486,6 +486,10 @@ async fn a_card_lists_the_packages_without_downloading_them() {
     assert!(card.diff.contains("index.ts"), "{}", card.diff);
     assert!(!card.diff.contains("lockfileVersion"), "{}", card.diff);
     assert_eq!(registry.requests().len(), 0);
+    let keys: Vec<_> = card.ui.sections.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["capabilities", "packages", "files"]);
+    assert_eq!(card.ui.progress, None);
+    assert!(!card.ui.can_stop);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -682,6 +686,17 @@ async fn stop_ends_a_stalled_download_and_the_card_can_be_tried_again() {
     let (progress, can_stop) = downloading(&app, &registry, &card.id).await;
     assert_eq!(progress, "Downloading 1 of 1: lib@1.0.0");
     assert!(can_stop);
+    let mut inbox = app.watch_inbox();
+    within(
+        "the card says what it does",
+        inbox.wait_for(|i| {
+            i.reviews().iter().any(|r| {
+                r.applying && r.can_stop && r.progress.as_deref() == Some(progress.as_str())
+            })
+        }),
+    )
+    .await
+    .unwrap();
     app.stop_apply(&card.id);
     let mut inbox = app.watch_inbox();
     let seen = tokio::time::timeout(

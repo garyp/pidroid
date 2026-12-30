@@ -334,6 +334,9 @@ class RustGateway implements Gateway {
       approval.answerAsk(id: id, answer: answer);
 
   @override
+  Future<void> stopReview(String id) => approval.stopReview(id: id);
+
+  @override
   Future<void> dismissNotice(int id) => api.dismissNotice(id: id);
 
   @override
