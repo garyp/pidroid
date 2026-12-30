@@ -1,6 +1,6 @@
 ---
 id: pid-5ncb
-status: in_progress
+status: closed
 deps: []
 links: [pid-j4j6]
 created: 2026-12-29T13:45:27Z
@@ -33,3 +33,7 @@ On an emulator: archive and unarchive from both places; the default list hides a
 **2026-12-29T16:19:30Z**
 
 From pid-9yue's review: a start lists every conversation of one's own that has messages and no row (runtime-js/src/core/conversation-meta/recover.ts), and nothing deletes a conversation today. When delete or archive is built, deleting must remove the conversation record itself, or this scan brings it back; an archived conversation keeps its row.
+
+**2026-12-30T08:36:04Z**
+
+Built as designed (docs/superpowers/specs/2026-12-30-archive-conversations.md). One addition: archiving a row from the drawer closes the drawer, which would otherwise cover the snackbar's Undo. Checked on a run.cloud emulator: archive and unarchive from row and menu, chip, search's Archived section, send unarchives, approval in an archived conversation in the Inbox, scheduled run there runs and leaves it archived, state kept over a restart and a backup and restore. Journeys run: conversations_manage, conversation_save_markdown and their chains (8 passed).
