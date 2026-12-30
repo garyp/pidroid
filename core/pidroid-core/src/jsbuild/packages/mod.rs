@@ -6,6 +6,7 @@ mod fetch;
 mod lock;
 mod npm_lock;
 mod store;
+mod summary;
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -25,6 +26,7 @@ pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};
+pub use summary::{summarize, PackagesSummary};
 
 /// What [`add`] downloads and unpacks with.
 pub struct FetchEnv {
