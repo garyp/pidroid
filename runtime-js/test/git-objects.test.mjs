@@ -105,6 +105,56 @@ function watched(seen) {
 
 const openStore = (gitdir, on = env) => m.ObjectStore.open(on, m.BACKGROUND_CONTEXT, gitdir, new m.Pace(new AbortController().signal));
 
+/** `env`, whose answers come many at once, as the app's runtime gives them: what waits for them then runs interleaved. */
+function together(on) {
+  let batch;
+  const wrap = target =>
+    new Proxy(target, {
+      get(_, name) {
+        const f = target[name];
+        if (typeof f !== "function") return f;
+        return (...args) => {
+          const answer = f.apply(target, args);
+          if (typeof answer?.then !== "function") return answer;
+          return (async () => {
+            const r = await answer;
+            batch ??= new Promise(resolve => setTimeout(() => {
+              batch = undefined;
+              resolve();
+            }, 2));
+            await batch;
+            return r?.ok === true && typeof r.value?.close === "function" ? { ...r, value: wrap(r.value) } : r;
+          })();
+        };
+      },
+    });
+  return wrap(on);
+}
+
+test("two_repositories_are_read_at_once", async () => {
+  // Each repository's first object has a size of its own, so one read by another's header does not inflate.
+  const on = together(env);
+  const stores = [];
+  for (const length of [3, 300, 9000]) {
+    const dir = repository(fresh());
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(dir, `f${i}`), randomBytes(length + i));
+    commitAll(dir, "m".repeat(length));
+    git(dir, ["gc", "-q"]);
+    const oids = git(dir, ["rev-list", "--objects", "--all"]).toString().trim().split("\n").map(l => l.slice(0, 40));
+    stores.push({ dir, oids, store: await openStore(path.join(dir, ".git"), on) });
+  }
+  await Promise.all(
+    stores.map(async ({ dir, oids, store }) => {
+      for (const oid of oids) {
+        const { type, object } = await store.read(oid);
+        assert.equal(oidOf(type, object).toString("hex"), oid, dir);
+        assert.equal(await store.size(oid), object.length);
+      }
+      await store.close();
+    }),
+  );
+});
+
 test("every_object_reads_as_real_git_reads_it", async () => {
   const dir = repository(fresh());
   let text = Array.from({ length: 2000 }, (_, i) => `line ${i} ${Math.sin(i)}`);

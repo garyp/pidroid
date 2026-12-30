@@ -22,7 +22,10 @@ export const HEADER_MAX = 32;
 /** Takes an object's bytes one piece after another. A piece is only its for the call. */
 export type Sink = (b: Uint8Array) => Promise<void> | undefined;
 
-/** The header `readHeader` read last. One object, so that a pass over a million entries makes none. */
+/**
+ * The header `readHeader` read last. One object, so that a pass over a million entries makes none. Every pack read
+ * shares it, so take what you need from it before the next `await`.
+ */
 export const header = {
   type: 0,
   /** The inflated size. */
@@ -66,11 +69,11 @@ export function readHeader(b: Uint8Array, p: number, end: number): boolean {
   return true;
 }
 
-/** The header at `at` of `pack`, in `header`. */
-export async function headerAt(pack: Pages, at: number): Promise<Uint8Array> {
+/** The header at `at` of `pack`, a copy that no other reader changes, and the bytes that its places are in. */
+export async function headerAt(pack: Pages, at: number): Promise<typeof header & { bytes: Uint8Array }> {
   const b = pack.peek(at, at + HEADER_MAX) ?? (await pack.read(at, at + HEADER_MAX));
   if (!readHeader(b, 0, b.length)) throw new PackError("an object is cut off");
-  return b;
+  return { ...header, bytes: b };
 }
 
 /** The most one `push` makes. */

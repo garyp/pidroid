@@ -59,6 +59,13 @@ export class Turns {
 /** Turns on one repository, by its git folder. */
 export const repoTurns = new Turns();
 
+/**
+ * Turns to fetch into one repository, by its git folder. isomorphic-git reads the shallow boundary before it asks the
+ * server and writes it whole after the answer, so of two fetches at once the first one's boundary would be lost. A
+ * job that needs both turns takes that of `repoTurns` first.
+ */
+export const fetchTurns = new Turns();
+
 const large = new Turns();
 
 /**

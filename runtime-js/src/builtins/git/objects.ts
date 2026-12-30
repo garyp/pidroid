@@ -5,7 +5,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { Hasher, Inflater } from "pidroid:bytes";
 import { applyDelta, checkMade, deltaResult, streamDelta } from "./delta.ts";
-import { header, headerAt, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, REF_DELTA, TYPES, type Sink } from "./entries.ts";
+import { headerAt, inflateTo, inflateWhole, OFS_DELTA, PackError, PIECE, REF_DELTA, TYPES, type Sink } from "./entries.ts";
 import { BASE_CACHE_MAX, baseCache, isShared, must, openBase, Output, Pages } from "./files.ts";
 import type { Pace } from "./pace.ts";
 import { hex, IN_MEMORY } from "./receive.ts";
@@ -202,7 +202,7 @@ export class ObjectStore {
         return size;
       }
       const file = await this.packFiles.get(`${place.pack.path}.pack`);
-      await headerAt(file, place.at);
+      const header = await headerAt(file, place.at);
       if (header.type < OFS_DELTA) return header.size;
       const at = place.at + header.end;
       const raw = await file.read(at, Math.min(file.size, at + 256));
@@ -475,7 +475,7 @@ export class ObjectStore {
           break;
         }
         if (offset < 12 || offset >= end) throw new PackError("an object is out of its pack");
-        const b = await headerAt(file, offset);
+        const header = await headerAt(file, offset);
         const { type, size } = header;
         const data = offset + header.end;
         if (type < OFS_DELTA) {
@@ -499,7 +499,7 @@ export class ObjectStore {
         deltas.push({ offset, at: data, size });
         if (deltas.length > MAX_DEPTH) throw new PackError("a delta has no base");
         if (type === REF_DELTA) {
-          const found: number | undefined = await this.findIn(pack, b.slice(header.name, header.name + 20));
+          const found: number | undefined = await this.findIn(pack, header.bytes.slice(header.name, header.name + 20));
           if (found === undefined) throw new PackError("a delta has no base");
           offset = found;
         } else offset -= header.back;

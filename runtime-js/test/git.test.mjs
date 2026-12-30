@@ -507,6 +507,79 @@ function fetchState(dir) {
   };
 }
 
+for (const [first, second] of [["fetch", "fetch"], ["pull", "fetch"], ["fastForward", "fetch"]]) {
+  test(`a_${first}_and_a_${second}_at_once_both_keep_their_shallow_boundary`, async () => {
+    const dir = fresh();
+    await run("clone", dir, { url });
+    // `main` and another branch, each two commits on.
+    const other = `beside-${first}`;
+    const refs = ["main", other];
+    const work = fresh();
+    await run("clone", work, { url });
+    for (const ref of refs) {
+      if (ref !== "main") await run("branch", work, { ref, checkout: true });
+      for (const i of [1, 2]) await run("commit", work, { message: `${ref} ${i}` });
+      const pushed = await run("push", work, { url, ref });
+      assert.equal(pushed.isError, false, pushed.text);
+    }
+    // An answer that takes a while, so that the other call gets as far as it can meanwhile.
+    const real = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const res = await real(input, init);
+      if (init?.method === "POST") await new Promise(resolve => setTimeout(resolve, 200));
+      return res;
+    };
+    try {
+      const done = await Promise.all([first, second].map((op, i) => run(op, dir, { url, ref: refs[i], singleBranch: true, ...(op === "fetch" ? { depth: 1 } : {}) })));
+      for (const r of done) assert.equal(r.isError, false, r.text);
+    } finally {
+      globalThis.fetch = real;
+    }
+    execFileSync("git", ["-C", dir, "fsck", "--full"], { stdio: "pipe" });
+    for (const ref of refs) {
+      const log = await run("log", dir, { ref: `refs/remotes/origin/${ref}` });
+      assert.equal(log.isError, false, log.text);
+    }
+  });
+}
+
+test("a_fetch_that_waits_for_another_can_be_stopped_and_a_failed_one_lets_the_next_go", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await pushUpstream("fetch-turns");
+  const args = { url, ref: "main", depth: 1 };
+  /** A fetch, and when it starts to wait. */
+  const queue = context => {
+    let done;
+    const waits = new Promise(resolve => {
+      const details = async v => void (v.phase === "Waiting for another git download" && resolve());
+      done = tool.execute({ op: "fetch", dir, args }, { env, details }, context);
+    });
+    return { done, waits };
+  };
+  const real = globalThis.fetch;
+  let next;
+  const first = await withCutFetch(
+    async c => {
+      // Only the first fetch is cut off.
+      globalThis.fetch = real;
+      const abort = new AbortController();
+      const stopped = queue(m.withAbortSignal(abort.signal, m.BACKGROUND_CONTEXT));
+      await stopped.waits;
+      abort.abort(new Error("stopped"));
+      // It ends while the first fetch still has its turn.
+      await assert.rejects(stopped.done, /stopped/);
+      next = queue({});
+      await next.waits;
+      c.error(new Error("connection lost"));
+    },
+    () => run("fetch", dir, args),
+  );
+  assert.match(first.text, /connection lost/);
+  assert.notEqual((await next.done).isError, true);
+  execFileSync("git", ["-C", dir, "fsck", "--full"], { stdio: "pipe" });
+});
+
 for (const op of ["fetch", "pull", "fastForward"]) {
   test(`an_interrupted_${op}_leaves_the_repository_as_it_was_and_can_be_retried`, async () => {
     const dir = fresh();
