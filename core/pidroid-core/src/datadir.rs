@@ -42,7 +42,10 @@
 //!                                 device's own; `js/cache/` is never exported
 //! <root>/packages/                  the package store (crate::jsbuild::packages::PackageStore):
 //!                                 `downloaded/<sha512 hex>/{pkg.tgz,meta.json,files/}` and
-//!                                 `staging/`, emptied when the store is opened; not exported
+//!                                 `staging/`, emptied when the store is opened; not exported.
+//!                                 `incoming/<sha512 hex>.tgz`: compressed files a restore brought,
+//!                                 stored when first needed. A backup holds, as
+//!                                 `packages/<hex>.tgz`, those installed extensions are built with
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -121,12 +124,13 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [(&str, &str); 10] = [
+pub(crate) const SWAPPED: [(&str, &str); 11] = [
     ("db", "db"),
     ("policy", "policy"),
     ("config", "config"),
     ("vfs/files", "vfs/files"),
     ("vfs/extensions", "vfs/extensions"),
+    ("packages/incoming", "packages-incoming"),
     ("vfs/workspace", "vfs/workspace"),
     ("vfs/inbox", "vfs/inbox"),
     ("js/overlay", "js/overlay"),

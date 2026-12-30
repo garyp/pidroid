@@ -20,8 +20,8 @@ use super::store::{hex, ExtensionVersion};
 use super::{ExtTests, Manifest, Snapshot, TestError, TestReport};
 use crate::convert::Converter;
 use crate::jsbuild::packages::{
-    build, package_of, Consumer, Declared, Lock, PackageStore, PackagesBuildError, StopOnDrop,
-    LOCK_FILE,
+    add_incoming, build, package_of, Consumer, Declared, Lock, PackageStore, PackagesBuildError,
+    StopOnDrop, LOCK_FILE,
 };
 use crate::jsbuild::BaseTree;
 
@@ -242,6 +242,16 @@ impl ExtBuilds {
             },
             lock: &lock,
         };
+        for entry in lock.entries() {
+            if deps.packages.get(&entry.integrity).is_none() {
+                add_incoming(&deps.packages, &*deps.converter, &entry, stop).map_err(|e| {
+                    BuildFail::Later(format!(
+                        "Could not add {}@{}: {e}.",
+                        entry.name, entry.version
+                    ))
+                })?;
+            }
+        }
         let base = deps.base.load_tree_verified().map_err(later)?;
         let staging = self.dir.join(STAGING);
         fs::create_dir_all(&staging).map_err(later)?;

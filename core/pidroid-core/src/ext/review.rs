@@ -402,7 +402,7 @@ impl Extensions<'_> {
         );
         let withdrawn = self
             .store()
-            .withdraw_from(state, &review.id, Some(&note))
+            .withdraw(state, &review.id, Some(&note))
             .map_err(|e| e.to_string())?;
         if !withdrawn {
             return Ok(());

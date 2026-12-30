@@ -10,6 +10,7 @@ use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::convert::ChildRunner;
 use pidroid_core::datadir::DataDir;
+use pidroid_core::export::{self, Part, RestoreConfirm};
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
 use pidroid_core::jsbuild::packages::{tarball_url, REGISTRY};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
@@ -888,4 +889,92 @@ async fn turning_the_extension_off_while_an_update_downloads_asks_again() {
     );
     assert!(!review.blocked);
     assert!(withdrawn.is_empty(), "{withdrawn:?}");
+}
+
+const PASS: &str = "correct horse battery staple";
+
+/// An export of `dir`, restored as a whole or in `parts` over `onto`.
+fn export_and_restore(dir: &Path, onto: &Path, parts: &[Part]) {
+    export::debug_set_work_factor(Some(10));
+    let archive = onto.join("backup.age");
+    export::export_dir(dir, &archive, PASS).unwrap();
+    let confirm = RestoreConfirm::Digest(export::inspect_archive(&archive, PASS).unwrap().digest);
+    export::restore_with_keys(
+        onto,
+        &archive,
+        PASS,
+        confirm,
+        &parts.iter().copied().collect(),
+        &|| unreachable!("the backup holds no keys"),
+    )
+    .unwrap();
+}
+
+/// The packages waiting to be stored, by name.
+fn incoming(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir.join("packages/incoming"));
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The name a backup gives the package whose compressed file is `bytes`.
+fn backed_up(bytes: &[u8]) -> String {
+    let hex: String = Sha512::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}.tgz")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_extension_is_built_from_the_backup_with_no_registry() {
+    let from = installed().await;
+    let to = tempfile::tempdir().unwrap();
+    export_and_restore(from.path(), to.path(), &Part::ALL);
+    assert_eq!(incoming(to.path()), [backed_up(&lib("hello from lib"))]);
+    assert!(!to.path().join("packages/downloaded").exists());
+    // A second backup, before anything was built, still carries it.
+    let again = tempfile::tempdir().unwrap();
+    export_and_restore(to.path(), again.path(), &Part::ALL);
+    for dir in [to.path(), again.path()] {
+        runs(dir).await;
+        assert!(incoming(dir).is_empty());
+        assert!(build_dir(dir).join("build.json").is_file());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_without_the_extensions_keeps_the_devices_packages() {
+    let (from, to) = (installed().await, tempfile::tempdir().unwrap());
+    store(to.path());
+    let kept = to.path().join("packages/incoming");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(kept.join("device.tgz"), b"mine").unwrap();
+    export_and_restore(from.path(), to.path(), &[Part::Files]);
+    assert_eq!(incoming(to.path()), ["device.tgz"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_is_not_what_the_lock_names_is_not_used() {
+    let from = installed().await;
+    let to = tempfile::tempdir().unwrap();
+    export_and_restore(from.path(), to.path(), &Part::ALL);
+    let file = to
+        .path()
+        .join("packages/incoming")
+        .join(backed_up(&lib("hello from lib")));
+    std::fs::write(&file, lib("something else")).unwrap();
+    let (cfg, _model) = config(to.path(), 0, None).await;
+    let agent = start(cfg).await;
+    let why = version(&agent).load_error.expect("it says why");
+    assert!(why.contains("lib@1.0.0"), "{why}");
+    assert!(!loaded(&agent).await);
+    assert!(!build_dir(to.path()).exists());
+    assert!(incoming(to.path()).is_empty());
+    within("close", agent.close()).await.unwrap();
 }

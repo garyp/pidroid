@@ -140,7 +140,9 @@ pub(super) fn swaps(parts: &Parts) -> Vec<(&'static str, &'static str)> {
         .into_iter()
         .filter(|(rel, _)| match *rel {
             "db" | "vfs/inbox" => has(Part::Conversations),
-            "vfs/extensions" | "js/overlay" | "js/git" => has(Part::Extensions),
+            "vfs/extensions" | "packages/incoming" | "js/overlay" | "js/git" => {
+                has(Part::Extensions)
+            }
             "vfs/files" | "vfs/workspace" => has(Part::Files),
             "vfs/files/skills" => has(Part::Skills) && !has(Part::Files),
             // `policy` and `config` hold several parts: composed, then swapped whole.

@@ -1015,14 +1015,9 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// Ends the review of waiting proposal `proposal` for a reason that is not the user's answer, removes its files and
-    /// leaves `note` for its conversation. `false`: it is not waiting, and nothing was done.
-    pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<bool, ExtError> {
-        self.withdraw_from(State::Waiting, proposal, note)
-    }
-
-    /// [`ExtensionStore::withdraw`] of a review in state `state`.
-    pub(crate) fn withdraw_from(
+    /// Ends the review of proposal `proposal`, which is in `state`, for a reason that is not the user's answer, removes
+    /// its files and leaves `note` for its conversation. `false`: it is in another state, and nothing was done.
+    pub(crate) fn withdraw(
         &self,
         state: State,
         proposal: &str,

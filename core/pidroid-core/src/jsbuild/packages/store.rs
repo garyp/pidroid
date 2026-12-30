@@ -1,6 +1,8 @@
 //! The packages on the phone, each under the hash of its compressed file:
 //! `downloaded/<sha512 hex>/{pkg.tgz, meta.json, files/…}`, and `staging/` for the one being
 //! made. A folder appears under `downloaded/` only whole and checked, by a rename.
+//! `incoming/<sha512 hex>.tgz` are compressed files a restored backup brought, not yet checked
+//! or unpacked ([`super::add_incoming`]).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,6 +16,16 @@ use crate::disk_space::DiskSpace;
 /// a release has written a format, a later one must migrate the stored packages rather than treat
 /// them as absent.
 pub const STORE_FORMAT: u32 = 1;
+/// The folder, in the store's, of the compressed files a restore brought.
+const INCOMING: &str = "incoming";
+
+/// Where the store in `packages_dir` keeps the compressed file of `integrity`, unpacked or not yet.
+pub(crate) fn tarball_in(packages_dir: &Path, integrity: &Integrity) -> Option<PathBuf> {
+    let hex = integrity.hex();
+    let unpacked = packages_dir.join("downloaded").join(&hex).join("pkg.tgz");
+    let incoming = packages_dir.join(INCOMING).join(format!("{hex}.tgz"));
+    [unpacked, incoming].into_iter().find(|path| path.is_file())
+}
 
 pub struct PackageStore {
     dir: PathBuf,
@@ -108,6 +120,13 @@ impl PackageStore {
     pub fn get(&self, integrity: &Integrity) -> Option<StoredPackage> {
         let hex = integrity.hex();
         self.roots().find_map(|root| read_entry(&root.join(&hex)))
+    }
+
+    /// Where a restore leaves the compressed file of `integrity`.
+    pub(super) fn incoming(&self, integrity: &Integrity) -> PathBuf {
+        self.dir
+            .join(INCOMING)
+            .join(format!("{}.tgz", integrity.hex()))
     }
 
     /// Every stored package, once each.

@@ -10,11 +10,12 @@ mod store;
 mod summary;
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use pidroid_convert_wire::{read_record, UnpackRecord, COMPLETE};
+use sha2::{Digest as _, Sha512};
 
 use self::fetch::write_failed;
 use self::store::{Meta, Staging};
@@ -27,6 +28,7 @@ pub use build::{build, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
+pub(crate) use store::tarball_in;
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};
 pub use summary::{summarize, PackagesSummary};
 
@@ -132,15 +134,74 @@ impl Drop for StopOnDrop {
     }
 }
 
+/// Stores `entry` from the compressed file a restore brought, with no network; `false` when there is none, or it is
+/// not the file the entry names. It is hashed again, and removed once stored or found to be wrong. Blocking.
+pub(crate) fn add_incoming(
+    store: &PackageStore,
+    converter: &dyn Converter,
+    entry: &CheckedEntry,
+    stop: &AtomicBool,
+) -> Result<bool, Reason> {
+    let incoming = store.incoming(&entry.integrity);
+    let mut from = match File::open(&incoming) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(write_failed(e)),
+    };
+    let staging = store.staging().map_err(write_failed)?;
+    let tarball = staging.tarball();
+    let mut to = File::create_new(&tarball).map_err(write_failed)?;
+    let folder = tarball.parent().unwrap_or(&tarball);
+    let mut hash = Sha512::new();
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(Reason::Stopped);
+        }
+        let read = from.read(&mut piece).map_err(write_failed)?;
+        if read == 0 {
+            break;
+        }
+        let _room = store
+            .disk()
+            .claim(folder, read as u64)
+            .map_err(write_failed)?;
+        to.write_all(&piece[..read]).map_err(write_failed)?;
+        hash.update(&piece[..read]);
+    }
+    let right = Integrity::of(hash.finalize().into()) == entry.integrity;
+    if right {
+        unpack(store, converter, entry, staging, stop)?;
+    }
+    if let Err(e) = std::fs::remove_file(&incoming) {
+        log::warn!(target: "pidroid::packages", "removing a restored package file: {e}");
+    }
+    Ok(right)
+}
+
 async fn add_one(
     store: &Arc<PackageStore>,
     env: &FetchEnv,
     job: &UserJob,
     entry: &CheckedEntry,
 ) -> Result<(), Reason> {
+    let stop = StopOnDrop(Arc::default());
+    let restored = {
+        let (store, converter, entry, stopped) = (
+            store.clone(),
+            env.converter.clone(),
+            entry.clone(),
+            stop.flag(),
+        );
+        tokio::task::spawn_blocking(move || add_incoming(&store, &*converter, &entry, &stopped))
+            .await
+            .map_err(|e| Reason::Io(e.to_string()))??
+    };
+    if restored {
+        return Ok(());
+    }
     let staging = store.staging().map_err(write_failed)?;
     download(&env.fetch, job, entry, &staging.tarball(), store.disk()).await?;
-    let stop = StopOnDrop(Arc::default());
     let (store, converter, entry, stopped) = (
         store.clone(),
         env.converter.clone(),
