@@ -33,16 +33,16 @@ use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiApproval, UiAsk, UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation,
     UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft,
-    UiDraftAttachment, UiExportFile, UiExtension, UiExtensionVersion, UiGrant, UiImport,
-    UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard,
+    UiDraftAttachment, UiEntryText, UiExportFile, UiExtension, UiExtensionVersion, UiGrant,
+    UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard,
     UiRendererMessage, UiReturnedSend, UiReview, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
     UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
     UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
-    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush,
-    EARLIER_PAGE, MAX_TITLE_BYTES,
+    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, UiPush, EARLIER_PAGE,
+    MAX_TITLE_BYTES,
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
@@ -445,6 +445,7 @@ impl App {
             .ext_commands
             .find(id, &self.ext_order())
             .ok_or_else(|| AppError::Invalid(NO_COMMAND.into()))?;
+        self.show_latest_of(conversation);
         let request = RunRequest::Command {
             ext,
             command,
@@ -553,15 +554,24 @@ struct FeedState {
     /// sent before the switch can still land after it. `None` (before any open, and for each
     /// new agent, whose runtime picks the conversation at boot): every push is taken.
     selected: Option<String>,
-    /// The window merged last: a live-only push carries it on, and it is not merged again.
-    merged: Option<Arc<Vec<FeedEntry>>>,
+    /// The item whose whole text is being read ([`App::entry_text`]).
+    reading: Option<Reading>,
+}
+
+/// Where the text of item `key` is stored, as found for its first piece: the pieces after it
+/// read the same entries, also once the item has left what is shown.
+#[derive(Clone)]
+struct Reading {
+    key: String,
+    conversation: String,
+    entry_ids: Vec<String>,
+    call_id: Option<String>,
 }
 
 /// What [`ConvFeed::request`] replaced.
 struct Replaced {
     holder: ConvHolder,
     shown: Option<String>,
-    merged: Option<Arc<Vec<FeedEntry>>>,
     selected: Option<String>,
     live: Arc<UiLive>,
 }
@@ -715,17 +725,18 @@ impl ConvFeed {
         let mut changed = false;
         if st.shown.as_deref() != Some(push.conversation_id.as_str()) {
             st.holder.clear();
-            st.merged = None;
             st.shown = Some(push.conversation_id.clone());
             changed = true;
         }
         changed |= st.holder.remove(&push.stale);
         if let Some(entries) = &push.entries {
-            if !st.merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
-                st.merged = Some(entries.clone());
-                changed |= st
-                    .holder
-                    .merge_window(push.before.clone(), entries.to_vec());
+            // A live-only push carries the last window on: it is not merged again.
+            if !st
+                .holder
+                .last_window()
+                .is_some_and(|m| Arc::ptr_eq(m, entries))
+            {
+                changed |= st.holder.merge_window(push.before.clone(), entries.clone());
             }
         }
         if changed {
@@ -761,7 +772,6 @@ impl ConvFeed {
         let before = Replaced {
             holder: std::mem::replace(&mut st.holder, fresh),
             shown: st.shown.clone(),
-            merged: st.merged.take(),
             selected: st.selected.replace(id.to_owned()),
             live: self.live.borrow().clone(),
         };
@@ -787,7 +797,6 @@ impl ConvFeed {
             st.holder = before.holder;
             st.holder.rev_after(rev);
             st.shown = before.shown;
-            st.merged = before.merged;
             st.selected = before.selected;
             self.conversation.send_replace(Arc::new(st.snapshot()));
             self.live.send_replace(before.live);
@@ -846,6 +855,17 @@ fn not_a_folder(
     }
 }
 
+/// A runtime `ChatListFull: …` as [`AppError::ChatListFull`] (Rust's text, not the runtime's);
+/// anything else as `other` has it.
+fn chat_list_full(e: AgentError, other: impl FnOnce(AgentError) -> AppError) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("ChatListFull:") => {
+            AppError::ChatListFull
+        }
+        e => other(e),
+    }
+}
+
 /// [`not_found`], and a runtime `UnknownModel: …` as `unknown model <model_id>` (the id Rust
 /// checked, not the runtime's text).
 fn unknown_model(e: AgentError, model_id: &str) -> AppError {
@@ -886,6 +906,7 @@ impl App {
     /// Rust refuses (as [`App::configure_conversation`]). [`AppError::ModelUnavailable`] (spec
     /// "No silent fallback"; `default` without `agent`), creating nothing: no default stored,
     /// a provider that is gone or has no key, or a model pi-ai does not list.
+    /// [`AppError::ChatListFull`], creating nothing, when the conversation list is full.
     pub async fn new_conversation(&self, agent: Option<AgentChoice>) -> Result<String, AppError> {
         self.new_conversation_in(agent, None).await
     }
@@ -910,9 +931,12 @@ impl App {
             self.running(&slot)?
                 .create_conversation_in(agent.as_ref(), folder.as_deref())
                 .await
-                .map_err(|e| match folder.as_deref() {
-                    Some(f) => not_a_folder(e, f, |e| model_unavailable(e, agent.is_none())),
-                    None => model_unavailable(e, agent.is_none()),
+                .map_err(|e| {
+                    let other = |e| chat_list_full(e, |e| model_unavailable(e, agent.is_none()));
+                    match folder.as_deref() {
+                        Some(f) => not_a_folder(e, f, other),
+                        None => other(e),
+                    }
                 })?
         };
         self.open_conversation(&id).await?;
@@ -1180,11 +1204,58 @@ impl App {
         Ok(added)
     }
 
-    /// Makes conversation `conversation_id`'s entry `entry_id` part of what is shown: reveals it
-    /// if held, else pages earlier entries from the runtime until it is, and publishes the
-    /// conversation once. Needs a running agent, for a held entry too. `false` when the conversation shown is or
-    /// becomes another, the history passes the id without holding it, or the held entries are
-    /// full ([`crate::ui::conversation::MAX_HELD`], [`crate::ui::conversation::MAX_HELD_BYTES`]).
+    /// Shows up to [`EARLIER_PAGE`] entries after the held ones, for a window that is away from
+    /// the newest end ([`UiConversation::has_later`]). Returns `false` when nothing was added.
+    pub async fn load_later(&self) -> Result<bool, AppError> {
+        let (newest, conversation) = {
+            let st = self.feed.lock();
+            match (st.holder.newest(), &st.shown) {
+                (Some(id), Some(c)) if st.holder.has_later() && !st.switching() => {
+                    (id.to_owned(), c.clone())
+                }
+                _ => return Ok(false),
+            }
+        };
+        let (entries, more) = {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .entries_after(&newest, EARLIER_PAGE, &conversation)
+                .await
+                .map_err(not_found)?
+        };
+        let mut st = self.feed.lock();
+        // The window moved meanwhile: this page no longer joins it.
+        if !st.holder.has_later()
+            || st.holder.newest() != Some(newest.as_str())
+            || !st.shows(&conversation)
+        {
+            return Ok(true);
+        }
+        let added = st.holder.append_page(entries, more);
+        self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+        Ok(added)
+    }
+
+    /// Shows the newest end of the conversation shown again. Needs no runtime.
+    pub fn show_latest(&self) {
+        let mut st = self.feed.lock();
+        if st.holder.show_latest() {
+            self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+        }
+    }
+
+    /// [`App::show_latest`], if `conversation` is the one shown: what the user starts there
+    /// appears at its newest end.
+    pub(crate) fn show_latest_of(&self, conversation: &str) {
+        if self.submit_target().as_deref() == Some(conversation) {
+            self.show_latest();
+        }
+    }
+
+    /// Makes conversation `conversation_id`'s entry `entry_id` part of what is shown, and
+    /// publishes the conversation: reveals it if held, else holds a page on each side of it.
+    /// Needs a running agent, for a held entry too. `false` when the conversation shown is or
+    /// becomes another, or it has no such entry.
     pub async fn show_entry(
         &self,
         conversation_id: &str,
@@ -1201,65 +1272,108 @@ impl App {
             let slot = self.slot().await;
             self.feed.apply_latest(&self.running(&slot)?.ui_window());
         }
-        let mut changed = false;
-        let found = self
-            .page_to(conversation_id, entry_id, target, &mut changed)
-            .await;
-        if changed {
-            let st = self.feed.lock();
-            if st.shows(conversation_id) {
-                self.feed.conversation.send_replace(Arc::new(st.snapshot()));
-            }
-        }
-        found
-    }
-
-    /// [`App::show_entry`]'s search of the held entries and the pages before them; sets
-    /// `changed` when what the conversation shows may differ.
-    async fn page_to(
-        &self,
-        conversation_id: &str,
-        entry_id: &str,
-        target: u64,
-        changed: &mut bool,
-    ) -> Result<bool, AppError> {
-        loop {
-            let oldest = {
-                let mut st = self.feed.lock();
-                if !st.shows(conversation_id) {
-                    return Ok(false);
-                }
-                if let Some(revealed) = st.holder.reveal_entry(entry_id) {
-                    *changed |= revealed;
-                    return Ok(true);
-                }
-                match st.holder.oldest() {
-                    Some(id)
-                        if st.holder.can_load_earlier()
-                            && id.parse().is_ok_and(|oldest: u64| target < oldest) =>
-                    {
-                        id.to_owned()
-                    }
-                    _ => return Ok(false),
-                }
-            };
-            let (entries, more) = {
-                let slot = self.slot().await;
-                self.running(&slot)?
-                    .entries_before(&oldest, EARLIER_PAGE, Some(conversation_id))
-                    .await
-                    .map_err(not_found)?
-            };
+        {
             let mut st = self.feed.lock();
-            // A push replaced the held entries meanwhile: page from what is held instead.
-            if !st.shows(conversation_id) || st.holder.oldest() != Some(oldest.as_str()) {
-                continue;
-            }
-            *changed = true;
-            if !st.holder.prepend_page(entries, more) {
+            if !st.shows(conversation_id) {
                 return Ok(false);
             }
+            if let Some(revealed) = st.holder.reveal_entry(entry_id) {
+                if revealed {
+                    self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+                }
+                return Ok(true);
+            }
         }
+        let ((mut entries, earlier), (after, later)) = {
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            // The first page ends with the entry itself.
+            let before = agent
+                .entries_before(
+                    &(target + 1).to_string(),
+                    EARLIER_PAGE,
+                    Some(conversation_id),
+                )
+                .await
+                .map_err(not_found)?;
+            let after = agent
+                .entries_after(entry_id, EARLIER_PAGE, conversation_id)
+                .await
+                .map_err(not_found)?;
+            (before, after)
+        };
+        if !entries.iter().any(|e| e.id() == entry_id) {
+            return Ok(false);
+        }
+        entries.extend(after);
+        let mut st = self.feed.lock();
+        if !st.shows(conversation_id) {
+            return Ok(false);
+        }
+        st.holder.jump(entries, earlier, later, entry_id);
+        self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+        Ok(true)
+    }
+
+    /// A piece of the whole text of the item keyed `key` of the conversation shown, from
+    /// `offset` ([`UiEntryText::next`], or 0). An item that is not shown at offset 0 is
+    /// [`AppError::Invalid`]; later pieces are read though it has left since. Needs a running
+    /// agent.
+    pub async fn entry_text(&self, key: &str, offset: i64) -> Result<UiEntryText, AppError> {
+        let reading = self.reading(key, offset > 0)?;
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .entry_text(
+                &reading.conversation,
+                &reading.entry_ids,
+                reading.call_id.as_deref(),
+                offset.max(0),
+            )
+            .await
+            .map_err(not_found)
+    }
+
+    /// Where item `key`'s text is: as found before when `again`, else from what is shown.
+    fn reading(&self, key: &str, again: bool) -> Result<Reading, AppError> {
+        let mut st = self.feed.lock();
+        if let Some(reading) = st.reading.as_ref().filter(|r| again && r.key == key) {
+            return Ok(reading.clone());
+        }
+        let gone = || AppError::Invalid("that message is no longer shown".into());
+        let conversation = st
+            .shown
+            .clone()
+            .filter(|_| !st.switching())
+            .ok_or_else(gone)?;
+        let item = st
+            .holder
+            .snapshot()
+            .items
+            .into_iter()
+            .find(|i| i.key == key)
+            .ok_or_else(gone)?;
+        let (entry_ids, call_id) = match item.tool {
+            // `tool:<entry id>:<call id>`: the call's entry, then its result's.
+            Some(tool) => {
+                let entry = key
+                    .split(':')
+                    .nth(1)
+                    .filter(|e| crate::ui::conversation::valid_entry_id(e))
+                    .ok_or_else(gone)?;
+                let mut ids = vec![entry.to_owned()];
+                ids.extend(tool.result_id.filter(|r| r != entry));
+                (ids, Some(tool.call_id))
+            }
+            None => (vec![item.key], None),
+        };
+        let reading = Reading {
+            key: key.to_owned(),
+            conversation,
+            entry_ids,
+            call_id,
+        };
+        st.reading = Some(reading.clone());
+        Ok(reading)
     }
 
     /// The conversation the UI asked for or shows (`None` before the first push).
@@ -1608,6 +1722,12 @@ impl App {
         let message = check_ui_message(&m.message_json, &m.surface_key)?;
         let target = self.submit_target();
         let conversation = m.conversation_id.clone().or(target.clone());
+        // What a tap starts shows at the newest end.
+        if message.get("action").is_some() {
+            if let Some(conversation) = &conversation {
+                self.show_latest_of(conversation);
+            }
+        }
         if let Some(slot_key) = parse_slot_key(&m.surface_key) {
             return self.run_slot_action(slot_key, conversation, &message).await;
         }
@@ -1738,6 +1858,8 @@ impl App {
     pub async fn retry_conversation(&self, conversation_id: &str) -> Result<(), AppError> {
         check_conversation_id(conversation_id)?;
         let id = request_id()?;
+        // The run shows at the newest end.
+        self.show_latest_of(conversation_id);
         let slot = self.slot().await;
         match self
             .running(&slot)?
@@ -3582,6 +3704,21 @@ mod tests {
         }
         assert!(custom_answer(&tap(7.into())).is_err());
         assert!(custom_answer(&tap("x".repeat(MAX_UI_MESSAGE).into())).is_err());
+    }
+
+    /// The runtime's full-list refusal is told in Rust's words; anything else is left to the
+    /// other mapping.
+    #[test]
+    fn a_full_chat_list_is_said_in_plain_words() {
+        let js = |m: &str| AgentError::Runtime(RuntimeError::Js(m.into()));
+        let e = chat_list_full(js("Error: ChatListFull: no more rows"), AppError::from);
+        assert!(matches!(e, AppError::ChatListFull), "{e:?}");
+        assert_eq!(
+            e.user_message(),
+            "The chat list is full, so a new chat can't be started. Your existing chats still work."
+        );
+        let e = chat_list_full(js("Error: other"), AppError::from);
+        assert!(matches!(e, AppError::Agent(_)), "{e:?}");
     }
 
     /// A custom provider and an extension provider are badged in the picker, whatever name the

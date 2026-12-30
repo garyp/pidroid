@@ -39,7 +39,7 @@ class StepGroup extends FeedPart {
     this.inProgress = false,
   });
 
-  /// The key of the part before the group (`start` if none), so it is stable while the group
+  /// The key of the part before the group ([groupSteps]' `before` if none), so it is stable while the group
   /// grows.
   final String key;
   final List<ChatRow> steps;
@@ -132,12 +132,16 @@ bool _isStep(ChatRow row) {
   return item == null || row.slot != null || renderUiCall(item) == null;
 }
 
-/// The feed of [rows] ([overlay]) with its steps grouped. [busy] says a run is under way.
-List<FeedPart> groupSteps(List<ChatRow> rows, {required bool busy}) {
+/// The feed of [rows] ([overlay]) with its steps grouped. [busy] says a run is under way;
+/// [before] is the [StepGroup.key] of a group with no part before it, distinct for each list
+/// of rows a feed groups apart.
+List<FeedPart> groupSteps(
+  List<ChatRow> rows, {
+  required bool busy,
+  String before = 'start',
+}) {
   final parts = <FeedPart>[];
   var steps = <ChatRow>[];
-  var before = 'start';
-
   void flush({bool last = false}) {
     if (steps.isEmpty) return;
     parts.add(StepGroup(key: before, steps: steps, inProgress: last && busy));

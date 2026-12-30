@@ -100,9 +100,9 @@ use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, Sec
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiTemplate};
+use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiEntryText, UiTemplate};
 use crate::ui::conversation::{
-    parse_conversations, parse_search, valid_conversation_id, valid_entry_id,
+    parse_conversations, parse_entry_text, parse_search, valid_conversation_id, valid_entry_id,
     visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui::inbox::scheduled_body;
@@ -2295,6 +2295,44 @@ impl Agent {
             .await?;
         let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
         Ok((page.entries, page.more))
+    }
+
+    /// Up to `limit` (at most [`MAX_PUSH_ENTRIES`]) entries of conversation `conversation`
+    /// after entry `id`, oldest first and capped, and whether newer ones exist.
+    pub async fn entries_after(
+        &self,
+        id: &str,
+        limit: usize,
+        conversation: &str,
+    ) -> Result<(Vec<FeedEntry>, bool), AgentError> {
+        if !valid_entry_id(id) {
+            return Err(AgentError::BadResult(format!(
+                "BadHandle: entry id {id:?} is not a decimal entry id"
+            )));
+        }
+        check_conversation_id(Some(conversation))?;
+        let limit = limit.min(MAX_PUSH_ENTRIES);
+        let v = self
+            .call("entriesAfter", json!([id, limit, conversation]))
+            .await?;
+        let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
+        Ok((page.entries, page.more))
+    }
+
+    /// A piece of the whole text of the item made of entries `ids` of conversation
+    /// `conversation` (`call_id`: a tool row), from `offset` (`entryText` in the runtime).
+    pub(crate) async fn entry_text(
+        &self,
+        conversation: &str,
+        ids: &[String],
+        call_id: Option<&str>,
+        offset: i64,
+    ) -> Result<UiEntryText, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self
+            .call("entryText", json!([conversation, ids, call_id, offset]))
+            .await?;
+        parse_entry_text(&v, offset).map_err(AgentError::BadResult)
     }
 
     /// The listed conversations with a message (and no title) holding every word of `query`
@@ -6842,7 +6880,7 @@ fn ui_conversation_fn(
 
 /// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}]}` ->
 /// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
-/// and sorted ([`parse_conversations`]: more than 500 rows is `LimitExceeded`), published to
+/// and sorted ([`parse_conversations`]), published to
 /// [`Agent::watch_conversations`]. A refused push changes nothing.
 fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>) -> HostFn {
     json_host_fn(move |json: String| {

@@ -110,8 +110,19 @@ abstract interface class Gateway {
   Future<void> runCommand(String conversationId, String id, String args);
   Future<bool> loadEarlier();
 
+  /// Loads a page of later entries, for a conversation shown at an earlier part
+  /// ([UiConversation.hasLater]); false when nothing was added.
+  Future<bool> loadLater();
+
+  /// Shows the newest end of the conversation shown again.
+  Future<void> showLatest();
+
+  /// A piece of the whole text of the item keyed [key] of the conversation shown, from
+  /// [offset] (0, or the piece's [UiEntryText.next]). Throws [UiError].
+  Future<UiEntryText> entryText(String key, int offset);
+
   /// Makes entry [entryId] of conversation [conversationId] (a [UiConversationHit.entryId])
-  /// part of the conversation shown, loading earlier pages as needed; false when it cannot be
+  /// part of the conversation shown, loading the pages around it; false when it cannot be
   /// reached.
   Future<bool> showEntry(String conversationId, String entryId);
 

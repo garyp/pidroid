@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/conversation/conversation_page.dart' show jumpFailed;
 import 'package:pidroid/conversation/conversation_search.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -177,10 +178,7 @@ void main() {
           ),
           ['openConversation(2)', 'showEntry(2, 5)'],
         );
-        expect(
-          find.text("Couldn't jump to the match. Use Load earlier to find it."),
-          found ? findsNothing : findsOneWidget,
-        );
+        expect(find.text(jumpFailed), found ? findsNothing : findsOneWidget);
       });
     }
 

@@ -70,6 +70,7 @@ Stream<List<UiConversationMeta>> watchConversations() =>
 /// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
 /// its working directory (`None`: one of its own, `/workspace/conversations/<date>-<id>`);
 /// `invalid` for one that is not a folder in `/workspace`, `/files` or a shared folder.
+/// `limit` (nothing created): the conversation list is full.
 Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
     RustLib.instance.api.crateUiApiNewConversation(
       agent: agent,
@@ -162,8 +163,22 @@ Future<UiConversationSearch> searchConversations({required String query}) =>
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
+/// Loads a page of later entries, for a conversation shown at an earlier part
+/// (`UiConversation::has_later`); `false` when nothing was added.
+Future<bool> loadLater() => RustLib.instance.api.crateUiApiLoadLater();
+
+/// Shows the newest end of the conversation shown again.
+Future<void> showLatest() => RustLib.instance.api.crateUiApiShowLatest();
+
+/// A piece of the whole text of the item keyed `key` of the conversation shown, from `offset`
+/// (0, or the piece's `next`): for an item whose text the feed cut.
+Future<UiEntryText> entryText({
+  required String key,
+  required PlatformInt64 offset,
+}) => RustLib.instance.api.crateUiApiEntryText(key: key, offset: offset);
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
-/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
 Future<bool> showEntry({
   required String conversationId,

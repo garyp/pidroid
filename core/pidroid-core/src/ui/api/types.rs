@@ -350,7 +350,7 @@ pub struct UiItem {
     pub truncated_bytes: i64,
 }
 
-/// The conversation as the UI shows it: the newest held entries (at most
+/// The conversation as the UI shows it: the newest of the held block's entries (at most
 /// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Load earlier") assembled
 /// into items.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -361,10 +361,12 @@ pub struct UiConversation {
     /// Older entries exist that are not shown (held or not).
     pub has_earlier: bool,
     /// [`crate::app::App::load_earlier`] can add items: held entries are left out, or
-    /// `has_earlier`, an entry is held to page back from, fewer than `MAX_HELD` are held, and
-    /// they take less than `MAX_HELD_BYTES` with room for the last page tried. The UI shows
-    /// "Load earlier" only while this is set.
+    /// `has_earlier` and an entry is held to page back from. The UI shows "Load earlier" only
+    /// while this is set.
     pub can_load_earlier: bool,
+    /// The items are of an earlier part of the conversation, and newer entries exist
+    /// ([`crate::app::App::load_later`], [`crate::app::App::show_latest`]).
+    pub has_later: bool,
     /// The conversation these items belong to (a decimal Durable conversation id); empty
     /// before the first push.
     pub conversation_id: String,
@@ -385,6 +387,15 @@ pub struct UiConversationMeta {
     /// An extension run's dialog (custom input) for this conversation is showing or queued,
     /// so it waits for the user. Read from the policy database, not reported by the runtime.
     pub waiting: bool,
+}
+
+/// A piece of the whole text of an item whose text the feed cut ([`crate::app::App::entry_text`]):
+/// untrusted, like every item's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiEntryText {
+    pub text: String,
+    /// The offset of the next piece; `None` at the end.
+    pub next: Option<i64>,
 }
 
 /// What [`crate::app::App::search_conversations`] found, the conversation updated last first.

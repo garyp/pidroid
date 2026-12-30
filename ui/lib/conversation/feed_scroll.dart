@@ -1,5 +1,10 @@
-/// Scrolling the conversation feed, a reversed `ListView.separated`, to one of its rows, and
-/// holding it there while the conversation goes on.
+/// Scrolling the conversation feed, a reversed `CustomScrollView`, to one of its rows, and
+/// keeping rows where they are while the conversation changes around them.
+///
+/// The view's `center` is one row (api.flutter.dev `CustomScrollView.center`: slivers before
+/// it grow the other way from the slivers after it). That row's bottom edge stays at the same
+/// scroll offset whatever comes or goes above and below it, so a page at either end moves
+/// nothing on screen, and only the rows near the screen are built.
 library;
 
 import 'package:flutter/rendering.dart';
@@ -34,8 +39,19 @@ class MatchTint extends StatelessWidget {
 /// about a line of the row before it.
 const _peek = 40.0;
 
-/// The most frames [FeedScrollController.reveal] takes to build the row it is after.
-const _maxJumps = 40;
+/// The most jumps [FeedScrollController.reveal] takes: the extents of rows not yet built are
+/// estimates, so one jump may fall short.
+const _maxJumps = 8;
+
+/// Marks a feed row (a `MetaData` around it) with its id.
+class FeedRow {
+  const FeedRow(this.id);
+
+  final String id;
+}
+
+/// A built row: how far its bottom edge is above the bottom of the feed, and its height.
+typedef BuiltRow = ({String id, double up, double height});
 
 class FeedScrollController extends ScrollController {
   @override
@@ -51,98 +67,105 @@ class FeedScrollController extends ScrollController {
 
   _FeedPosition? get _feed => hasClients ? position as _FeedPosition : null;
 
-  /// Lets the feed follow its newest row again.
-  void release() => _feed?.release();
+  /// Whether the feed, when at its newest end, stays there as rows arrive below the centre
+  /// row. Off while the conversation holds only an earlier part, or a page is being taken.
+  set follow(bool follow) => _feed?.follow = follow;
 
-  /// Goes to the newest end and follows it.
-  void follow() {
-    release();
+  /// Whether some of row [id] is on screen.
+  bool showing(String id) => _shown(id) != null;
+
+  /// Whether the feed, at its newest end, shows row [id] without its start: it is taller than
+  /// the feed.
+  bool cutsOff(String id) {
     final feed = _feed;
-    feed?.jumpTo(feed.minScrollExtent);
+    if (feed == null || feed.pixels > feed.minScrollExtent + 0.5) return false;
+    final row = _shown(id);
+    return row != null && row.height > feed.viewportDimension;
   }
 
-  /// Whether some of the list's child [index] is on screen.
-  bool showing(int index) => _feed?.showing(index) != null;
-
-  /// Whether the feed, at its newest end, shows the list's child [index] without its start:
-  /// it is taller than the feed.
-  bool cutsOff(int index) {
+  BuiltRow? _shown(String id) {
     final feed = _feed;
-    if (feed == null || feed.pixels > feed.minScrollExtent) return false;
-    final row = feed.showing(index);
-    return row != null && row.size.height > feed.viewportDimension;
+    if (feed == null) return null;
+    return rows()
+        .where(
+          (r) =>
+              r.id == id &&
+              r.up < feed.viewportDimension &&
+              r.up + r.height > 0,
+        )
+        .firstOrNull;
   }
 
   /// The user has taken the feed: from here a viewport resize keeps its bottom edge, as in
   /// any reversed list, not the row [reveal] put at its top.
-  void touched() => _feed?._pinnedTop = false;
+  void touched() => _feed?.pinnedTop = false;
 
-  /// Scrolls until the list's child [index] (0 is the newest) starts near the top of the
-  /// feed, then holds it there as rows below it arrive or grow, until [release], and as the
-  /// viewport resizes (the keyboard), until [touched].
-  ///
-  /// A lazy list knows where only its built rows are, so this jumps by their average extent,
-  /// within the bounds the earlier jumps found, until the row is built. [index] is asked
-  /// again after each frame, as rows come and go; null gives up. False if the row was not
-  /// reached.
-  Future<bool> reveal(int? Function() index) async {
-    release();
-    var low = 0.0;
-    var high = double.infinity;
-    for (var jump = 0; jump < _maxJumps; jump++) {
-      final feed = _feed;
-      final target = index();
-      final list = feed?.list;
-      if (feed == null || target == null || list == null) return false;
-      final first = list.firstChild;
-      final last = list.lastChild;
-      if (first != null && last != null) {
-        final from = list.indexOf(first);
-        final to = list.indexOf(last);
-        if (target >= from && target <= to) {
-          var child = first;
-          while (list.indexOf(child) != target) {
-            child = list.childAfter(child)!;
-          }
-          await _show(feed, child);
-          return true;
-        }
-        final start = list.childScrollOffset(first)!;
-        final end = list.childScrollOffset(last)! + last.size.height;
-        final extent = (end - start) / (to - from + 1);
-        double next;
-        if (target > to) {
-          low = feed.pixels;
-          next = end + (target - to) * extent;
-        } else {
-          high = feed.pixels;
-          next = start - (from - target) * extent;
-        }
-        if (high.isFinite && (next <= low || next >= high)) {
-          next = (low + high) / 2;
-        }
-        feed.jumpWithin(next);
+  /// The rows built now, the newest first, as last laid out.
+  List<BuiltRow> rows() {
+    final root = _feed?.context.storageContext.findRenderObject();
+    if (root == null) return const [];
+    RenderBox? viewport;
+    final rows = <BuiltRow>[];
+    void visit(RenderObject o) {
+      if (o is RenderViewport) viewport = o;
+      if (o is RenderMetaData && o.metaData is FeedRow && o.hasSize) {
+        final bottom = o.localToGlobal(
+          Offset(0, o.size.height),
+          ancestor: viewport,
+        );
+        rows.add((
+          id: (o.metaData as FeedRow).id,
+          up: viewport!.size.height - bottom.dy,
+          height: o.size.height,
+        ));
+        return;
       }
-      await WidgetsBinding.instance.endOfFrame;
+      // Kept-alive rows off screen are not laid out where they were.
+      if (o is RenderSliverMultiBoxAdaptor) {
+        for (
+          var child = o.firstChild;
+          child != null;
+          child = o.childAfter(child)
+        ) {
+          visit(child);
+        }
+      } else {
+        o.visitChildren(visit);
+      }
     }
-    return false;
+
+    visit(root);
+    return rows..sort((a, b) => a.up.compareTo(b.up));
   }
 
-  Future<void> _show(_FeedPosition feed, RenderBox row) async {
-    await feed.ensureVisible(row, alignment: 1);
-    await WidgetsBinding.instance.endOfFrame;
-    if (!row.attached) return;
-    final viewport = RenderAbstractViewport.of(row) as RenderBox;
-    final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
-    feed.jumpWithin(feed.pixels + _peek - top);
-    feed._pinnedTop = true;
-    await WidgetsBinding.instance.endOfFrame;
-    feed.keep();
+  /// Scrolls so that the centre row's bottom edge is [up] above the bottom of the feed, for
+  /// the layout that follows: called as the centre changes, before the view is built.
+  void centerAt(double up) => _feed?.correctPixels(-up);
+
+  /// Scrolls until row [id], the centre row or the one after it, starts near the top of the
+  /// feed, where it stays as the viewport resizes (the keyboard), until [touched]. False if it
+  /// is not built.
+  Future<bool> reveal(String id) async {
+    for (var jump = 0; jump < _maxJumps; jump++) {
+      final feed = _feed;
+      final row = rows().where((r) => r.id == id).firstOrNull;
+      if (feed == null || row == null) return false;
+      final top = feed.viewportDimension - row.up - row.height;
+      final before = feed.pixels;
+      feed.jumpTo(
+        (before + _peek - top).clamp(
+          feed.minScrollExtent,
+          feed.maxScrollExtent,
+        ),
+      );
+      feed.pinnedTop = true;
+      await WidgetsBinding.instance.endOfFrame;
+      if ((feed.pixels - before).abs() < 0.5) break;
+    }
+    return true;
   }
 }
 
-/// A scroll position that can keep the rows on screen where they are: as a layout moves them
-/// in the list, it scrolls by as much within that layout.
 class _FeedPosition extends ScrollPositionWithSingleContext {
   _FeedPosition({
     required super.physics,
@@ -150,106 +173,16 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
     super.oldPosition,
   });
 
-  /// The rows on screen while holding, the highest first, with their offsets in the list.
-  /// More than one, as rows may be replaced, or pushed too far off to stay built.
-  List<(RenderBox, double)>? _held;
+  /// See [FeedScrollController.follow].
+  bool follow = true;
 
   /// A viewport resize keeps what is at the top of the feed, not what is at its bottom.
-  bool _pinnedTop = false;
-
-  /// The list's sliver.
-  RenderSliverMultiBoxAdaptor? get list {
-    RenderSliverMultiBoxAdaptor? found;
-    void visit(RenderObject o) {
-      if (found != null) return;
-      if (o is RenderSliverMultiBoxAdaptor) {
-        found = o;
-      } else {
-        o.visitChildren(visit);
-      }
-    }
-
-    final root = context.storageContext.findRenderObject();
-    if (root != null) visit(root);
-    return found;
-  }
-
-  /// The list's child [index] when some of it is on screen.
-  RenderBox? showing(int index) {
-    final sliver = list;
-    if (sliver == null) return null;
-    for (
-      var child = sliver.firstChild;
-      child != null;
-      child = sliver.childAfter(child)
-    ) {
-      if (sliver.indexOf(child) != index) continue;
-      final offset = sliver.childScrollOffset(child);
-      final shows =
-          offset != null &&
-          offset < pixels + viewportDimension &&
-          offset + child.size.height > pixels;
-      return shows ? child : null;
-    }
-    return null;
-  }
-
-  void jumpWithin(double to) =>
-      jumpTo(to.clamp(minScrollExtent, maxScrollExtent));
-
-  /// At the newest end there is nothing to hold: the feed follows.
-  void keep() => _held = pixels > minScrollExtent ? _onScreen() : null;
-
-  void release() {
-    _held = null;
-    _pinnedTop = false;
-  }
-
-  List<(RenderBox, double)> _onScreen() {
-    final rows = <(RenderBox, double)>[];
-    final sliver = list;
-    if (sliver == null) return rows;
-    for (
-      var child = sliver.firstChild;
-      child != null;
-      child = sliver.childAfter(child)
-    ) {
-      final offset = sliver.childScrollOffset(child);
-      // The odd children are the gaps between the rows.
-      if (offset != null &&
-          sliver.indexOf(child).isEven &&
-          offset >= pixels &&
-          offset < pixels + viewportDimension) {
-        rows.insert(0, (child, offset));
-      }
-    }
-    return rows;
-  }
-
-  /// How far the highest held row that is still built has moved in the list.
-  double _moved() {
-    final sliver = list;
-    if (sliver == null) return 0;
-    final built = <RenderBox>{};
-    for (
-      var child = sliver.firstChild;
-      child != null;
-      child = sliver.childAfter(child)
-    ) {
-      built.add(child);
-    }
-    for (final (row, offset) in _held!) {
-      if (!built.contains(row)) continue;
-      final now = sliver.childScrollOffset(row);
-      if (now != null) return now - offset;
-    }
-    return 0;
-  }
+  bool pinnedTop = false;
 
   @override
   bool applyViewportDimension(double viewportDimension) {
     // At the newest end the feed follows that end.
-    if (_pinnedTop && hasViewportDimension && pixels > minScrollExtent) {
+    if (pinnedTop && hasViewportDimension && pixels > minScrollExtent) {
       // The viewport is in layout, and reads the corrected offset next.
       correctBy(this.viewportDimension - viewportDimension);
     }
@@ -258,15 +191,15 @@ class _FeedPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    if (_held != null) {
-      final moved = _moved();
-      if (moved.abs() > 0.5) {
-        correctBy(moved);
-        _held = _onScreen();
-        // Lays the viewport out again at the corrected offset.
-        return false;
-      }
-      _held = _onScreen();
+    // Below a centre row the newest end moves as rows arrive there.
+    if (follow &&
+        hasContentDimensions &&
+        pixels <= this.minScrollExtent + 0.5 &&
+        minScrollExtent < this.minScrollExtent - 0.5) {
+      correctPixels(minScrollExtent);
+      // Lays the viewport out again at the corrected offset.
+      super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+      return false;
     }
     return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
   }

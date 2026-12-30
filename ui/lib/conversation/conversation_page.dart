@@ -16,6 +16,7 @@ import '../trusted/approval_card.dart';
 import '../trusted/review_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'feed_scroll.dart';
+import 'full_text_page.dart';
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
@@ -29,8 +30,36 @@ import 'ui_slots.dart';
 /// More than the height of a step's row, mostly ([_ConversationPageState._toggleSteps]).
 const _extentPerStep = 200.0;
 
+/// Feed entries that come and go with the run or the window, never the feed's centre row.
+const _passingRows = {
+  'earlier',
+  'later',
+  'retry',
+  'stopped',
+  'failure',
+  'retry-run',
+  'streaming',
+};
+
+/// The sliver that holds the centre row and those older than it.
+const _centerSliver = ValueKey('feed-center');
+
+/// The id of feed entry [entry]; empty for one without a key.
+String _rowId(Widget entry) => switch (entry.key) {
+  ValueKey<String>(:final value) => value,
+  _ => '',
+};
+
+/// Whether the row [id] stays in the feed, so that it can be its centre.
+bool _canCentre(String id) =>
+    id.isNotEmpty &&
+    !_passingRows.contains(id) &&
+    !id.startsWith('waiting-') &&
+    !id.startsWith('approval:') &&
+    !id.startsWith('review:');
+
 /// A search's match the conversation could not be opened at.
-const jumpFailed = "Couldn't jump to the match. Use Load earlier to find it.";
+const jumpFailed = "Couldn't jump to the match.";
 
 /// Under an install card while a reply is still coming.
 const heldCardLine =
@@ -99,6 +128,19 @@ class _ConversationPageState extends State<ConversationPage> {
   String? _error;
   bool _loading = false;
 
+  /// The id of the feed's centre row (see [FeedScrollController]); null: the newest, as in
+  /// a plain reversed list.
+  String? _center;
+
+  /// The next build picks a centre row anew, from those on screen.
+  bool _recenter = false;
+
+  /// A page is on its way: the feed stays put.
+  bool _paging = false;
+
+  /// The page asked for and not shown yet, if any: **Load later**'s, or another.
+  ({bool later})? _due;
+
   /// A Retry is in flight.
   bool _retrying = false;
 
@@ -162,6 +204,22 @@ class _ConversationPageState extends State<ConversationPage> {
     _subs
       ..add(
         _gateway.conversation().listen((c) {
+          final due = _due;
+          _due = null;
+          // Back at the newest end (Jump to latest, or a message sent): show it. A later page
+          // that gets there stays where the reader is.
+          if (due?.later != true &&
+              (_conv?.hasLater ?? false) &&
+              !c.hasLater &&
+              _conv?.conversationId == c.conversationId) {
+            _centerNewest();
+            _toNewest();
+          }
+          if (due != null) {
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => _paging = false,
+            );
+          }
           setState(() {
             // Another conversation's rows may reuse keys.
             if (_conv?.conversationId != c.conversationId) {
@@ -170,7 +228,7 @@ class _ConversationPageState extends State<ConversationPage> {
               _landing = false;
               _seenReviews.clear();
               _revealed = null;
-              _scroll.release();
+              _centerNewest();
               _untint();
               if (widget.target?.value case final target?
                   when _conv != null &&
@@ -253,10 +311,12 @@ class _ConversationPageState extends State<ConversationPage> {
     if (widget.target!.value != null) setState(() {});
   }
 
-  /// The list's child index of the entry keyed [key] (the separators are children too).
-  int? _childIndex(String key) {
-    final at = _entries.indexWhere((e) => e.key == ValueKey<String>(key));
-    return at < 0 ? null : 2 * (_entries.length - 1 - at);
+  /// Makes the newest row the feed's centre again, at the newest end.
+  void _centerNewest() {
+    _recenter = false;
+    if (_center == null) return;
+    _center = null;
+    _scroll.centerAt(0);
   }
 
   /// A review's card first shows from its start: one taller than the feed, which the newest
@@ -270,14 +330,32 @@ class _ConversationPageState extends State<ConversationPage> {
         if (review.applying || widget.target?.value != null) continue;
         final key = rowKey(row);
         WidgetsBinding.instance.addPostFrameCallback((_) async {
-          if (!mounted) return;
-          final index = _childIndex(key);
-          if (index == null || !_scroll.cutsOff(index)) return;
+          if (!mounted || !_scroll.cutsOff(key)) return;
           _revealed = (id: review.id, row: key);
-          await _scroll.reveal(() => _childIndex(key));
+          // Centred on the row before it, the card's row grows and shrinks downwards, so its
+          // start stays where it is.
+          final at = _entries.indexWhere((e) => _rowId(e) == key);
+          final before = _entries
+              .take(at < 0 ? 0 : at)
+              .map(_rowId)
+              .where(_canCentre)
+              .lastOrNull;
+          await _showFromTop(key, centre: before ?? key);
         });
       }
     }
+  }
+
+  /// Scrolls row [id] to the top of the feed, with [centre] as the centre row: what arrives
+  /// under it then does not move it. False if it is not built.
+  Future<bool> _showFromTop(String id, {required String centre}) async {
+    setState(() {
+      _center = centre;
+      _recenter = false;
+      _scroll.centerAt(0);
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    return mounted && await _scroll.reveal(id);
   }
 
   /// Once the revealed card is answered (`reviews` no longer has it waiting), the feed follows
@@ -290,8 +368,10 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     _revealed = null;
     // Asked before the card leaves the feed.
-    final index = _childIndex(revealed.row);
-    if (index != null && _scroll.showing(index)) _scroll.follow();
+    if (!_scroll.showing(revealed.row)) return;
+    _scroll.touched();
+    _centerNewest();
+    _toNewest();
   }
 
   /// Goes to the target once the frame that holds its entry is laid out.
@@ -300,17 +380,18 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_jumping ||
         target == null ||
         target.conversationId != conversationId ||
-        _childIndex(target.entryId) == null) {
+        !_entries.any((e) => _rowId(e) == target.entryId)) {
       return;
     }
     _jumping = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      final found = await _scroll.reveal(
-        () =>
-            widget.target!.value == target ? _childIndex(target.entryId) : null,
-      );
-      if (!mounted) return;
+      var found = false;
+      if (widget.target!.value == target) {
+        // As the centre row the match is built wherever it is among the others.
+        found = await _showFromTop(target.entryId, centre: target.entryId);
+        if (!mounted) return;
+      }
       _jumping = false;
       // Another target, or another conversation, took over meanwhile.
       if (widget.target!.value != target) return setState(() {});
@@ -331,11 +412,39 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_tinted != null && mounted) setState(() => _tinted = null);
   }
 
-  Future<void> _loadEarlier() async {
-    setState(() => _loading = true);
+  void _toNewest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.minScrollExtent);
+      }
+    });
+  }
+
+  Future<void> _loadEarlier() => _paged(_gateway.loadEarlier, later: false);
+
+  Future<void> _loadLater() => _paged(_gateway.loadLater, later: true);
+
+  /// Runs [load] with the rows on screen held where they are.
+  Future<void> _paged(
+    Future<bool> Function() load, {
+    required bool later,
+  }) async {
+    setState(() {
+      _loading = true;
+      // A centre on screen: the page then moves nothing there, whatever it drops.
+      _recenter = true;
+      _paging = true;
+    });
+    final due = _due = (later: later);
     try {
-      await _gateway.loadEarlier();
+      // Nothing added: no page is coming.
+      if (!await load() && _due == due) {
+        _due = null;
+        _paging = false;
+      }
     } on UiError catch (e) {
+      _due = null;
+      _paging = false;
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)
             ?.showSnackBar(SnackBar(content: Text(e.message)));
@@ -390,19 +499,25 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     final item = row.item;
     if (item != null && item.kind == UiItemKind.user) {
-      return _UserBubble(
-        key: ValueKey(item.key),
-        text: item.text,
-        origin: item.origin,
-        ext: item.ext,
-        skill: item.skill,
-        template: item.template,
+      return _whole(
+        item,
+        _UserBubble(
+          key: ValueKey(item.key),
+          text: item.text,
+          origin: item.origin,
+          ext: item.ext,
+          skill: item.skill,
+          template: item.template,
+        ),
       );
     }
     if (item != null && item.kind == UiItemKind.note) {
-      return Center(
-        key: ValueKey(item.key),
-        child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
+      return _whole(
+        item,
+        Center(
+          key: ValueKey(item.key),
+          child: Text(item.text, style: Theme.of(context).textTheme.bodySmall),
+        ),
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -414,10 +529,9 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (item != null && item.kind == UiItemKind.assistant) {
-      return _Assistant(
-        key: ValueKey(item.key),
-        text: item.text,
-        error: item.error,
+      return _whole(
+        item,
+        _Assistant(key: ValueKey(item.key), text: item.text, error: item.error),
       );
     }
     if (item?.run case final run?) {
@@ -430,6 +544,8 @@ class _ConversationPageState extends State<ConversationPage> {
             status: runRowStatus(run, row.approvals, widget.liveRuns),
             label: _commandLabels['${run.ext}/${run.command}'],
           ),
+          if (item.truncatedBytes > 0)
+            ShowAllButton(gateway: _gateway, itemKey: item.key),
           ..._cards(row),
         ],
       );
@@ -443,6 +559,7 @@ class _ConversationPageState extends State<ConversationPage> {
           tracks: tracks,
           conversationId: conv.conversationId,
           gateway: _gateway,
+          inert: conv.hasLater,
         );
       }
     }
@@ -457,12 +574,25 @@ class _ConversationPageState extends State<ConversationPage> {
           conversationId: conv.conversationId.isEmpty
               ? null
               : conv.conversationId,
+          gateway: _gateway,
           onExpanded: onExpanded,
         ),
         ..._cards(row),
       ],
     );
   }
+
+  /// [child], with **Show all** under it when the feed cut [item]'s text.
+  Widget _whole(UiItem item, Widget child) => item.truncatedBytes == 0
+      ? child
+      : Column(
+          key: ValueKey(item.key),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            child,
+            ShowAllButton(gateway: _gateway, itemKey: item.key),
+          ],
+        );
 
   /// Drops the keys of steps that are gone from [_openSteps], and adds those each open run
   /// has now, so that it stays open as they change.
@@ -572,6 +702,7 @@ class _ConversationPageState extends State<ConversationPage> {
             tracks: tracks,
             conversationId: conv.conversationId,
             gateway: _gateway,
+            inert: conv.hasLater,
           ),
         ];
       case StepGroup():
@@ -626,6 +757,32 @@ class _ConversationPageState extends State<ConversationPage> {
       ),
   ];
 
+  /// This conversation's pending approvals and reviews that none of [rows] takes.
+  ChatRow _unheldCards(UiConversation conv, List<ChatRow> rows) {
+    final taken = <String>{
+      for (final row in rows) ...[
+        for (final a in row.approvals) a.id,
+        for (final r in row.reviews) r.id,
+      ],
+    };
+    return ChatRow(
+      approvals: [
+        for (final ask in _asks)
+          if (ask.approval case final a?
+              when a.conversationId == conv.conversationId &&
+                  !taken.contains(a.id))
+            a,
+      ],
+      reviews: [
+        for (final ask in _asks)
+          if (ask.review case final r?
+              when r.conversationId == conv.conversationId &&
+                  !taken.contains(r.id))
+            r,
+      ],
+    );
+  }
+
   /// A surface's `openUrl` and a tapped message link ([openSurfaceLink]); one tear-off, so
   /// the surfaces keep their catalogs across rebuilds.
   Future<void> _openLink(Uri url) =>
@@ -653,11 +810,22 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final overlaid = overlay(conv, _live, _asks);
+    // At an earlier part of the conversation, what is being made now is not shown with it.
+    final shownLive = conv.hasLater
+        ? UiLive(
+            busy: _live.busy,
+            waiting: _live.waiting,
+            failure: _live.failure,
+            slots: _live.slots,
+            agent: _live.agent,
+            loaded: _live.loaded,
+          )
+        : _live;
+    final overlaid = overlay(conv, shownLive, _asks);
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
-    List<Widget> entries(List<FeedPart> parts) => [
+    List<Widget> entries(List<FeedPart> parts, List<FeedPart> waiting) => [
       if (conv.canLoadEarlier)
         Center(
           key: const ValueKey('earlier'),
@@ -667,7 +835,21 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
       for (final part in parts) ..._part(part, conv, tracks, timedReplies),
-      if (_live.retryAtMs case final at?)
+      if (conv.hasLater) ...[
+        Center(
+          key: const ValueKey('later'),
+          child: TextButton(
+            onPressed: _loading ? null : _loadLater,
+            child: const Text('Load later'),
+          ),
+        ),
+        // What waits on the user and whose row is not held here (a call, a command's run,
+        // a review) stays in the chat, below the button: it does not follow the last row
+        // held.
+        for (final part in waiting) ..._part(part, conv, tracks, timedReplies),
+        ..._cards(_unheldCards(conv, overlaid)),
+      ],
+      if (shownLive.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
           'Retrying at ${DateFormat.Hms().format(DateTime.fromMillisecondsSinceEpoch(at))}',
@@ -716,11 +898,26 @@ class _ConversationPageState extends State<ConversationPage> {
       builder: (context, slots, live) {
         // Questions are marked before grouping, so a run's line counts them.
         final asking = slots?.askingTasks ?? const <String>[];
-        final parts = groupSteps([
-          for (final row in overlaid) asked(row, asking),
-        ], busy: _live.busy);
-        _keepOpen(conv, parts);
-        final feed = _feed(entries(parts));
+        final rows = [for (final row in overlaid) asked(row, asking)];
+        // At an earlier part, a call the conversation does not hold here shows only what
+        // waits on the user, in runs of its own.
+        bool held(ChatRow row) => !conv.hasLater || row.item != null;
+        final parts = groupSteps(
+          rows.where(held).toList(),
+          busy: !conv.hasLater && _live.busy,
+        );
+        final waiting = groupSteps(
+          [
+            for (final row in rows)
+              if (!held(row) &&
+                  (row.approvals.isNotEmpty || row.askingTasks.isNotEmpty))
+                row,
+          ],
+          busy: _live.busy,
+          before: 'later',
+        );
+        _keepOpen(conv, [...parts, ...waiting]);
+        final feed = _feed(entries(parts, waiting), detached: conv.hasLater);
         _jumpWhenHeld(conv.conversationId);
         _revealTallCards(overlaid);
         return Column(
@@ -731,6 +928,15 @@ class _ConversationPageState extends State<ConversationPage> {
               live: live,
             ),
             Expanded(child: feed),
+            if (conv.hasLater)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: FilledButton.tonalIcon(
+                  onPressed: () => _gateway.showLatest().ignore(),
+                  icon: const Icon(Icons.arrow_downward),
+                  label: const Text('Jump to latest'),
+                ),
+              ),
           ],
         );
       },
@@ -795,28 +1001,82 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
-  Widget _feed(List<Widget> entries) {
+  /// The feed of [entries], oldest first, newest at the bottom; `detached`: newer ones exist
+  /// than these.
+  Widget _feed(List<Widget> entries, {required bool detached}) {
     _entries = entries;
-    final list = ListView.separated(
+    final ids = [for (final e in entries) _rowId(e)];
+    if (_recenter || (_center != null && !ids.contains(_center))) {
+      _recenter = false;
+      // The newest built row that stays: the rows under it are the fewest to change slivers.
+      // A later page goes in above **Load later**, so no row from there on can be it.
+      final later = ids.indexOf('later');
+      final held = ids
+          .take(later < 0 ? ids.length : later)
+          .where(_canCentre)
+          .toSet();
+      final at = _scroll.rows().where((r) => held.contains(r.id)).firstOrNull;
+      _center = at?.id;
+      _scroll.centerAt(at?.up ?? 0);
+    }
+    _scroll.follow = !detached && !_paging;
+    final split = _center == null ? entries.length : ids.indexOf(_center!) + 1;
+
+    // Each row keeps its State as rows are added: its index shifts, its key does not
+    // (api.flutter.dev `SliverChildBuilderDelegate.findChildIndexCallback`).
+    final keys = [
+      for (final (i, e) in entries.indexed) ValueKey(('row', e.key ?? i)),
+    ];
+    Widget row(int i) {
+      final entry = entries[i];
+      // No gap between a run's line and the rows under it.
+      final gap = i == 0 || entry is StepRow && entry.underLine ? 0.0 : 8.0;
+      return KeyedSubtree(
+        key: keys[i],
+        child: MetaData(
+          metaData: FeedRow(ids[i]),
+          child: Padding(
+            padding: EdgeInsets.only(top: gap),
+            child: entry,
+          ),
+        ),
+      );
+    }
+
+    final list = CustomScrollView(
       controller: _scroll,
       reverse: true,
+      center: _centerSliver,
       scrollCacheExtent: _cacheExtent == null
           ? null
           : ScrollCacheExtent.pixels(_cacheExtent!),
-      padding: const EdgeInsets.all(12),
-      itemCount: entries.length,
-      // No gap between a run's line and the rows under it.
-      separatorBuilder: (_, i) {
-        final newer = entries[entries.length - 1 - i];
-        return SizedBox(height: newer is StepRow && newer.underLine ? 0 : 8);
-      },
-      itemBuilder: (context, i) => entries[entries.length - 1 - i],
-      // Keep each row's State when rows are added: a row's index shifts, its key does not
-      // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).
-      findItemIndexCallback: (key) {
-        final i = entries.indexWhere((e) => e.key == key);
-        return i < 0 ? null : entries.length - 1 - i;
-      },
+      slivers: [
+        // Newer than the centre row: from it downwards.
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(12, 0, 12, _center == null ? 0 : 12),
+          sliver: SliverList.builder(
+            itemCount: entries.length - split,
+            itemBuilder: (_, i) => row(split + i),
+            findChildIndexCallback: (key) {
+              final i = keys.indexWhere((k) => k == key);
+              return i < split ? null : i - split;
+            },
+          ),
+        ),
+        // The centre row and those older: from it upwards.
+        SliverPadding(
+          key: _centerSliver,
+          padding: EdgeInsets.fromLTRB(12, 12, 12, _center == null ? 12 : 0),
+          sliver: SliverList.builder(
+            itemCount: split,
+            itemBuilder: (_, i) => row(split - 1 - i),
+            findChildIndexCallback: (key) {
+              final i = keys.indexWhere((k) => k == key);
+              return i < 0 || i >= split ? null : split - 1 - i;
+            },
+          ),
+        ),
+      ],
     );
     void touched() {
       _untint();
@@ -827,16 +1087,7 @@ class _ConversationPageState extends State<ConversationPage> {
       // A tap, a drag or a wheel ends the tint, and the hold on the feed's top edge.
       onPointerDown: (_) => touched(),
       onPointerSignal: (_) => touched(),
-      child: NotificationListener<ScrollEndNotification>(
-        // Back at the newest end, the feed follows again.
-        onNotification: (n) {
-          if (n.depth == 0 && n.metrics.pixels <= n.metrics.minScrollExtent) {
-            _scroll.release();
-          }
-          return false;
-        },
-        child: list,
-      ),
+      child: list,
     );
   }
 }
@@ -852,7 +1103,11 @@ class _Surfaces extends StatelessWidget {
     required this.tracks,
     required this.conversationId,
     required this.gateway,
+    required this.inert,
   });
+
+  /// See [InlineSurface.inert].
+  final bool inert;
 
   /// The call's item key, which a track's `homeKey` names.
   final String itemKey;
@@ -884,6 +1139,7 @@ class _Surfaces extends StatelessWidget {
               messages: track.messages,
               conversationId: conversationId,
               gateway: gateway,
+              inert: inert,
             )
           else
             Text('Replaced below', style: note),

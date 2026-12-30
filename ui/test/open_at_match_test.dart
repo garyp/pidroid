@@ -43,7 +43,8 @@ ScrollPosition feed(WidgetTester tester) =>
 
 /// Where [finder]'s top is below the top of the feed.
 double fromTop(WidgetTester tester, Finder finder) =>
-    tester.getTopLeft(finder).dy - tester.getTopLeft(find.byType(ListView)).dy;
+    tester.getTopLeft(finder).dy -
+    tester.getTopLeft(find.byType(CustomScrollView)).dy;
 
 Future<(FakeGateway, ValueNotifier<FeedTarget?>)> pumpFeed(
   WidgetTester tester,
@@ -122,7 +123,7 @@ void main() {
     final (_, target) = await pumpFeed(tester, uneven(60));
     target.value = (conversationId: '1', entryId: '30');
     await tester.pumpAndSettle();
-    await tester.tapAt(tester.getCenter(find.byType(ListView)));
+    await tester.tapAt(tester.getCenter(find.byType(CustomScrollView)));
     await tester.pump();
     expect(tinted(tester), isEmpty);
   });
@@ -144,11 +145,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(reply(30)).dy, moreOrLessEquals(y, epsilon: 1));
     // Back at the bottom, the feed follows again.
-    for (var i = 0; i < 40 && feed(tester).pixels > 0; i++) {
-      await tester.fling(find.byType(ListView), const Offset(0, -500), 4000);
+    bool atBottom() => feed(tester).pixels <= feed(tester).minScrollExtent;
+    for (var i = 0; i < 40 && !atBottom(); i++) {
+      await tester.fling(
+        find.byType(CustomScrollView),
+        const Offset(0, -500),
+        4000,
+      );
       await tester.pumpAndSettle();
     }
-    expect(feed(tester).pixels, 0);
+    expect(atBottom(), isTrue);
     gateway.conversationController.add(
       conversation([
         ...uneven(60),
@@ -157,7 +163,7 @@ void main() {
       ]),
     );
     await tester.pumpAndSettle();
-    expect(feed(tester).pixels, 0);
+    expect(atBottom(), isTrue);
     expect(find.textContaining('Newest.', findRichText: true), findsOneWidget);
   });
 
@@ -174,14 +180,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(fromTop(tester, reply(30)), moreOrLessEquals(y, epsilon: 1));
     // Scrolled by hand, the feed keeps its bottom edge again, as any reversed list.
-    await tester.drag(find.byType(ListView), const Offset(0, 100));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 100));
     await tester.pumpAndSettle();
     final dragged = fromTop(tester, reply(30));
     keyboard(tester, open: true);
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(reply(30, skipOffstage: false)).dy -
-          tester.getTopLeft(find.byType(ListView)).dy,
+          tester.getTopLeft(find.byType(CustomScrollView)).dy,
       moreOrLessEquals(dragged - 300, epsilon: 1),
     );
   });

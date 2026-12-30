@@ -34,11 +34,12 @@ use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
     UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
-    UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
-    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiDraft, UiEntryText, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive,
+    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -172,6 +173,7 @@ impl From<AppError> for UiError {
             | AppError::Agent(AgentError::Templates(TemplatesError::NotFound(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
+            | AppError::ChatListFull
             | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. }))
             | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_)))
             | AppError::Agent(AgentError::CannotWait(_)) => "limit",
@@ -463,6 +465,7 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
 /// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
 /// its working directory (`None`: one of its own, `/workspace/conversations/<date>-<id>`);
 /// `invalid` for one that is not a folder in `/workspace`, `/files` or a shared folder.
+/// `limit` (nothing created): the conversation list is full.
 pub async fn new_conversation(
     agent: Option<UiAgentChoice>,
     folder: Option<String>,
@@ -585,8 +588,29 @@ pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
 }
 
+/// Loads a page of later entries, for a conversation shown at an earlier part
+/// (`UiConversation::has_later`); `false` when nothing was added.
+pub async fn load_later() -> Result<bool, UiError> {
+    run(|app| async move { app.load_later().await }).await
+}
+
+/// Shows the newest end of the conversation shown again.
+pub async fn show_latest() -> Result<(), UiError> {
+    run(|app| async move {
+        app.show_latest();
+        Ok(())
+    })
+    .await
+}
+
+/// A piece of the whole text of the item keyed `key` of the conversation shown, from `offset`
+/// (0, or the piece's `next`): for an item whose text the feed cut.
+pub async fn entry_text(key: String, offset: i64) -> Result<UiEntryText, UiError> {
+    run(|app| async move { app.entry_text(&key, offset).await }).await
+}
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
-/// part of the conversation shown, loading earlier pages as needed; `false` when it cannot be
+/// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
 pub async fn show_entry(conversation_id: String, entry_id: String) -> Result<bool, UiError> {
     run(|app| async move { app.show_entry(&conversation_id, &entry_id).await }).await

@@ -27,3 +27,9 @@ For the architect: check upstream Pi Durable for an archive or hidden state on a
 
 On an emulator: archive and unarchive from both places; the default list hides archived ones and the switch shows them; search finds an archived conversation after the others and marks it; an approval in an archived conversation still reaches the Inbox; the state survives a restart and a backup and restore.
 
+
+## Notes
+
+**2026-12-29T16:19:30Z**
+
+From pid-9yue's review: a start lists every conversation of one's own that has messages and no row (runtime-js/src/core/conversation-meta/recover.ts), and nothing deletes a conversation today. When delete or archive is built, deleting must remove the conversation record itself, or this scan brings it back; an archived conversation keeps its row.

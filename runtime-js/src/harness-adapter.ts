@@ -95,9 +95,11 @@ import {
   newest,
   setMeta,
   touch,
+  listFull,
   unwatchConversations,
   watchConversations,
 } from "./core/conversation-meta/index.ts";
+import { recoverRows } from "./core/conversation-meta/recover.ts";
 import { declareBuiltinSlots, installBuiltin } from "./core/install.ts";
 import { Stamp } from "./core/stamp/index.ts";
 import approvalsPkg from "./core/approvals/package.json";
@@ -149,7 +151,7 @@ import { bindHarness, deliverApproval as deliverSignal, deliverNotificationTap a
 import { GRACE_MS, alarmAt, dueConversations, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { setKeyLookup } from "./pidroid/model.ts";
-import { REVIEW_NOTE_KIND, SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
+import { REVIEW_NOTE_KIND, SCHEDULED_INPUT_KIND, SCHEDULED_NOTICE_KIND, UI_ACTION_KIND, UI_ERROR_KIND, entriesAfterIn, entriesBeforeIn, entryTextIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed, refreshUiFeed, setPendingSends } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { forgetSends, pendingSends, prepareSend, takeBackSend } from "./composer-sends.ts";
 import type { PendingSend } from "./composer-sends.ts";
@@ -646,14 +648,21 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // Every visible conversation is a created one: when no listed row resolves (a fresh data dir, rows lost), a new
     // one is created (its commit makes the list document) and shown; while the default model is unavailable, none is,
     // and nothing is shown until the user picks a model and creates one.
+    // A full list takes no new conversation: with no listed row resolving, nothing is shown.
+    const mayCreate = defaultAvailable && !listFull(before?.items ?? []);
     const selected =
       (await listed(cfg.conversationId)) ??
       (await listed(newest(before))) ??
-      (defaultAvailable ? await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT) : undefined);
-    if (!selected && defaultAvailable) throw new Error("the new conversation is gone");
+      (mayCreate ? await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT) : undefined);
+    if (!selected && mayCreate) throw new Error("the new conversation is gone");
     // The list document exists once a conversation is created; without one, made empty so the list can be watched.
     if (!selected) await h.commit(async tx => void (await tx.doc(ConversationsDoc)), BACKGROUND_CONTEXT);
     await watchConversations(h);
+    // Conversations without a row are listed once the list is shown: the scan reads every conversation.
+    stopRecovery = false;
+    recovery = recoverRows(h, BACKGROUND_CONTEXT, () => stopRecovery).catch(e => {
+      if (!stopRecovery) console.warn("listing conversations without a row:", e);
+    });
     // Settings lists the skills from the start, not only after the first request (plan 2d Task 3); in the background.
     primeSkills();
     // The composer's Prompts list, scanned once in the background (plan 2f Task 2).
@@ -668,6 +677,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     return String(selected.id);
   } catch (e) {
     await stopUiFeed().catch(() => {});
+    await endRecovery();
     await unwatchConversations().catch(() => {});
     await stopSkills().catch(() => {});
     await stopTemplates().catch(() => {});
@@ -686,6 +696,15 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   }
 }
 
+/** The running scan for conversations without a row (`recoverRows`), and what ends it. */
+let recovery: Promise<void> = Promise.resolve();
+let stopRecovery = false;
+
+async function endRecovery(): Promise<void> {
+  stopRecovery = true;
+  await recovery;
+}
+
 /** Longest decimal conversation id (a Durable id: a safe integer). */
 const MAX_ID_DIGITS = 16;
 
@@ -699,8 +718,8 @@ function conversationIdOf(id: string): ConversationId {
 }
 
 /**
- * Listed conversation `id` (default: the one the feed shows). Throws `NotFound: …` when it is not listed (root and
- * task-owned conversations never are), `BadHandle: …` for a malformed id.
+ * Listed conversation `id` (default: the one the feed shows). Throws `NotFound: …` for another (root and task-owned
+ * conversations are never listed), `BadHandle: …` for a malformed id.
  */
 async function conversationFor(id?: string): Promise<Conversation> {
   const { harness } = booted();
@@ -1010,6 +1029,27 @@ export async function entriesBefore(
 ): Promise<{ entries: FeedEntry[]; more: boolean }> {
   const conversation = await conversationFor(conversationId);
   return entriesBeforeIn(conversation, id, limit);
+}
+
+/** The `limit` feed entries of conversation `conversationId` after entry `id`, oldest first, and whether more exist. */
+export async function entriesAfter(
+  id: string,
+  limit: number,
+  conversationId?: string,
+): Promise<{ entries: FeedEntry[]; more: boolean }> {
+  const conversation = await conversationFor(conversationId);
+  return entriesAfterIn(conversation, id, limit);
+}
+
+/** A piece of the whole text of an item of conversation `conversationId` (`ui-feed.ts` `entryTextIn`). */
+export async function entryText(
+  conversationId: string,
+  entryIds: string[],
+  callId: string | null | undefined,
+  offset: number,
+): Promise<{ text: string; next?: number }> {
+  const conversation = await conversationFor(conversationId);
+  return entryTextIn(conversation, entryIds, callId ?? undefined, offset);
 }
 
 /**
@@ -1862,6 +1902,7 @@ export async function close(): Promise<void> {
     await new Promise<never>(() => {});
   }
   await stopUiFeed().catch(() => {});
+  await endRecovery();
   await unwatchConversations().catch(() => {});
   await stopSkills().catch(() => {});
   await stopTemplates().catch(() => {});

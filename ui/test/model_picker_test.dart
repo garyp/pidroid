@@ -1146,6 +1146,29 @@ void main() {
     expect(find.widgetWithText(TextField, 'hello'), findsOneWidget);
   });
 
+  // With the chat list full, a send that would start a chat sends nothing, says why and keeps
+  // the text.
+  testWidgets('no_conversation_send_with_a_full_list_keeps_text', (
+    tester,
+  ) async {
+    const full =
+        "The chat list is full, so a new chat can't be started. Your existing "
+        'chats still work.';
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..failOn['newConversation'] = const UiError(code: 'limit', message: full);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: ''));
+    await tester.pump();
+    gateway.calls.clear();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(find.text(full), findsOneWidget);
+    expect(gateway.calls, ['newConversation']);
+    expect(find.widgetWithText(TextField, 'hello'), findsOneWidget);
+  });
+
   // The provider's name and the model text are both extension text, in the surface's agent box;
   // the name comes first.
   testWidgets('stats_line_badge', (tester) async {

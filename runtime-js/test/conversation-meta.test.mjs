@@ -1,4 +1,5 @@
 // src/core/conversation-meta: titles from the first user line (plan 1d Task 10, 1d-R4, F14), cleaned and bounded.
+// The list itself holds every conversation, up to what storage can hold, and `recoverRows` lists those without a row.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bundleNode } from "../build-plugin.mjs";
@@ -6,12 +7,25 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installFakeHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "conversation-meta-"));
 const out = path.join(dir, "conversation-meta.mjs");
-await bundleNode({ entry: "src/core/conversation-meta/index.ts", out });
-const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_CONVERSATIONS } =
-  await import(pathToFileURL(out).href);
+installFakeHost();
+await bundleNode({
+  contents: [
+    'export * from "./src/core/conversation-meta/index.ts";',
+    'export { recoverRows } from "./src/core/conversation-meta/recover.ts";',
+    'export { conversationFolder } from "./src/conversation-folder.ts";',
+    'export { Harness, MemoryStorage, createRegistry, defineExtension, configure } from "@earendil-works/pi-durable";',
+    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";',
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+  ].join("\n"),
+  out,
+});
+const m = await import(pathToFileURL(out).href);
+const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, listFull, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_LIST_BYTES } = m;
 
 /** A transaction whose session document is `doc` (plain objects stand in for Durable's draft). */
 function fakeTx(doc) {
@@ -51,7 +65,7 @@ test("clean_title_bounded", () => {
   assert.equal(cleanTitle("\u0000​"), "");
 });
 
-test("rows_registered_capped_and_touched", async () => {
+test("rows_registered_and_touched", async () => {
   const doc = { items: [] };
   const tx = fakeTx(doc);
   // Root (Durable's id 1) is a hidden system conversation (Task 0): never listed, never touched.
@@ -63,15 +77,9 @@ test("rows_registered_capped_and_touched", async () => {
   assert.equal(doc.items[0].title, DEFAULT_TITLE);
   await assert.rejects(touch(tx, "1", "hi"), /^Error: invalid: /);
   assert.deepEqual(doc.items.map(r => r.id), ["2"]);
-  await setMeta(tx, "2", { pinned: true });
-  for (let i = 0; i < MAX_CONVERSATIONS; i++) {
-    await conversationCreated(tx, { id: 100 + i });
-    doc.items[doc.items.length - 1].updatedMs = i;
-  }
-  // Past the cap the oldest unpinned row goes; the pinned one stays.
-  assert.equal(doc.items.length, MAX_CONVERSATIONS);
-  assert.ok(doc.items.some(r => r.id === "2"));
-  assert.ok(!doc.items.some(r => r.id === "100"));
+  // Every conversation keeps its row, however many there are.
+  for (let i = 0; i < 600; i++) await conversationCreated(tx, { id: 100 + i });
+  assert.equal(doc.items.length, 601);
   // The first submission with text titles it; later ones only bump updatedMs.
   const now = Date.now() + 60_000;
   await touch(tx, "101", "Plan the trip\nmore", now);
@@ -83,13 +91,89 @@ test("rows_registered_capped_and_touched", async () => {
   await assert.rejects(setMeta(tx, "101", { title: "\u200B" }), /invalid:/);
 });
 
-test("a_row_dropped_at_once_writes_to_no_other", async () => {
-  const items = Array.from({ length: MAX_CONVERSATIONS }, (_, i) => (
-    { id: String(100 + i), title: DEFAULT_TITLE, createdMs: 0, updatedMs: 0, pinned: true }
-  ));
-  const doc = { items };
-  const before = structuredClone(items);
-  await setOwnFolder(fakeTx(doc), "2", "/workspace/2");
-  await touch(fakeTx(doc), "2", "hi");
-  assert.deepEqual(doc.items, before);
+test("a_full_list_drops_no_row_and_refuses_a_new_conversation", async () => {
+  const ctx = m.BACKGROUND_CONTEXT;
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m", contextWindow: 1_000_000 }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry: m.createRegistry(), conversationCreated }, ctx);
+  const open = () =>
+    harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } }, ctx);
+  const first = await open();
+  const entries = async c => (await c.entries({ order: "ascending" }, 10, undefined, ctx)).items;
+  // Rows with long titles, to the storage ceiling.
+  const row = i => ({ id: String(1_000 + i), title: "é".repeat(100), createdMs: i, updatedMs: i, pinned: false });
+  await harness.commit(async tx => {
+    const doc = await tx.doc(m.ConversationsDoc);
+    let bytes = m.jsonBytes(doc.items);
+    const items = [];
+    for (let i = 0; bytes < MAX_LIST_BYTES - 1000; i++) {
+      items.push(row(i));
+      bytes += m.jsonBytes(items[i]) + 1;
+    }
+    for (let i = 0; i < items.length; i += 1000) doc.items.push(...items.slice(i, i + 1000));
+  }, ctx);
+  const rows = async () => (await harness.snapshot(m.ConversationsDoc, ctx)).items;
+  const before = await rows();
+  assert.ok(listFull(before));
+  assert.ok(!listFull(before.slice(0, 10)));
+
+  await assert.rejects(open(), /ChatListFull: /);
+  // A fork too, and one a tool creates for no task.
+  faux.setResponses([m.fauxAssistantMessage("ok")]);
+  await (await first.submit({ type: "input", content: "still works" }, ctx)).wait(ctx);
+  const at = (await entries(first))[0].id;
+  await assert.rejects(first.fork(at, { ownership: { kind: "ownerless" } }, ctx), /ChatListFull: /);
+  await assert.rejects(harness.commit(tx => tx.createConversation({ ownership: { kind: "ownerless" } }), ctx), /ChatListFull: /);
+  // Nothing was stored, listed or removed.
+  const after = await rows();
+  assert.equal(after.length, before.length);
+  assert.equal(after[0].id, String(first.id));
+  const stored = await harness.commit(async tx => (await tx.scanConversations({}, 10)).items.map(r => r.id), ctx);
+  assert.deepEqual(stored, [first.id]);
+  // The listed ones still take titles and times.
+  await harness.commit(tx => touch(tx, String(first.id), "hello", 5_000_000_000_000), ctx);
+  assert.equal((await rows())[0].updatedMs, 5_000_000_000_000);
+  assert.ok(m.jsonBytes(await rows()) < 16 * 1024 * 1024);
+  await harness.close(ctx);
+});
+
+test("recovery_lists_conversations_without_a_row", async () => {
+  const ctx = m.BACKGROUND_CONTEXT;
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m", contextWindow: 1_000_000 }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry: m.createRegistry(), conversationCreated }, ctx);
+  const open = () =>
+    harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } }, ctx);
+  const rows = async () => (await harness.snapshot(m.ConversationsDoc, ctx)).items;
+  const say = async (c, text) => {
+    faux.setResponses([m.fauxAssistantMessage("ok")]);
+    await (await c.submit({ type: "input", content: text }, ctx)).wait(ctx);
+  };
+  const lost = await open();
+  const elsewhere = await open();
+  const empty = await open();
+  await harness.commit(tx => m.configure(tx, lost.id, { cwd: m.conversationFolder("2027-01-02", String(lost.id)) }), ctx);
+  await harness.commit(tx => m.configure(tx, elsewhere.id, { cwd: "/workspace/project" }), ctx);
+  const before = Date.now();
+  await say(lost, "Plan the trip\nmore");
+  await say(elsewhere, "Second");
+  await say(lost, "more about it");
+  // The rows are gone, as after an older build dropped them.
+  await harness.commit(async tx => (await tx.doc(m.ConversationsDoc)).items.splice(0), ctx);
+  await m.recoverRows(harness, ctx);
+  let list = await rows();
+  assert.deepEqual(list.map(r => r.id).sort(), [String(lost.id), String(elsewhere.id)].sort());
+  assert.ok(!list.some(r => r.id === String(empty.id)));
+  const a = list.find(r => r.id === String(lost.id));
+  assert.equal(a.title, "Plan the trip");
+  assert.equal(a.pinned, false);
+  assert.ok(a.createdMs >= before && a.updatedMs >= a.createdMs);
+  assert.equal(a.folder, `/workspace/conversations/2027-01-02-${lost.id}`);
+  assert.equal(list.find(r => r.id === String(elsewhere.id)).folder, undefined);
+  // Again: nothing more, nothing changed.
+  await m.recoverRows(harness, ctx);
+  assert.deepEqual(await rows(), list);
+  await harness.close(ctx);
 });

@@ -48,7 +48,8 @@ const SUBJECT_CHARS = 200;
 /** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
 export const UI_PUSH_MS = 100;
 
-export type FeedToolCall = { id: string; name: string; args?: unknown };
+/** `truncatedBytes`: what the caps cut or dropped from this call, counted on its own row, not on its entry. */
+export type FeedToolCall = { id: string; name: string; args?: unknown; truncatedBytes?: number };
 /**
  * `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). An assistant entry's
  * `thinking` is its shown reasoning ({@link joinThinking}); `thinkingRedacted` is set when the provider redacted some.
@@ -715,8 +716,11 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const toolCalls: FeedToolCall[] = [];
     for (const b of m.content) {
       if (b.type !== "toolCall" || toolCalls.length >= MAX_TOOL_CALLS) continue;
-      const args = cut.json(b.arguments);
-      toolCalls.push({ id: cut.id(b.id), name: cut.id(b.name), ...(args === undefined ? {} : { args }) });
+      const call = new Cut(caps);
+      const args = call.json(b.arguments);
+      const id = call.id(b.id);
+      const name = call.id(b.name);
+      toolCalls.push({ id, name, ...(args === undefined ? {} : { args }), ...call.field });
     }
     const error =
       m.stopReason === "error" ? cut.text(m.errorMessage ?? "error") : m.stopReason === "aborted" ? "stopped" : undefined;
@@ -1046,9 +1050,7 @@ export async function entriesBeforeIn(
   limit: number,
 ): Promise<{ entries: FeedEntry[]; more: boolean }> {
   // Entry IDs are integers; the feed carries them as strings.
-  const n = Number(id);
-  if (!/^[0-9]+$/.test(id) || !Number.isSafeInteger(n)) throw new Error(`BadHandle: bad entry id ${JSON.stringify(id)}`);
-  const max = n as EntryId;
+  const max = entryNumber(id);
   const found: FeedEntry[] = [];
   let cursor: Cursor | undefined;
   // The schedules with an entry newer than the one at hand: found at the first waiting line, then kept up to date.
@@ -1073,6 +1075,104 @@ export async function entriesBeforeIn(
   } while (cursor);
   const more = found.length > limit;
   return { entries: found.slice(0, limit).reverse(), more };
+}
+
+/** `(id, the entry number)`; throws `BadHandle: …` for anything but a decimal safe integer. */
+function entryNumber(id: string): EntryId {
+  const n = Number(id);
+  if (!/^[0-9]+$/.test(id) || !Number.isSafeInteger(n)) throw new Error(`BadHandle: bad entry id ${JSON.stringify(id)}`);
+  return n as EntryId;
+}
+
+/**
+ * The `limit` shaped entries after entry `id`, oldest first, and whether any shaped entry is newer still.
+ */
+export async function entriesAfterIn(
+  conversation: Conversation,
+  id: string,
+  limit: number,
+): Promise<{ entries: FeedEntry[]; more: boolean }> {
+  const min = entryNumber(id);
+  const found: FeedEntry[] = [];
+  let cursor: Cursor | undefined;
+  scan: do {
+    const page = await conversation.entries({ order: "ascending", minEntryId: min }, 100, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) {
+      if (e.id === min) continue;
+      // A waiting line whose schedule has a newer entry is stale.
+      if (isWaitingLine(e) && (await schedulesFrom(conversation, (e.id + 1) as EntryId)).has(scheduleOf(e) ?? "")) continue;
+      const f = shapeEntry(e);
+      if (!f) continue;
+      found.push(f);
+      if (found.length > limit) break scan;
+    }
+    cursor = page.next;
+  } while (cursor);
+  return { entries: found.slice(0, limit), more: found.length > limit };
+}
+
+/** The most UTF-16 units of one piece of {@link entryTextIn}. */
+export const ENTRY_TEXT_UNITS = 64 * 1024;
+/** Nothing cut: the whole of an entry, for reading it. */
+const WHOLE_CAPS: ShapeCaps = { text: Number.POSITIVE_INFINITY, json: Number.POSITIVE_INFINITY };
+
+/** The titled parts of entry `entry` that an item of it shows; `callId`: the item is that call's row. */
+function parts(entry: FeedEntry, callId: string | undefined): [string, string][] {
+  const json = (v: unknown) => (v === undefined ? "" : JSON.stringify(v, null, 2));
+  switch (entry.role) {
+    case "user":
+      return [["Message", entry.text]];
+    case "assistant": {
+      // A call's row carries the reply's reasoning only when the reply has no row of its own.
+      const own = callId === undefined || (entry.text === "" && entry.error === undefined);
+      const call = entry.toolCalls.find(c => c.id === callId);
+      return [
+        ["Reasoning", own ? (entry.thinking ?? "") : ""],
+        ["Message", own ? entry.text : ""],
+        ["Error", own ? (entry.error ?? "") : ""],
+        ["Arguments", json(call?.args)],
+      ];
+    }
+    case "toolResult":
+      return [
+        ["Output", entry.text],
+        ["Details", json(entry.details)],
+      ];
+    case "note":
+      return [["Note", entry.text]];
+    case "run":
+      return [["Arguments", entry.args ?? ""]];
+    case "runEnd":
+      return [];
+  }
+}
+
+/**
+ * A piece of the whole text of the item whose entries are `ids` (a tool row: its call's entry, then its result's), from
+ * UTF-16 unit `offset`: at most {@link ENTRY_TEXT_UNITS}, never splitting a surrogate pair; `next` is where the
+ * following piece starts. Several parts are each under a plain heading. Unknown entry: `NotFound: …`.
+ */
+export async function entryTextIn(
+  conversation: Conversation,
+  ids: readonly string[],
+  callId: string | undefined,
+  offset: number,
+): Promise<{ text: string; next?: number }> {
+  const all: [string, string][] = [];
+  for (const id of ids) {
+    const n = entryNumber(id);
+    const page = await conversation.entries({ order: "ascending", minEntryId: n, maxEntryId: n }, 1, undefined, BACKGROUND_CONTEXT);
+    const shaped = page.items[0] === undefined ? undefined : shapeEntry(page.items[0], WHOLE_CAPS);
+    if (!shaped) throw new Error(`NotFound: no entry ${JSON.stringify(id)}`);
+    all.push(...parts(shaped, callId));
+  }
+  const shown = all.filter(([, text]) => text !== "");
+  const whole = shown.length === 1 ? shown[0]![1] : shown.map(([title, text]) => `${title}\n\n${text}`).join("\n\n");
+  const from = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+  let to = Math.min(whole.length, from + ENTRY_TEXT_UNITS);
+  const last = whole.charCodeAt(to - 1);
+  if (to < whole.length && last >= 0xd800 && last <= 0xdbff) to -= 1;
+  return { text: whole.slice(from, to), ...(to < whole.length ? { next: to } : {}) };
 }
 
 /** The running feed: its conversation, watch and push; stopped by `stopUiFeed`. */

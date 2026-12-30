@@ -532,6 +532,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDraftAttachment dco_decode_ui_draft_attachment(dynamic raw);
 
   @protected
+  UiEntryText dco_decode_ui_entry_text(dynamic raw);
+
+  @protected
   UiError dco_decode_ui_error(dynamic raw);
 
   @protected
@@ -1394,6 +1397,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDraftAttachment sse_decode_ui_draft_attachment(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiEntryText sse_decode_ui_entry_text(SseDeserializer deserializer);
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
@@ -2448,6 +2454,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiDraftAttachment self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_entry_text(UiEntryText self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
