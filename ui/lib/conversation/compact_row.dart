@@ -167,12 +167,15 @@ class CompactCallHeader extends StatelessWidget {
     final whole = [summary, tail].where((s) => s.isNotEmpty).join(' ');
     Widget words(String data) =>
         Text(data, maxLines: lines, overflow: overflow, style: muted);
-    // The width [data] takes on one line.
+    // The width [data] takes on one line, drawn as [Text] draws it, bold text included.
+    final bold = MediaQuery.boldTextOf(context)
+        ? const TextStyle(fontWeight: FontWeight.bold)
+        : null;
     double width(String data, TextStyle? style) {
       final painter = TextPainter(
         text: TextSpan(
           text: data,
-          style: DefaultTextStyle.of(context).style.merge(style),
+          style: DefaultTextStyle.of(context).style.merge(style).merge(bold),
         ),
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
@@ -238,7 +241,13 @@ class CompactCallHeader extends StatelessWidget {
             line,
             Padding(
               padding: EdgeInsets.only(left: iconWidth),
-              child: Text(tail, style: muted),
+              // What a tool reports must not make a collapsed row very tall, however it wraps.
+              child: Text(
+                tail,
+                maxLines: 8,
+                overflow: TextOverflow.ellipsis,
+                style: muted,
+              ),
             ),
           ],
         );

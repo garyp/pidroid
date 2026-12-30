@@ -75,9 +75,10 @@ String renderSummary(String pattern, Object? args, Object? details) {
   return oneLine(text);
 }
 
-/// The `{details.<key>}` placeholders that end a pattern which also takes arguments.
+/// The `{details.<key>}` placeholders, each after whitespace, that end a pattern which also
+/// takes arguments.
 final _trailingDetails = RegExp(
-  r'^(.*\{args\.[^{}]*\}.*?)((?:\s*\{details\.[^{}]*\})+)$',
+  r'^(.*\{args\.[^{}]*\}.*?)((?:\s+\{details\.[^{}]*\})+)$',
 );
 
 /// [renderSummary] in two parts, for a line with no room for all of it. `tail` is what the
