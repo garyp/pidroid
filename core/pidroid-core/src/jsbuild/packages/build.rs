@@ -171,9 +171,7 @@ pub fn build(
     let work = store.staging().map_err(io_failed)?;
     let tar_path = work.path().join("input.tar");
     let mut input = Input {
-        tar: tar::Builder::new(BufWriter::new(
-            File::create(&tar_path).map_err(io_failed)?,
-        )),
+        tar: tar::Builder::new(BufWriter::new(File::create(&tar_path).map_err(io_failed)?)),
         path: &tar_path,
         store,
     };

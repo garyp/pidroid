@@ -7,7 +7,7 @@ use std::sync::{Arc, PoisonError};
 use crate::agent::Agent;
 use crate::app::{App, AppError};
 use crate::datadir::{diff_cache_dir, diff_guard_dir};
-use crate::ext::proposal::{clean, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
+use crate::ext::proposal::{clean, diffed, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
 use crate::ext::review::{rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::card::{CardFile, FileStatus};
@@ -389,11 +389,12 @@ fn card_spool(
             .staged(&review.id)
             .map_err(|e| AppError::Failed(e.to_string()))?;
         let sides = sides(store, &review.item).map_err(AppError::Failed)?;
+        let (old, new) = diffed(&sides.old, &snap.files);
         Spool::open(
             &dir,
             sides.note.as_deref(),
-            &sides.old,
-            &snap.files,
+            &old,
+            &new,
             store.diff_bounds(),
         )
         .map_err(storage_error)

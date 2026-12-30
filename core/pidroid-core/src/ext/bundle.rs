@@ -17,10 +17,11 @@ use sha2::{Digest as _, Sha256};
 use super::loader::{prepare_built, Prepared, NODE_PATH};
 use super::snapshot::snapshot_key;
 use super::store::{hex, ExtensionVersion};
-use super::{Manifest, Snapshot};
+use super::{ExtTests, Manifest, Snapshot, TestError, TestReport};
 use crate::convert::Converter;
 use crate::jsbuild::packages::{
-    build, package_of, Consumer, Declared, Lock, PackageStore, PackagesBuildError, LOCK_FILE,
+    build, package_of, Consumer, Declared, Lock, PackageStore, PackagesBuildError, StopOnDrop,
+    LOCK_FILE,
 };
 use crate::jsbuild::BaseTree;
 
@@ -111,6 +112,77 @@ fn shared_specs(test: bool) -> BTreeMap<String, Vec<String>> {
     shared
 }
 
+/// Whether the `package.json` among `files` asks for a package PiDroid does not provide.
+pub(crate) fn needs_packages(files: &BTreeMap<String, Vec<u8>>) -> bool {
+    files
+        .get("package.json")
+        .and_then(|bytes| Declared::parse(bytes).ok())
+        .is_some_and(|declared| declared.needs_packages(&shared_packages()))
+}
+
+/// What the extension in `files` asks for and what its lock brings; `None` when it needs no packages. The error says
+/// what is wrong with the two files.
+pub(crate) fn locked(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Option<(Declared, Lock)>, String> {
+    let shared = shared_packages();
+    let manifest = files
+        .get("package.json")
+        .ok_or("there is no `package.json`")?;
+    let declared = Declared::parse(manifest).map_err(|e| e.to_string())?;
+    if !declared.needs_packages(&shared) {
+        return Ok(None);
+    }
+    let lock = files.get(LOCK_FILE).ok_or_else(|| {
+        format!("`package.json` asks for packages and there is no `{LOCK_FILE}`.")
+    })?;
+    let lock = Lock::parse(lock, &declared, &shared).map_err(|e| e.to_string())?;
+    Ok(Some((declared, lock)))
+}
+
+/// How a proposal is tested ([`test_proposal`]).
+pub(crate) enum Tested {
+    /// It needs no packages: it is tested from its files.
+    Files,
+    /// Every package was stored: this is the run of its build.
+    Built(Result<TestReport, TestError>),
+    /// A package has still to be downloaded, so its tests run once the user has allowed that.
+    AfterDownload,
+}
+
+/// Tests the proposed `snap` if it has packages and every one of them is stored, on a build that is not kept.
+pub(crate) async fn test_proposal(
+    tests: &ExtTests,
+    builds: ExtBuilds,
+    deps: BuildDeps,
+    snap: Snapshot,
+) -> Result<Tested, BuildFail> {
+    // Ends the build when this future is dropped.
+    let stop = StopOnDrop::default();
+    let stopped = stop.flag();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let Some((_, lock)) = locked(&snap.files).map_err(BuildFail::Version)? else {
+            return Ok::<_, BuildFail>(Err(Tested::Files));
+        };
+        if lock
+            .entries()
+            .iter()
+            .any(|e| deps.packages.get(&e.integrity).is_none())
+        {
+            return Ok(Err(Tested::AfterDownload));
+        }
+        let m = snap.manifest().map_err(BuildFail::Version)?;
+        let staged = builds.make(&deps, &snap, &m, &stopped)?;
+        Ok(Ok(builds.load_staged(&staged, &snap, &m)?))
+    })
+    .await
+    .map_err(|e| BuildFail::Later(format!("building it panicked: {e}")))??;
+    match prepared {
+        Ok(prepared) => Ok(Tested::Built(tests.run_built(prepared).await)),
+        Err(tested) => Ok(tested),
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
@@ -138,15 +210,9 @@ impl ExtBuilds {
         m: &Manifest,
         stop: &AtomicBool,
     ) -> Result<Staged, BuildFail> {
-        let version = |e: &dyn std::fmt::Display| BuildFail::Version(e.to_string());
-        let file = |path: &str| {
-            snap.files
-                .get(path)
-                .ok_or_else(|| BuildFail::Version(format!("there is no `{path}`")))
-        };
-        let declared = Declared::parse(file("package.json")?).map_err(|e| version(&e))?;
-        let lock = Lock::parse(file(LOCK_FILE)?, &declared, &shared_packages())
-            .map_err(|e| version(&e))?;
+        let (_, lock) = locked(&snap.files)
+            .map_err(BuildFail::Version)?
+            .ok_or_else(|| BuildFail::Version("it needs no packages".into()))?;
         // Skill files are not extension code, and the lock is not part of it.
         let roots: Vec<String> = super::skills::extension_skills(snap, m)
             .map_err(BuildFail::Version)?

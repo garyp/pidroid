@@ -25,6 +25,7 @@ use super::manifest::{is_name, is_version, parse_manifest_any_name, Manifest};
 use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
+use crate::jsbuild::packages::PackageStore;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
 use crate::review::{self, diff, Origin, Review, Start, State};
 
@@ -134,6 +135,8 @@ pub struct ExtensionStore {
     rebuilding: Mutex<HashSet<String>>,
     /// Where an install records its reviewed skills ([`ExtensionStore::attach_skills`]).
     skills: OnceLock<Weak<crate::skills::Skills>>,
+    /// The package store a card with packages is described from ([`ExtensionStore::attach_packages`]).
+    packages: OnceLock<Arc<PackageStore>>,
     /// The memory that comparing files for a card's diff may take ([`diff::memory_budget`]).
     diff_memory: AtomicU64,
     #[cfg(feature = "test-hooks")]
@@ -167,6 +170,7 @@ impl ExtensionStore {
             changes: watch::Sender::new(0),
             rebuilding: Default::default(),
             skills: OnceLock::new(),
+            packages: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
@@ -178,6 +182,15 @@ impl ExtensionStore {
     }
 
     /// Where the spools of the cards' diffs are.
+    /// Gives the store the package store its cards are described from.
+    pub fn attach_packages(&self, packages: Arc<PackageStore>) {
+        let _ = self.packages.set(packages);
+    }
+
+    pub(crate) fn packages(&self) -> Option<&PackageStore> {
+        self.packages.get().map(Arc::as_ref)
+    }
+
     /// The builds of the versions that run with packages.
     pub fn builds(&self) -> ExtBuilds {
         ExtBuilds::new(self.dir.ext_builds_dir())
@@ -304,6 +317,7 @@ impl ExtensionStore {
             changes: watch::Sender::new(0),
             rebuilding: Default::default(),
             skills: OnceLock::new(),
+            packages: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),

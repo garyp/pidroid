@@ -7,16 +7,19 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::convert::ChildRunner;
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
-use pidroid_core::jsbuild::packages::tarball_url;
+use pidroid_core::jsbuild::packages::{tarball_url, REGISTRY};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
-use test_support::ScriptedServer;
+use test_support::{MockRegistry, ScriptedServer};
 
-use crate::common::{self, script, tool_results, within};
+use crate::common::review::{proposals, Proposal};
+use crate::common::{self, script, tool_results, within, ByKind};
 use crate::packages::{store_in, Tgz};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -31,21 +34,35 @@ fn lib(greeting: &str) -> Vec<u8> {
 
 /// Extension `greeter` `version`, whose tool `greet` answers with `lib`'s greeting, locked to the tarball `lib`.
 fn greeter(version: &str, lib: &[u8]) -> Snapshot {
-    let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(lib));
+    greeter_with(version, &[("lib", lib)])
+}
+
+/// [`greeter`], asking for each of `packages` (each 1.0.0), of which `lib` is the one it imports.
+fn greeter_with(version: &str, packages: &[(&str, &[u8])]) -> Snapshot {
+    let dependencies: serde_json::Map<String, Value> = packages
+        .iter()
+        .map(|(name, _)| (name.to_string(), json!("1.0.0")))
+        .collect();
+    let mut locked = serde_json::Map::new();
+    locked.insert("".into(), json!({"dependencies": dependencies}));
+    for (name, bytes) in packages {
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
+        locked.insert(
+            format!("node_modules/{name}"),
+            json!({
+                "version": "1.0.0",
+                "resolved": tarball_url(name, "1.0.0"),
+                "integrity": format!("sha512-{digest}"),
+            }),
+        );
+    }
     let manifest = json!({
         "name": "greeter",
         "version": version,
-        "dependencies": {"lib": "1.0.0"},
+        "dependencies": dependencies,
         "pidroid": {"extensions": ["./index.ts"], "test": "./test.ts"},
     });
-    let lock = json!({"lockfileVersion": 3, "packages": {
-        "": {"dependencies": {"lib": "1.0.0"}},
-        "node_modules/lib": {
-            "version": "1.0.0",
-            "resolved": tarball_url("lib", "1.0.0"),
-            "integrity": format!("sha512-{digest}"),
-        },
-    }});
+    let lock = json!({"lockfileVersion": 3, "packages": locked});
     let index = r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { greeting } from "lib";
@@ -284,4 +301,155 @@ async fn a_version_without_a_build_keeps_loading_from_its_files() {
     common::install(dir.path(), &[snap]);
     runs(dir.path()).await;
     assert!(!build_dir(dir.path()).exists());
+}
+
+/// The model's call of `propose_extension` for the draft `greeter`.
+const PROPOSE: &str = include_str!("fixtures/anthropic_tool_propose.sse");
+
+/// A running app over `dir` whose model proposes the draft `snap`, and a registry that serves nothing.
+async fn proposing(dir: &Path, snap: &Snapshot) -> (Arc<App>, ScriptedServer, MockRegistry) {
+    let draft = dir.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &snap.files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let model =
+        ScriptedServer::start(vec![("/v1/messages", vec![script(PROPOSE), script(HELLO)])]).await;
+    let registry = MockRegistry::start(vec![]).await;
+    let mut cfg = common::test_config(dir, &model.origin());
+    cfg.converter = Arc::new(ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")));
+    cfg.origin_rewrites
+        .push((REGISTRY.into(), registry.origin()));
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    (app, model, registry)
+}
+
+/// Proposes `snap`: the app and the card.
+async fn card_of(dir: &Path, snap: &Snapshot) -> (Arc<App>, Proposal, MockRegistry) {
+    let (app, _model, registry) = proposing(dir, snap).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let card = proposals(&app, 1).await.remove(0);
+    (app, card, registry)
+}
+
+/// Proposes `snap`, which is refused: what the model was told.
+async fn refusal_of(snap: &Snapshot) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _model, _registry) = proposing(dir.path(), snap).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    assert!(app.watch_inbox().borrow().reviews().is_empty());
+    let result = app
+        .with_agent(async |a| tool_results(a).await.pop().unwrap())
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    result
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_lists_the_packages_without_downloading_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let (app, card, registry) = card_of(dir.path(), &snap).await;
+    let packages = card.packages.as_ref().expect("a packages summary");
+    assert_eq!(packages.asked, ["extra 1.0.0", "lib 1.0.0"]);
+    assert_eq!(packages.to_download, 2);
+    assert_eq!(packages.stored_bytes, 0);
+    assert_eq!(
+        card.tests,
+        "run after the download, before anything is installed"
+    );
+    assert!(!card.ui.blocked);
+    assert!(card.diff.contains("index.ts"), "{}", card.diff);
+    assert!(!card.diff.contains("lockfileVersion"), "{}", card.diff);
+    assert_eq!(registry.requests().len(), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_every_package_stored_the_tests_run_before_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let (app, card, _registry) = card_of(dir.path(), &greeter("1.0.0", &lib)).await;
+    assert!(
+        card.tests.starts_with("passed: 1 test in "),
+        "{}",
+        card.tests
+    );
+    assert_eq!(card.packages.as_ref().unwrap().to_download, 0);
+    assert!(card.packages.as_ref().unwrap().stored_bytes > 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_packages_are_compared_with_the_installed_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    install_bundled(dir.path(), &greeter("0.9.0", &lib));
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let (app, card, _registry) = card_of(dir.path(), &snap).await;
+    assert_eq!(
+        card.packages.as_ref().unwrap().asked,
+        ["+ extra 1.0.0", "lib 1.0.0"]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_test_or_a_bad_lock_makes_no_card() {
+    let lib = lib("hi");
+    let mut missing = greeter("1.0.0", &lib);
+    missing.files.remove("package-lock.json");
+    let result = refusal_of(&missing).await;
+    assert!(
+        result.contains("`package.json` asks for packages and there is no `package-lock.json`."),
+        "{result}"
+    );
+
+    let mut stale = greeter("1.0.0", &lib);
+    let manifest = String::from_utf8(stale.files["package.json"].clone())
+        .unwrap()
+        .replace(r#""lib":"1.0.0""#, r#""lib":"2.0.0""#);
+    stale
+        .files
+        .insert("package.json".into(), manifest.into_bytes());
+    let result = refusal_of(&stale).await;
+    assert!(
+        result.contains("was not made from this `package.json`"),
+        "{result}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_test_with_stored_packages_makes_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let mut failing = greeter("1.0.0", &lib);
+    failing.files.insert(
+        "test.ts".into(),
+        br#"import { expect, test } from "vitest";
+test("greets", () => expect(1).toBe(2));
+"#
+        .to_vec(),
+    );
+    let (app, _model, _registry) = proposing(dir.path(), &failing).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    assert!(app.watch_inbox().borrow().reviews().is_empty());
+    let result = app
+        .with_agent(async |a| tool_results(a).await.pop().unwrap())
+        .await
+        .unwrap();
+    assert!(result.contains("greets"), "{result}");
+    within("shutdown", app.shutdown()).await.unwrap();
 }

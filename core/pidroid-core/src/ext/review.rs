@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use crate::agent::{Agent, AgentError};
+use crate::ext::bundle::{test_proposal, BuildFail, Tested};
 use crate::ext::proposal::{self, ProposalAnchor, ProposalCard};
 use crate::ext::{api_stamp, ExtError, ExtensionStore, TestError};
 use crate::policy::NoticeKind;
@@ -236,9 +237,19 @@ impl Kind for Extensions<'_> {
             }
             Err(e) => return Prepared::Gone(e.to_string()),
         }
-        let (tests, failed) = match self.agent.extension_tests().run(&snap).await {
-            Ok(report) if report.ok() => (report.card_text(), None),
-            Ok(report) => {
+        let tests = self.agent.extension_tests();
+        let build = test_proposal(tests, store.builds(), self.agent.build_deps(), snap.clone());
+        let run = match build.await {
+            Ok(Tested::Files) => Some(tests.run(&snap).await),
+            Ok(Tested::Built(run)) => Some(run),
+            Ok(Tested::AfterDownload) => None,
+            Err(BuildFail::Version(e)) => Some(Err(TestError::Failed(e))),
+            Err(BuildFail::Later(e)) => return Prepared::Later(e),
+        };
+        let (tests, failed) = match run {
+            None => (proposal::TESTS_AFTER_DOWNLOAD.to_owned(), None),
+            Some(Ok(report)) if report.ok() => (report.card_text(), None),
+            Some(Ok(report)) => {
                 let why = format!(
                     "Its tests fail on this version of PiDroid ({} of {}):{}",
                     report.failed_count,
@@ -247,11 +258,11 @@ impl Kind for Extensions<'_> {
                 );
                 ("failed".into(), Some(why))
             }
-            Err(TestError::Failed(r)) => (
+            Some(Err(TestError::Failed(r))) => (
                 "failed".into(),
                 Some(format!("Its tests could not run: {r}")),
             ),
-            Err(TestError::Unavailable(r) | TestError::ConverterFailed(r)) => {
+            Some(Err(TestError::Unavailable(r) | TestError::ConverterFailed(r))) => {
                 return Prepared::Later(r)
             }
         };

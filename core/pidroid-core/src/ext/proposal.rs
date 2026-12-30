@@ -11,6 +11,7 @@
 //! makes no card, and the agent gets the failures as its tool error. So a card always shows a
 //! passed result.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::bundle::{locked, needs_packages, test_proposal, BuildDeps, BuildFail, Tested};
 use super::manifest::is_name;
 use super::providers::ExtProviderDecl;
 use super::secrets::{secret_entries, SecretCardEntry};
@@ -29,6 +31,7 @@ use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
+use crate::jsbuild::packages::{summarize, PackagesSummary, LOCK_FILE};
 use crate::review::{diff, Origin};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
@@ -48,6 +51,9 @@ pub(crate) const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_m
 pub(crate) const PREVIEW_ROWS: usize = 40;
 /// What stands for a diff that could not be written or read.
 pub(crate) const NOT_STORED: &str = "Not enough storage to show this diff.";
+/// The card's test line for an extension whose packages are not all stored.
+pub(crate) const TESTS_AFTER_DOWNLOAD: &str =
+    "run after the download, before anything is installed";
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
@@ -127,8 +133,12 @@ pub struct ProposalCard {
     /// The files whose change the diff cannot show.
     #[serde(default)]
     pub diff_unreadable: u64,
-    /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]).
+    /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]), or
+    /// `run after the download, …` with packages still to be downloaded.
     pub tests: String,
+    /// The packages installing it brings; `None` when it needs none.
+    #[serde(default)]
+    pub packages: Option<PackagesSummary>,
     /// The skills the extension ships ([`super::skills::extension_skills`]), by path (plan 2d
     /// Task 7). Install records as reviewed those shown in full.
     pub skills: Vec<CardSkill>,
@@ -214,8 +224,18 @@ pub fn propose(
     report: &TestReport,
     anchor: Option<ProposalAnchor>,
 ) -> Result<(String, ProposalCard), String> {
+    stage_proposal(store, snap, report.card_text(), anchor)
+}
+
+/// [`propose`] with the card's test line `tests`.
+fn stage_proposal(
+    store: &ExtensionStore,
+    snap: &Snapshot,
+    tests: String,
+    anchor: Option<ProposalAnchor>,
+) -> Result<(String, ProposalCard), String> {
     let mut card = card(store, snap)?;
-    card.tests = report.card_text();
+    card.tests = tests;
     // The review keeps where it was proposed: its card shows there too, and the conversation is told what became of
     // it.
     let origin = Origin {
@@ -291,6 +311,61 @@ pub(crate) fn sides(store: &ExtensionStore, name: &str) -> Result<Sides, String>
     })
 }
 
+/// The two sets of files the diff of `new` against `old` is made of. A lock that brings packages is left out: the card
+/// lists all it brings.
+pub(crate) fn diffed<'a>(
+    old: &'a diff::Files,
+    new: &'a diff::Files,
+) -> (Cow<'a, diff::Files>, Cow<'a, diff::Files>) {
+    if !needs_packages(new) {
+        return (Cow::Borrowed(old), Cow::Borrowed(new));
+    }
+    let without = |files: &diff::Files| {
+        let mut files = files.clone();
+        files.remove(LOCK_FILE);
+        Cow::Owned(files)
+    };
+    (without(old), without(new))
+}
+
+/// The versions of the packages PiDroid provides, from the API stamp's `<package>@<version>` words.
+fn running_versions() -> BTreeMap<String, String> {
+    super::api_stamp()
+        .split_whitespace()
+        .filter_map(|word| word.rsplit_once('@'))
+        .map(|(name, version)| (name.to_owned(), version.to_owned()))
+        .collect()
+}
+
+/// What the card says of the packages `new` brings, against those of `old`; `None` when it needs none.
+fn packages_of(
+    store: &ExtensionStore,
+    old: &diff::Files,
+    new: &diff::Files,
+) -> Result<Option<PackagesSummary>, String> {
+    let Some((declared, lock)) = locked(new)? else {
+        return Ok(None);
+    };
+    let packages = store.packages().ok_or("the package store is not open")?;
+    let previous = locked(old).ok().flatten();
+    let mut summary = summarize(
+        &declared,
+        &lock,
+        previous.as_ref().map(|(d, l)| (d, l)),
+        packages,
+        &running_versions(),
+    );
+    for line in summary
+        .asked
+        .iter_mut()
+        .chain(&mut summary.others)
+        .chain(&mut summary.warnings)
+    {
+        *line = clean(line);
+    }
+    Ok(Some(summary))
+}
+
 /// The card of `snap` against the active version of its name in `store`, its `tests` empty.
 /// With the name turned off, the source diff is against the newest installed version, while
 /// everything it declares is listed as new: turning it on grants all of it.
@@ -321,12 +396,14 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let previous_version = previous.as_ref().map(|v| v.version.clone());
     let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
+    let packages = packages_of(store, &old_files, &snap.files)?;
+    let (diff_old, diff_new) = diffed(&old_files, &snap.files);
     let shown = card_diff(
         &store.diff_dir(),
         store.diff_bounds(),
         note.as_deref(),
-        &old_files,
-        &snap.files,
+        &diff_old,
+        &diff_new,
     );
     let card_skills = skills
         .skills
@@ -380,6 +457,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         diff_digest: shown.digest,
         diff_unreadable: shown.unreadable.len() as u64,
         tests: String::new(),
+        packages,
         skills: card_skills,
         anchor: None,
         skill_notes: skills
@@ -832,26 +910,46 @@ pub(crate) fn host_fn(
     vfs: Arc<Vfs>,
     store: Arc<ExtensionStore>,
     tests: Arc<ExtTests>,
+    builds: BuildDeps,
     caller: Caller,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store, tests) = (vfs.clone(), store.clone(), tests.clone());
+        let builds = builds.clone();
         let caller = caller.clone();
         async move {
             let check = store.clone();
             let (snap, anchor) = blocking(move || read(&vfs, &check, &caller, &json)).await?;
-            let report = tests.run(&snap).await.map_err(|e| match e {
-                TestError::Failed(r) | TestError::ConverterFailed(r) => {
-                    format!("The tests could not run, so nothing was proposed: {r}")
+            let built = test_proposal(&tests, store.builds(), builds, snap.clone()).await;
+            let run = match built {
+                Ok(Tested::Files) => Some(tests.run(&snap).await),
+                Ok(Tested::Built(run)) => Some(run),
+                Ok(Tested::AfterDownload) => None,
+                Err(BuildFail::Version(e)) => return Err(e),
+                Err(BuildFail::Later(e)) => {
+                    return Err(format!(
+                        "The extension could not be built right now ({e}); propose again."
+                    ))
                 }
-                TestError::Unavailable(r) => {
-                    format!("The tests could not run right now ({r}); propose again.")
+            };
+            let line = match run {
+                None => TESTS_AFTER_DOWNLOAD.to_owned(),
+                Some(run) => {
+                    let report = run.map_err(|e| match e {
+                        TestError::Failed(r) | TestError::ConverterFailed(r) => {
+                            format!("The tests could not run, so nothing was proposed: {r}")
+                        }
+                        TestError::Unavailable(r) => {
+                            format!("The tests could not run right now ({r}); propose again.")
+                        }
+                    })?;
+                    if !report.ok() {
+                        return Err(failures(&report));
+                    }
+                    report.card_text()
                 }
-            })?;
-            if !report.ok() {
-                return Err(failures(&report));
-            }
-            let (id, card) = blocking(move || propose(&store, &snap, &report, anchor)).await?;
+            };
+            let (id, card) = blocking(move || stage_proposal(&store, &snap, line, anchor)).await?;
             Ok(
                 json!({"proposalId": id, "version": card.version, "digest": card.digest12})
                     .to_string(),

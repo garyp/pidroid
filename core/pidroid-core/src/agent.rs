@@ -76,15 +76,15 @@ use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
 use crate::export::{self, ExportError, ExportSummary};
-use crate::ext::manifest::OLD_STYLE_MARK;
-use crate::jsbuild::packages::PackageStore;
 use crate::ext::bundle::{BuildDeps, BuildFail, Staged};
+use crate::ext::manifest::OLD_STYLE_MARK;
 use crate::ext::{
     api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
     ExtensionVersion, KnownExtensions, Snapshot, TestError, TestReport, TranspileCache,
     TranspileError,
 };
 use crate::gateway::ModelBudget;
+use crate::jsbuild::packages::PackageStore;
 use crate::mcp::McpState;
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
@@ -1880,8 +1880,7 @@ impl Agent {
         let packages = match cfg.packages.get() {
             Some(store) => store.clone(),
             None => {
-                let store =
-                    PackageStore::open(data_dir.packages_dir(), None, cfg.disk.clone())
+                let store = PackageStore::open(data_dir.packages_dir(), None, cfg.disk.clone())
                     .map_err(|e| AgentError::Io(format!("opening the package store: {e}")))?;
                 cfg.packages.get_or_init(|| Arc::new(store)).clone()
             }
@@ -1899,6 +1898,7 @@ impl Agent {
             base: Arc::new(base),
             converter: cfg.converter.clone(),
         };
+        extensions.attach_packages(builds.packages.clone());
         // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
         // an install records the ones its card showed in full.
         skills.attach_extensions(extensions.clone());
@@ -3088,6 +3088,11 @@ impl Agent {
         self.retests_done.clone()
     }
 
+    /// What this agent builds extensions with packages with.
+    pub(crate) fn build_deps(&self) -> BuildDeps {
+        self.settings.builds.clone()
+    }
+
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests
@@ -3237,20 +3242,23 @@ impl Agent {
         if is_stale(&self.settings, &v) {
             let build = match retest(&self.settings, &v, "its tests failed").await {
                 Ok(build) => build,
-                Err(not) => return Err(match not {
-                    NotPassed::Failed(reason) => {
-                        if v.active {
-                            turn_off(&self.settings, &v, &reason);
-                            abort_outdated_runs(&self.settings, &*self.parts.read().await).await;
-                        } else {
-                            record_failure(&self.settings, &v, &reason);
+                Err(not) => {
+                    return Err(match not {
+                        NotPassed::Failed(reason) => {
+                            if v.active {
+                                turn_off(&self.settings, &v, &reason);
+                                abort_outdated_runs(&self.settings, &*self.parts.read().await)
+                                    .await;
+                            } else {
+                                record_failure(&self.settings, &v, &reason);
+                            }
+                            failed(&reason)
                         }
-                        failed(&reason)
-                    }
-                    NotPassed::Unavailable(reason) => {
-                        failed(&format!("its tests could not run right now ({reason})"))
-                    }
-                }),
+                        NotPassed::Unavailable(reason) => {
+                            failed(&format!("its tests could not run right now ({reason})"))
+                        }
+                    })
+                }
             };
             record_passed(&self.settings, &v, build)?;
         }
@@ -5272,6 +5280,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs.clone(),
             settings.extensions.clone(),
             settings.tests.clone(),
+            settings.builds.clone(),
             proposal_caller(settings),
         ),
     );
