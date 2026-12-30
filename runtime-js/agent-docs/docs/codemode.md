@@ -243,4 +243,4 @@ for (const block of result.output) {
 - A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited to 10 seconds per script; past it the script is stopped and fails with a timeout.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.
-- Scripts run in UTC: Date shows UTC whatever the phone's time zone.
+- Scripts run in UTC: Date shows UTC whatever the phone's time zone, and there is no `Intl`. The phone's zone and today's date are in your prompt: write them, with the offset, into a script that needs local time.
