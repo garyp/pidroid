@@ -1,6 +1,6 @@
 ---
 id: pid-vyms
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-25T16:27:40Z
