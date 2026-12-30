@@ -28,7 +28,7 @@ import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, Write
 import type { Repo } from "./loose.ts";
 import { EMPTY_TREE, ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack, packObjects } from "./pack-write.ts";
-import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
+import { fetchTurns, largeJob, Pace, repoTurns, WAITING } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
@@ -814,7 +814,7 @@ async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options:
   const { env, context, dir, gitdir, store, pace } = repo;
   let left: Skipped;
   if (options.filepaths === undefined && options.conflicts === undefined && !dryRun && !(await hasFiles(repo))) {
-    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report("Waiting for another git download", 0));
+    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report(WAITING, 0));
   } else {
     const planned = await plan(repo, tree, options, report);
     if (planned.blockingCount > 0) throw blockedError(planned);
@@ -956,9 +956,6 @@ const refusedFor = (op: string): string =>
   ALWAYS.has(op)
     ? `That is too large for git ${op} in PiDroid. Other git commands still work.`
     : `That is too large for git ${op} in a repository whose git settings have core.autocrlf. Without that setting it works.`;
-
-/** The phase of a call that waits for its turn to download. */
-const WAITING = "Waiting for another git download";
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =

@@ -54,6 +54,15 @@ const server = await startGitServer({
     ));
     git(bare, ["tag", "-a", "v1", "modes", "-m", "v1"]);
     git(bare, ["tag", "light", "modes"]);
+    // A file of 300 kB that changes in each of 8 commits.
+    const random = Buffer.from(Array.from({ length: 6000 }, (_, i) => `${i} ${Math.sin(i)} ${Math.cos(i)}\n`).join(""));
+    let parent = [];
+    for (let i = 0; i < 8; i++) {
+      const big = git(bare, ["hash-object", "-w", "--stdin"], Buffer.concat([random, Buffer.from(`${i}\n`)])).toString().trim();
+      const small = Array.from({ length: 200 }, (_, k) => ["100644", String(k).padStart(3, "0"), line(`${k}`.repeat(k))]);
+      parent = ["-p", git(bare, ["commit-tree", tree(["100644", "big", big], ["40000", "small", dirOf(...small)]), ...parent, "-m", `${i}`]).toString().trim()];
+    }
+    git(bare, ["update-ref", "refs/heads/history", parent[1]]);
     branch("dotdot", tree(["40000", "..", dirOf(["100644", "evil", x])]));
     branch("dot", tree(["40000", ".", dirOf(["100644", "evil", x])]));
     branch("dotgit", tree(["40000", "sub", dirOf(["40000", ".GIT", dirOf(["100644", "config", x])])]));
@@ -384,7 +393,7 @@ test("a_checkout_waits_for_another_large_job", async () => {
   const waiting = new Promise(resolve => (waits = resolve));
   const details = async v => {
     phases.push(v.phase);
-    if (v.phase === "Waiting for another git download") waits();
+    if (v.phase === "Waiting for another git download to finish") waits();
   };
   let second;
   const on = Object.create(env);
@@ -397,7 +406,80 @@ test("a_checkout_waits_for_another_large_job", async () => {
   };
   await good("clone", fresh(), { url, ref: "modes" }, { on });
   await second;
-  assert.ok(phases.includes("Waiting for another git download"), phases.join());
+  assert.ok(phases.includes("Waiting for another git download to finish"), phases.join());
+});
+
+test("a_clone_that_waits_for_another_says_so_and_stop_ends_it", async () => {
+  const [long, second] = [fresh(), fresh()];
+  const abort = new AbortController();
+  const rows = [];
+  let stopped;
+  const on = Object.create(env);
+  on.writeFile = async (p, ...rest) => {
+    if (p === path.join(long, "link")) {
+      // The first clone goes on only when the second one, stopped while it waits, has ended.
+      let waits;
+      const waiting = new Promise(resolve => (waits = resolve));
+      const details = async v => {
+        rows.push(v.progress);
+        if (v.progress.startsWith("· Waiting")) waits();
+      };
+      stopped = run("clone", second, { url, ref: "modes", depth: 0 }, { details, signal: abort.signal }).then(() => "cloned", e => e.message);
+      await waiting;
+      abort.abort(new Error("stopped"));
+      assert.match(await stopped, /stopped/);
+      assert.equal(fs.existsSync(second), false);
+    }
+    return env.writeFile(p, ...rest);
+  };
+  await good("clone", long, { url, ref: "modes" }, { on });
+  assert.equal(rows.at(-1), "· Waiting for another git download to finish");
+  assert.equal(status(long), "");
+  await good("clone", second, { url, ref: "modes" });
+});
+
+/** The bytes of the files below `dir`. */
+const used = dir =>
+  fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).reduce((sum, e) => sum + (e.isFile() ? fs.statSync(path.join(e.parentPath, e.name)).size : 0), 0) : 0;
+
+/** `env` where the files below `dir` may take `room` bytes. `most` is told of what they take. */
+function withRoom(dir, room, most = () => {}) {
+  const on = withShared(env, "/nowhere");
+  const check = (p, bytes) => {
+    const total = used(dir) + bytes;
+    if (total > room) return { ok: false, error: Object.assign(new Error(`${p}: PiDroid keeps 128 MB free for its own data: your phone's storage is full`), { code: "unknown" }) };
+    most(total);
+  };
+  const { writeFile, openFile } = on;
+  on.writeFile = async (p, data, ...rest) => check(p, data.length) ?? writeFile(p, data, ...rest);
+  on.openFile = async (p, ...rest) => {
+    const r = await openFile(p, ...rest);
+    if (r.ok) {
+      const { write } = r.value;
+      r.value.write = async (at, b, ...more) => check(p, b.length) ?? write.call(r.value, at, b, ...more);
+    }
+    return r;
+  };
+  return on;
+}
+
+// Receiving, making the index and checking out: whatever fills storage, the folder goes.
+test("a_whole_clone_that_fills_storage_says_so_and_leaves_nothing", async () => {
+  const dir = fresh();
+  let peak = 0;
+  await good("clone", dir, { url, ref: "history", depth: 0 }, { on: withRoom(dir, Infinity, n => (peak = Math.max(peak, n))) });
+  const phases = new Set();
+  for (let i = 0; i < 60; i++) {
+    const at = fresh();
+    let phase;
+    const r = await run("clone", at, { url, ref: "history", depth: 0 }, { on: withRoom(at, Math.floor((peak * i) / 60)), details: async v => void (phase = v.phase) });
+    assert.equal(r.isError, true, `${i}: ${r.text}`);
+    assert.equal(fs.existsSync(at), false);
+    phases.add(phase);
+    // The first small files of the git folder and the work tree's index are told of by their path (pid-jf9e).
+    assert.match(r.text, phase === "Connecting" || phase === "Finishing" ? /your phone's storage is full$/i : /^Your phone's storage is full\. [^:]*\.$/, `${phase}`);
+  }
+  for (const phase of ["Receiving objects", "Writing the index", "Updating workdir", "Finishing"]) assert.ok(phases.has(phase), phase);
 });
 
 test("progress_never_pauses_for_a_second", async () => {

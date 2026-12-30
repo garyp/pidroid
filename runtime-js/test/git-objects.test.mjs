@@ -385,11 +385,24 @@ test("depth_0_clones_the_whole_history", async () => {
   await remoteGit(dir, "fsck", "--strict");
 });
 
+test("depth_0_fetches_the_rest_of_the_history", async () => {
+  const count = Number(await remoteGit(upstream, "rev-list", "--count", "HEAD"));
+  const dir = fresh();
+  await good("clone", dir, { url });
+  // The second one fetches into a repository that is not shallow.
+  for (let i = 0; i < 2; i++) {
+    await good("fetch", dir, { url, ref: "main", depth: 0 });
+    assert.equal((await good("log", dir)).length, count);
+    assert.equal(await remoteGit(dir, "rev-parse", "--is-shallow-repository"), "false");
+    await remoteGit(dir, "fsck", "--strict");
+  }
+});
+
 test("progress_on_millions_of_objects_shows_their_count", () => {
   assert.equal(m.said("Receiving objects", 450, 1000), "· Receiving 45%");
   assert.equal(m.said("Resolving deltas", 5_412_007, 12_026_791), "· Unpacking 44% (5,412,007 of 12,026,791)");
   assert.equal(m.said("Linking deltas", 0, 1_000_000), "· Sorting 0% (0 of 1,000,000)");
-  assert.equal(m.said("Waiting for another git download", 0), "· Waiting for another git download");
+  assert.equal(m.said("Waiting for another git download to finish", 0), "· Waiting for another git download to finish");
 });
 
 test("a_repository_from_2_4_0_opens", async () => {

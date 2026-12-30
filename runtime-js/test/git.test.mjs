@@ -552,7 +552,7 @@ test("a_fetch_that_waits_for_another_can_be_stopped_and_a_failed_one_lets_the_ne
   const queue = context => {
     let done;
     const waits = new Promise(resolve => {
-      const details = async v => void (v.phase === "Waiting for another git download" && resolve());
+      const details = async v => void (v.phase === "Waiting for another git download to finish" && resolve());
       done = tool.execute({ op: "fetch", dir, args }, { env, details }, context);
     });
     return { done, waits };
