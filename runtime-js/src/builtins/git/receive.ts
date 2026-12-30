@@ -643,7 +643,7 @@ async function resolveDeltas(
       const base = top.content;
       const depth = base.depth + 1;
       if (depth > MAX_DEPTH) throw new PackError("its chain of deltas is too long");
-      await headerAt(pack, t.off[k]);
+      const header = await headerAt(pack, t.off[k]);
       const at = t.off[k] + header.end;
       const { size: deltaSize } = header;
       const dataEnd = k + 1 < n ? t.off[k + 1] : end;
@@ -701,7 +701,7 @@ async function resolveDeltas(
     for (let root = 0; root < n; root++) {
       if ((root & CHECK) === 0 && pace.due()) await pace.pause();
       if (t.base[root] !== WHOLE || child[root] < 0) continue;
-      await headerAt(pack, t.off[root]);
+      const header = await headerAt(pack, t.off[root]);
       const { size } = header;
       const at = t.off[root] + header.end;
       const dataEnd = root + 1 < n ? t.off[root + 1] : end;

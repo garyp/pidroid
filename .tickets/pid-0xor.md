@@ -1,12 +1,12 @@
 ---
 id: pid-0xor
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-30T03:21:52Z
 type: bug
 priority: 1
-tags: [runtime-js, git]
+tags: [runtime-js]
 ---
 # Two git calls at once can fail with "incorrect header check"
 
@@ -16,3 +16,9 @@ In v2.5.0 every read of a git pack shares one object for the entry header read l
 
 Readers of packs that run interleaved each use their own header, with a test that fails without the fix.
 
+
+## Notes
+
+**2026-12-30T04:11:51Z**
+
+Checked against v2.5.0 with overlapping git calls. Most failures come before anything is written: nothing changes and a retry works; a failed clone removes its folder. It can also fail later, or not at all: (1) checkout, pull, fastForward and cherryPick can stop after some files are written, and the last three have by then moved the branch, so the next commit from the stale index reverts what was pulled or picked. Checking the branch out again without force repairs all four and keeps uncommitted edits; retrying works for all but cherryPick, which refuses. (2) fetch with a depth can mark a commit shallow that is not, which hides its history until a deeper fetch. (3) A read can give wrong bytes with no error, when two deltas have headers of the same shape: 5 of 192,000 reads in a repository made for it. No uncommitted edit was lost and git fsck was clean in every run.
