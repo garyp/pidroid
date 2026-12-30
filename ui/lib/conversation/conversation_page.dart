@@ -987,7 +987,8 @@ class _ConversationPageState extends State<ConversationPage> {
 
   /// [entry] with its time under it, for a prompt, an answer to a question and a reply in
   /// [timedReplies]. The time is the runtime's report, drawn as a date, so it cannot word
-  /// anything. Every prompt, question and reply is wrapped, timed or not, so a row keeps its state when its time appears.
+  /// anything. Every prompt, question and reply is wrapped, timed or not, so a row keeps its
+  /// state when its time appears.
   Widget _timed(ChatRow row, Widget entry, Set<String> timedReplies) {
     final item = row.item;
     final alignment = switch (item?.kind) {

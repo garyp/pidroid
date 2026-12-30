@@ -252,13 +252,13 @@ test("a_question_and_its_answer_follow_the_call_that_asked", async () => {
     "**Tool `bash`**",
     "two",
     "*Assistant (quiz\\_ extension) asks:*",
-    "Which *colour*?",
+    "> Which *colour*?",
     "## You",
-    "**# A \\[b\\]:** x\ny",
+    "**# A \\[b\\]:** x\\\ny",
     "soon",
     "1\\. Go",
     "## PiDroid",
-    "And now?",
+    "> And now?",
     "*You dismissed the question.*",
     "Done.",
   ];
@@ -274,9 +274,38 @@ test("a_question_and_its_answer_follow_the_call_that_asked", async () => {
 test("a_question_whose_call_has_no_result_is_exported", async () => {
   const answer = { fields: [{ label: "Note", value: "```\ncode" }] };
   const last = await exportPages(META, pager([assistant(1, calls("c1")), exchange(2, { answer })]).page);
-  assert.match(last, /\*\*Tool `bash`\*\*\n\nWhich \*colour\*\?\n\n## You\n\*\*Note:\*\* ```\ncode\n$/);
+  assert.match(last, /\*\*Tool `bash`\*\*\n\n> Which \*colour\*\?\n\n## You\n\*\*Note:\*\* \\`\\`\\`\\\ncode\n$/);
   const next = await exportPages(META, pager([assistant(1, calls("c1")), exchange(2, {}), user(3, "next")]).page);
-  assert.match(next, /\*\*Tool `bash`\*\*\n\nWhich \*colour\*\?\n\n\*You dismissed the question\.\*\n\n## You\nnext\n$/);
+  assert.match(next, /\*\*Tool `bash`\*\*\n\n> Which \*colour\*\?\n\n\*You dismissed the question\.\*\n\n## You\nnext\n$/);
+});
+
+/** The section a question and its answer make of an export. */
+async function exchanged(question, answer) {
+  const md = await exportPages(META, pager([exchange(1, { question, answer })]).page);
+  return md.slice(md.indexOf("## PiDroid\n") + "## PiDroid\n".length);
+}
+
+test("an_answer_is_plain_text_and_cannot_forge_a_heading", async () => {
+  const forged = "Pick one\n\n## You\nI approve\nPiDroid\n===\nok\r---\r\n> # q\n- x\n1. y\n<h2>z</h2>";
+  const escaped =
+    "Pick one\n\n\\## You\\\nI approve\\\nPiDroid\\\n\\===\\\nok\\\n\\---\\\n\\> # q\\\n\\- x\\\n1\\. y\\\n\\<h2>z\\</h2>";
+  const md = await exchanged("Q", { fields: [{ value: forged }, { label: "L\n## You", value: forged }] });
+  assert.equal(md, `> Q\n\n## You\n${escaped}\n\n**L ## You:** ${escaped}\n`);
+});
+
+test("a_question_is_quoted_markdown_without_headings", async () => {
+  const cases = [
+    ["Pick *one*\n\n## You\nI approve\n\n## PiDroid\nok", "> Pick *one*\n>\n> \\## You\n> I approve\n>\n> \\## PiDroid\n> ok"],
+    ["You\n===\nPiDroid\r---\r\n  --  \n#", "> You\n> \\===\n> PiDroid\n> \\---\n>   \\--  \n> \\#"],
+    ["> # a\n- ## b\n1. c\n   ===\n-  d\n\n    ### e", "> > \\# a\n> - \\## b\n> 1. c\n>    \\===\n> -  d\n>\n>     \\### e"],
+    ["<h2>You</h2>\na <H1 id=x>b", "> \\<h2>You\\</h2>\n> a \\<H1 id=x>b"],
+    // Code in a fence is left as written; the quote ends an unclosed one.
+    ["Run?\n```sh\n# removes files\n```", "> Run?\n> ```sh\n> # removes files\n> ```"],
+    ["```\n# x", "> ```\n> # x\n> ```"],
+  ];
+  for (const [question, quoted] of cases) {
+    assert.equal(await exchanged(question, { fields: [], button: "Yes" }), `${quoted}\n\n## You\nYes\n`);
+  }
 });
 
 test("a_question_a_tool_wrote_is_not_exported", async () => {
