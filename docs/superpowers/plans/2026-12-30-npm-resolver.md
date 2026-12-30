@@ -43,7 +43,8 @@ questions. Both are folded in; see "Answers" at the end.
 - Offline (owner decision 34): with every package stored, propose and install use no network and raise no card but the
   install card.
 - No limit on the number of packages or the size of a document. Limits: free storage keeping `RESERVE_BYTES`,
-  `STALL` (60 s without a byte), the converter's memory, Stop.
+  `STALL` (60 s without a byte), the converter's memory, Stop, and `RESOLVE_MAX_OUTPUT` (8 MiB) on the converter's
+  answer, which the app holds whole; it goes into the limits table with `FETCHES`.
 - The install uses exactly the staged lock. Nothing is resolved after the card.
 - `jsbuild::packages` names no extension (owner decision 35). Comments describe the code; no plan or task numbers.
 - Cloud sessions: `docs/agent-memory/cloud-toolchain.md`, `cloud-disk.md`, `feature-gated-tests.md`,
@@ -59,8 +60,8 @@ questions. Both are folded in; see "Answers" at the end.
    proposal. Task 10.
 4. A registry document that asks for a name such as `../../x`, or a tarball at another host: refused before any
    request or download. Tasks 8, 10.
-5. A dependency cycle with two versions of each member: the layout ends and every package resolves to the version
-   chosen for it. Task 6.
+5. A dependency cycle with two versions of each member: no `node_modules` tree holds it, so the layout ends with a
+   refusal (a package three times inside itself). A cycle a tree can hold is laid out. Task 5.
 
 ## Decisions this plan makes
 
@@ -247,7 +248,7 @@ dependencies are placed first. `optional` marks an entry that no chain of requir
 reaches.
 
 - [ ] **Step 1: failing tests:** versions nested as above; a peer resolves to the copy its dependent's parent sees;
-  the cycle `a@1 -> b@1 -> a@2 -> b@2 -> a@1` ends; for every entry, Node resolution of each dependency from its
+  the cycle `a@1 -> b@1 -> a@2 -> b@2 -> a@1` is refused, as no tree holds it; for every entry, Node resolution of each dependency from its
   place gives the chosen version; `optional` with `os`. In `tests/packages.rs`: the answer for a fixture passes
   `Lock::parse`; one whose package depends on `file:../x` is refused by it (the entry keeps the declared range,
   `deno_npm` drops it from the graph).
