@@ -12,6 +12,7 @@
 //! passed result.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -310,7 +311,13 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let previous_version = previous.as_ref().map(|v| v.version.clone());
     let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
-    let shown = card_diff(store, note.as_deref(), &old_files, &snap.files);
+    let shown = card_diff(
+        &store.diff_dir(),
+        store.diff_memory(),
+        note.as_deref(),
+        &old_files,
+        &snap.files,
+    );
     let card_skills = skills
         .skills
         .iter()
@@ -374,23 +381,24 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
 }
 
 /// What a card holds of its diff.
-struct CardDiff {
-    preview: Vec<CardRow>,
-    rows: u64,
-    digest: String,
+pub(crate) struct CardDiff {
+    pub preview: Vec<CardRow>,
+    pub rows: u64,
+    pub digest: String,
     /// The shown paths of the files whose change it cannot show.
-    unreadable: Vec<String>,
+    pub unreadable: Vec<String>,
 }
 
 /// Spools the diff and reads the card's part of it. A diff that cannot be spooled leaves a card that says so and shows
 /// no file, so it can still be answered.
-fn card_diff(
-    store: &ExtensionStore,
+pub(crate) fn card_diff(
+    dir: &Path,
+    memory: u64,
     note: Option<&str>,
     old: &diff::Files,
     new: &diff::Files,
 ) -> CardDiff {
-    let spooled = diff::Spool::open(&store.diff_dir(), note, old, new, store.diff_memory())
+    let spooled = diff::Spool::open(dir, note, old, new, memory)
         .and_then(|spool| Ok((spool.preview(PREVIEW_ROWS)?, spool)));
     match spooled {
         Ok((rows, spool)) => CardDiff {
@@ -670,28 +678,18 @@ fn describe(t: &Value) -> String {
     };
     clean(&line)
 }
-/// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
-/// order, capped at [`MAX_DIFF_LINES`] lines and [`MAX_DIFF_BYTES`] bytes of them;
-/// returns it and how many lines were left out. A file that is not UTF-8 text on either side is
-/// one line (plan 2d Task 7, owner answer 12): `Binary file <path>, <n> bytes`, `Binary file
-/// <path>: <old> → <new> bytes` or `Binary file <path> removed`. Shared with the skill proposal
-/// card ([`crate::skills::Skills::propose`], plan 2d Task 6).
-pub(crate) fn source_diff(
-    old: &BTreeMap<String, Vec<u8>>,
-    new: &BTreeMap<String, Vec<u8>>,
-) -> (String, u64) {
-    let d = diff_detail(old, new);
-    (d.text, d.more)
-}
-
-/// [`source_diff`]'s diff.
+/// [`diff_detail`]'s diff.
 pub(crate) struct Diff {
     pub text: String,
     /// Lines left out.
     pub more: u64,
 }
 
-/// [`source_diff`], as the source-change card takes it.
+/// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
+/// order, capped at [`MAX_DIFF_LINES`] lines and [`MAX_DIFF_BYTES`] bytes of them, as the
+/// source-change card takes it. A file that is not UTF-8 text on either side is one line
+/// (plan 2d Task 7, owner answer 12): `Binary file <path>, <n> bytes`, `Binary file
+/// <path>: <old> → <new> bytes` or `Binary file <path> removed`.
 pub(crate) fn diff_detail(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
@@ -1389,7 +1387,7 @@ mod tests {
     fn a_lone_carriage_return_splits_diff_lines() {
         let old = BTreeMap::from([("a.js".to_string(), b"a\rb\n".to_vec())]);
         let new = BTreeMap::from([("a.js".to_string(), b"a\revil();\rb\n".to_vec())]);
-        let (diff, _) = source_diff(&old, &new);
+        let diff = diff_detail(&old, &new).text;
         assert!(diff.lines().any(|l| l == "+evil();"), "{diff:?}");
     }
 
@@ -1398,7 +1396,7 @@ mod tests {
         let old = BTreeMap::new();
         let body: String = (0..3_100).map(|i| format!("line {i}\u{202E}\n")).collect();
         let new = BTreeMap::from([("a.ts".to_string(), body.into_bytes())]);
-        let (diff, more) = source_diff(&old, &new);
+        let Diff { text: diff, more } = diff_detail(&old, &new);
         // 3 header lines and 3,100 added lines: 103 past the cap.
         assert_eq!(more, 103);
         assert!(
@@ -1413,7 +1411,7 @@ mod tests {
             .map(|_| format!("{}\n", "y".repeat(299)))
             .collect();
         let wide = BTreeMap::from([("w.ts".to_string(), wide.into_bytes())]);
-        let (diff, more) = source_diff(&old, &wide);
+        let Diff { text: diff, more } = diff_detail(&old, &wide);
         let kept = diff.lines().count() - 1;
         assert_eq!(kept as u64 + more, 2_003);
         assert!(diff.len() <= MAX_DIFF_BYTES + 40, "{}", diff.len());

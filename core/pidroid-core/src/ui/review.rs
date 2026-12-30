@@ -346,6 +346,9 @@ impl App {
         if of.kind == "js_version" {
             return self.version_spool(of, digest).await;
         }
+        if matches!(of.kind.as_str(), "skill_proposal" | "skill_import") {
+            return self.skill_spool(of, digest).await;
+        }
         if of.kind != "review" {
             return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
         }
@@ -368,6 +371,23 @@ impl App {
         tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
             .await
             .map_err(|e| AppError::Failed(e.to_string()))?
+    }
+
+    /// [`App::diff_spool`] for a skill proposal or a fetched skill's review.
+    async fn skill_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
+        let skills = self.running_skills().await?;
+        let (of, digest) = (of.clone(), digest.map(str::to_owned));
+        tokio::task::spawn_blocking(move || {
+            let digest = digest.as_deref();
+            let found = if of.kind == "skill_proposal" {
+                skills.proposal_spool(&of.id, digest)
+            } else {
+                skills.import_spool(&of.id, digest)
+            };
+            found.map_err(storage_error)?.ok_or_else(replaced)
+        })
+        .await
+        .map_err(|e| AppError::Failed(e.to_string()))?
     }
 
     /// [`App::diff_spool`] for a file of a kept version of PiDroid's own code. It is read from the disk, so it needs no

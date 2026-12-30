@@ -3176,7 +3176,7 @@ impl App {
     }
 
     /// The running agent's skills ([`crate::agent::Agent::skills`]).
-    async fn running_skills(&self) -> Result<Arc<crate::skills::Skills>, AppError> {
+    pub(super) async fn running_skills(&self) -> Result<Arc<crate::skills::Skills>, AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.skills().clone())
     }

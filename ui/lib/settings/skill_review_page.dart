@@ -2,8 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/diff_screen.dart';
 import '../trusted/diff_text.dart';
+import '../trusted/review_card.dart'
+    show CutInstall, cutInstallAgain, unreadableInstallLabel, unreadableNote;
 import 'settings_page.dart';
 
 /// The review screen of Settings → Skills (plan 2d Task 5, owner answers 1 and 2): a skill
@@ -12,6 +16,10 @@ import 'settings_page.dart';
 /// ([Gateway.approveSkill]) records exactly these files; **Not now** leaves it as it is. Pops
 /// `true` once it is on.
 ///
+/// A fetched update shows the start of its diff from the installed files, and **Show all** opens
+/// the rest ([DiffScreen]). When some files cannot be shown, the yes button reads "Install
+/// without seeing N files" and needs a second tap ([CutInstall]).
+///
 /// The name, description, `SKILL.md` and paths come from the skill's files (anyone who could
 /// write them, the agent included), so the text sits in [AgentContentFrame]s and is never
 /// Markdown; the chrome (headings, notes, buttons) is the app's own.
@@ -19,11 +27,15 @@ class SkillReviewPage extends StatefulWidget {
   const SkillReviewPage({
     super.key,
     required this.gateway,
+    required this.host,
     required this.review,
     this.imported = false,
   });
 
   final Gateway gateway;
+
+  /// Holds the overlay shield while the diff screen shows.
+  final Host host;
   final UiSkillReview review;
 
   /// From an archive (Import): Turn on writes its files, replacing any already there.
@@ -33,7 +45,8 @@ class SkillReviewPage extends StatefulWidget {
   State<SkillReviewPage> createState() => _SkillReviewPageState();
 }
 
-class _SkillReviewPageState extends State<SkillReviewPage> {
+class _SkillReviewPageState extends State<SkillReviewPage>
+    with CutInstall<SkillReviewPage> {
   bool _busy = false;
   String? _error;
 
@@ -53,6 +66,22 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
     }
   }
 
+  /// The whole diff, as of the digest the review was made with.
+  void _openDiff() {
+    final r = widget.review;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DiffScreen(
+          of: UiDiffOf(kind: 'skill_import', id: r.id),
+          digest: r.diffDigest,
+          title: r.name,
+          gateway: widget.gateway,
+          host: widget.host,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = widget.review;
@@ -61,6 +90,8 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
     final dir = r.key.substring(r.key.indexOf('/') + 1);
     final more = r.skillMdMoreBytes.toInt();
     final scripts = r.scripts.toInt();
+    final rows = r.diffRows.toInt();
+    final unreadable = r.diffUnreadable.toInt();
     return SectionScaffold(
       title: 'Review skill',
       body: Column(
@@ -87,7 +118,7 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                 if (scripts > 0)
                   Text('Has scripts PiDroid cannot run ($scripts)'),
                 if (r.origin case final o?) SkillOriginView(o),
-                if (r.changes case final changes?) ...[
+                if (r.diffDigest.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   Text(
                     'Changes from what you have',
@@ -96,17 +127,28 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                   const SizedBox(height: 4),
                   AgentContentFrame(
                     key: const ValueKey('skill-review-changes'),
-                    child: changes.isEmpty
+                    child: rows == 0
                         ? const Text('No files differ.')
                         // Left to right whatever the app's direction: a right-to-left character in the files cannot
                         // reorder the lines around it.
                         : Directionality(
                             textDirection: TextDirection.ltr,
-                            child: DiffText(unifiedDiffLines(changes)),
+                            child: DiffText.rows(r.preview),
                           ),
                   ),
-                  if (r.changesMoreLines.toInt() > 0)
-                    Text('${r.changesMoreLines} more lines not shown'),
+                  if (rows > r.preview.length || unreadable > 0)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        onPressed: _openDiff,
+                        child: Text(
+                          rows > r.preview.length
+                              ? 'Show all ($rows lines)'
+                              : 'Show all',
+                        ),
+                      ),
+                    ),
+                  if (unreadable > 0) Text(unreadableNote(unreadable)),
                 ],
                 const SizedBox(height: 16),
                 Text('SKILL.md', style: theme.textTheme.titleSmall),
@@ -152,9 +194,21 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                   child: const Text('Not now'),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
-                  onPressed: _busy ? null : _turnOn,
-                  child: const Text('Turn on'),
+                // Flexible: "Install without seeing N files" may not fit beside Not now.
+                Flexible(
+                  child: FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () =>
+                              tapInstall(cut: unreadable > 0, install: _turnOn),
+                    child: Text(
+                      confirming
+                          ? cutInstallAgain
+                          : unreadable > 0
+                          ? unreadableInstallLabel(unreadable)
+                          : 'Turn on',
+                    ),
+                  ),
                 ),
               ],
             ),

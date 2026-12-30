@@ -7,6 +7,7 @@ import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/diff_screen.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
@@ -19,7 +20,8 @@ const _md =
 UiSkillProposal _proposal({
   bool replaces = false,
   String description = 'Plans a trip.',
-  int diffTruncated = 0,
+  int diffUnreadable = 0,
+  int diffRows = 4,
 }) => UiSkillProposal(
   id: 'sk_1',
   name: 'trip',
@@ -30,8 +32,15 @@ UiSkillProposal _proposal({
     UiSkillFile(path: 'SKILL.md', bytes: 60),
     UiSkillFile(path: 'scripts/pack.py', bytes: 14),
   ],
-  diffFromCurrent: '--- a/SKILL.md\n+++ b/SKILL.md\n@@ -0,0 +1 @@\n+**Pack**\n',
-  diffTruncated: diffTruncated,
+  preview: const [
+    UiDiffLine(kind: 'header', text: '--- a/SKILL.md', continued: false),
+    UiDiffLine(kind: 'header', text: '+++ b/SKILL.md', continued: false),
+    UiDiffLine(kind: 'hunk', text: '@@ -0,0 +1 @@', continued: false),
+    UiDiffLine(kind: 'added', text: '+**Pack**', continued: false),
+  ],
+  diffRows: diffRows,
+  diffDigest: 'digest1',
+  diffUnreadable: diffUnreadable,
   scripts: 1,
   replaces: replaces,
 );
@@ -212,50 +221,52 @@ void main() {
     expect(find.text('Nothing needs you.'), findsNothing);
   });
 
-  // Carried from Task 6: the diff lines Rust left out are counted on the card.
-  testWidgets('skill_card_counts_lines_not_shown', (tester) async {
-    await _pump(
-      tester,
-      SingleChildScrollView(
-        child: SkillCard(
-          proposal: _proposal(),
-          gateway: FakeGateway(),
-          host: FakeHost(),
-        ),
+  testWidgets('show_all_opens_the_whole_diff_of_the_proposal', (tester) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        const [
+          UiDiffLine(kind: 'added', text: '+the last line', continued: false),
+        ],
+      ];
+    Widget card(int rows) => SingleChildScrollView(
+      child: SkillCard(
+        proposal: _proposal(diffRows: rows),
+        gateway: gateway,
+        host: FakeHost(),
       ),
     );
-    expect(_inCard(find.textContaining('more lines not shown')), findsNothing);
-    await _pump(
-      tester,
-      SingleChildScrollView(
-        child: SkillCard(
-          proposal: _proposal(diffTruncated: 7),
-          gateway: FakeGateway(),
-          host: FakeHost(),
-        ),
-      ),
-    );
-    expect(_inCard(find.text('7 more lines not shown')), findsOneWidget);
+    await _pump(tester, card(4));
+    expect(find.textContaining('Show all'), findsNothing);
+    await _pump(tester, card(5000));
+    await tester.tap(find.text('Show all (5000 lines)'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DiffScreen), findsOneWidget);
+    expect(find.text('+the last line'), findsOneWidget);
+    final screen = tester.widget<DiffScreen>(find.byType(DiffScreen));
+    expect(screen.of, const UiDiffOf(kind: 'skill_proposal', id: 'sk_1'));
+    expect(screen.digest, 'digest1');
+    expect(screen.title, 'Add skill trip?');
   });
 
-  // W14: Add with lines Rust left out of the diff takes two taps, the second within 5 s.
-  testWidgets('cut_diff_needs_two_taps', (tester) async {
+  // Add with a file that cannot be shown takes two taps, the second within 5 s.
+  testWidgets('unreadable_file_needs_two_taps', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost();
     await _pump(
       tester,
       SingleChildScrollView(
         child: SkillCard(
-          proposal: _proposal(diffTruncated: 7),
+          proposal: _proposal(diffUnreadable: 2),
           gateway: gateway,
           host: host,
         ),
       ),
     );
     expect(host.shieldCalls, ['setCardShield(true)']);
+    expect(_inCard(find.text("2 files can't be shown")), findsOneWidget);
     final install = find.widgetWithText(
       FilledButton,
-      'Install without seeing 7 lines',
+      'Install without seeing 2 files',
     );
     expect(install, findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Add'), findsNothing);

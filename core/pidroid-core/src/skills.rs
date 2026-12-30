@@ -57,6 +57,7 @@
 //! JS only discovers and formats; the filter on [`Skills::check`] is UX, not a boundary against
 //! a compromised runtime, which can already read `/files` (plan 2d, Security).
 
+mod diff;
 mod proposal_store;
 pub mod source;
 
@@ -735,8 +736,10 @@ fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -
         replaces,
         hash: hex(&hash),
         origin: None,
-        changes: None,
-        changes_more_lines: 0,
+        preview: Vec::new(),
+        diff_rows: 0,
+        diff_digest: String::new(),
+        diff_unreadable: 0,
     }
 }
 
@@ -1220,6 +1223,8 @@ struct Staged {
     /// The installed files the review compared with: Turn on is refused when they are no
     /// longer these.
     base: Option<[u8; 32]>,
+    /// The diff an import's review shows (`review::diff`), when it shows one.
+    diff: Option<String>,
 }
 
 /// A staged review of either kind (plan 2f Decision 3).
@@ -1267,37 +1272,10 @@ impl Skills {
         }))
     }
 
-    /// A proposal's diff against the skill `name` as it is now (empty when not `replaces`), and the lines it leaves
-    /// out.
-    fn proposal_diff(&self, name: &str, replaces: bool, snapshot: &Snapshot) -> (String, u64) {
-        // One that cannot be read shows as gone.
-        let (current, note) = if replaces {
-            match read_with(&self.user_root().join(name), &SKILL_RULES) {
-                Ok(s) => (s.files, None),
-                Err(e) => {
-                    log::warn!(target: LOG, "proposal of {name}: {}", self.vfs_text(&e.to_string()));
-                    (
-                        BTreeMap::new(),
-                        Some(format!(
-                            "(Your skill {name} could not be read, so every file shows as new.)"
-                        )),
-                    )
-                }
-            }
-        } else {
-            (BTreeMap::new(), None)
-        };
-        let (diff, more) = crate::ext::proposal::source_diff(&current, &snapshot.files);
-        match note {
-            Some(note) => (format!("{note}\n{diff}"), more),
-            None => (diff, more),
-        }
-    }
-
-    /// Keeps proposals in `policy` from now on, and takes back the stored ones, comparing each again. A proposal whose
-    /// skill is already written and approved (the process ended right after Add) is removed; one only written is offered
-    /// as an update. Once.
-    pub(crate) fn attach_proposals(&self, policy: Arc<crate::policy::PolicyStore>) {
+    /// Keeps proposals in `policy` from now on, and takes back the stored ones, comparing each again in the background:
+    /// one is listed once it has its diff. A proposal whose skill is already written and approved (the process ended
+    /// right after Add) is removed; one only written is offered as an update. Once, on a Tokio runtime.
+    pub(crate) fn attach_proposals(self: &Arc<Self>, policy: Arc<crate::policy::PolicyStore>) {
         let kept = proposal_store::ProposalStore::new(policy);
         let stored = match kept.load() {
             Ok(s) => s,
@@ -1307,6 +1285,8 @@ impl Skills {
             }
         };
         let mut list = lock(&self.proposals);
+        // Each proposal to compare, and whether with the installed files.
+        let mut to_compare = Vec::new();
         for proposal_store::Stored {
             mut view,
             snapshot,
@@ -1329,9 +1309,8 @@ impl Skills {
             }
             // Compared again, so the card shows what this build shows of a diff. A skill already written would compare
             // equal to itself: its card shows every file.
-            let (diff, more) = self.proposal_diff(&view.name, replaces && !written, &snapshot);
-            view.diff_from_current = diff;
-            view.diff_truncated = more as i64;
+            view.diff_digest.clear();
+            to_compare.push((view.id.clone(), !written));
             let staged = Staged {
                 key,
                 version: USER_VERSION.into(),
@@ -1340,12 +1319,20 @@ impl Skills {
                 replaces,
                 source: None,
                 base: None,
+                diff: None,
             };
             list.push((view, staged));
         }
         drop(list);
         let _ = self.kept.set(kept);
-        self.proposal_changes.send_modify(|n| *n += 1);
+        if !to_compare.is_empty() {
+            let skills = self.clone();
+            tokio::task::spawn_blocking(move || {
+                for (id, compares) in to_compare {
+                    skills.compare_proposal(&id, compares);
+                }
+            });
+        }
     }
 
     /// Removes proposal `id` from the store. One that stays comes back at the next start.
@@ -1694,15 +1681,14 @@ impl Skills {
         }
         let mut review = review_view(&name, &snapshot, hash, replaces);
         review.origin = Some(source.view());
-        if replaces && current.is_none() {
-            review.changes = Some(format!(
-                "(Your skill {name} could not be read, so it cannot be compared: Turn on replaces it.)"
-            ));
-        }
-        if let Some(current) = &current {
-            let (diff, more) = crate::ext::proposal::source_diff(&current.files, &snapshot.files);
-            review.changes = Some(diff);
-            review.changes_more_lines = more as i64;
+        let mut shown = None;
+        if replaces {
+            let card = self.import_card_diff(&name, &snapshot);
+            review.preview = diff::preview(&card);
+            review.diff_rows = diff::count(card.rows);
+            review.diff_unreadable = diff::count(card.unreadable.len() as u64);
+            review.diff_digest.clone_from(&card.digest);
+            shown = Some(card.digest);
         }
         review.id = self.stage(StagedReview::Skill(Staged {
             key,
@@ -1712,6 +1698,7 @@ impl Skills {
             replaces,
             source: Some(source),
             base,
+            diff: shown,
         }))?;
         Ok(Some(review))
     }
@@ -1902,6 +1889,7 @@ impl Skills {
             replaces,
             source: None,
             base: None,
+            diff: None,
         }))?;
         Ok(review)
     }
@@ -1914,7 +1902,7 @@ impl Skills {
         let id = hex(&id);
         let mut staged = lock(&self.staged);
         if staged.len() >= MAX_STAGED_REVIEWS {
-            staged.remove(0);
+            self.drop_review_spool(&staged.remove(0).1);
         }
         staged.push((id.clone(), review));
         Ok(id)
@@ -1931,8 +1919,17 @@ impl Skills {
         let closed = || SkillsError::NotFound(REVIEW_CLOSED.into());
         let at = list.iter().position(|(i, _)| i == id).ok_or_else(closed)?;
         let (id, review) = list.remove(at);
+        let shown = match &review {
+            StagedReview::Skill(s) => s.diff.clone(),
+            StagedReview::Package(_) => None,
+        };
         match want(review) {
-            Ok(t) => Ok(t),
+            Ok(t) => {
+                if let Some(digest) = shown {
+                    self.remove_spool(&digest);
+                }
+                Ok(t)
+            }
             Err(review) => {
                 list.insert(at, (id, review));
                 Err(closed())
@@ -2162,7 +2159,7 @@ impl Skills {
         let hash = snapshot.digest();
         let target = self.user_root().join(name);
         let replaces = std::fs::symlink_metadata(&target).is_ok();
-        let (diff, diff_truncated) = self.proposal_diff(name, replaces, &snapshot);
+        let card = self.proposal_card_diff(name, replaces, &snapshot);
         let review = review_view(name, &snapshot, hash, replaces);
         let mut id = [0u8; 12];
         getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
@@ -2174,8 +2171,10 @@ impl Skills {
             skill_md: review.skill_md,
             skill_md_more_bytes: review.skill_md_more_bytes,
             files: review.files,
-            diff_from_current: diff,
-            diff_truncated: diff_truncated as i64,
+            preview: diff::preview(&card),
+            diff_rows: diff::count(card.rows),
+            diff_digest: card.digest,
+            diff_unreadable: diff::count(card.unreadable.len() as u64),
             scripts: review.scripts,
             replaces,
         };
@@ -2187,6 +2186,7 @@ impl Skills {
             replaces,
             source: None,
             base: None,
+            diff: None,
         };
         {
             let mut list = lock(&self.proposals);
@@ -2209,6 +2209,11 @@ impl Skills {
                     "PiDroid could not save the proposal. Try again.".to_string()
                 })?;
             }
+            for (replaced, _) in list.iter().filter(|(p, _)| p.name == name) {
+                if replaced.diff_digest != view.diff_digest {
+                    self.remove_spool(&replaced.diff_digest);
+                }
+            }
             list.retain(|(p, _)| p.name != name);
             list.push((view.clone(), staged));
         }
@@ -2216,10 +2221,11 @@ impl Skills {
         Ok(view)
     }
 
-    /// The skill proposals waiting for an answer, oldest first.
+    /// The skill proposals waiting for an answer, oldest first. A stored one still being compared is not listed yet.
     pub fn proposals(&self) -> Vec<UiSkillProposal> {
         lock(&self.proposals)
             .iter()
+            .filter(|(p, _)| !p.diff_digest.is_empty())
             .map(|(p, _)| p.clone())
             .collect()
     }
@@ -2239,7 +2245,9 @@ impl Skills {
             let at = list.iter().position(|(p, _)| p.id == id).ok_or_else(|| {
                 SkillsError::NotFound("This proposal is no longer waiting".into())
             })?;
-            list.remove(at).1
+            let (view, staged) = list.remove(at);
+            self.remove_spool(&view.diff_digest);
+            staged
         };
         self.proposal_changes.send_modify(|n| *n += 1);
         if add {

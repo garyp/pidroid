@@ -62,8 +62,10 @@ const _skill = UiSkillProposal(
   skillMd: '',
   skillMdMoreBytes: 0,
   files: [],
-  diffFromCurrent: '',
-  diffTruncated: 0,
+  preview: [],
+  diffRows: 0,
+  diffDigest: 'd',
+  diffUnreadable: 0,
   scripts: 0,
   replaces: false,
 );

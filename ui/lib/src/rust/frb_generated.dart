@@ -6416,8 +6416,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSkillProposal dco_decode_ui_skill_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return UiSkillProposal(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -6425,11 +6425,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       skillMd: dco_decode_String(arr[3]),
       skillMdMoreBytes: dco_decode_i_64(arr[4]),
       files: dco_decode_list_ui_skill_file(arr[5]),
-      diffFromCurrent: dco_decode_String(arr[6]),
-      diffTruncated: dco_decode_i_64(arr[7]),
-      scripts: dco_decode_i_64(arr[8]),
-      replaces: dco_decode_bool(arr[9]),
-      createdMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      preview: dco_decode_list_ui_diff_line(arr[6]),
+      diffRows: dco_decode_i_64(arr[7]),
+      diffDigest: dco_decode_String(arr[8]),
+      diffUnreadable: dco_decode_i_64(arr[9]),
+      scripts: dco_decode_i_64(arr[10]),
+      replaces: dco_decode_bool(arr[11]),
+      createdMs: dco_decode_opt_box_autoadd_i_64(arr[12]),
     );
   }
 
@@ -6437,8 +6439,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSkillReview dco_decode_ui_skill_review(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return UiSkillReview(
       id: dco_decode_String(arr[0]),
       key: dco_decode_String(arr[1]),
@@ -6451,8 +6453,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       replaces: dco_decode_bool(arr[8]),
       hash: dco_decode_String(arr[9]),
       origin: dco_decode_opt_box_autoadd_ui_skill_origin(arr[10]),
-      changes: dco_decode_opt_String(arr[11]),
-      changesMoreLines: dco_decode_i_64(arr[12]),
+      preview: dco_decode_list_ui_diff_line(arr[11]),
+      diffRows: dco_decode_i_64(arr[12]),
+      diffDigest: dco_decode_String(arr[13]),
+      diffUnreadable: dco_decode_i_64(arr[14]),
     );
   }
 
@@ -9613,8 +9617,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_skillMd = sse_decode_String(deserializer);
     var var_skillMdMoreBytes = sse_decode_i_64(deserializer);
     var var_files = sse_decode_list_ui_skill_file(deserializer);
-    var var_diffFromCurrent = sse_decode_String(deserializer);
-    var var_diffTruncated = sse_decode_i_64(deserializer);
+    var var_preview = sse_decode_list_ui_diff_line(deserializer);
+    var var_diffRows = sse_decode_i_64(deserializer);
+    var var_diffDigest = sse_decode_String(deserializer);
+    var var_diffUnreadable = sse_decode_i_64(deserializer);
     var var_scripts = sse_decode_i_64(deserializer);
     var var_replaces = sse_decode_bool(deserializer);
     var var_createdMs = sse_decode_opt_box_autoadd_i_64(deserializer);
@@ -9625,8 +9631,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       skillMd: var_skillMd,
       skillMdMoreBytes: var_skillMdMoreBytes,
       files: var_files,
-      diffFromCurrent: var_diffFromCurrent,
-      diffTruncated: var_diffTruncated,
+      preview: var_preview,
+      diffRows: var_diffRows,
+      diffDigest: var_diffDigest,
+      diffUnreadable: var_diffUnreadable,
       scripts: var_scripts,
       replaces: var_replaces,
       createdMs: var_createdMs,
@@ -9647,8 +9655,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_replaces = sse_decode_bool(deserializer);
     var var_hash = sse_decode_String(deserializer);
     var var_origin = sse_decode_opt_box_autoadd_ui_skill_origin(deserializer);
-    var var_changes = sse_decode_opt_String(deserializer);
-    var var_changesMoreLines = sse_decode_i_64(deserializer);
+    var var_preview = sse_decode_list_ui_diff_line(deserializer);
+    var var_diffRows = sse_decode_i_64(deserializer);
+    var var_diffDigest = sse_decode_String(deserializer);
+    var var_diffUnreadable = sse_decode_i_64(deserializer);
     return UiSkillReview(
       id: var_id,
       key: var_key,
@@ -9661,8 +9671,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       replaces: var_replaces,
       hash: var_hash,
       origin: var_origin,
-      changes: var_changes,
-      changesMoreLines: var_changesMoreLines,
+      preview: var_preview,
+      diffRows: var_diffRows,
+      diffDigest: var_diffDigest,
+      diffUnreadable: var_diffUnreadable,
     );
   }
 
@@ -12524,8 +12536,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.skillMd, serializer);
     sse_encode_i_64(self.skillMdMoreBytes, serializer);
     sse_encode_list_ui_skill_file(self.files, serializer);
-    sse_encode_String(self.diffFromCurrent, serializer);
-    sse_encode_i_64(self.diffTruncated, serializer);
+    sse_encode_list_ui_diff_line(self.preview, serializer);
+    sse_encode_i_64(self.diffRows, serializer);
+    sse_encode_String(self.diffDigest, serializer);
+    sse_encode_i_64(self.diffUnreadable, serializer);
     sse_encode_i_64(self.scripts, serializer);
     sse_encode_bool(self.replaces, serializer);
     sse_encode_opt_box_autoadd_i_64(self.createdMs, serializer);
@@ -12548,8 +12562,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.replaces, serializer);
     sse_encode_String(self.hash, serializer);
     sse_encode_opt_box_autoadd_ui_skill_origin(self.origin, serializer);
-    sse_encode_opt_String(self.changes, serializer);
-    sse_encode_i_64(self.changesMoreLines, serializer);
+    sse_encode_list_ui_diff_line(self.preview, serializer);
+    sse_encode_i_64(self.diffRows, serializer);
+    sse_encode_String(self.diffDigest, serializer);
+    sse_encode_i_64(self.diffUnreadable, serializer);
   }
 
   @protected

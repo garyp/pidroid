@@ -857,7 +857,7 @@ pub struct UiSourceFile {
 }
 
 /// One line of a source diff, without its newline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiDiffLine {
     /// `header`, `hunk`, `context`, `added` or `removed`.
     pub kind: String,
@@ -869,9 +869,9 @@ pub struct UiDiffLine {
 /// Which diff to page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiDiffOf {
-    /// `review` or `js_version`.
+    /// `review`, `skill_proposal`, `skill_import` or `js_version`.
     pub kind: String,
-    /// The review's id, or the version's number.
+    /// The review's, proposal's or staged skill review's id, or the version's number.
     pub id: String,
     /// For `js_version`: the change, one of its `commit` or `approved`; `None` for the whole version.
     pub commit: Option<String>,
@@ -932,11 +932,18 @@ pub struct UiSkillProposal {
     pub skill_md_more_bytes: i64,
     /// Every file, in path order.
     pub files: Vec<UiSkillFile>,
-    /// A unified diff from the skill now at `/files/skills/<name>` (or of the new files,
-    /// whole), capped as an extension's install card is.
-    pub diff_from_current: String,
-    /// How many diff lines were left out.
-    pub diff_truncated: i64,
+    /// The first rows of the diff from the skill now at `/files/skills/<name>` (or of the new files, whole).
+    #[serde(default)]
+    pub preview: Vec<UiDiffLine>,
+    /// The rows of the whole diff; more than `preview` holds when there is more to page.
+    #[serde(default)]
+    pub diff_rows: i64,
+    /// Names the whole diff (`diff_summary`).
+    #[serde(default)]
+    pub diff_digest: String,
+    /// Files whose change cannot be shown.
+    #[serde(default)]
+    pub diff_unreadable: i64,
     /// Files under `scripts/` that PiDroid cannot run (not `.js`).
     pub scripts: i64,
     /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
@@ -1628,10 +1635,14 @@ pub struct UiSkillReview {
     pub hash: String,
     /// Where the files were fetched from, when from a git URL.
     pub origin: Option<UiSkillOrigin>,
-    /// For a fetched skill that replaces one of yours, a unified diff from the installed files.
-    pub changes: Option<String>,
-    /// Lines the diff's caps left out.
-    pub changes_more_lines: i64,
+    /// For a fetched skill that replaces one of yours, the first rows of the diff from the installed files.
+    pub preview: Vec<UiDiffLine>,
+    /// The rows of the whole diff.
+    pub diff_rows: i64,
+    /// Names the whole diff (`diff_summary`); empty when nothing is compared.
+    pub diff_digest: String,
+    /// Files whose change cannot be shown.
+    pub diff_unreadable: i64,
 }
 
 /// What an imported file is ([`crate::ui::api::import_skill`]): exactly one of a
