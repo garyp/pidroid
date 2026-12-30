@@ -1,6 +1,6 @@
 // A clone's checkout: writes the files of a commit into a folder that has none, and the index of them. What is held in
 // memory is about 80 bytes a file and its name.
-import type { Context } from "@earendil-works/chord/context";
+import { type Context, withoutAbortSignal } from "@earendil-works/chord/context";
 import type { ExecutionEnv, FileInfo } from "@earendil-works/pi-durable/env";
 import { PackError } from "./entries.ts";
 import { isShared, isStorageFull, must, Output, removeStale, sizeText, temporaryFile, TooLarge } from "./files.ts";
@@ -298,10 +298,13 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
             };
           }
           // It gets its name when it is whole: half of one would count as the user's change.
-          const file = (large = new Output(env, isShared(dir) ? path : temporaryFile(gitdir), context));
+          const file = (large = new Output(env, isShared(dir) ? path : temporaryFile(gitdir), context, pace.signal));
           return b => {
             const wait = refused ? undefined : file.add(b);
-            return wait && settle(i, () => wait).then(() => void (refused = failed !== undefined || files.skip[i] === 1));
+            return wait && settle(i, () => wait).then(() => {
+              pace.signal.throwIfAborted();
+              refused = failed !== undefined || files.skip[i] === 1;
+            });
           };
         }, place(i));
         try {
@@ -407,7 +410,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, gitd
   }
 
   const skipped: string[] = [];
-  const index = new NewIndex(env, context, gitdir, n, skips > 0);
+  const index = new NewIndex(env, context, gitdir, n, skips > 0, pace.signal);
   try {
     let folder = TOP;
     let prefix = 0;
@@ -457,7 +460,13 @@ export async function checkoutNew(
 ): Promise<Skipped> {
   report("Finding files", 0);
   const files = await listFiles(store, root, isShared(dir), pace, report);
-  await removeStale(env, context, gitdir);
-  await writeFiles(env, context, store, dir, gitdir, files, pace, report);
-  return writeIndex(env, context, dir, gitdir, files, pace, report);
+  // A write that is stopped answers at once and is still carried out (`vfs-env.ts`): it could bring back a folder that
+  // the caller has removed by then. So each one is waited for, and `pace.signal` stops the checkout between two of them.
+  const writes = withoutAbortSignal(context);
+  await removeStale(env, writes, gitdir);
+  await writeFiles(env, writes, store, dir, gitdir, files, pace, report);
+  const skipped = await writeIndex(env, writes, dir, gitdir, files, pace, report);
+  // A stop that came after the last pause.
+  pace.signal.throwIfAborted();
+  return skipped;
 }

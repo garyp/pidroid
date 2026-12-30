@@ -34,6 +34,7 @@ await bundleNode({
     'export { Pace } from "./pace.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
+    'export { default as isomorphicGit } from "isomorphic-git";',
   ].join("\n"),
   out: path.join(tmp, "objects.mjs"),
 });
@@ -693,6 +694,56 @@ test("writes_hold_back_reads", async () => {
   end();
   await Promise.all([writing, waited]);
   assert.equal(writes.room(), undefined);
+});
+
+// The sort comes before the first pause of the patched loop (build-config.json), so each one adds to one CPU slice.
+test("writing_the_index_sorts_it_once", async () => {
+  const dir = fresh();
+  fs.mkdirSync(dir);
+  const files = 1500;
+  for (let i = 0; i < files; i++) fs.writeFileSync(path.join(dir, `f${i}`), `${i}`);
+  await remoteGit(dir, "init", "-q");
+  await remoteGit(dir, "add", "-A");
+  fs.writeFileSync(path.join(dir, "new"), "new");
+  const sort = Array.prototype.sort;
+  let sorts = 0;
+  Array.prototype.sort = function (compare) {
+    if (this.length >= files) sorts++;
+    return sort.call(this, compare);
+  };
+  try {
+    await m.isomorphicGit.updateIndex({ fs, dir, filepath: "new", add: true });
+  } finally {
+    Array.prototype.sort = sort;
+  }
+  assert.equal(sorts, 1);
+  assert.equal((await remoteGit(dir, "ls-files")).trim().split("\n").length, files + 1);
+});
+
+// Entries that are walked at once take one CPU slice between them.
+test("a_wide_folder_is_walked_in_parts", async () => {
+  const dir = fresh();
+  fs.mkdirSync(dir);
+  const files = 1500;
+  for (let i = 0; i < files; i++) fs.writeFileSync(path.join(dir, `f${i}`), `${i}`);
+  await remoteGit(dir, "init", "-q");
+  await remoteGit(dir, "add", "-A");
+  await remoteGit(dir, "commit", "-qm", "wide");
+  let active = 0;
+  let most = 0;
+  const walked = await m.isomorphicGit.walk({
+    fs,
+    dir,
+    trees: [m.isomorphicGit.TREE({ ref: "HEAD" })],
+    map: async name => {
+      most = Math.max(most, ++active);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      active--;
+      return name;
+    },
+  });
+  assert.ok(most <= 500, `${most} at once`);
+  assert.equal(walked.flat().length, files + 1);
 });
 
 test("each_patched_text_occurs_once", () => {

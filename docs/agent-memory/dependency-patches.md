@@ -1,7 +1,7 @@
 ---
 name: PiDroid patches and aliases parts of isomorphic-git
 description: Updating isomorphic-git or pako: build-config.json patches its object reads and index loops, and aliases its pako to a size cap; Node tests need agent true to see patches
-last-checked: 2026-12-29
+last-checked: 2026-12-30
 ---
 
 - `runtime-js/build-config.json` aliases `pako` to `src/pako-capped.ts`, which caps what one git object inflates to,
@@ -12,7 +12,10 @@ last-checked: 2026-12-29
   `objects` on the tool's `fs` (`src/builtins/git/iso.ts`), not `cache`, because several commands start an empty `cache`.
   On an update, look for new ways to a pack (`readPackIndex`, `loadPackIndex` callers) and new index loops;
   `no_command_reads_a_pack_whole` and `each_patched_text_occurs_once` in `test/git-objects.test.mjs` cover the known ones.
-- Two more patches pause in the loops of `GitIndex.fromBuffer` and `toObject`, which have no I/O.
+- Two more patches pause in the loops of `GitIndex.fromBuffer` and `toObject`, which have no I/O, and one has
+  `toObject` sort the index once instead of three times, all before its first pause.
+- `_walk`'s default `iterate` is patched to walk a folder's children 500 at a time, with a pause between, so a wide
+  folder does not take one CPU slice. A new caller that passes its own `iterate` gets no pauses from it.
 - `_push` and `_pack` ask the same hook for `newObjects` and `pack` (`src/builtins/git/trees.ts`, `pack-write.ts`), which
   only `push` gets: `pack` gives a function that makes the pack's bytes, and `http.ts` calls it for each try. The tool runs
   `packObjects` itself. `test/git-push.test.mjs` counts what a push sends.
