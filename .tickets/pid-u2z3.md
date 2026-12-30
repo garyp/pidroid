@@ -39,3 +39,7 @@ Tasks 7 to 9 are on claude/project-thread-1nvyk3; Task 10 (emulator run of add) 
 **2026-12-29T21:00:00Z**
 
 On claude/project-thread-1nvyk3: the converter's memory limit (amendment item 3) and Task 10. A build's converter limits its data to availMem less the threshold; Converter::bundle_to_file streams a build to a file with no size cap. On a 2.4 GiB emulator, `scripts/emulator-selftest.sh packages` passed 9 of 9: add of yaml 2.9.1 and isomorphic-git 1.46.0 from registry.npmjs.org, the stored yaml bundled, a set too large failing only the converter. Not held: the size caps stay on Converter::bundle (the app holds tree, tar and build whole); the low-memory killer still took other apps' cached processes in two of three over-limit runs; PiDroid's own build needs between 384 and 448 MiB of the limit, so a phone with less than about 470 MB free now fails to build it. ENTRY_BYTES is still unmeasured; no phone measured. Still to do before a PR: fresh review.
+
+**2026-12-30T00:50:00Z**
+
+Rebased onto main (b97be290). On 11097660 scripts/pr-checks.sh passed (rustfmt, rust, rust-affected, flutter, kotlin), the package integration tests passed (62 of 62) and `scripts/emulator-selftest.sh packages` passed 9 of 9 on a run.cloud x86_64 emulator. PR opened against main; it merges after the 2.5.0 release, once the architect has answered on the New surface. Close this ticket with the merge. disk_space.rs matches 862c5f2e (pid-ruzu, not yet on main).
