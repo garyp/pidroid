@@ -48,6 +48,8 @@ const MAX_DEPTH = 8;
 const MAX_FOLDERS = 32;
 const MAX_TREE_ENTRIES = 20_000;
 const TIMEOUT_MS = 120_000;
+/** Characters of a failed fetch's error the screen shows. */
+const MAX_ERROR_CHARS = 200;
 const TOO_LARGE = "The repository is over 32 MB, too large to fetch.";
 const SEGMENT = /^[A-Za-z0-9._-]{1,64}$/;
 const COMMIT_ID = /^[0-9a-f]{40}$/;
@@ -226,7 +228,7 @@ async function writeFolder(
     for (const e of tree) {
       const rel = path === "" ? e.path : `${path}/${e.path}`;
       if (!SEGMENT.test(e.path) || e.path === "." || e.path === "..") {
-        throw new Refused(`The skill has a file name PiDroid cannot take: ${rel.slice(0, 100)}`);
+        throw new Refused(`The skill has a file name PiDroid cannot take: ${rel}`);
       }
       if (depth >= MAX_DEPTH) throw new Refused(`The skill's folders are more than ${MAX_DEPTH} deep.`);
       if (e.type === "tree") {
@@ -298,7 +300,9 @@ function explain(e: unknown, signal: AbortSignal, signedIn: boolean): string {
     console.warn(`pidroid: fetching a skill: ${text}`);
     return "Could not reach the repository. Check your connection and try again.";
   }
-  return `Could not fetch the repository: ${text.slice(0, 200)}`;
+  if (text.length <= MAX_ERROR_CHARS) return `Could not fetch the repository: ${text}`;
+  console.warn(`pidroid: fetching a skill: ${text}`);
+  return `Could not fetch the repository: ${text.slice(0, MAX_ERROR_CHARS)}\u2026 (${text.length - MAX_ERROR_CHARS} more characters)`;
 }
 
 /** Rust's call: [`fetchSkillInto`] under the job's lease. */

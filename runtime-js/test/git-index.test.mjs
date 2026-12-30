@@ -417,3 +417,14 @@ test("in_shared", async () => {
   assert.deepEqual([r.isError, r.text], [true, "This repository's index is over 32 MB, too large for a folder in /shared. Clone it into /files."]);
   assert.ok(fs.readFileSync(path.join(dir, ".git/index")).equals(index));
 });
+
+test("conflicts_past_the_first_100_are_counted", async () => {
+  const dir = repo({ a: "a" });
+  const oid = text(dir, "rev-parse", ":a").trim();
+  const names = Array.from({ length: 103 }, (_, i) => `f${String(i).padStart(3, "0")}`);
+  const stages = names.map(n => `100644 ${oid} 2\t${n}\n100644 ${oid} 3\t${n}\n`).join("");
+  git(dir, ["update-index", "--index-info"], stages);
+  assert.equal(staged(dir).length, 207);
+  const refused = await run("commit", dir, { message: "m" });
+  assert.equal(refused.text, `These files are in conflict: ${names.slice(0, 100).join(", ")} and 3 more. Fix them in the work tree and add them, then commit.`);
+});

@@ -40,13 +40,25 @@ export function boundedEnv(env: ExecutionEnv): ExecutionEnv {
   return bounded;
 }
 
-/** Upstream `read` with PiDroid's image processor, over a `boundedEnv`. */
+/**
+ * `read`'s advice for a line past its byte limit suggests a shell command, and there is no `bash` here. pi-durable
+ * 1.12.0 `dist/tools/read.js` has no column offset either, so the sentence says what can be done instead.
+ */
+const BASH_ADVICE = / Use bash: .*$/s;
+const LONG_LINE_ADVICE = " The rest of the line cannot be read; grep shows the part around a match.";
+
+/** Upstream `read` with PiDroid's image processor, over a `boundedEnv`, and its own advice for a long line. */
 function imageRead(): ToolRegistration {
   const read = createReadTool({ images: imageProcessor }) as unknown as ToolRegistration;
   return {
     ...read,
     subject: args => ({ path: (args as { path: string }).path }),
-    execute: (args, api, context) => read.execute(args, api.env ? { ...api, env: boundedEnv(api.env) } : api, context),
+    execute: async (args, api, context) => {
+      const result = await read.execute(args, api.env ? { ...api, env: boundedEnv(api.env) } : api, context);
+      // A result has diagnostics; a parked call does not.
+      if (!("diagnostics" in result) || result.diagnostics === undefined) return result;
+      return { ...result, diagnostics: result.diagnostics.map(d => ({ ...d, message: d.message.replace(BASH_ADVICE, LONG_LINE_ADVICE) })) };
+    },
   };
 }
 

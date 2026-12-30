@@ -16,6 +16,8 @@ await bundleNode({
   contents: [
     'export { FsTools } from "./src/builtins/fs-tools/index.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
+    'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
+    'export { createReadTool } from "@earendil-works/pi-durable/tools";',
     'export { declarationOf } from "./src/approvals.ts";',
     'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
   ].join("\n"),
@@ -45,6 +47,26 @@ const text = result => result.output[0].text;
 const declared = (name, args, cwd = "/workspace") => m.declarationOf(name).declare(args, cwd, "1");
 const write = p => ({ verb: "write", path: `/fs${p}` });
 const contents = p => write(`${p}/`);
+
+// Upstream suggests a shell command, and PiDroid has no `bash` tool.
+test("a line past read's limit is not answered with bash", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "long-line-"));
+  fs.writeFileSync(path.join(dir, "long.txt"), `short\n${"x".repeat(60_000)}\n`);
+  const env = new m.NodeExecutionEnv({ cwd: dir });
+  const args = { path: "long.txt", offset: 2 };
+  const upstream = await m.createReadTool().execute(args, { env }, context);
+  // The wording the wrapper replaces: a change upstream fails here.
+  assert.match(upstream.diagnostics[0].message, /\. Use bash: sed -n '2p' long\.txt \| tail -c \+51201$/);
+  const ours = await tool("read").execute(args, { env }, context);
+  assert.deepEqual(ours.diagnostics, [
+    {
+      ...upstream.diagnostics[0],
+      message:
+        "Line 2 is 58.6KB, exceeds the 50.0KB limit; showing its first 50.0KB. The rest of the line cannot be read; grep shows the part around a match.",
+    },
+  ]);
+  assert.equal(ours.output[0].text, "x".repeat(50 * 1024));
+});
 
 test("delete removes the path, recursively only when asked", async () => {
   let calls = host();

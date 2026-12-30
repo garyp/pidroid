@@ -135,6 +135,16 @@ function listValue(mode: ListOutput["mode"], rows: readonly object[], skipped: L
     : { mode, cycles: listed as Extract<ListOutput, { mode: "cycles" }>["cycles"], ...rest };
 }
 
+/** The closed view's text, then a line for each way tickets are missing from its `shown` rows. */
+function withLeftOut(text: string, shown: number, more: boolean, windowed: boolean): string {
+  const lines = [
+    ...(more ? [`Showing ${shown} closed tickets; older ones are left out. Pass limit for more.`] : []),
+    ...(windowed ? [`Only the ${CLOSED_WINDOW} most recently changed ticket files were read.`] : []),
+  ];
+  if (lines.length === 0) return text;
+  return `${text === "" || text.endsWith("\n") ? text : `${text}\n`}${lines.join("\n")}\n`;
+}
+
 /** The listing, then a line for each ticket file it left out because its frontmatter is malformed. */
 function withSkipped(text: string, skipped: Listing["skipped"]): string {
   if (skipped.length === 0) return text;
@@ -205,7 +215,7 @@ const listTool = defineTool({
         switch (view) {
           case "ready": return withSkipped(readyText(rows), found.skipped);
           case "blocked": return withSkipped(blockedText(rows as (View & { blockedBy: string[] })[]), found.skipped);
-          case "closed": return withSkipped(closedText(rows), found.skipped);
+          case "closed": return withLeftOut(withSkipped(closedText(rows), found.skipped), rows.length, rows.length < all.length, windowed);
           default: return withSkipped(listText(rows), found.skipped);
         }
       };

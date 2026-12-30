@@ -87,11 +87,11 @@ export function deliveryText(
   return `This is the scheduled action "${input.label}" that the user set up earlier. Carry it out now:\n\n${input.prompt ?? ""}${lateness}${missed}${report}`;
 }
 
-/** The first paragraph of `text`, at most 300 code points. */
+/** The first paragraph of `text`, at most 300 code points; a cut one ends with an ellipsis. */
 export function reportText(text: string): string {
   const first = text.trim().split(/\n\s*\n/)[0]?.trim() ?? "";
   const points = Array.from(first);
-  return points.length <= MAX_REPORT ? first : points.slice(0, MAX_REPORT).join("");
+  return points.length <= MAX_REPORT ? first : `${points.slice(0, MAX_REPORT - 1).join("")}\u2026`;
 }
 
 /** How late the due work started, `undefined` unless more than `LATE_AFTER_MS` after the due time. */

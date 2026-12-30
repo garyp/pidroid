@@ -72,7 +72,9 @@ export async function checkMerged({ env, context, gitdir, pace }: Repo): Promise
   });
   if (paths.size === 0) return;
   const e = new git.Errors.UnmergedPathsError([...paths]);
-  e.message = `These files are in conflict: ${[...paths].slice(0, 100).join(", ")}. Fix them in the work tree and add them, then commit.`;
+  const named = [...paths].slice(0, 100);
+  const more = paths.size > named.length ? ` and ${paths.size - named.length} more` : "";
+  e.message = `These files are in conflict: ${named.join(", ")}${more}. Fix them in the work tree and add them, then commit.`;
   throw e;
 }
 
