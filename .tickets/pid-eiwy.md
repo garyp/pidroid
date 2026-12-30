@@ -1,6 +1,6 @@
 ---
 id: pid-eiwy
-status: open
+status: in_progress
 deps: []
 links: [pid-fixt]
 created: 2026-12-29T21:29:01Z
