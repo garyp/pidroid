@@ -454,14 +454,8 @@ fn card_spool(
             .map_err(|e| AppError::Failed(e.to_string()))?;
         let sides = sides(store, &review.item).map_err(AppError::Failed)?;
         let (old, new) = diffed(&sides.old, &snap.files);
-        Spool::open(
-            &dir,
-            sides.note.as_deref(),
-            &old,
-            &new,
-            store.diff_bounds(),
-        )
-        .map_err(storage_error)
+        Spool::open(&dir, sides.note.as_deref(), &old, &new, store.diff_bounds())
+            .map_err(storage_error)
     })();
     // It may have been answered, replaced or built again meanwhile, and then what failed is beside the point.
     let stands = store
