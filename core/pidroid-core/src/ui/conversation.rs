@@ -24,8 +24,8 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
     UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
-    UiEntryText, UiExchange, UiExchangeAnswer, UiExchangeField, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
-    UiWaitingState,
+    UiEntryText, UiExchange, UiExchangeAnswer, UiExchangeField, UiItem, UiItemKind, UiLive,
+    UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting, UiWaitingState,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -2072,7 +2072,8 @@ mod tests {
     }
 
     fn exchange(id: u32, more: Value) -> FeedEntry {
-        let mut entry = json!({"id": id.to_string(), "role": "exchange", "question": "Which?", "atMs": 7});
+        let mut entry =
+            json!({"id": id.to_string(), "role": "exchange", "question": "Which?", "atMs": 7});
         entry
             .as_object_mut()
             .unwrap()
@@ -2087,7 +2088,10 @@ mod tests {
         h.replace(
             vec![
                 user(1, "go"),
-                exchange(2, json!({"asker": "Assistant (quiz extension)", "answer": answer})),
+                exchange(
+                    2,
+                    json!({"asker": "Assistant (quiz extension)", "answer": answer}),
+                ),
                 exchange(3, json!({})),
             ],
             false,
