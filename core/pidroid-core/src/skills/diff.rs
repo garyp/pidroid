@@ -32,6 +32,16 @@ impl Installed {
     }
 }
 
+/// The files of `new` that the diff of a proposal shows. With no skill installed, `SKILL.md` is not one of them: the
+/// card's preview holds it, with all of it behind **Show all**, and a diff would only repeat it with every line added.
+fn compared(installed: &Installed, new: &Files) -> Files {
+    let mut files = new.clone();
+    if !installed.there {
+        files.remove("SKILL.md");
+    }
+    files
+}
+
 pub(super) fn preview(card: &CardDiff) -> Vec<UiDiffLine> {
     card.preview
         .iter()
@@ -83,7 +93,7 @@ impl Skills {
     }
 
     /// The diff of the files `new` of skill `name` against the `installed` ones (`compares`), or of the new ones
-    /// whole.
+    /// whole ([`compared`]).
     pub(super) fn proposal_card_diff(
         &self,
         name: &str,
@@ -104,7 +114,8 @@ impl Skills {
             ),
         };
         let (dir, bounds) = self.diff_place();
-        card_diff(&dir, bounds, note.as_deref(), old, &new.files)
+        let new = compared(installed, &new.files);
+        card_diff(&dir, bounds, note.as_deref(), old, &new)
     }
 
     /// The diff of a fetched skill that replaces `name`: against the installed files `old`, or a line saying they
@@ -172,7 +183,8 @@ impl Skills {
         };
         let installed =
             catch_unwind(AssertUnwindSafe(|| self.installed(&proposal.name))).unwrap_or_default();
-        let card = unshown(None, &Files::new(), &proposal.snapshot.files);
+        let new = compared(&installed, &proposal.snapshot.files);
+        let card = unshown(None, &Files::new(), &new);
         self.put_on_card(id, &card, &installed);
     }
 

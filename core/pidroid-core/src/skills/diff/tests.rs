@@ -24,6 +24,15 @@ fn md(name: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: D.\n---\n{body}\n")
 }
 
+/// Gives the waiting proposal at `i` another file.
+fn add_file(skills: &Skills, i: usize, path: &str, bytes: &[u8]) {
+    let mut list = lock(&skills.proposals);
+    let staged = &mut list[i].1;
+    let snapshot = staged.snapshot.as_mut().unwrap();
+    snapshot.files.insert(path.into(), bytes.to_vec());
+    staged.hash = snapshot.digest();
+}
+
 /// Puts a proposal of skill `name` that is waiting for its diff, as a start leaves a stored one.
 fn waiting(skills: &Skills, name: &str) {
     let snapshot = snapshot(&md(name, "New."));
@@ -78,6 +87,7 @@ fn a_comparison_that_panics_still_lists_every_proposal() {
     let skills = skills(dir.path());
     waiting(&skills, "one");
     waiting(&skills, "two");
+    add_file(&skills, 0, "notes.md", b"n\n");
     *lock(&skills.compare_panics) = Some("one".into());
     skills.compare_all(vec![("one".into(), true), ("two".into(), true)]);
     let listed = skills.proposals();
@@ -96,9 +106,7 @@ fn a_card_follows_what_the_process_died_comparing() {
     let skills = skills(dir.path());
     waiting(&skills, "trip");
     let big = "\n".repeat(290_000).into_bytes();
-    if let Some(snapshot) = &mut lock(&skills.proposals)[0].1.snapshot {
-        snapshot.files.insert("big.txt".into(), big.clone());
-    }
+    add_file(&skills, 0, "big.txt", &big);
     skills.compare_all(vec![("trip".into(), true)]);
     let card = skills.proposals().remove(0);
     assert_eq!(card.diff_unreadable, 0);
@@ -218,7 +226,8 @@ async fn a_row_as_2_5_0_stored_it_is_compared_at_the_start() {
     .await
     .unwrap();
     assert_eq!(listed[0].skill_md.text, text);
-    assert!(listed[0].preview.iter().any(|row| row.text == "+New."));
+    // A new skill of SKILL.md alone: the preview is all there is.
+    assert_eq!(listed[0].preview, vec![]);
     assert!(!listed[0].diff_digest.is_empty());
     assert_eq!(listed[0].diff_unreadable, 0);
 }

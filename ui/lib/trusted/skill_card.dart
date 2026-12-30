@@ -21,7 +21,8 @@ import 'trusted_frame.dart';
 /// and buttons are the app's own (the name passed the Agent Skills name rule in Rust); the
 /// description, `SKILL.md`, file paths and the diff come from the skill's files, which the agent
 /// wrote, so they sit in [AgentContentFrame]s as plain text: no Markdown, no links. Nothing on the
-/// card scrolls on its own; `SKILL.md` is a [SkillTextPreview]. **Add** (or
+/// card scrolls on its own; `SKILL.md` is a [SkillTextPreview]; a new skill's diff is of its other
+/// files. **Add** (or
 /// **Update**) and **Dismiss** answer this proposal's id through the trusted
 /// [Gateway.answerSkillProposal]; a double tap sends one call.
 ///
@@ -186,24 +187,27 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
-            Text(p.replaces ? 'Changes' : 'New files', style: label),
-            const SizedBox(height: 4),
-            AgentContentFrame(
-              key: const ValueKey('skill-diff-frame'),
-              capped: false,
-              child: SelectionArea(
-                // Left to right whatever the app's direction: a right-to-left character in the
-                // files cannot reorder the lines around it.
-                child: Directionality(
-                  textDirection: TextDirection.ltr,
-                  child: DiffText.rows(
-                    p.preview,
-                    textKey: const ValueKey('skill-diff'),
+            // A new skill's diff leaves out SKILL.md, shown above, so it may have no row at all.
+            if (p.replaces || rows > 0) ...[
+              const SizedBox(height: 12),
+              Text(p.replaces ? 'Changes' : 'New files', style: label),
+              const SizedBox(height: 4),
+              AgentContentFrame(
+                key: const ValueKey('skill-diff-frame'),
+                capped: false,
+                child: SelectionArea(
+                  // Left to right whatever the app's direction: a right-to-left character in the
+                  // files cannot reorder the lines around it.
+                  child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: DiffText.rows(
+                      p.preview,
+                      textKey: const ValueKey('skill-diff'),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
             // With files not shown, the screen may still make them: a diff there was no room to store is made when
             // it is asked for.
             if (rows > p.preview.length || unreadable > 0)
