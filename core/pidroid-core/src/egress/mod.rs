@@ -236,7 +236,8 @@ pub const SIGN_IN_UNREACHABLE: &str =
 /// The refusal of a 3xx from the Anytype endpoint (Copy).
 pub const ANYTYPE_REDIRECT: &str = "Anytype redirected an MCP request; PiDroid does not follow it";
 /// The refusal of a streamed body to a configured MCP server's origin (Copy).
-const STREAMED: &str = "PiDroid reads what it sends to an MCP server first, so the request body cannot be a stream";
+const STREAMED: &str =
+    "PiDroid reads what it sends to an MCP server first, so the request body cannot be a stream";
 /// Most Anytype endpoint clients kept ([`Inner::anytype_client`]); the cache starts again past it.
 const MAX_ANYTYPE_CLIENTS: usize = 4;
 /// Added to a `CapabilityRequired` refusal of a fetch that names no live tool call (owner

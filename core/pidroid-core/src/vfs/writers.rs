@@ -132,12 +132,7 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     Ok(json!({ "id": id, "staged": is_staged }))
 }
 
-fn open_in_place(
-    vfs: &Vfs,
-    r: &Resolved,
-    flag: Flag,
-    call: Option<&str>,
-) -> Result<File, FsError> {
+fn open_in_place(vfs: &Vfs, r: &Resolved, flag: Flag, call: Option<&str>) -> Result<File, FsError> {
     let disk = r.disk()?;
     let mut opts = OpenOptions::new();
     match flag {

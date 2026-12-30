@@ -433,7 +433,9 @@ mod dir {
 
     use super::super::ops::open_nofollow;
     use super::super::path::validated_path;
-    use super::{valid_name, FsError, Prepared, SharedEntry, SharedFs, SharedKind, SharedStat, Space};
+    use super::{
+        valid_name, FsError, Prepared, SharedEntry, SharedFs, SharedKind, SharedStat, Space,
+    };
 
     /// Test-only: a [`SharedFs`] whose trees are plain directories. Symlinks are refused as on
     /// the disk mounts. [`debug_duplicate`](Self::debug_duplicate) makes a name appear twice in

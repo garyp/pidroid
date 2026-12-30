@@ -159,10 +159,7 @@ impl Vfs {
                 format!("{what}: the file ended early"),
             ));
         }
-        staged
-            .file
-            .try_clone()
-            .map_err(|e| FsError::io(what, &e))
+        staged.file.try_clone().map_err(|e| FsError::io(what, &e))
     }
 
     /// Moves the marked `staged`, the new content of the document `vfs`, to a free name in `/workspace/recovered`, and

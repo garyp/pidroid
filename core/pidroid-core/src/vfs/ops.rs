@@ -529,10 +529,7 @@ mod tests {
                 .map(|i| (format!("{i:06}"), json!(i)))
                 .collect()
         };
-        assert_eq!(
-            listing("/files/a", entries(3)).unwrap(),
-            json!([0, 1, 2])
-        );
+        assert_eq!(listing("/files/a", entries(3)).unwrap(), json!([0, 1, 2]));
         assert!(listing("/files/a", entries(MAX_LISTED)).is_ok());
         let e = listing("/files/a", entries(MAX_LISTED + 1)).unwrap_err();
         assert_eq!(
