@@ -1,0 +1,18 @@
+---
+id: pid-w5oz
+status: open
+deps: []
+links: []
+created: 2026-12-30T07:04:58Z
+type: bug
+priority: 2
+tags: [core]
+---
+# Bound an MCP server's tool list across all its pages
+
+A server's tools are all kept, with no count cap. Each tools/list page is bounded at 4 MiB, but pi-mcp follows nextCursor for up to 1,000 pages and holds every tool, and PiDroid then registers each one and keeps a record of it in the core (McpState observed), so a hostile or broken server can run the app out of memory. Bound the whole list on a memory measure (owner decision 40) and say on the server page when it is passed.
+
+## Acceptance Criteria
+
+A list of many maximum-size pages is refused with a message, and the app keeps running.
+

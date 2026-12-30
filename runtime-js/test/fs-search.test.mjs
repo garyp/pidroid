@@ -446,6 +446,23 @@ test("what_a_listing_left_out_is_said", async () => {
   );
 });
 
+test("a_listed_file_that_cannot_be_read_is_reported_and_the_rest_searched", async () => {
+  const env = fakeEnv({ "/files/t/a": "needle", "/files/t/gone": "needle", "/files/t/shut": "needle", "/files/t/z": "needle" });
+  const grepFile = env.grepFile;
+  const failing = { "/files/t/gone": "not_found", "/files/t/shut": "unknown" };
+  env.grepFile = async (p, o) => (p in failing ? { ok: false, error: { code: failing[p], message: `${p}: no` } } : grepFile(p, o));
+  const note = "[left out, could not be read or not a UTF-8 name: shut]";
+  const r = await run("grep", { pattern: "needle", path: "/files/t" }, env);
+  assert.equal(r.text, `/files/t/a:1: needle\n/files/t/z:1: needle\n${note}`);
+  assert.equal(r.value.truncated, true);
+  assert.deepEqual(r.value.notSearched, { count: 1, files: [{ path: "/files/t/shut", reason: "unreadable" }] });
+  // Past the limit, where files are only probed for another match.
+  const one = await run("grep", { pattern: "needle", path: "/files/t", limit: 1 }, env);
+  assert.ok(one.text.endsWith(note), one.text);
+  // A file named as `path` fails the call with its error.
+  await assert.rejects(run("grep", { pattern: "needle", path: "/files/t/shut" }, env), { message: "/files/t/shut: no" });
+});
+
 test("a_window_of_a_long_line_is_marked", async () => {
   const line = { line: 1, text: "xxneedle", match: true, cut: false, cutStart: true };
   const env = envFinding({ "/files/a": "" }, { "/files/a": { lines: [line], matches: 1, more: false, bytesCut: false } });

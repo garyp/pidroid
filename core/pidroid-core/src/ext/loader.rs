@@ -595,17 +595,20 @@ impl ExtTools {
         let mut rows = self.0.write().unwrap_or_else(|e| e.into_inner());
         let derived = crate::jsbuild::derived::current();
         let builtins = &derived.builtins;
+        // By name: an MCP server's extension may report tens of thousands of tools.
+        let mut others = std::collections::HashMap::<&str, &str>::new();
+        for r in rows.iter().filter(|r| r.ext != ext) {
+            for tool in &r.tools {
+                others.entry(tool).or_insert(&r.ext);
+            }
+        }
         for tool in &tools {
-            let other = rows
-                .iter()
-                .find(|r| r.ext != ext && r.tools.contains(tool))
-                .map(|r| r.ext.as_str())
-                .or_else(|| {
-                    builtins
-                        .iter()
-                        .find(|(name, owned)| name.as_str() != ext && owned.contains(tool))
-                        .map(|(name, _)| name.as_str())
-                });
+            let other = others.get(tool.as_str()).copied().or_else(|| {
+                builtins
+                    .iter()
+                    .find(|(name, owned)| name.as_str() != ext && owned.contains(tool))
+                    .map(|(name, _)| name.as_str())
+            });
             if let Some(other) = other {
                 return Err(format!("invalid: tool {tool} belongs to {other}"));
             }

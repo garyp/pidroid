@@ -405,8 +405,13 @@ export function installRuntimeExtension(ext: Extension): void {
     throw new Error(`${ext.name} is the name of another extension`);
   }
   // No tool may share a name with another extension's tool (the model could not tell them apart).
+  // Read once: an MCP server's extension may hold tens of thousands of tools.
+  const others = new Map<string, string>();
+  for (const { extension, tool } of r.snapshot().tools()) {
+    if (extension.name !== ext.name && !others.has(tool.name)) others.set(tool.name, extension.name);
+  }
   for (const tool of ext.tools ?? []) {
-    const owner = toolOwner(r, tool.name, ext.name);
+    const owner = others.get(tool.name);
     if (owner !== undefined) throw new Error(`tool "${tool.name}" is already provided by ${owner}`);
   }
   r.install(ext);

@@ -45,6 +45,8 @@ const FIND_DEFAULT_LIMIT = 1000;
 const LS_DEFAULT_LIMIT = 500;
 /** Grep's context lines per side, at most (Rust's `MAX_GREP_CONTEXT`). */
 const MAX_CONTEXT = 100;
+/** Unreadable files kept by name; the rest are counted. */
+const MAX_NAMED_UNREAD = 10;
 const CONTEXT_LINE = `[context limited to ${MAX_CONTEXT} lines on each side]`;
 
 /** A listing of `SearchEnv`: Durable's, with `notSearched`. */
@@ -236,12 +238,27 @@ const grep = defineTool({
       if ("skipped" in found) left.add(file, found.skipped);
       else if (found.longLine !== undefined) left.add(file, "longLine", found.longLine);
     };
+    // Files the listing named but that cannot be opened or read, relative to `root`.
+    const unread: string[] = [];
+    let unreadCount = 0;
+    // One file's search; nothing for a listed file that cannot be read (counted) or has gone since the listing. A file
+    // named as `path` fails the call with its error instead.
+    const grepOne = async (file: string, options: Parameters<SearchEnv["grepFile"]>[1]) => {
+      const res = await env.grepFile(file, options, context);
+      if (!res.ok && info.kind === "directory") {
+        if (res.error.code === "not_found") return undefined;
+        if (res.error.code === "unknown") {
+          if (++unreadCount <= MAX_NAMED_UNREAD) unread.push(file.slice(join(root, "").length));
+          return undefined;
+        }
+      }
+      return value(res);
+    };
     let i = 0;
     for (; i < files.length && matches < limit; i++) {
       // One host call per file: the CPU slice ends between files.
-      const found = value(
-        await env.grepFile(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 }, context),
-      );
+      const found = await grepOne(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 });
+      if (found === undefined) continue;
       note(files[i], found);
       if ("skipped" in found || found.matches === 0) continue;
       matchedFiles++;
@@ -257,12 +274,21 @@ const grep = defineTool({
     // At the limit, only another match proves that results were cut off (upstream `grep.js`).
     for (; !truncated && matches >= limit && i < files.length; i++) {
       // No match is wanted, only whether one exists, so the search of a file stops at its first.
-      const found = value(await env.grepFile(files[i], { ...search, maxMatches: 0, maxBytes: 0 }, context));
+      const found = await grepOne(files[i], { ...search, maxMatches: 0, maxBytes: 0 });
+      if (found === undefined) continue;
       note(files[i], found);
       if (!("skipped" in found) && found.more) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
     const report = left.report();
+    if (unreadCount > 0) {
+      const add = (to: Listing["notSearched"], path: (rel: string) => string): NonNullable<Listing["notSearched"]> => ({
+        count: (to?.count ?? 0) + unreadCount,
+        files: [...(to?.files ?? []), ...unread.map(rel => ({ path: path(rel), reason: "unreadable" as const }))],
+      });
+      leftOut = add(leftOut, rel => join(root, rel));
+      listingLeft = add(listingLeft, rel => rel);
+    }
     const structuredOutput: Static<typeof grepOutput> = {
       lines,
       truncated: truncated || out.cut || listingCut || left.textLeft || leftOut !== undefined,

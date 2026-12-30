@@ -177,6 +177,21 @@ test("runtime_extension_reports_tools_to_rust", async () => {
   useHost({});
 });
 
+// An MCP server may list tens of thousands of tools, and reinstalls them when its list changes: the clash check is linear.
+test("runtime_extension_of_many_tools_reinstalls_and_still_refuses_a_clash", () => {
+  const registry = bootRegistry();
+  const tools = Array.from({ length: 20_000 }, (_, i) => `mcp__big__t${i}`);
+  const started = Date.now();
+  m.installRuntimeExtension(ext("mcp__big", tools));
+  m.installRuntimeExtension(ext("mcp__big", tools));
+  assert.ok(Date.now() - started < 10_000);
+  assert.equal(registry.snapshot().extension("mcp__big").tools.length, tools.length);
+  assert.throws(() => m.installRuntimeExtension(ext("mcp__other", ["mcp__big__t19999"])), {
+    message: 'tool "mcp__big__t19999" is already provided by mcp__big',
+  });
+  m.uninstallRuntimeExtension("mcp__big");
+});
+
 // `mcp__` names PiDroid's MCP tools (plan 2e decision 13), as Rust's manifest check also refuses: an installed extension
 // may not shadow one, in any entry.
 test("install_extension_refuses_mcp_tool_names", async () => {
