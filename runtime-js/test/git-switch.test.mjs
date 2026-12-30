@@ -576,6 +576,33 @@ test("a_small_file_cut_short_by_a_kill_says_what_to_do", async () => {
   }
 });
 
+test("a_stop_leaves_each_file_of_a_switch_whole", async () => {
+  const content = x => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, x.repeat(100)]));
+  const base = repo(content("a"));
+  branch(base, "next", content("b"));
+  await tick();
+  // The stop comes as a file in the middle, or the last one, is written.
+  for (const n of [40, 60]) {
+    const at = twin(base);
+    const head = text(at, "symbolic-ref", "HEAD");
+    const stop = new AbortController();
+    let writes = 0;
+    const on = Object.create(env);
+    on.writeFile = async (p, data, context) => {
+      if (inTree(at)(p) && ++writes === n) stop.abort(new Error("stopped"));
+      // A write that a stop reaches can be left part done, as Node's own can.
+      if (context.abortSignal?.aborted) fs.writeFileSync(p, "");
+      return env.writeFile(p, data, context);
+    };
+    await stoppedText("checkout", at, { ref: "next" }, { on, signal: stop.signal });
+    assert.equal(writes, n, "no file is begun after the stop");
+    assert.equal(text(at, "symbolic-ref", "HEAD"), head);
+    for (const [name, found] of Object.entries(files(at))) assert.match(found, /^(a{100}|b{100})$/, name);
+    await good("checkout", at, { ref: "next" });
+    assert.equal(text(at, "status", "--porcelain"), "");
+  }
+});
+
 test("a_stopped_pull_says_what_it_did", async () => {
   const dir = fresh();
   await good("clone", dir, { url });
