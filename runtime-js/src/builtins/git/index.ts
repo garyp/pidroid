@@ -18,7 +18,8 @@ import { bool, num, obj, opt, str, unknown, type Static } from "@earendil-works/
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { extRequest, fsFolderRequest, netRequest, type Declarations, type Request } from "pidroid:permissions";
-import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
+import { posix } from "node:path";
+import { envFs, type NodeFsPromises } from "pidroid:files";
 import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
 import { checkoutNew, type Skipped } from "./checkout.ts";
 import { isStorageFull, must, Pages, TooLarge } from "./files.ts";
@@ -194,7 +195,7 @@ export const permissions: Declarations = {
     untrustedContent: true,
     requests: (args, { cwd }) => {
       if (typeof args.dir !== "string") return [];
-      const dir = resolvePath(args.dir, cwd);
+      const dir = posix.resolve(cwd, args.dir);
       // A call `execute` refuses raises no card.
       if (pullRequestRefusal(args.op, args.args) !== undefined) return [];
       // The files a command writes are not known before it runs, so it asks for the folder.
@@ -366,7 +367,7 @@ async function gitFolder(env: ExecutionEnv, context: Context, dir: string): Prom
   const info = await env.fileInfo(path, context);
   if (!info.ok || info.value.kind !== "file") return path;
   const named = /^gitdir: (.*?)\s*$/.exec(must(await env.readTextFile(path, context)))?.[1];
-  return named === undefined ? path : resolvePath(named, dir);
+  return named === undefined ? path : posix.resolve(dir, named);
 }
 
 /** The file in the git folder that is there until the clone is complete. */
@@ -598,7 +599,7 @@ const tool = defineTool({
       if (LOADS_INDEX.has(op)) await checkLoaded(repo, fs, op, options);
       if (op === "indexPack") {
         if (typeof options.filepath !== "string") return failure("indexPack needs args.filepath, the pack's path in the folder.");
-        const pack = fileBytes(env, context, resolvePath(options.filepath, dir));
+        const pack = fileBytes(env, context, posix.resolve(dir, options.filepath));
         const made = await largeJob(signal, () => receive(pack).finally(() => pack.return(undefined)), waiting);
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
         return success(op, result);

@@ -1,8 +1,8 @@
 ---
 id: pid-1l8y
-status: in_progress
+status: closed
 deps: [pid-u2z3]
-links: [pid-ntft]
+links: [pid-ntft, pid-9lxn]
 created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
@@ -31,6 +31,26 @@ From pid-u2z3 (amendment item 3):
 - Build a set of packages with Converter::bundle_to_file (stream in from the store's files, output to a file, no size caps) and state the packages' bytes as BundleInput::set_bytes. Producing the input tar from the store without holding it, and reading the output file without holding it, are this ticket's; Converter::bundle keeps the 64 MiB and 32 MiB caps.
 - BundleError::Memory carries what was needed and what was free; the card's message should use it.
 
+**2026-12-30T03:14:45Z**
+
+Plan Tasks 1 to 5 built on claude/npm-loader (lock reader, card summary, extension build in the converter, streamed output and stop). Tasks 6 to 14 remain; no PR yet.
+
 **2026-12-30T09:05:00Z**
 
 2026-12-30: the converter's memory on a real phone has no phone visit to ride on (the trusted-process trial is dropped, see pid-alfp). Architect's ask: each build's figures (input size, peak memory, the limit chosen) go into Diagnostics and the bug report in 2.6.0, so the owner's first real install gives the reading. Check them on the emulator.
+
+**2026-12-30T10:00:00Z**
+
+Plan Tasks 6 to 13 built on claude/npm-loader. Left: Task 14 (docs, emulator run, fresh review, PR). The card gives no download size for packages not yet stored until pid-vdfw's look-up.
+
+**2026-12-30T12:33:54Z**
+
+2026-12-30: record of each limited build added (Diagnostics and bug report), docs written, rebased, scripts/pr-checks.sh green at be4f2168. Emulator run with real registry packages: install, progress, Stop, tools run, memory refusal, update from stored packages, older version on offline, backup, clear storage and offline restore with both tools running. Screenshots in the project files under pid-1l8y/. Left: fresh review, product acceptance, PR.
+
+**2026-12-30T16:55:17Z**
+
+2026-12-30, architect and product notes: the estimate that refuses a build is 28 bytes per input byte, down from 48 per package byte (real packages grew the converter's resident memory by 10 to 13 per input byte on the emulator; spike, Real packages). The card's memory refusal says what to do, with GB above 1,024 MB; a refused propose_extension gives the assistant both numbers to pass on; the opened package list takes the place of the line under the named packages. Emulator screenshots 30 to 35 in the project files under pid-1l8y/. pid-9lxn (try anyway) and pid-4lxn (Release 2.6.0, waits on pid-vdfw) filed.
+
+**2026-12-30T18:41:30Z**
+
+Closed with PR #466. The limits audit lists the build memory estimate. The resolver (pid-vdfw) is not in this PR; release 2.6.0 (pid-4lxn) waits on it.

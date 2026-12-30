@@ -19,16 +19,19 @@ UiExtension greeter({
   needsUpdate: false,
   versions: const [
     UiExtensionVersion(
+      bundled: false,
       version: '1.0.0',
       digest12: 'aaaaaaaaaaaa',
       installedMs: 1764200000000,
     ),
     UiExtensionVersion(
+      bundled: false,
       version: '1.0.1',
       digest12: 'bbbbbbbbbbbb',
       installedMs: 1764200001000,
     ),
     UiExtensionVersion(
+      bundled: false,
       version: '1.0.2',
       digest12: 'cccccccccccc',
       installedMs: 1764200002000,
@@ -227,5 +230,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('not found: version 1.0.0 of greeter'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('turning_on_an_older_version_with_packages_warns', (
+    tester,
+  ) async {
+    UiExtensionVersion v(String version, bool bundled) => UiExtensionVersion(
+      version: version,
+      digest12: 'aaaaaaaaaaaa',
+      installedMs: 1764200000000,
+      bundled: bundled,
+    );
+    await pumpPage(tester, [
+      UiExtension(
+        name: 'greeter',
+        active: '2.0.0',
+        wraps: const [],
+        needsUpdate: false,
+        versions: [
+          v('1.0.0', false),
+          v('1.1.0', true),
+          v('2.0.0', true),
+          v('3.0.0', true),
+        ],
+      ),
+    ]);
+    await expand(tester, 'greeter');
+    Finder warning(String version) => find.descendant(
+      of: find.byKey(ValueKey('ext:greeter@$version')),
+      matching: find.text(
+        'Data written by a newer version may not be readable by this one.',
+      ),
+    );
+    expect(warning('1.1.0'), findsOneWidget);
+    expect(warning('1.0.0'), findsNothing);
+    expect(warning('2.0.0'), findsNothing);
+    expect(warning('3.0.0'), findsNothing);
   });
 }

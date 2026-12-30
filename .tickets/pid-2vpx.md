@@ -104,3 +104,7 @@ Investigation, 2026-12-26 (time-boxed). Not established either way, but likely t
 **2026-12-28T06:04:46Z**
 
 2026-12-28, during pid-w3eh testing: one "isn't responding" prompt at the first /plan dialog, after pasting, on a run.cloud x86_64 emulator. Cause unconfirmed. The dialog was intact after relaunching the app.
+
+**2026-12-30T12:33:54Z**
+
+2026-12-30: 'PiDroid debug isn't responding' again, on Settings > Backup right after the save picker returned (run.cloud, x86_64, offline). Terminate and relaunch cleared it and the same export worked.

@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use rusqlite::params;
 use tokio::sync::watch;
 
+use super::bundle::ExtBuilds;
 use super::manifest::{is_name, is_version, parse_manifest_any_name, Manifest};
 use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
+use crate::jsbuild::packages::PackageStore;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
 use crate::review::{self, diff, Origin, Review, Start, State};
 
@@ -118,6 +120,8 @@ pub struct ExtensionVersion {
     /// The API stamp ([`api_stamp`](super::api_stamp)) its tests last passed under; `None`:
     /// they never passed.
     pub tests_stamp: Option<String>,
+    /// Installed with packages of its own: it runs from a build of its files and theirs, not from its files alone.
+    pub bundled: bool,
 }
 
 pub struct ExtensionStore {
@@ -131,6 +135,8 @@ pub struct ExtensionStore {
     rebuilding: Mutex<HashSet<String>>,
     /// Where an install records its reviewed skills ([`ExtensionStore::attach_skills`]).
     skills: OnceLock<Weak<crate::skills::Skills>>,
+    /// The package store a card with packages is described from ([`ExtensionStore::attach_packages`]).
+    packages: OnceLock<Arc<PackageStore>>,
     /// The memory that comparing files for a card's diff may take ([`diff::memory_budget`]).
     diff_memory: AtomicU64,
     #[cfg(feature = "test-hooks")]
@@ -150,7 +156,7 @@ fn card_digest(card_json: &str) -> Option<String> {
 pub type DiffHook = Arc<dyn Fn() + Send + Sync>;
 
 const COLUMNS: &str =
-    "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp";
+    "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp, bundled";
 
 impl ExtensionStore {
     /// The store of `dir`, whose `policy.db` is `policy`. Removes what no row names: staging
@@ -164,6 +170,7 @@ impl ExtensionStore {
             changes: watch::Sender::new(0),
             rebuilding: Default::default(),
             skills: OnceLock::new(),
+            packages: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
@@ -172,6 +179,20 @@ impl ExtensionStore {
         };
         store.sweep()?;
         Ok(store)
+    }
+
+    /// Gives the store the package store its cards are described from.
+    pub fn attach_packages(&self, packages: Arc<PackageStore>) {
+        let _ = self.packages.set(packages);
+    }
+
+    pub(crate) fn packages(&self) -> Option<&PackageStore> {
+        self.packages.get().map(Arc::as_ref)
+    }
+
+    /// The builds of the versions that run with packages.
+    pub fn builds(&self) -> ExtBuilds {
+        ExtBuilds::new(self.dir.ext_builds_dir())
     }
 
     /// Where the spools of the cards' diffs are.
@@ -296,6 +317,7 @@ impl ExtensionStore {
             changes: watch::Sender::new(0),
             rebuilding: Default::default(),
             skills: OnceLock::new(),
+            packages: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
@@ -629,15 +651,27 @@ impl ExtensionStore {
     /// Installs proposal `proposal`, inactive, and ends its review: [`ExtensionStore::place`], then
     /// [`ExtensionStore::finish`].
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
-        let version = self.place(proposal)?;
+        let version = self.place(proposal, false)?;
+        self.finish(proposal, None)?;
+        Ok(version)
+    }
+
+    /// Test-only: [`ExtensionStore::install`], as a version that runs from a build with its packages.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_install_bundled(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+        let version = self.place(proposal, true)?;
         self.finish(proposal, None)?;
         Ok(version)
     }
 
     /// Installs the files of proposal `proposal`, inactive: its staged files, whose digest must still be the
     /// proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row is added. The review stays,
-    /// so a failure to load the version can put it back to waiting.
-    pub(crate) fn place(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+    /// so a failure to load the version can put it back to waiting. `bundled` is recorded with the row.
+    pub(crate) fn place(
+        &self,
+        proposal: &str,
+        bundled: bool,
+    ) -> Result<ExtensionVersion, ExtError> {
         let _w = self.lock();
         let review = self.review(proposal)?;
         let (name, version, digest) = (review.item, review.version, review.digest);
@@ -687,9 +721,17 @@ impl ExtensionStore {
         let stored = self.policy.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq, \
-                 tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, \
-                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6)",
-                params![name, version, digest, manifest_json, now_ms(), tests_stamp],
+                 tests_stamp, bundled) VALUES (?1, ?2, ?3, ?4, ?5, \
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6, ?7)",
+                params![
+                    name,
+                    version,
+                    digest,
+                    manifest_json,
+                    now_ms(),
+                    tests_stamp,
+                    bundled
+                ],
             )?;
             Ok(())
         });
@@ -846,6 +888,7 @@ impl ExtensionStore {
             }));
         }
         // Only a name and version that had a row reach the file system.
+        self.builds().remove(name, version.filter(|_| left));
         match version {
             Some(v) if left => remove_dir(&self.installed_dir(name, v)),
             _ => remove_dir(&self.dir.vfs_root().join("extensions").join(name)),
@@ -972,14 +1015,19 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// Ends the review of waiting proposal `proposal` for a reason that is not the user's answer, removes its files and
-    /// leaves `note` for its conversation. `false`: it is not waiting, and nothing was done.
-    pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<bool, ExtError> {
+    /// Ends the review of proposal `proposal`, which is in `state`, for a reason that is not the user's answer, removes
+    /// its files and leaves `note` for its conversation. `false`: it is in another state, and nothing was done.
+    pub(crate) fn withdraw(
+        &self,
+        state: State,
+        proposal: &str,
+        note: Option<&str>,
+    ) -> Result<bool, ExtError> {
         let _w = self.lock();
         let shown = self.card_digests();
         let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
         let withdrawn = self.policy.with_tx(|tx| {
-            if !in_state(tx, proposal, State::Waiting)? {
+            if !in_state(tx, proposal, state)? {
                 return Ok(false);
             }
             if let Some(note) = &note {
@@ -1091,7 +1139,7 @@ impl ExtensionStore {
         let _w = self.lock();
         // Every spool is made again when asked for.
         diff::clear(&self.diff_dir());
-        let (proposals, versions) = self.policy.with_tx(|tx| {
+        let (proposals, versions, bundled) = self.policy.with_tx(|tx| {
             let ids = review::all(tx)?
                 .into_iter()
                 .filter(|r| r.kind == REVIEW_KIND)
@@ -1101,8 +1149,13 @@ impl ExtensionStore {
                 .prepare("SELECT name, version FROM extensions")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<HashSet<_>>>()?;
-            Ok((ids, versions))
+            let bundled = tx
+                .prepare("SELECT name, version FROM extensions WHERE bundled = 1")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+            Ok((ids, versions, bundled))
         })?;
+        self.builds().sweep(&bundled);
         let staging = self.dir.ext_staging_dir();
         for (entry, name) in entries(&staging)? {
             if !proposals.contains(&name) {
@@ -1164,6 +1217,7 @@ type Row = (
     bool,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -1176,11 +1230,22 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         r.get(5)?,
         r.get(6)?,
         r.get(7)?,
+        r.get(8)?,
     ))
 }
 
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
-    let (name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp) = row;
+    let (
+        name,
+        version,
+        digest,
+        manifest_json,
+        installed_ms,
+        active,
+        load_error,
+        tests_stamp,
+        bundled,
+    ) = row;
     // A reserved name is not corruption: a newer PiDroid's built-in may take an installed
     // extension's name. The agent leaves that extension off ([`super::is_reserved_name`]).
     let manifest = check_row(&name, &version, &digest, &manifest_json)
@@ -1194,6 +1259,7 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
         active,
         load_error,
         tests_stamp,
+        bundled,
     })
 }
 
@@ -1271,4 +1337,28 @@ pub(crate) fn hex(b: &[u8]) -> String {
 
 fn now_ms() -> i64 {
     i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_placed_version_records_whether_it_is_bundled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Arc::new(DataDir::open(tmp.path().join("data")).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter");
+        let snap = crate::ext::read_draft(&fixture).unwrap();
+        let id = store.stage(&snap, "{}", "s").unwrap();
+        assert!(store.place(&id, true).unwrap().bundled);
+        let mut next = snap.clone();
+        let mut pkg: serde_json::Value = serde_json::from_slice(&next.files[PACKAGE_JSON]).unwrap();
+        pkg["version"] = "9.0.0".into();
+        next.files
+            .insert(PACKAGE_JSON.into(), serde_json::to_vec(&pkg).unwrap());
+        let id = store.stage(&next, "{}", "s").unwrap();
+        assert!(!store.install(&id).unwrap().bundled);
+    }
 }

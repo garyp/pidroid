@@ -22,7 +22,8 @@ pub mod transpile;
 pub mod unpack;
 
 pub use pidroid_convert_wire::{
-    decode, encode, encode_image, ImageLimits, Op, Text, WireError, COMPLETE, CUT, UNCAPPED,
+    decode, encode, encode_image, set_peak, ImageLimits, Op, Text, WireError, COMPLETE, CUT,
+    UNCAPPED,
 };
 
 #[cfg(all(target_os = "android", feature = "jni"))]
@@ -135,6 +136,9 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
     if op == Op::Unpack {
         return unpack::unpack(input, &mut output).map_err(|e| StreamError::Io("unpacking", e));
     }
+    // What a build under a limit is measured against.
+    let measured = matches!(op, Op::Bundle { memory, .. } if memory > 0);
+    let held = if measured { status_kb("VmRSS:") } else { None };
     let mut data = Vec::new();
     // One byte past the cap tells a cut input from one that fits.
     if let Err(e) = input
@@ -158,12 +162,22 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
         }
         data.truncate(max_input(op));
     }
-    let out = run(op, &data).map_err(StreamError::Refused)?;
+    let mut out = run(op, &data).map_err(StreamError::Refused)?;
     drop(data);
+    if let (Some(held), Some(peak)) = (held, status_kb("VmHWM:")) {
+        set_peak(&mut out, peak.saturating_sub(held).saturating_mul(1024));
+    }
     output
         .write_all(&out)
         .and_then(|_| output.flush())
         .map_err(|e| StreamError::Io("writing output", e))
+}
+
+/// A size in this process's `/proc/self/status`, in kB.
+fn status_kb(field: &str) -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let value = status.lines().find_map(|l| l.strip_prefix(field))?;
+    value.split_whitespace().next()?.parse().ok()
 }
 
 /// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image

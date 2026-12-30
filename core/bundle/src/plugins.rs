@@ -72,7 +72,7 @@ fn extension_of(importer_rel: &str, roots: &[String]) -> Option<String> {
     None
 }
 
-fn refuse(sink: &ErrorSink, err: BuildError) -> anyhow::Error {
+pub(crate) fn refuse(sink: &ErrorSink, err: BuildError) -> anyhow::Error {
     let text = err.to_string();
     sink.lock().expect("error sink").push(err);
     anyhow::anyhow!(text)

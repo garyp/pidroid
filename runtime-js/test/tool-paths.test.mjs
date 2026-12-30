@@ -1,7 +1,7 @@
 // The path a capability declaration names is the path the upstream tool then uses (pi-durable `dist/tools/`): `write`
 // takes `path` as written; `read` and `edit` take the first spelling of it that names a file (`path-utils.js`).
-// Also `pidroid:files`' `resolvePath` (src/tool-paths.ts `toolPath`), the as-written resolution of the declarations that
-// cannot wait.
+// Also `pidroid:files`' deprecated `resolvePath`, which answers as the as-written resolution of the declarations that
+// cannot wait (src/tool-paths.ts `toolPath`).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bundleNode } from "../build-plugin.mjs";

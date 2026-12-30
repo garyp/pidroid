@@ -86,12 +86,17 @@ mixin CutInstall<T extends StatefulWidget> on State<T> {
   }
 }
 
+/// Opens the packages a review's section folds away.
+const showAllPackages = 'Show all packages';
+
 /// The card of a review (reviewed-change design, section 4.2), drawn in a [TrustedFrame]. Rust
 /// built every field from its own snapshot and wrote every label; strings the proposer supplied
 /// (what it says about itself, names, the source diff) are shown as untrusted plain text: no
 /// Markdown, no links. Its only actions are the yes button (**Install**, or **Try again**) and
 /// **Dismiss**, which answer this review's id through the trusted [Gateway.answerAsk]; a
-/// double tap sends one call. A review that cannot be applied offers **Dismiss** alone.
+/// double tap sends one call. A review that cannot be applied offers **Dismiss** alone. One being
+/// applied says what it is doing and, while it can be stopped, offers **Stop** ([Gateway.stopReview])
+/// in place of **Dismiss**.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
 /// ([CardShield]) on [host] while it is on screen. The card shows the start of the source
@@ -125,6 +130,9 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
   bool _busy = false;
   String? _error;
 
+  /// Stop was tapped for the install under way.
+  bool _stopping = false;
+
   /// The keys of the folded sections the user has opened.
   final _open = <String>{};
 
@@ -134,6 +142,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
         s.title,
         s.summary,
         for (final l in s.lines) [l.text, l.strong, l.framed],
+        for (final l in s.folded) l.text,
+        s.foldedAt,
       ],
   ];
 
@@ -158,6 +168,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     p.canRetry,
     p.blocked,
     p.applying,
+    p.canStop,
     p.replaced,
     p.attempt.toString(),
   ]);
@@ -172,6 +183,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     if (_contentKey(old.review) != _contentKey(widget.review)) {
       // A review that changed (one that failed to apply is waiting again) can be answered.
       _busy = false;
+      _stopping = false;
       cancelConfirm();
     }
   }
@@ -198,6 +210,20 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _error = e.message;
+      });
+    }
+  }
+
+  Future<void> _stop() async {
+    if (_stopping) return;
+    setState(() => _stopping = true);
+    try {
+      await widget.gateway.stopReview(widget.review.id);
+    } on UiError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _stopping = false;
         _error = e.message;
       });
     }
@@ -256,6 +282,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
                   // [TrustedFrame]'s title is who asks ([UiReview.asks]).
                   Text(p.title, style: theme.textTheme.titleSmall),
                   if (p.replaced) Text(replacedNote, style: body),
+                  if (p.progress case final progress?)
+                    Text(progress, style: body),
                   if (p.reason case final reason?) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -343,10 +371,17 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(
-                  onPressed: !armed || off ? null : () => _answer(false),
-                  child: const Text('Dismiss'),
-                ),
+                // Not held back by what holds back the answers: an install runs on whatever the card does.
+                if (p.canStop)
+                  OutlinedButton(
+                    onPressed: !armed || _stopping ? null : _stop,
+                    child: const Text('Stop'),
+                  )
+                else
+                  OutlinedButton(
+                    onPressed: !armed || off ? null : () => _answer(false),
+                    child: const Text('Dismiss'),
+                  ),
                 if (!p.blocked)
                   FilledButton(
                     onPressed: !armed || off
@@ -409,7 +444,17 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       framed.clear();
     }
 
-    for (final l in s.lines) {
+    // The folded lines and, until they are opened, the button that opens them sit where the line that stands for
+    // them is.
+    final folds = s.folded.isNotEmpty;
+    final opened = folds && _open.contains(s.key);
+    for (final (index, l) in [
+      for (final (i, line) in s.lines.indexed)
+        if (opened && i == s.foldedAt)
+          for (final f in s.folded) (i, f)
+        else
+          (i, line),
+    ]) {
       var style = l.strong ? body?.copyWith(fontWeight: FontWeight.w600) : body;
       if (l.mono) style = style?.copyWith(fontFamily: 'monospace');
       if (l.framed) {
@@ -420,6 +465,17 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       children.add(
         l.text.isEmpty ? const SizedBox(height: 6) : Text(l.text, style: style),
       );
+      if (folds && !opened && index == s.foldedAt) {
+        children.add(
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: () => setState(() => _open.add(s.key)),
+              child: const Text(showAllPackages),
+            ),
+          ),
+        );
+      }
     }
     flush();
     final summary = s.summary;

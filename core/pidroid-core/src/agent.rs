@@ -59,6 +59,7 @@ use futures::FutureExt;
 
 use crate::anytype::{trusted_certs, AnytypeHook, AnytypeLink, AnytypeServer};
 use crate::app::{provider_check, UnavailableReason};
+use crate::awake::AwakeHolds;
 use crate::broker::capability::Defaults;
 use crate::broker::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Clock, Deliver, GrantAdmin,
@@ -76,12 +77,16 @@ use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
 use crate::export::{self, ExportError, ExportSummary};
+use crate::ext::bundle::{BuildDeps, BuildFail, Staged};
+use crate::ext::install::InstallDeps;
 use crate::ext::manifest::OLD_STYLE_MARK;
 use crate::ext::{
     api_stamp, attributed_ext, ExtError, ExtModules, ExtTests, ExtTools, ExtensionStore,
-    ExtensionVersion, KnownExtensions, TestError, TranspileCache, TranspileError,
+    ExtensionVersion, KnownExtensions, Snapshot, TestError, TestReport, TranspileCache,
+    TranspileError,
 };
 use crate::gateway::ModelBudget;
+use crate::jsbuild::packages::{CheckedEntry, FetchEnv, PackageStore};
 use crate::mcp::McpState;
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
@@ -186,6 +191,9 @@ const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
 /// Load error (no notice) of an active version whose re-test could not run (fix wave M2),
 /// followed by ` (<why>)`; cleared once a re-test passes.
 const RETEST_UNAVAILABLE: &str = "its tests could not run yet; turn it off and on to retry";
+/// [`RETEST_UNAVAILABLE`] of a version that lacks a package: turning it on downloads it.
+const RETEST_LACKS_PACKAGES: &str =
+    "a package it needs is not downloaded; turn it off and on while online to download it";
 /// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
 const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -447,6 +455,11 @@ pub struct AgentConfig {
     /// current executable ([`ChildRunner::beside_current_exe`]). Android passes its isolated
     /// service.
     pub converter: Arc<dyn Converter>,
+    /// The package store, opened by the first agent start of this configuration and its clones: a process opens a
+    /// store once.
+    pub packages: Arc<std::sync::OnceLock<Arc<PackageStore>>>,
+    /// The holds that keep the app awake for core work ([`crate::awake`]).
+    pub awake: AwakeHolds,
     /// Where codemode scripts run ([`crate::codemode`]): each in a fresh child process; default
     /// a `pidroid-codemode` child from next to the current executable
     /// ([`ChildSpawner::beside_current_exe`]). Android passes its isolated `CodemodeService`.
@@ -594,6 +607,8 @@ impl AgentConfig {
             close_timeout: CLOSE_TIMEOUT,
             shared: None,
             converter: Arc::new(ChildRunner::beside_current_exe()),
+            packages: Arc::default(),
+            awake: AwakeHolds::default(),
             codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
             sandbox: Arc::new(ProcessSandbox::new(Arc::new(
                 DesktopSpawner::beside_current_exe(),
@@ -983,6 +998,8 @@ struct Settings {
     /// ([`Agent::start`]'s drop of a cached base build keys on this).
     code_refused: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
+    /// Held by core work that keeps the foreground service up ([`crate::waker`]).
+    awake: AwakeHolds,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
     /// Starts the codemode children of every runtime's `codemode_*` host functions.
@@ -1014,6 +1031,8 @@ struct Settings {
     transpile: Arc<TranspileCache>,
     /// Runs extensions' tests in the sandbox, over `transpile`.
     tests: Arc<ExtTests>,
+    /// What installed extensions with packages are built with ([`crate::ext::bundle`]).
+    builds: BuildDeps,
     /// The source change the agent last proposed ([`crate::jsbuild::proposal`]), snapshotted.
     source_proposals: Arc<crate::jsbuild::SourceProposals>,
     /// Builds and smoke tests a proposed source change.
@@ -1868,6 +1887,33 @@ impl Agent {
                 }
             };
         let extensions = Arc::new(extensions);
+        let packages = match cfg.packages.get() {
+            Some(store) => Some(store.clone()),
+            // Without it only extensions with packages do not work.
+            None => match PackageStore::open(data_dir.packages_dir(), None, cfg.disk.clone()) {
+                Ok(store) => Some(cfg.packages.get_or_init(|| Arc::new(store)).clone()),
+                Err(e) => {
+                    log::error!(target: "pidroid::agent", "opening the package store: {e}");
+                    None
+                }
+            },
+        };
+        let root = data_dir.root().to_path_buf();
+        // Installed by the JS load already.
+        let base =
+            tokio::task::spawn_blocking(move || crate::jsbuild::install_base_unseeded(&root))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|base| base)
+                .map_err(|e| AgentError::Io(format!("reading the installed source: {e}")))?;
+        let builds = BuildDeps {
+            packages,
+            base: Arc::new(base),
+            converter: cfg.converter.clone(),
+        };
+        if let Some(packages) = &builds.packages {
+            extensions.attach_packages(packages.clone());
+        }
         // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
         // an install records the ones its card showed in full.
         skills.attach_extensions(extensions.clone());
@@ -2043,6 +2089,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             debug_mcp_off: false,
             shared: cfg.shared,
+            awake: cfg.awake.clone(),
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
             #[cfg(feature = "test-hooks")]
@@ -2116,6 +2163,7 @@ impl Agent {
             skills,
             transpile,
             tests,
+            builds,
             source_proposals,
             candidate_env,
             known: KnownExtensions::default(),
@@ -3056,6 +3104,43 @@ impl Agent {
         self.retests_done.clone()
     }
 
+    /// What an install of an extension with packages is made with.
+    pub(crate) async fn install_deps(&self) -> Result<InstallDeps, AgentError> {
+        Ok(InstallDeps {
+            env: FetchEnv {
+                broker: self.settings.broker.clone(),
+                fetch: self.private_fetch().await?,
+                converter: self.settings.converter.clone(),
+            },
+            build: self.build_deps(),
+            store: self.extensions().clone(),
+            tests: self.extension_tests().clone(),
+        })
+    }
+
+    /// The packages `version` of `name` has to download before it can be turned on.
+    pub(crate) async fn lacking_packages(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Vec<CheckedEntry>, AgentError> {
+        let found = self
+            .settings
+            .extensions
+            .all_versions()?
+            .into_iter()
+            .find(|v| v.name == name && v.version == version);
+        Ok(match found {
+            Some(v) => lacking_packages(&self.settings, &v).await,
+            None => Vec::new(),
+        })
+    }
+
+    /// What this agent builds extensions with packages with.
+    pub(crate) fn build_deps(&self) -> BuildDeps {
+        self.settings.builds.clone()
+    }
+
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests
@@ -3148,14 +3233,41 @@ impl Agent {
     /// listed (plan 2d Task 7).
     pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let out = self.activate_now(name, version).await;
+        self.activated().await;
+        out
+    }
+
+    /// Holds off activating, turning off and deleting versions while it is held: for an install, which looks at what
+    /// is installed and then changes it ([`Agent::activate_held`]).
+    pub(crate) async fn hold_versions(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings.activation.lock().await
+    }
+
+    /// [`Agent::activate`] under `_held`, without what follows a change of the active versions: the caller runs
+    /// [`Agent::activated`] once it has let go.
+    pub(crate) async fn activate_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        name: &str,
+        version: &str,
+    ) -> Result<(), AgentError> {
+        self.activate_locked(name, version).await
+    }
+
+    /// What follows a change of the active versions.
+    pub(crate) async fn activated(&self) {
         self.reapply_providers().await;
         self.skills_changed().await;
-        out
     }
 
     /// [`Agent::activate`] without the skills push.
     async fn activate_now(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
+        self.activate_locked(name, version).await
+    }
+
+    /// [`Agent::activate_now`], the caller holding the `activation` lock.
+    async fn activate_locked(&self, name: &str, version: &str) -> Result<(), AgentError> {
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
             return Err(AgentError::Terminal(reason));
         }
@@ -3202,24 +3314,28 @@ impl Agent {
             AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
         };
         // An old version, tested against other bundled packages: its tests run again first.
-        if is_stale(&v) {
-            if let Err(not) = retest(&self.settings, &v, "its tests failed").await {
-                return Err(match not {
-                    NotPassed::Failed(reason) => {
-                        if v.active {
-                            turn_off(&self.settings, &v, &reason);
-                            abort_outdated_runs(&self.settings, &*self.parts.read().await).await;
-                        } else {
-                            record_failure(&self.settings, &v, &reason);
+        if is_stale(&self.settings, &v) {
+            let build = match retest(&self.settings, &v, "its tests failed").await {
+                Ok(build) => build,
+                Err(not) => {
+                    return Err(match not {
+                        NotPassed::Failed(reason) => {
+                            if v.active {
+                                turn_off(&self.settings, &v, &reason);
+                                abort_outdated_runs(&self.settings, &*self.parts.read().await)
+                                    .await;
+                            } else {
+                                record_failure(&self.settings, &v, &reason);
+                            }
+                            failed(&reason)
                         }
-                        failed(&reason)
-                    }
-                    NotPassed::Unavailable(reason) => {
-                        failed(&format!("its tests could not run right now ({reason})"))
-                    }
-                });
-            }
-            record_passed(&self.settings, &v)?;
+                        NotPassed::Unavailable(reason) => {
+                            failed(&format!("its tests could not run right now ({reason})"))
+                        }
+                    })
+                }
+            };
+            record_passed(&self.settings, &v, build)?;
         }
         // This runtime holds the modules of other files under the same name: a new one first.
         let outdated = {
@@ -5239,6 +5355,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs.clone(),
             settings.extensions.clone(),
             settings.tests.clone(),
+            settings.builds.clone(),
             proposal_caller(settings),
         ),
     );
@@ -6116,7 +6233,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
         // Tested against other bundled packages: the re-test pass loads it once its tests
         // pass again (spec §7.7), never untested.
-        if is_stale(&v) {
+        if is_stale(settings, &v) {
             log::info!(target: "pidroid::agent", "{} {} waits for its re-test", v.name, v.version);
             continue;
         }
@@ -6221,6 +6338,12 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
             e => Loaded::Unavailable(format!("its files could not be read ({e})")),
         })?;
+        if checked.bundled {
+            return ext
+                .builds()
+                .load(&checked, &snap, &checked.manifest)
+                .map_err(|e| Loaded::Unavailable(e.to_string()));
+        }
         crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| match e {
             TranspileError::Refused(e) | TranspileError::FailedTwice(e) => {
                 Loaded::Failed(failed_to_load(&e))
@@ -6392,12 +6515,28 @@ fn name_taken(name: &str) -> String {
 }
 
 /// Whether `v`'s tests last passed against other bundled packages than these
-/// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
-fn is_stale(v: &ExtensionVersion) -> bool {
-    {
-        let stamp = api_stamp();
-        stamp.is_empty() || v.tests_stamp.as_deref() != Some(stamp.as_str())
-    }
+/// ([`api_stamp`]), or it runs from a build it does not have ([`crate::ext::bundle`]): it is not
+/// loaded until its tests pass again (spec §7.7).
+fn is_stale(settings: &Settings, v: &ExtensionVersion) -> bool {
+    let stamp = api_stamp();
+    stamp.is_empty()
+        || v.tests_stamp.as_deref() != Some(stamp.as_str())
+        || v.bundled && !settings.extensions.builds().current(v)
+}
+
+/// The packages `v` lacks before it can be built ([`crate::ext::bundle::ExtBuilds::lacking`]); none when its files
+/// cannot be read, which loading it then reports.
+async fn lacking_packages(settings: &Settings, v: &ExtensionVersion) -> Vec<CheckedEntry> {
+    let Some(packages) = settings.builds.packages.clone() else {
+        return Vec::new();
+    };
+    let (ext, v) = (settings.extensions.clone(), v.clone());
+    let looked = tokio::task::spawn_blocking(move || {
+        let snap = ext.verify(&v).ok()?;
+        Some(ext.builds().lacking(&packages, &v, &snap))
+    })
+    .await;
+    looked.ok().flatten().unwrap_or_default()
 }
 
 /// Why a re-test ([`retest`]) did not pass.
@@ -6414,7 +6553,14 @@ enum NotPassed {
 /// (the caller records a pass, [`record_passed`]). A failure's reason is `prefix: <case>:
 /// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`]; for a
 /// version written for an older PiDroid it is [`old_style_reason`].
-async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Result<(), NotPassed> {
+///
+/// A version that runs from a build and has none is built first and its build tested; the build is
+/// returned, to be kept when the pass is recorded.
+async fn retest(
+    settings: &Settings,
+    v: &ExtensionVersion,
+    prefix: &str,
+) -> Result<Option<Staged>, NotPassed> {
     let t0 = Instant::now();
     let ext = settings.extensions.clone();
     let checked = v.clone();
@@ -6428,8 +6574,23 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
             }
             e => NotPassed::Unavailable(format!("its files could not be read ({e})")),
         })?;
-    let outcome = match settings.tests.run(&snap).await {
-        Ok(report) if report.ok() => Ok(()),
+    // Held while a version with packages is built again: an update or a restore left it without a build.
+    let _awake =
+        (v.bundled && !settings.extensions.builds().current(v)).then(|| settings.awake.hold());
+    let (report, build) = if v.bundled {
+        match run_built_tests(settings, v, snap).await {
+            Ok((report, build)) => (report, build),
+            Err(BuildFail::Version(e)) => {
+                return Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
+            }
+            Err(BuildFail::Later(e)) => return Err(NotPassed::Unavailable(e)),
+            Err(e @ BuildFail::Memory { .. }) => return Err(NotPassed::Unavailable(e.to_string())),
+        }
+    } else {
+        (settings.tests.run(&snap).await, None)
+    };
+    let outcome = match report {
+        Ok(report) if report.ok() => Ok(build),
         Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
             Some((_, error)) if is_old_style(error) => old_style_reason(&v.name),
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
@@ -6446,7 +6607,7 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
         }
     };
     let verdict = match &outcome {
-        Ok(()) => "passed".to_string(),
+        Ok(_) => "passed".to_string(),
         Err(NotPassed::Failed(r)) => format!("failed ({r})"),
         Err(NotPassed::Unavailable(r)) => format!("could not run ({r})"),
     };
@@ -6454,8 +6615,47 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
     outcome
 }
 
-/// Records that `v`'s tests passed against these bundled packages ([`api_stamp`]).
-fn record_passed(settings: &Settings, v: &ExtensionVersion) -> Result<(), ExtError> {
+/// The tests of `v`, which runs from a build and whose files are `snap`: those of the build it has, else of one made
+/// now, which is returned. Making it and loading it are blocking work, outside the runtime.
+async fn run_built_tests(
+    settings: &Settings,
+    v: &ExtensionVersion,
+    snap: Snapshot,
+) -> Result<(Result<TestReport, TestError>, Option<Staged>), BuildFail> {
+    // Ends the build when this future is dropped.
+    let stop = crate::jsbuild::packages::StopOnDrop::default();
+    let (builds, deps, checked, stopped) = (
+        settings.extensions.builds(),
+        settings.builds.clone(),
+        v.clone(),
+        stop.flag(),
+    );
+    let (prepared, staged) = tokio::task::spawn_blocking(move || {
+        let m = &checked.manifest;
+        if builds.current(&checked) {
+            return Ok::<_, BuildFail>((builds.load(&checked, &snap, m)?, None));
+        }
+        let staged = builds.make(&deps, &snap, m, &stopped)?;
+        Ok((builds.load_staged(&staged, &snap, m)?, Some(staged)))
+    })
+    .await
+    .map_err(|e| BuildFail::Later(format!("building it panicked: {e}")))??;
+    Ok((settings.tests.run_built(prepared).await, staged))
+}
+
+/// Records that `v`'s tests passed against these bundled packages ([`api_stamp`]), keeping the `build` they ran on.
+fn record_passed(
+    settings: &Settings,
+    v: &ExtensionVersion,
+    build: Option<Staged>,
+) -> Result<(), ExtError> {
+    if let Some(build) = build {
+        settings
+            .extensions
+            .builds()
+            .keep(build, &v.name, &v.version)
+            .map_err(|e| ExtError::Io(e.to_string()))?;
+    }
     settings
         .extensions
         .set_tests_stamp(&v.name, &v.version, &api_stamp())
@@ -6567,7 +6767,12 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
             return None;
         }
         let active = s.extensions.active().ok()?;
-        Some(active.into_iter().filter(is_stale).collect::<Vec<_>>())
+        Some(
+            active
+                .into_iter()
+                .filter(|v| is_stale(&s, v))
+                .collect::<Vec<_>>(),
+        )
     }) else {
         return;
     };
@@ -6587,7 +6792,7 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
             continue;
         };
         match outcome {
-            Ok(()) => {
+            Ok(build) => {
                 let Some(parts) = parts.upgrade() else {
                     return;
                 };
@@ -6599,7 +6804,7 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
                 let Some(v) = still_due(&settings, &v) else {
                     continue;
                 };
-                if let Err(e) = record_passed(&settings, &v) {
+                if let Err(e) = record_passed(&settings, &v, build) {
                     log::error!(target: "pidroid::agent", "recording the re-test of {} {}: {e}", v.name, v.version);
                     continue;
                 }
@@ -6611,7 +6816,12 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
             // Settings shows why it is not loaded (no notice: not its fault).
             Err(NotPassed::Unavailable(reason)) => {
                 log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
-                let error = ext_error_text(&format!("{RETEST_UNAVAILABLE} ({reason})"));
+                let what = if lacking_packages(&settings, &v).await.is_empty() {
+                    RETEST_UNAVAILABLE
+                } else {
+                    RETEST_LACKS_PACKAGES
+                };
+                let error = ext_error_text(&format!("{what} ({reason})"));
                 if let Err(e) =
                     settings
                         .extensions
@@ -6658,7 +6868,7 @@ fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersi
         .ok()?
         .into_iter()
         .find(|a| a.name == v.name && a.version == v.version)
-        .filter(is_stale)
+        .filter(|v| is_stale(settings, v))
 }
 
 /// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code

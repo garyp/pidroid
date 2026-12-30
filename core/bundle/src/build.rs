@@ -34,7 +34,7 @@ const MD_AS_TEXT: [(&str, ModuleType); 1] = [(".md", ModuleType::Text)];
 
 /// A diagnostic, reduced to what the error mapping needs (Rolldown's own type has no public fields).
 #[derive(Debug)]
-struct Diag {
+pub(crate) struct Diag {
     kind: String,
     message: String,
     /// The module the diagnostic is about (the importer, for a resolve error).
@@ -129,9 +129,9 @@ fn first_error(sink: &ErrorSink, diags: &[Diag]) -> BuildError {
         .unwrap_or_else(|| BuildError::Other("the build failed without a diagnostic".into()))
 }
 
-struct Generated {
-    chunks: Vec<Arc<OutputChunk>>,
-    warnings: Vec<Diag>,
+pub(crate) struct Generated {
+    pub(crate) chunks: Vec<Arc<OutputChunk>>,
+    pub(crate) warnings: Vec<Diag>,
 }
 
 /// The Tokio runtime every build blocks on, built on first use and kept for the life of the
@@ -152,7 +152,7 @@ pub fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
 }
 
 /// Runs Rolldown over `fs` and collects its chunks. `sink` holds what the plugins refused.
-fn run(
+pub(crate) fn run(
     fs: &TreeFs,
     opts: BundlerOptions,
     plugins: Vec<SharedPluginable>,
@@ -211,7 +211,7 @@ fn run(
 
 /// An import the build could not resolve is a warning to Rolldown (it leaves a bare specifier external);
 /// here it is an error: the bundle must hold everything it imports.
-fn reject_unresolved(warnings: &[Diag]) -> Result<(), BuildError> {
+pub(crate) fn reject_unresolved(warnings: &[Diag]) -> Result<(), BuildError> {
     let mut errors: Vec<BuildError> = warnings
         .iter()
         .filter(|w| w.kind == "UNRESOLVED_IMPORT")
@@ -256,7 +256,10 @@ fn exported_names(source: &str) -> Vec<String> {
     names
 }
 
-fn inject_imports(tree: &Tree, config: &BuildConfig) -> Result<Vec<InjectImport>, BuildError> {
+pub(crate) fn inject_imports(
+    tree: &Tree,
+    config: &BuildConfig,
+) -> Result<Vec<InjectImport>, BuildError> {
     let mut out = Vec::new();
     for file in &config.inject {
         let src = tree.files.get(file).ok_or_else(|| {
@@ -386,6 +389,38 @@ fn node_bundle(
     }
 }
 
+/// What each output holds: `entry` first, then the others by name.
+pub(crate) fn report_of(chunks: &[&OutputChunk], entry: &str) -> Vec<ChunkReport> {
+    let mut report: Vec<ChunkReport> = chunks
+        .iter()
+        .map(|c| ChunkReport {
+            name: c.filename.to_string(),
+            imports: c.imports.iter().map(|i| i.to_string()).collect(),
+            dynamic_imports: c.dynamic_imports.iter().map(|i| i.to_string()).collect(),
+            entry_point: c
+                .facade_module_id
+                .as_ref()
+                .map(|id| show(id.as_ref()).replace('\\', "/")),
+            modules: c
+                .modules
+                .keys
+                .iter()
+                .zip(&c.modules.values)
+                .filter(|(_, m)| m.rendered_byte_length() > 0)
+                .map(|(id, m)| {
+                    (
+                        show(id.as_ref()).replace('\\', "/"),
+                        m.rendered_byte_length() as u64,
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+    // The entry first, then the chunks by name.
+    report.sort_by(|a, b| (a.name != entry, &a.name).cmp(&(b.name != entry, &b.name)));
+    report
+}
+
 /// Bundles the agent: `src/entry.ts` and the lazy chunks Rolldown splits off at each `import()`, with the
 /// plugins, then the checks. The result's `inputs` are every tree file the build read.
 pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
@@ -484,33 +519,7 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     }
     let entry_source = entry_source
         .ok_or_else(|| BuildError::Other("the agent bundle has no agent.mjs".into()))?;
-    let mut report: Vec<ChunkReport> = chunks
-        .iter()
-        .map(|c| ChunkReport {
-            name: c.filename.to_string(),
-            imports: c.imports.iter().map(|i| i.to_string()).collect(),
-            dynamic_imports: c.dynamic_imports.iter().map(|i| i.to_string()).collect(),
-            entry_point: c
-                .facade_module_id
-                .as_ref()
-                .map(|id| show(id.as_ref()).replace('\\', "/")),
-            modules: c
-                .modules
-                .keys
-                .iter()
-                .zip(&c.modules.values)
-                .filter(|(_, m)| m.rendered_byte_length() > 0)
-                .map(|(id, m)| {
-                    (
-                        show(id.as_ref()).replace('\\', "/"),
-                        m.rendered_byte_length() as u64,
-                    )
-                })
-                .collect(),
-        })
-        .collect();
-    // The entry first, then the chunks by name.
-    report.sort_by(|a, b| (a.name != "agent.mjs", &a.name).cmp(&(b.name != "agent.mjs", &b.name)));
+    let report = report_of(&chunks, "agent.mjs");
     Ok(BuildOutput {
         entry: "agent.mjs".into(),
         entry_source,

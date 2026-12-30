@@ -1016,6 +1016,10 @@ pub struct UiReview {
     pub blocked: bool,
     /// The user said yes and it is being applied.
     pub applying: bool,
+    /// What applying it is doing, when that takes a while: `Downloading 2 of 5: yaml@2.9.1`.
+    pub progress: Option<String>,
+    /// `stop_review` would still stop it.
+    pub can_stop: bool,
     /// How often the user has said yes: a card that failed the same way twice differs by it.
     pub attempt: i64,
     /// It took the place of an earlier proposal for the same thing.
@@ -1027,13 +1031,18 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-    /// `skills`, `checks`, `applies`.
+    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+    /// `files`, `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,
     /// When set, the section shows this line alone, and `lines` open on a tap.
     pub summary: Option<String>,
     pub lines: Vec<UiReviewLine>,
+    /// Lines the card shows only when the user asks for them.
+    pub folded: Vec<UiReviewLine>,
+    /// Where the folded lines belong: opened, they take the place of this line of `lines`, which stands for them
+    /// until then. Unused with nothing folded.
+    pub folded_at: u32,
 }
 
 /// One line of a review card; an empty one is a gap.
@@ -1070,6 +1079,8 @@ pub struct UiExtensionVersion {
     pub installed_ms: i64,
     /// Why its last load failed (Rust's text, cut and card-safe), if it did.
     pub load_error: Option<String>,
+    /// It runs from a build with its npm packages.
+    pub bundled: bool,
 }
 
 /// How long an answer or a grant lasts.
@@ -1526,6 +1537,34 @@ pub struct UiDebugInfo {
     pub build_fingerprint: Option<String>,
     /// What the process record holds (`trusted_supervisor::record`); `None` without one.
     pub trusted_process: Option<UiTrustedProcess>,
+    /// The package builds recorded on this phone, the newest first.
+    pub package_builds: Vec<UiPackageBuild>,
+}
+
+/// One build of packages that was limited to the phone's free memory (`jsbuild/packages/memory.rs`), sizes in bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPackageBuild {
+    /// When it ended, in ms since the epoch.
+    pub at_ms: i64,
+    /// The build's input, and of it the packages.
+    pub input_bytes: i64,
+    pub set_bytes: i64,
+    /// What it was expected to need, and what was free: the converter's limit.
+    pub needed_bytes: i64,
+    pub free_bytes: i64,
+    /// The most the converter's memory grew by, when it lived to say.
+    pub peak_bytes: Option<i64>,
+    pub outcome: UiBuildOutcome,
+}
+
+/// How a [`UiPackageBuild`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiBuildOutcome {
+    Built,
+    NotStarted,
+    RanOut,
+    Stopped,
+    Failed,
 }
 
 /// The trusted process's record, for Settings → Diagnostics. Times are ms since the epoch,

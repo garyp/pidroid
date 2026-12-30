@@ -91,6 +91,7 @@ pub fn all_parts() -> Parts {
     Part::ALL.into_iter().collect()
 }
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -114,7 +115,10 @@ use crate::datadir::{
     INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
     RESTORE_STAGING, SKILLS_RECORD,
 };
+use crate::disk_space::{Claim, DiskSpace};
+use crate::ext::bundle::locked;
 use crate::gateway::BudgetLimits;
+use crate::jsbuild::packages::{tarball_in, LOCK_FILE};
 use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
@@ -500,6 +504,7 @@ fn write_archive(
             append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
         })?;
     }
+    append_packages(&mut tar, root, &snapshots.join(POLICY_DB), &tar_err)?;
     let mut js_dir = false;
     append_overlay(&mut tar, root, &mut js_dir, &tar_err)?;
     append_store(&mut tar, root, &mut js_dir, &tar_err)?;
@@ -560,6 +565,66 @@ fn write_archive(
         databases,
         files,
         bytes,
+    })
+}
+
+/// Appends the compressed file of every package an installed version is built with (`packages/<sha512 hex>.tgz`), so a
+/// restore rebuilds it with no network. One that cannot be found is logged and left out: it is downloaded when the user
+/// next turns that version on.
+fn append_packages<W: Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    policy: &Path,
+    tar_err: &dyn Fn(io::Error) -> ExportError,
+) -> Result<(), ExportError> {
+    let read =
+        |e: rusqlite::Error| ExportError::Io(format!("reading the installed extensions: {e}"));
+    let db = Connection::open(policy).map_err(read)?;
+    let mut stmt = db
+        .prepare("SELECT name, version FROM extensions WHERE bundled = 1 ORDER BY name, seq")
+        .map_err(read)?;
+    let versions = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+        .map_err(read)?;
+    let mut done = BTreeSet::new();
+    for (name, version) in versions {
+        let folder = root.join("vfs/extensions").join(&name).join(&version);
+        let files = ["package.json", LOCK_FILE]
+            .iter()
+            .filter_map(|file| Some(((*file).to_owned(), std::fs::read(folder.join(file)).ok()?)))
+            .collect();
+        let lock = match locked(&files) {
+            Ok(Some((_, lock))) => lock,
+            Ok(None) => continue,
+            Err(e) => {
+                log::warn!(target: "pidroid::export", "packages of {name} {version} left out: {e}");
+                continue;
+            }
+        };
+        for entry in lock.entries() {
+            let hex = entry.integrity.hex();
+            if done.contains(&hex) {
+                continue;
+            }
+            let found = tarball_in(&root.join("packages"), &entry.integrity);
+            let Some(file) = found.and_then(|path| File::open(path).ok()) else {
+                log::warn!(target: "pidroid::export", "{}@{} is not stored; left out", entry.name, entry.version);
+                continue;
+            };
+            let len = file.metadata().map_err(tar_err)?.len();
+            append(tar, &format!("packages/{hex}.tgz"), Some((file, len))).map_err(tar_err)?;
+            done.insert(hex);
+        }
+    }
+    Ok(())
+}
+
+/// Room for the restored package `rel` of `size` bytes, leaving the reserve free.
+fn room(disk: &DiskSpace, at: &Path, rel: &str, size: u64) -> Result<Claim, ExportError> {
+    disk.claim(at, size).map_err(|e| match e.kind() {
+        io::ErrorKind::StorageFull => ExportError::NoSpace,
+        _ => ExportError::Io(format!("making room for {rel}: {e}")),
     })
 }
 
@@ -1051,6 +1116,9 @@ fn restore_inner(
     // The store is swapped the same way, so the live one must exist; an empty one reads as absent at the next start.
     let live_store = crate::jsbuild::repo::store_dir(root);
     std::fs::create_dir_all(&live_store).map_err(io_err(&live_store))?;
+    // And the packages a restore brought: a device that never had one has no folder of them.
+    let incoming = root.join("packages/incoming");
+    std::fs::create_dir_all(&incoming).map_err(io_err(&incoming))?;
     let swaps = compose::swaps(parts);
     for (rel, _) in &swaps {
         let d = staging.join(rel);
@@ -1106,6 +1174,7 @@ fn restore_inner(
         sync_dir(&root.join("vfs"))?;
         sync_dir(&root.join("vfs/files"))?;
         sync_dir(&root.join("js"))?;
+        sync_dir(&root.join("packages"))?;
         Ok(true)
     })();
     match swapped {
@@ -1188,6 +1257,7 @@ fn stage(
     let mut user_files = 0;
     // Held in memory: credentials are never written to disk unsealed.
     let mut keys: Option<Zeroizing<Vec<u8>>> = None;
+    let disk = DiskSpace::default();
     for entry in tar.entries().map_err(read_err)? {
         let mut entry = entry.map_err(read_err)?;
         let path = entry.path().map_err(read_err)?.into_owned();
@@ -1203,6 +1273,14 @@ fn stage(
             let mut bytes = Zeroizing::new(Vec::with_capacity(entry.size() as usize));
             entry.read_to_end(&mut bytes).map_err(read_err)?;
             keys = Some(bytes);
+            continue;
+        }
+        if let Some(file) = rel.strip_prefix("packages/") {
+            // Into the folder the restore swaps in; the name is a hash and `.tgz`, so it cannot lead elsewhere.
+            let incoming = staging.join("packages/incoming");
+            std::fs::create_dir_all(&incoming).map_err(io_err(&incoming))?;
+            let _room = room(&disk, &incoming, &rel, entry.size())?;
+            entry.unpack(incoming.join(file)).map_err(read_err)?;
             continue;
         }
         if !is_dir && rel.starts_with("vfs/") {
@@ -1374,19 +1452,22 @@ fn stage(
     compose::settings(&policy)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
-    // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
-    // later, when the store lists the versions.
-    let bad_stamps: i64 = policy
+    // A `tests_stamp` that is not text or a `bundled` that is not an integer (a crafted archive) is refused here rather
+    // than failing later, when the store lists the versions.
+    let bad_types: i64 = policy
         .with_tx(|tx| {
             Ok(tx.query_row(
-                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null')",
+                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null') \
+                 OR typeof(bundled) != 'integer'",
                 [],
                 |r| r.get(0),
             )?)
         })
         .map_err(corrupt)?;
-    if bad_stamps > 0 {
-        return Err(corrupt("an extension's tests_stamp is not text"));
+    if bad_types > 0 {
+        return Err(corrupt(
+            "an extension's tests_stamp or bundled is of the wrong type",
+        ));
     }
     let rows: Vec<(String, String, String, String, bool)> = policy
         .with_tx(|tx| {
@@ -1516,6 +1597,7 @@ fn check_entry(
         // A directory named like a database would slip past the database checks.
         ["db", ..] => is_dir != rel.ends_with(".db"),
         ["vfs", "files" | "extensions" | "inbox", ..] => true,
+        ["packages", file] => !is_dir && is_package_file(file),
         [CONFIG] => is_dir,
         ["config", "instructions.md"] => !is_dir,
         ["config", "skills.json"] => !is_dir,
@@ -1574,6 +1656,13 @@ fn check_entry(
     Ok(Some((rel, is_dir)))
 }
 
+/// Whether `name` is a package's compressed file as a backup names it: its SHA-512 in lowercase hex, `.tgz`.
+fn is_package_file(name: &str) -> bool {
+    name.strip_suffix(".tgz").is_some_and(|hex| {
+        hex.len() == 128 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// fsyncs every file and directory under `dir`, `dir` included, children before their
 /// directory.
 pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
@@ -1602,6 +1691,7 @@ fn open_untrusted(path: &Path) -> rusqlite::Result<Connection> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::disk_space::RESERVE_BYTES;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -1610,5 +1700,38 @@ mod tests {
         let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         assert!(dir.path().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn only_packages_named_by_their_hash_are_unpacked() {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o644);
+        let hex = "0a".repeat(64);
+        let good = format!("packages/{hex}.tgz");
+        let found = check_entry(Path::new(&good), &header, 1).unwrap();
+        assert_eq!(found, Some((good, false)));
+        for bad in [
+            format!("packages/../{hex}.tgz"),
+            format!("packages/incoming/{hex}.tgz"),
+            format!("packages/{hex}"),
+            format!("packages/{}.tgz", "0a".repeat(63)),
+            format!("packages/{}.tgz", "0A".repeat(64)),
+            "packages/x.tgz".into(),
+            "packages".into(),
+        ] {
+            assert!(check_entry(Path::new(&bad), &header, 1).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_package_that_would_eat_the_reserve_is_not_unpacked() {
+        let disk = DiskSpace::new(|_| Ok(RESERVE_BYTES + 10));
+        let at = Path::new("/");
+        assert!(room(&disk, at, "packages/incoming/a.tgz", 10).is_ok());
+        assert!(matches!(
+            room(&disk, at, "packages/incoming/a.tgz", 11),
+            Err(ExportError::NoSpace)
+        ));
     }
 }

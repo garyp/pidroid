@@ -1,7 +1,8 @@
 //! PiDroid's JS build on the phone: Rolldown runs here, in the converter's
 //! isolated process (the desktop child, Android's `ConvertService`), and never in
 //! `libpidroid_core.so`. The input is a tree's tar (`pidroid_bundle::Tree::to_tar`: the agent's
-//! `src`, the `node_modules` closure and `build-config.json`); the output is
+//! `src`, the `node_modules` closure and `build-config.json`), or one holding an extension with its packages
+//! and a [`BUILD_REQUEST`]; the output is
 //! [`pidroid_convert_wire::encode_bundle`]'s: the build, or the build's error text, which an
 //! agent that edited the tree reads.
 //!
@@ -21,7 +22,9 @@
 //! - on Android each build's process limits its own memory to what the phone has free
 //!   ([`crate::memory`]), so a set that does not fit fails there and nowhere else.
 
-use pidroid_bundle::{build_agent, Tree};
+use pidroid_bundle::{
+    build_agent, build_extension, BuildError, BuildOutput, BuildRequest, Tree, BUILD_REQUEST,
+};
 use pidroid_convert_wire::encode_bundle;
 
 pub use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT as MAX_INPUT_BYTES};
@@ -31,10 +34,10 @@ pub use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT as MAX_INPUT_BY
 pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     init_threads();
     let built = Tree::from_tar(tar)
-        // `build_agent` blocks on its own Tokio runtime, so it must never run inside one. This is
+        // A build blocks on its own Tokio runtime, so it must never run inside one. This is
         // the converter's own thread (the desktop child's main thread, or the Android service's
         // converter thread): a plain thread, no runtime. Do not call `run` from async code.
-        .and_then(|tree| build_agent(&tree))
+        .and_then(|tree| build(&tree))
         .map_err(|e| e.to_string());
     let mut wire = encode_bundle(&built);
     if wire.len() > max_out {
@@ -44,6 +47,16 @@ pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
         )));
     }
     Ok(wire)
+}
+
+/// The extension's build, when the tree asks for one, else the agent's.
+fn build(tree: &Tree) -> Result<BuildOutput, BuildError> {
+    let Some(request) = tree.files.get(BUILD_REQUEST) else {
+        return build_agent(tree);
+    };
+    let request: BuildRequest = serde_json::from_slice(request)
+        .map_err(|e| BuildError::Other(format!("{BUILD_REQUEST}: {e}")))?;
+    build_extension(tree, &request)
 }
 
 /// Builds the build's threads, rayon's global pool (which Rolldown runs on) and the Tokio runtime

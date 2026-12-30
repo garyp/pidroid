@@ -33,6 +33,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # Exact package versions (jsbuild/packages/lock.rs); already in the tree.
 semver = "=1.0.28"
+# npm version ranges, as deno_npm reads them.
+deno_semver = "=0.10.2"
 sha2 = "=0.11.3"
 sha1 = "=0.11.0"
 getrandom = "=0.4.4"

@@ -18,6 +18,8 @@ same password for PKCS12). Its variable `PIDROID_KEY_ALIAS` names the alias (def
 
 ## 1. Before the version bump
 
+- [ ] **Release ticket (release-blocking).** When the version has a ticket titled `Release <version>`, every ticket
+  it depends on is closed (`scripts/tk dep tree <id>`). Those are what the release cannot ship without.
 - [ ] **Dependencies (W8).** Bump `webpki-roots` (`core/Cargo.toml`) and the bundled packages (`runtime-js`: pi-ai,
   Pi Durable, pi-mcp, A2UI) to their latest versions within the exact-pin policy. Record the versions for the release
   notes. Read the dependencies' release notes and ticket what is worth adopting or lets PiDroid code go (`AGENTS.md`,

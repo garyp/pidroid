@@ -57,21 +57,22 @@ pub const BUNDLE_CHILD_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The most encoded output a bundle may return: 32 MiB, four times the base tree's 7.6 MB output.
 pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
 
-/// The converter's memory for each byte of PiDroid's own code in a build's input, as its limit
-/// counts it: the base tree, real code with comments, needs between 24 and 28
-/// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`).
-const OWN_MEMORY_PER_BYTE: u64 = 28;
-/// The same for each byte of a set of packages, measured on dense generated code, the worst of
-/// what was tried.
-const SET_MEMORY_PER_BYTE: u64 = 48;
+/// The converter's memory for each byte of a build's input, as its limit counts it, PiDroid's own
+/// code and packages alike. On a 2.4 GiB emulator
+/// (`docs/superpowers/spikes/2026-12-29-bundle-memory.md`): the base tree, 16.8 MB of real code,
+/// needs between 24 and 28; builds with packages grew the converter's resident memory by 58 MB for
+/// 4.4 MB of input and by 180 MB for 18.3 MB, 10 to 13 a byte, and the limit counts about one and
+/// a half times the resident growth. So 28 is 1.4 times or more what those packages need, with
+/// little to spare over the base tree, which alone is not limited. Densely generated code takes
+/// about 48: a set of it that is let through fails only its converter. The record of limited
+/// builds in Diagnostics ([`crate::jsbuild::packages::BuildMemory`]) gives a phone's own figures,
+/// which can correct this.
+const MEMORY_PER_BYTE: u64 = 28;
 
-/// What a build of `input_bytes` of input, `set_bytes` of them packages, is expected to need of
-/// the converter's memory, beyond what an idle converter holds.
-pub fn bundle_memory_need(input_bytes: u64, set_bytes: u64) -> u64 {
-    let set = set_bytes.min(input_bytes);
-    (input_bytes - set)
-        .saturating_mul(OWN_MEMORY_PER_BYTE)
-        .saturating_add(set.saturating_mul(SET_MEMORY_PER_BYTE))
+/// What a build of `input_bytes` of input is expected to need of the converter's memory, beyond
+/// what an idle converter holds.
+pub fn bundle_memory_need(input_bytes: u64) -> u64 {
+    input_bytes.saturating_mul(MEMORY_PER_BYTE)
 }
 
 /// The size of a build's input, a tar.
@@ -114,16 +115,28 @@ impl Turn {
         self.taken.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn take(&self, wait: Duration) -> Option<Taken<'_>> {
-        let (mut taken, _) = self
-            .given
-            .wait_timeout_while(self.lock(), wait, |taken| *taken)
-            .unwrap_or_else(|e| e.into_inner());
-        if *taken {
-            return None;
+    /// The turn; None once `wait` has passed or `stop` is set, which is looked at every [`WATCH_STEP`].
+    fn take(&self, wait: Duration, stop: Option<&AtomicBool>) -> Option<Taken<'_>> {
+        let deadline = Instant::now() + wait;
+        let mut taken = self.lock();
+        loop {
+            if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+                return None;
+            }
+            if !*taken {
+                *taken = true;
+                return Some(Taken(self));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            taken = self
+                .given
+                .wait_timeout(taken, left.min(WATCH_STEP))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
-        *taken = true;
-        Some(Taken(self))
     }
 }
 
@@ -263,12 +276,15 @@ pub enum BundleError {
         /// It was started, and the converter died under its limit; else it was not tried.
         started: bool,
     },
+    /// The caller told it to stop.
+    Stopped,
 }
 
 impl std::fmt::Display for BundleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(e) => f.write_str(e),
+            Self::Stopped => f.write_str("the JS build was stopped"),
             Self::Unavailable(e) => write!(f, "the JS build did not run: {e}"),
             Self::Killed => write!(
                 f,
@@ -359,7 +375,7 @@ pub trait Converter: Send + Sync {
             set_bytes,
         };
         let deadline = Instant::now() + timeout;
-        let taken = limited(self, size, timeout)?;
+        let taken = limited(self, size, timeout, None)?;
         let limit = taken.as_ref().map(|(_, limit)| *limit);
         let out = match &limit {
             None => self
@@ -410,8 +426,8 @@ pub trait Converter: Send + Sync {
     /// ([`pidroid_convert_wire::encode_bundle`]); returns its length. This process holds
     /// neither, so neither is capped: the converter's memory and `disk` are the limits. It ends
     /// when no output comes for `stall`, which is also the longest it waits for a build before
-    /// it. A build of input that was not read whole is no build. Blocking. On a failure there is
-    /// no file.
+    /// it, and when `stop` is set. A build of input that was not read whole is no build. Blocking.
+    /// On a failure there is no file.
     fn bundle_to_file(
         &self,
         input: Box<dyn Read + Send>,
@@ -419,8 +435,37 @@ pub trait Converter: Send + Sync {
         to: &Path,
         disk: &DiskSpace,
         stall: Duration,
+        stop: Option<&AtomicBool>,
     ) -> Result<u64, BundleError> {
-        let taken = limited(self, size, stall)?;
+        self.bundle_measured(input, size, to, disk, stall, stop)
+            .result
+    }
+
+    /// [`Converter::bundle_to_file`], with the memory limit it ran under.
+    fn bundle_measured(
+        &self,
+        input: Box<dyn Read + Send>,
+        size: BundleInput,
+        to: &Path,
+        disk: &DiskSpace,
+        stall: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> Streamed {
+        let not_run = |e| Streamed {
+            memory: match e {
+                BundleError::Memory { needed, free, .. } => Some(MemoryLimit { needed, free }),
+                _ => None,
+            },
+            result: Err(e),
+        };
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
+        if stopped() {
+            return not_run(BundleError::Stopped);
+        }
+        let taken = match limited(self, size, stall, stop) {
+            Ok(taken) => taken,
+            Err(e) => return not_run(e),
+        };
         let limit = taken.as_ref().map(|(_, limit)| *limit);
         let op = Op::Bundle {
             max_out: UNCAPPED,
@@ -431,17 +476,25 @@ pub trait Converter: Send + Sync {
             inner: input,
             seen: Arc::clone(&seen),
         });
-        let built = self
-            .open(op, input, stall)
+        // Ends at `stop` even while the converter says nothing.
+        let built = Watched::open(self, op, input, stall, None, stop)
             .map_err(bundle_error)
             .and_then(|out| write_build(out, to, disk));
-        let built = whole(built, &seen, size.bytes);
-        built.map_err(|e| {
+        // Whatever a stopped build said of itself, it was stopped.
+        let built = whole(built, &seen, size.bytes).map_err(|e| match stopped() {
+            true => BundleError::Stopped,
+            false => e,
+        });
+        let result = built.map_err(|e| {
             // Not there when the converter did not start.
             let _ = std::fs::remove_file(to);
             log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", size.bytes);
             stopped_for(e, limit)
-        })
+        });
+        Streamed {
+            memory: limit,
+            result,
+        }
     }
 }
 
@@ -467,11 +520,12 @@ fn whole(
 }
 
 /// The turn and the memory limit of a build of `size`, waiting at most `wait` for the build
-/// before it; None where the build is not limited.
+/// before it, or until `stop` is set; None where the build is not limited.
 fn limited(
     converter: &(impl Converter + ?Sized),
     size: BundleInput,
     wait: Duration,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<(Taken<'static>, MemoryLimit)>, BundleError> {
     let free = || {
         converter.free_memory().map_err(|e| {
@@ -481,25 +535,38 @@ fn limited(
     if size.bounded() || free()?.is_none() {
         return Ok(None);
     }
-    let taken = BUILDING
-        .take(wait)
-        .ok_or_else(|| BundleError::Unavailable(BUSY.into()))?;
+    let taken = BUILDING.take(wait, stop).ok_or_else(|| {
+        match stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            true => BundleError::Stopped,
+            false => BundleError::Unavailable(BUSY.into()),
+        }
+    })?;
     // Read again: the build before this one has given its memory back.
     Ok(MemoryLimit::of(free()?, size)?.map(|limit| (taken, limit)))
 }
 
 /// The memory limit of one build.
-#[derive(Debug, Clone, Copy)]
-struct MemoryLimit {
-    needed: u64,
-    free: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryLimit {
+    /// What the build was expected to need ([`bundle_memory_need`]).
+    pub needed: u64,
+    /// What was free, which the converter limits itself to.
+    pub free: u64,
+}
+
+/// What [`Converter::bundle_measured`] did.
+pub struct Streamed {
+    /// The build's limit, or the one it was refused under; None where nothing limited it.
+    pub memory: Option<MemoryLimit>,
+    /// [`Converter::bundle_to_file`]'s answer.
+    pub result: Result<u64, BundleError>,
 }
 
 impl MemoryLimit {
     /// The limit for a build of `size`, or why it is not to be started.
     fn of(free: Option<u64>, size: BundleInput) -> Result<Option<Self>, BundleError> {
         let Some(free) = free else { return Ok(None) };
-        let needed = bundle_memory_need(size.bytes, size.set_bytes);
+        let needed = bundle_memory_need(size.bytes);
         if needed > free {
             return Err(BundleError::Memory {
                 needed,
@@ -527,6 +594,11 @@ fn stopped_for(e: BundleError, limit: Option<MemoryLimit>) -> BundleError {
     }
 }
 
+/// What [`BundleError::Unavailable`] says of a build that ran out of time.
+pub(crate) const TIMED_OUT: &str = "timed out";
+/// What it says of a build there was no storage for.
+pub(crate) const NO_STORAGE: &str = "there is not enough free storage";
+
 /// What a converter that gave no output means for a build.
 fn bundle_error(e: ConvertError) -> BundleError {
     match e {
@@ -539,7 +611,7 @@ fn bundle_error(e: ConvertError) -> BundleError {
             "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
         )),
         ConvertError::Crashed(_) => BundleError::Killed,
-        ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
+        ConvertError::Timeout => BundleError::Unavailable(TIMED_OUT.into()),
         ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
         // The converter could not run at all: not the tree's fault.
         ConvertError::Failed(m)
@@ -556,7 +628,7 @@ fn bundle_error(e: ConvertError) -> BundleError {
 /// What a failed read of a streamed build means.
 fn read_error(e: io::Error) -> BundleError {
     if e.kind() == io::ErrorKind::TimedOut {
-        return BundleError::Unavailable("timed out".into());
+        return BundleError::Unavailable(TIMED_OUT.into());
     }
     match e.get_ref().and_then(|i| i.downcast_ref::<ConvertError>()) {
         Some(inner) => bundle_error(inner.clone()),
@@ -571,7 +643,7 @@ fn write_build(mut from: impl Read, to: &Path, disk: &DiskSpace) -> Result<u64, 
     const TEXT: usize = 64 << 10;
     let failed = |e: io::Error| {
         BundleError::Unavailable(if e.kind() == io::ErrorKind::StorageFull {
-            "there is not enough free storage".into()
+            NO_STORAGE.into()
         } else {
             format!("writing the build: {e}")
         })
@@ -960,5 +1032,56 @@ impl Converter for ChildRunner {
     #[cfg(not(unix))]
     fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
         Err(ConvertError::Failed("no converter on this platform".into()))
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    /// Memory is limited, so a build of packages takes its turn; nothing is ever run.
+    struct Limited;
+
+    impl Converter for Limited {
+        fn free_memory(&self) -> Result<Option<u64>, String> {
+            Ok(Some(u64::MAX))
+        }
+
+        fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+            Err(ConvertError::Failed("not run".into()))
+        }
+    }
+
+    #[test]
+    fn a_build_waiting_for_its_turn_can_be_stopped() {
+        let _before = BUILDING
+            .take(Duration::from_secs(10), None)
+            .expect("the turn is free");
+        let dir = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(false);
+        let start = Instant::now();
+        let streamed = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::SeqCst);
+            });
+            Limited.bundle_measured(
+                Box::new(io::empty()),
+                BundleInput {
+                    bytes: 1,
+                    set_bytes: 1,
+                },
+                &dir.path().join("out"),
+                &DiskSpace::default(),
+                Duration::from_secs(5),
+                Some(&stop),
+            )
+        });
+        assert_eq!(streamed.result, Err(BundleError::Stopped));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

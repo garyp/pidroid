@@ -71,6 +71,7 @@ url = { workspace = true }
 psl = { workspace = true }
 sha2 = { workspace = true }
 semver = { workspace = true }
+deno_semver = { workspace = true }
 getrandom = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }

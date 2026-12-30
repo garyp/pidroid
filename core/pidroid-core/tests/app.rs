@@ -1683,3 +1683,45 @@ async fn run_failed_notices(app: &App) -> Vec<(String, String)> {
         .map(|n| (n.title.clone(), n.body.clone()))
         .collect()
 }
+
+/// Core work that holds the app awake runs the service and the wakelock with nothing for the agent
+/// to do; the plan is off again when the last hold is dropped.
+#[tokio::test]
+async fn a_hold_keeps_an_idle_app_awake() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_without_key(dir.path(), NO_SERVER);
+    let holds = cfg.awake.clone();
+    let (app, _p) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    let first = holds.hold();
+    let second = holds.hold();
+    within("awake", async {
+        while !app
+            .last_plan()
+            .is_some_and(|p| p.service && p.wakelock_ms.is_some())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(app.last_plan().unwrap().service);
+    drop(second);
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_user_stop_wins_over_a_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_without_key(dir.path(), NO_SERVER);
+    let holds = cfg.awake.clone();
+    let (app, p) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
+    let _hold = holds.hold();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    assert!(plans(&p).iter().all(|x| *x == WakePlan::OFF));
+}

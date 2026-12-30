@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `from_entries`, `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -557,6 +557,9 @@ class UiBugReportFile {
           bytes == other.bytes &&
           subject == other.subject;
 }
+
+/// How a [`UiPackageBuild`] ended.
+enum UiBuildOutcome { built, notStarted, ranOut, stopped, failed }
 
 /// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
 /// draws it as agent content. The id is valid ([`crate::models::valid_model_id`]) and the level
@@ -1148,6 +1151,9 @@ class UiDebugInfo {
   /// What the process record holds (`trusted_supervisor::record`); `None` without one.
   final UiTrustedProcess? trustedProcess;
 
+  /// The package builds recorded on this phone, the newest first.
+  final List<UiPackageBuild> packageBuilds;
+
   const UiDebugInfo({
     required this.appVersionName,
     required this.appVersionCode,
@@ -1166,6 +1172,7 @@ class UiDebugInfo {
     this.deviceModel,
     this.buildFingerprint,
     this.trustedProcess,
+    required this.packageBuilds,
   });
 
   @override
@@ -1186,7 +1193,8 @@ class UiDebugInfo {
       deviceManufacturer.hashCode ^
       deviceModel.hashCode ^
       buildFingerprint.hashCode ^
-      trustedProcess.hashCode;
+      trustedProcess.hashCode ^
+      packageBuilds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1209,7 +1217,8 @@ class UiDebugInfo {
           deviceManufacturer == other.deviceManufacturer &&
           deviceModel == other.deviceModel &&
           buildFingerprint == other.buildFingerprint &&
-          trustedProcess == other.trustedProcess;
+          trustedProcess == other.trustedProcess &&
+          packageBuilds == other.packageBuilds;
 }
 
 /// A secret an extension declares, for Settings → Secrets' field. Never its value. `label` and `hint` are the
@@ -1714,11 +1723,15 @@ class UiExtensionVersion {
   /// Why its last load failed (Rust's text, cut and card-safe), if it did.
   final String? loadError;
 
+  /// It runs from a build with its npm packages.
+  final bool bundled;
+
   const UiExtensionVersion({
     required this.version,
     required this.digest12,
     required this.installedMs,
     this.loadError,
+    required this.bundled,
   });
 
   @override
@@ -1726,7 +1739,8 @@ class UiExtensionVersion {
       version.hashCode ^
       digest12.hashCode ^
       installedMs.hashCode ^
-      loadError.hashCode;
+      loadError.hashCode ^
+      bundled.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1736,7 +1750,8 @@ class UiExtensionVersion {
           version == other.version &&
           digest12 == other.digest12 &&
           installedMs == other.installedMs &&
-          loadError == other.loadError;
+          loadError == other.loadError &&
+          bundled == other.bundled;
 }
 
 /// A custom provider's model list from its server (Fetch models): untrusted ids, already
@@ -2926,6 +2941,57 @@ class UiOpenLink {
           approvalId == other.approvalId;
 }
 
+/// One build of packages that was limited to the phone's free memory (`jsbuild/packages/memory.rs`), sizes in bytes.
+class UiPackageBuild {
+  /// When it ended, in ms since the epoch.
+  final PlatformInt64 atMs;
+
+  /// The build's input, and of it the packages.
+  final PlatformInt64 inputBytes;
+  final PlatformInt64 setBytes;
+
+  /// What it was expected to need, and what was free: the converter's limit.
+  final PlatformInt64 neededBytes;
+  final PlatformInt64 freeBytes;
+
+  /// The most the converter's memory grew by, when it lived to say.
+  final PlatformInt64? peakBytes;
+  final UiBuildOutcome outcome;
+
+  const UiPackageBuild({
+    required this.atMs,
+    required this.inputBytes,
+    required this.setBytes,
+    required this.neededBytes,
+    required this.freeBytes,
+    this.peakBytes,
+    required this.outcome,
+  });
+
+  @override
+  int get hashCode =>
+      atMs.hashCode ^
+      inputBytes.hashCode ^
+      setBytes.hashCode ^
+      neededBytes.hashCode ^
+      freeBytes.hashCode ^
+      peakBytes.hashCode ^
+      outcome.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPackageBuild &&
+          runtimeType == other.runtimeType &&
+          atMs == other.atMs &&
+          inputBytes == other.inputBytes &&
+          setBytes == other.setBytes &&
+          neededBytes == other.neededBytes &&
+          freeBytes == other.freeBytes &&
+          peakBytes == other.peakBytes &&
+          outcome == other.outcome;
+}
+
 /// One prompt of a [`UiPackageReview`]: Import writes it to `/files/prompts/<name>.md`.
 class UiPackagePrompt {
   final String name;
@@ -3343,6 +3409,12 @@ class UiReview {
   /// The user said yes and it is being applied.
   final bool applying;
 
+  /// What applying it is doing, when that takes a while: `Downloading 2 of 5: yaml@2.9.1`.
+  final String? progress;
+
+  /// `stop_review` would still stop it.
+  final bool canStop;
+
   /// How often the user has said yes: a card that failed the same way twice differs by it.
   final PlatformInt64 attempt;
 
@@ -3374,6 +3446,8 @@ class UiReview {
     required this.canRetry,
     required this.blocked,
     required this.applying,
+    this.progress,
+    required this.canStop,
     required this.attempt,
     required this.replaced,
     this.createdMs,
@@ -3402,6 +3476,8 @@ class UiReview {
       canRetry.hashCode ^
       blocked.hashCode ^
       applying.hashCode ^
+      progress.hashCode ^
+      canStop.hashCode ^
       attempt.hashCode ^
       replaced.hashCode ^
       createdMs.hashCode;
@@ -3432,6 +3508,8 @@ class UiReview {
           canRetry == other.canRetry &&
           blocked == other.blocked &&
           applying == other.applying &&
+          progress == other.progress &&
+          canStop == other.canStop &&
           attempt == other.attempt &&
           replaced == other.replaced &&
           createdMs == other.createdMs;
@@ -3496,8 +3574,8 @@ class UiReviewLine {
 
 /// A titled group of lines on a review card.
 class UiReviewSection {
-  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-  /// `skills`, `checks`, `applies`.
+  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+  /// `files`, `skills`, `checks`, `applies`.
   final String key;
   final String? title;
 
@@ -3505,16 +3583,30 @@ class UiReviewSection {
   final String? summary;
   final List<UiReviewLine> lines;
 
+  /// Lines the card shows only when the user asks for them.
+  final List<UiReviewLine> folded;
+
+  /// Where the folded lines belong: opened, they take the place of this line of `lines`, which stands for them
+  /// until then. Unused with nothing folded.
+  final int foldedAt;
+
   const UiReviewSection({
     required this.key,
     this.title,
     this.summary,
     required this.lines,
+    required this.folded,
+    required this.foldedAt,
   });
 
   @override
   int get hashCode =>
-      key.hashCode ^ title.hashCode ^ summary.hashCode ^ lines.hashCode;
+      key.hashCode ^
+      title.hashCode ^
+      summary.hashCode ^
+      lines.hashCode ^
+      folded.hashCode ^
+      foldedAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3524,7 +3616,9 @@ class UiReviewSection {
           key == other.key &&
           title == other.title &&
           summary == other.summary &&
-          lines == other.lines;
+          lines == other.lines &&
+          folded == other.folded &&
+          foldedAt == other.foldedAt;
 }
 
 /// A transient message from an extension run (a tap on its surface, or its command): its

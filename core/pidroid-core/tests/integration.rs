@@ -103,6 +103,8 @@ mod ext_manifest;
 #[cfg(feature = "test-hooks")]
 mod ext_oldstyle;
 #[cfg(feature = "test-hooks")]
+mod ext_packages;
+#[cfg(feature = "test-hooks")]
 mod ext_propose;
 #[cfg(feature = "test-hooks")]
 mod ext_provider_routes;

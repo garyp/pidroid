@@ -32,6 +32,7 @@ See [Examples Reference](#examples-reference) for working implementations.
 - [Quick Start](#quick-start)
 - [Extension Locations](#extension-locations)
 - [Available Imports](#available-imports)
+  - [npm packages](#npm-packages)
   - [Tool parameter schemas](#tool-parameter-schemas)
 - [Declaring a model provider](#declaring-a-model-provider)
 - [Declaring a secret](#declaring-a-secret)
@@ -100,7 +101,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid.toolViews` | How the app shows each tool's calls (see [Tool views](extension-ui.md#tool-views)) |
 | `pidroid.test` | Required: the relative path of the test entry, run in a sandbox before the install card, after PiDroid updates and before an older version is turned on (see [Testing](#testing)) |
 
-`description`, `type`, `exports` and `dependencies` are allowed and ignored. Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
+`description`, `type` and `exports` are allowed and ignored. `dependencies`, `peerDependencies` and `optionalDependencies` name [npm packages](#npm-packages). Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
 
 ## Available Imports
 
@@ -121,7 +122,8 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:ui` | `setSlot(slot, key, surface)` draws an A2UI surface in one of the app's UI slots (`status`, `statusLine`, `aboveComposer`, `belowComposer`); `updateSlot(slot, key, path, value)` changes its data; `ask(surface, opts, api, context)` asks the user from a tool. Commands, tap handlers and surfaces every conversation shows are fields of `definePiDroidExtension`. See [extension-ui.md](extension-ui.md) |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`); `toolResult` and `errorResult` make a tool's result of an op's value or `DeviceError` |
 | `pidroid:html` | Convert an HTML page to plain text |
-| `pidroid:files` | `resolvePath(path, cwd)`: the absolute path a tool's `path` argument names; `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
+| `node:path` | Node's posix path functions: `resolve`, `join`, `normalize`, `isAbsolute`, `relative`, `dirname`, `basename`, `extname`, `parse`, `format`, `sep`, `delimiter`, `posix`. `resolve(api.env.cwd, args.path)` is the absolute path a tool's `path` argument names. There is no process working directory: with no absolute argument `resolve` starts at `/`. `win32` has only `isAbsolute` |
+| `pidroid:files` | `envFs(env, context)`: the call's files as the `fs` object Node libraries take. Types `SearchEnv` (the search members of a tool's `api.env`, below), `GrepFileOptions`, `GrepFileResult` and `GrepFileLine` |
 | `pidroid:bytes` | `Inflater`: inflates a stream in pieces and says how much input it took; `Hasher`: SHA-1 and SHA-256 in pieces; `crc32(data, start?, end?, seed?)` |
 | `pidroid:time` | `resolve(local, zone?)`: the instant of a wall time in a zone; `now()`, `local(ms)`: the phone's date, time and time zone |
 | `pidroid:images` | `imageProcessor`: decodes, shrinks and converts images for the model, up to `MAX_IMAGE_BYTES` |
@@ -130,13 +132,13 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 | `pidroid:permissions` | `netRequest`, `fsRequest`, `fsFolderRequest`, `extRequest`: the requests an extension's computed `permissions` give (see [Computed requests](#computed-requests) and [Your own permissions](#your-own-permissions)) |
 
-`pidroid:time`, `resolvePath` (from `pidroid:files`) and the `DeviceError` export (from `pidroid:device`) may be replaced or removed in a later release; test a device error's `e.name` and `e.code` instead of using the export. Extensions that use these three may need updating then. `pidroid:bytes` stays and will only gain additions.
+`resolvePath` (from `pidroid:files`) is deprecated and will be removed in a later release: use `resolve(cwd, path)` from `node:path`. `pidroid:time` and the `DeviceError` export (from `pidroid:device`) may be replaced or removed in a later release too; test a device error's `e.name` and `e.code` instead of using the export. Extensions that use these three may need updating then. `pidroid:bytes` stays and will only gain additions.
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
-These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work; `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in or an unlisted package (`dependencies` are ignored, never installed).
+These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work, the [npm packages](#npm-packages) its `package.json` asks for can be imported, and `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in other than `node:path`, or a package that is not in the lock.
 
-There are no Node built-ins (`fs`, `path`, `child_process`, `process`, ...), no shell and no WebAssembly. Files go through the call's environment (`api.env`, or the upstream file tools), the network through the global `fetch`, and the device through the `pidroid:*` modules. Each extension gets its own instance of every `pidroid:*` module, tagged with its name for the audit log.
+There are no Node built-ins but `node:path` (no `fs`, `child_process`, `process`, ...), no shell and no WebAssembly. Files go through the call's environment (`api.env`, or the upstream file tools), the network through the global `fetch`, and the device through the `pidroid:*` modules. Each extension gets its own instance of every `pidroid:*` module, tagged with its name for the audit log.
 
 `pidroid:surface`:
 
@@ -200,21 +202,22 @@ if ("error" in converted) return { output: [{ type: "text", text: converted.erro
 `pidroid:files`:
 
 ```typescript
-import { envFs, resolvePath } from "pidroid:files";
+import { posix } from "node:path";
+import { envFs } from "pidroid:files";
 
-resolvePath("notes/a.txt", "/files"); // "/files/notes/a.txt"
+posix.resolve("/files", "notes/a.txt"); // "/files/notes/a.txt"
 
 // In a tool: the `fs` a library takes, over the call's own files.
 if (!api.env) return { output: [{ type: "text", text: "No files here." }], isError: true };
 const { promises } = envFs(api.env, context);
 try {
-  const text = await promises.readFile(resolvePath(args.path, api.env.cwd), "utf8");
+  const text = await promises.readFile(posix.resolve(api.env.cwd, args.path), "utf8");
 } catch (e) {
   if ((e as { code?: string }).code !== "ENOENT") throw e;
 }
 ```
 
-`resolvePath(path, cwd)` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which `resolvePath` does not. It reads nothing, so computed `permissions` can use it.
+`posix.resolve(cwd, path)` of `node:path` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which it does not. It reads nothing, so computed `permissions` can use it.
 
 `envFs(env, context)` returns `{ promises }` with `open`, `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, `ENOSPC`, ...). Where it differs from Node:
 
@@ -344,6 +347,26 @@ const res = await fetch(url, { method: "PUT", body, duplex: "half", signal: cont
 - Such a body is sent once. A redirect after it fails, except a 303, which asks for a `GET`; and it cannot go to an MCP server's address.
 - `fetch` also takes a stream without `duplex`, where the standard throws. That one is read whole before it is sent, so it is held in memory, and one over 32 MiB fails.
 - A request ends after a minute in which nothing moves: the server takes no more of the body, or does not start its answer. How long the whole body takes does not matter.
+
+### npm packages
+
+An extension can use packages from the npm registry. List them in `dependencies` and put the lock npm writes, `package-lock.json` with `lockfileVersion` 3, beside `package.json` (`npm install` writes it; `npm install --package-lock-only` writes it without downloading the packages). The lock is what is installed: nothing is resolved on the phone, so a `package.json` that asks for packages without a lock, or with a lock made from other `dependencies`, is refused. You have no shell to run npm: take the lock from the extension's repository or from the user, and never write one by hand, since it holds each package file's hash.
+
+```json
+{
+  "name": "greeter",
+  "version": "1.0.0",
+  "dependencies": { "yaml": "2.9.1" },
+  "peerDependencies": { "@earendil-works/pi-schema": "*" },
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
+}
+```
+
+- The packages in the table above are PiDroid's own: put them in `peerDependencies`. They are never downloaded or bundled, and the card warns when a version range does not match PiDroid's.
+- The install card lists the packages. After the user allows it, PiDroid downloads them from `https://registry.npmjs.org` only, checks each against the lock's hash, and builds them with the extension. Install scripts never run, `devDependencies` are not installed, and `file:`, `git`, `http:`, `link:` and `workspace:` dependencies are refused.
+- If a package still has to be downloaded, the tests run after the user allows the install, and nothing is installed if they fail.
+- A package runs as part of the extension, with its permissions and no more. It can import other packages of the lock, PiDroid's own, and these Node modules: `child_process`, `crypto`, `fs`, `os`, `path`, `process`, `readline`, `stream` and `util`, most of which are stand-ins that do little or throw. It cannot import any other Node module or `pidroid:*`, and has no native addons or WebAssembly. The `pidroid:*` rule is not a security rule, since a package already has the extension's permissions: no package needs those modules yet, and allowing them later breaks nothing. Your own code can import only `node:path` of the Node modules.
+- A build needs memory in proportion to the size of the packages. If the phone has too little free, the install says so with both numbers and can be tried again.
 
 ### Tool parameter schemas
 

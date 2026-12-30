@@ -42,7 +42,10 @@
 //!                                 device's own; `js/cache/` is never exported
 //! <root>/packages/                  the package store (crate::jsbuild::packages::PackageStore):
 //!                                 `downloaded/<sha512 hex>/{pkg.tgz,meta.json,files/}` and
-//!                                 `staging/`, emptied when the store is opened; not exported
+//!                                 `staging/`, emptied when the store is opened; not exported.
+//!                                 `incoming/<sha512 hex>.tgz`: compressed files a restore brought,
+//!                                 stored when first needed. A backup holds, as
+//!                                 `packages/<hex>.tgz`, those installed extensions are built with
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -51,6 +54,11 @@
 //! <root>/diff-guard/<sha256>      a marker of a diff comparison under way (crate::review::diff); one left behind
 //!                                 keeps that pair from being compared unasked; cleared by a new build of the app,
 //!                                 not exported
+//! <root>/ext-builds/<name>/<version>/
+//!                                 an extension built with its packages (crate::ext::bundle);
+//!                                 derived, not exported
+//! <root>/build-memory.json         what the memory-limited package builds needed and got
+//!                                 (crate::jsbuild::packages::recorded_builds); not exported
 //! <root>/backups/pre-durable-<v>/harness.db
 //!                                 harness.db as it was before Pi Durable <v> first opened it
 //!                                 (crate::backup); one generation, never exported, emptied by a
@@ -80,6 +88,8 @@
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
 //! | Package store entry | `packages/downloaded/<hex>/meta.json` (`format`) | [`crate::jsbuild::packages::STORE_FORMAT`] |
+//! | Extension build | `ext-builds/<name>/<version>/build.json` (`format`) | 1 ([`crate::ext::bundle`]); another is built again |
+//! | Build memory record | `build-memory.json` (`format`), never in a backup | 1 ([`crate::jsbuild::packages::recorded_builds`]); another is read as empty |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! `db/models.db` has no version: an entry the runtime cannot read counts as absent and is fetched
@@ -117,12 +127,13 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [(&str, &str); 10] = [
+pub(crate) const SWAPPED: [(&str, &str); 11] = [
     ("db", "db"),
     ("policy", "policy"),
     ("config", "config"),
     ("vfs/files", "vfs/files"),
     ("vfs/extensions", "vfs/extensions"),
+    ("packages/incoming", "packages-incoming"),
     ("vfs/workspace", "vfs/workspace"),
     ("vfs/inbox", "vfs/inbox"),
     ("js/overlay", "js/overlay"),
@@ -282,6 +293,12 @@ impl DataDir {
     /// [`DataDir::open`].
     pub fn backups_dir(&self) -> PathBuf {
         crate::backup::backups_dir(&self.root)
+    }
+
+    /// The builds of the extensions that run with packages ([`crate::ext::bundle`]); derived, made again when gone,
+    /// and created when the first is made.
+    pub fn ext_builds_dir(&self) -> PathBuf {
+        self.root.join("ext-builds")
     }
 
     /// The package store.

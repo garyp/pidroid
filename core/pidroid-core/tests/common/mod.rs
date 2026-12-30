@@ -53,6 +53,7 @@ pub fn as_2_5_0(policy: &Path) {
                      input_json = json_set(a.surface_json, '$.atMs', a.created_ms), input_seq = a.seq
                  FROM asks a WHERE a.kind = 'dialog' AND a.task_id = ext_runs.task_id;
              DROP TABLE asks;
+             ALTER TABLE extensions DROP COLUMN bundled;
              PRAGMA user_version = 18;",
         )
         .unwrap();

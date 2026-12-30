@@ -22,7 +22,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { errorResult, notify, open, share, toolResult } from "pidroid:device";
 import { definePiDroidExtension } from "pidroid:extension";
-import { resolvePath } from "pidroid:files";
+import { posix } from "node:path";
 import type { Declarations } from "pidroid:permissions";
 
 type ShareArgs = { path: string } | { text: string; title?: string };
@@ -34,7 +34,7 @@ type ShareArgs = { path: string } | { text: string; title?: string };
 export function shareArgs(args: JsonObject, cwd: string): ShareArgs | undefined {
   const { path, text, title } = args;
   if (typeof path === "string" && text === undefined && title === undefined) {
-    return { path: resolvePath(path, cwd) };
+    return { path: posix.resolve(cwd, path) };
   }
   if (typeof text === "string" && path === undefined) {
     return typeof title === "string" ? { text, title } : { text };

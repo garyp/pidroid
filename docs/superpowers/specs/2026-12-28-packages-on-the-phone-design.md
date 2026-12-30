@@ -499,7 +499,7 @@ the first version of this section; what changed is listed at the end.
      also counts what threads and allocators only reserve (`docs/agent-memory/rlimit-as-threads.md`). Say which
      Android versions get which.
    - Before starting, estimate the need from the set's size (about 48 bytes for each input byte, to be confirmed on
-     a phone) and compare it with the limit. If it cannot fit, say so at once with both numbers, which is the
+     a phone) (measured since on real packages: the estimate is 28 bytes for each input byte, `docs/superpowers/spikes/2026-12-29-bundle-memory.md`, "Real packages") and compare it with the limit. If it cannot fit, say so at once with both numbers, which is the
      product manager's condition, and do not start.
    - A bundle that starts from a user's Install runs under the foreground service, so that leaving the app does not
      expose the runtime to being killed with it.
@@ -554,3 +554,27 @@ per entry, no-progress and Stop); the reserve and the no-progress time named as 
 reserve rechecked while writing; the converter's caps kept until both directions stream and the measurements are
 in, because the app process holds the data whole today; the 256-module point withdrawn; the frames attributed to
 the runtime protocol; the 32 MiB bundle limit named.
+
+## Amendment, 2026-12-30: where the design does not hold
+
+From the plan for building an extension from its lock (`docs/superpowers/plans/2026-12-30-npm-loader.md`) and the
+architect's review of it. It wins over the sections it names.
+
+1. **4.2 and 5.1, built and tested after Allow.** Today's review refuses a failing suite before there is a card. With
+   packages that is only possible when every package is already stored, and then the tests run at proposal time.
+   Otherwise they run after Allow, before anything is placed, and the card says so.
+2. **5.1, sizes before Allow.** A size needs the network and the permission that only the look-up asks for. Until the
+   look-up exists the card gives exact sizes for stored packages and says the rest is not known, so requirement 3 is
+   not met and building from a lock does not ship without the look-up.
+3. **5.1, install as an ordinary apply.** Applying a review holds the agent's slot and has no progress and no Stop. An
+   install that downloads needs both: it prepares outside the slot, and Stop is a call of its own, not an answer.
+4. **Foreground service.** Nothing gives core work the foreground service, since the wake plan follows the agent only.
+   The core gains holds that work the user started may take.
+5. **A built file has a ceiling** of one runtime frame (16 MiB) and the engine's heap. The limits amendment removes the
+   32 MiB output cap without naming either. The frame ceiling is temporary: pid-08ul loads a built file in pieces.
+6. **5.6, old versions keep loading.** A lock among a version's files does not say the version was built with it, so
+   whether a version is bundled is stored.
+7. **5.6, no storage migration.** That stored flag is a column in `policy.db`, migrated from 2.5.0.
+8. **Owner decision 39.** Extensions import `node:path`; `resolvePath` stays as a deprecated alias until the app can
+   tell the user which installed extensions import it (pid-b9l1).
+

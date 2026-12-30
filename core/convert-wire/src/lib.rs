@@ -22,7 +22,9 @@
 //!   then [`UnpackRecord::Done`] or [`UnpackRecord::Refused`], then [`COMPLETE`]. It is read
 //!   as it is made, so neither side holds a package.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::path::Path;
 
 use pidroid_bundle::{BuildOutput, ChunkReport};
 
@@ -650,10 +652,21 @@ pub fn encode_bundle(outcome: &Result<BuildOutput, String>) -> Vec<u8> {
                 }
             }
             put_strs(&mut out, &b.inputs);
+            // The converter's peak memory, which [`set_peak`] states.
+            out.extend_from_slice(&0u64.to_le_bytes());
         }
     }
     out.push(COMPLETE);
     out
+}
+
+/// States in [`encode_bundle`]'s output how much the converter's memory grew by; an output that holds no build is left
+/// as it is.
+pub fn set_peak(wire: &mut [u8], bytes: u64) {
+    let length = wire.len();
+    if wire.first() == Some(&BUNDLED) && length >= 10 {
+        wire[length - 9..length - 1].copy_from_slice(&bytes.to_le_bytes());
+    }
 }
 
 /// The most bytes [`decode_bundle`] reads for at most `max_out` bytes of output.
@@ -855,6 +868,7 @@ pub fn decode_bundle(
                 });
             }
             let inputs = r.strings()?;
+            r.u64()?;
             if !r.0.is_empty() {
                 return Err(WireError::Invalid("bytes after the bundle".into()));
             }
@@ -871,9 +885,306 @@ pub fn decode_bundle(
     }
 }
 
+/// Why [`decode_bundle_to_dir`] did not write a build.
+#[derive(Debug)]
+pub enum DecodeError {
+    Wire(WireError),
+    /// An output file over the most one may be.
+    TooLarge {
+        name: String,
+        bytes: u64,
+    },
+    Io(io::Error),
+}
+
+/// Reads [`encode_bundle`]'s output from `wire` into the empty folder `dir`, writing each output file as it comes, so
+/// that nothing but a piece of one is held: the build's file names, the entry first, with the converter's stated peak
+/// memory ([`set_peak`]; 0 where none was), or the build's error text. A file
+/// may be at most `max_file` bytes, and its name must be one `.mjs` file of `dir`. The report and the inputs are
+/// read past. The folder holds the build only when this returns its names; on any failure the caller removes it.
+pub fn decode_bundle_to_dir(
+    wire: &mut impl Read,
+    dir: &Path,
+    max_file: u64,
+) -> Result<Result<(Vec<String>, u64), String>, DecodeError> {
+    let mut wire = Stream(wire);
+    match wire.u8()? {
+        BUNDLED => {}
+        status @ (REFUSED | NOT_RUN) => {
+            let text = wire.text()?;
+            return match status {
+                REFUSED => Ok(Err(text)),
+                _ => Err(DecodeError::Wire(WireError::NotRun(text))),
+            };
+        }
+        _ => return Err(invalid("unknown bundle outcome")),
+    }
+    let mut names = Vec::new();
+    names.push(wire.file(dir, max_file)?);
+    for _ in 0..wire.u32()? {
+        names.push(wire.file(dir, max_file)?);
+    }
+    // The report: a name, two lists of names, an entry point, and the modules with their sizes.
+    for _ in 0..wire.u32()? {
+        wire.skip_string()?;
+        wire.skip_strings()?;
+        wire.skip_strings()?;
+        match wire.u8()? {
+            0 => {}
+            1 => wire.skip_string()?,
+            _ => return Err(invalid("bad bundle report")),
+        }
+        for _ in 0..wire.u32()? {
+            wire.skip_string()?;
+            wire.skip(8)?;
+        }
+    }
+    wire.skip_strings()?;
+    let mut peak = [0; 8];
+    wire.fill(&mut peak)?;
+    if wire.u8()? != COMPLETE {
+        return Err(invalid("bytes after the bundle"));
+    }
+    match wire.0.read(&mut [0]).map_err(DecodeError::Io)? {
+        0 => Ok(Ok((names, u64::from_le_bytes(peak)))),
+        _ => Err(invalid("bytes after the bundle")),
+    }
+}
+
+fn invalid(why: &str) -> DecodeError {
+    DecodeError::Wire(WireError::Invalid(why.into()))
+}
+
+/// Whether `name` is one `.mjs` file of a folder.
+fn output_name(name: &str) -> bool {
+    name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0'])
+        && name.ends_with(".mjs")
+}
+
+/// A bundle's bytes as they arrive: they end only where the converter stopped.
+struct Stream<'a, R>(&'a mut R);
+
+impl<R: Read> Stream<'_, R> {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), DecodeError> {
+        self.0.read_exact(buf).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => DecodeError::Wire(WireError::Incomplete),
+            _ => DecodeError::Io(e),
+        })
+    }
+
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        let mut b = [0];
+        self.fill(&mut b)?;
+        Ok(b[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        let mut b = [0; 4];
+        self.fill(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    /// Passes the next `bytes` bytes to `to`, a piece at a time.
+    fn pass(
+        &mut self,
+        mut bytes: u64,
+        mut to: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), DecodeError> {
+        let mut piece = [0; 8 << 10];
+        while bytes > 0 {
+            let n = bytes.min(piece.len() as u64) as usize;
+            self.fill(&mut piece[..n])?;
+            to(&piece[..n]).map_err(DecodeError::Io)?;
+            bytes -= n as u64;
+        }
+        Ok(())
+    }
+
+    fn skip(&mut self, bytes: u64) -> Result<(), DecodeError> {
+        self.pass(bytes, |_| Ok(()))
+    }
+
+    fn skip_string(&mut self) -> Result<(), DecodeError> {
+        let n = self.u32()?;
+        self.skip(n.into())
+    }
+
+    fn skip_strings(&mut self) -> Result<(), DecodeError> {
+        for _ in 0..self.u32()? {
+            self.skip_string()?;
+        }
+        Ok(())
+    }
+
+    /// A name and its source, written to a new file of `dir`.
+    fn file(&mut self, dir: &Path, max_file: u64) -> Result<String, DecodeError> {
+        let length = self.u32()? as usize;
+        if length > 255 {
+            return Err(invalid("an output's name is too long"));
+        }
+        let mut name = vec![0; length];
+        self.fill(&mut name)?;
+        let name = String::from_utf8(name).map_err(|_| invalid("an output's name is not text"))?;
+        if !output_name(&name) {
+            return Err(invalid("an output's name is not a file of the build"));
+        }
+        let bytes = u64::from(self.u32()?);
+        if bytes > max_file {
+            return Err(DecodeError::TooLarge { name, bytes });
+        }
+        let mut file = File::create_new(dir.join(&name)).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => invalid("an output is listed twice"),
+            _ => DecodeError::Io(e),
+        })?;
+        self.pass(bytes, |piece| file.write_all(piece))?;
+        Ok(name)
+    }
+
+    /// The text of a refusal, up to the closing [`COMPLETE`]: the first 64 KiB of it.
+    fn text(&mut self) -> Result<String, DecodeError> {
+        const KEPT: usize = 64 << 10;
+        let mut piece = [0; 8 << 10];
+        let (mut text, mut length, mut last) = (Vec::new(), 0, 0);
+        loop {
+            let n = match self.0.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(DecodeError::Io(e)),
+            };
+            text.extend_from_slice(&piece[..n.min(KEPT - text.len())]);
+            length += n;
+            last = piece[n - 1];
+        }
+        if length == 0 || last != COMPLETE {
+            return Err(DecodeError::Wire(WireError::Incomplete));
+        }
+        if text.len() == length {
+            text.pop();
+        }
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(chunks: &[(&str, &str)]) -> BuildOutput {
+        BuildOutput {
+            entry: "e0.mjs".into(),
+            entry_source: b"the entry".to_vec(),
+            chunks: chunks
+                .iter()
+                .map(|(n, c)| (n.to_string(), c.as_bytes().to_vec()))
+                .collect(),
+            report: vec![ChunkReport {
+                name: "e0.mjs".into(),
+                imports: vec!["test.mjs".into()],
+                dynamic_imports: vec![],
+                entry_point: Some("ext/index.ts".into()),
+                modules: vec![("ext/index.ts".into(), 9)],
+            }],
+            inputs: vec!["ext/index.ts".into()],
+        }
+    }
+
+    fn to_dir(
+        wire: &[u8],
+        max_file: u64,
+    ) -> (
+        tempfile::TempDir,
+        Result<Result<(Vec<String>, u64), String>, DecodeError>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let got = decode_bundle_to_dir(&mut &wire[..], dir.path(), max_file);
+        (dir, got)
+    }
+
+    #[test]
+    fn a_build_is_written_file_by_file() {
+        let wire = encode_bundle(&Ok(build(&[("test.mjs", "the test")])));
+        let (dir, got) = to_dir(&wire, 100);
+        let (names, peak) = got.unwrap().unwrap();
+        assert_eq!((names, peak), (vec!["e0.mjs".into(), "test.mjs".into()], 0));
+        let read = |n: &str| std::fs::read(dir.path().join(n)).unwrap();
+        assert_eq!(read("e0.mjs"), b"the entry");
+        assert_eq!(read("test.mjs"), b"the test");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_build_states_the_converters_peak_memory() {
+        let mut wire = encode_bundle(&Ok(build(&[])));
+        set_peak(&mut wire, 123);
+        assert_eq!(to_dir(&wire, 100).1.unwrap().unwrap().1, 123);
+        assert!(decode_bundle(wire, 1000).is_ok());
+        let mut refused = encode_bundle(&Err("no, and no again".into()));
+        let before = refused.clone();
+        set_peak(&mut refused, 123);
+        assert_eq!(refused, before);
+    }
+
+    #[test]
+    fn a_refusal_gives_its_text_and_a_converter_that_did_not_run_says_why() {
+        let (_dir, got) = to_dir(&encode_bundle(&Err("it does not build".into())), 100);
+        assert_eq!(got.unwrap().unwrap_err(), "it does not build");
+        let (_dir, got) = to_dir(&encode_not_run("no limit"), 100);
+        assert!(
+            matches!(&got, Err(DecodeError::Wire(WireError::NotRun(w))) if w == "no limit"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_output_file_is_refused() {
+        for name in [
+            "../x.mjs", "a/b.mjs", "x.js", ".mjs", ".x.mjs", "a\\b.mjs", "a\0b.mjs", "e0.mjs",
+        ] {
+            let (dir, got) = to_dir(&encode_bundle(&Ok(build(&[(name, "x")]))), 100);
+            assert!(
+                matches!(got, Err(DecodeError::Wire(WireError::Invalid(_)))),
+                "{name:?}: {got:?}"
+            );
+            assert!(!dir.path().parent().unwrap().join("x.mjs").exists());
+        }
+        let long = format!("{}.mjs", "a".repeat(300));
+        let (_dir, got) = to_dir(&encode_bundle(&Ok(build(&[(&long, "x")]))), 100);
+        assert!(got.is_err());
+    }
+
+    #[test]
+    fn a_cut_output_is_incomplete() {
+        let wire = encode_bundle(&Ok(build(&[("test.mjs", "the test")])));
+        for end in 0..wire.len() {
+            let (_dir, got) = to_dir(&wire[..end], 100);
+            assert!(
+                matches!(got, Err(DecodeError::Wire(WireError::Incomplete))),
+                "{end}: {got:?}"
+            );
+        }
+        let mut long = wire.clone();
+        long.push(0);
+        let (_dir, got) = to_dir(&long, 100);
+        assert!(got.is_err(), "bytes after the end: {got:?}");
+        let refusal = encode_bundle(&Err("no".into()));
+        let (_dir, got) = to_dir(&refusal[..refusal.len() - 1], 100);
+        assert!(got.is_err(), "{got:?}");
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_with_its_size() {
+        let wire = encode_bundle(&Ok(build(&[("test.mjs", "0123456789abcdef")])));
+        let (_dir, got) = to_dir(&wire, 15);
+        assert!(
+            matches!(&got, Err(DecodeError::TooLarge { name, bytes: 16 }) if name == "test.mjs"),
+            "{got:?}"
+        );
+        let (_dir, got) = to_dir(&wire, 16);
+        assert!(got.is_ok(), "{got:?}");
+    }
 
     #[test]
     fn ops_roundtrip() {

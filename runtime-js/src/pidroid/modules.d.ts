@@ -72,6 +72,15 @@ declare module "pidroid:files" {
   export type GrepFileResult = import("../vfs-env.ts").GrepFileResult;
   export type SearchEnv = import("../vfs-env.ts").SearchEnv;
 }
+declare module "node:path" {
+  const path: typeof import("../node-shims/path.ts").default;
+  export default path;
+  export const posix: typeof import("../node-shims/path.ts").posix;
+}
+declare module "path-browserify" {
+  const path: unknown;
+  export default path;
+}
 declare module "pidroid:time" {
   type Time = ReturnType<typeof import("./time.ts").bind>;
   export const ext: Time["ext"];

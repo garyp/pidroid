@@ -140,7 +140,9 @@ pub(super) fn swaps(parts: &Parts) -> Vec<(&'static str, &'static str)> {
         .into_iter()
         .filter(|(rel, _)| match *rel {
             "db" | "vfs/inbox" => has(Part::Conversations),
-            "vfs/extensions" | "js/overlay" | "js/git" => has(Part::Extensions),
+            "vfs/extensions" | "packages/incoming" | "js/overlay" | "js/git" => {
+                has(Part::Extensions)
+            }
             "vfs/files" | "vfs/workspace" => has(Part::Files),
             "vfs/files/skills" => has(Part::Skills) && !has(Part::Files),
             // `policy` and `config` hold several parts: composed, then swapped whole.
@@ -437,7 +439,7 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         take(
             "extensions",
             "name, version, digest, manifest_json, installed_ms, seq, active, load_error, \
-             tests_stamp",
+             tests_stamp, bundled",
             "true",
         )?;
         take(

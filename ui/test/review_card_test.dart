@@ -544,6 +544,102 @@ void main() {
     expect(gateway.answers.single.review?.cardDigest, 'rebuilt');
   });
 
+  UiReviewSection packages() => UiReviewSection(
+    key: 'packages',
+    title: 'Packages',
+    lines: [
+      reviewLine('lib 1.0.0'),
+      reviewLine('and 2 more they need'),
+      reviewLine('Made for x ^2, PiDroid has 1.0.0.'),
+    ],
+    folded: [reviewLine('dep-a 1.0.0'), reviewLine('dep-b 2.0.0')],
+    foldedAt: 1,
+  );
+
+  testWidgets('the_other_packages_open_on_a_tap', (tester) async {
+    await pumpCard(tester, updateProposal(packages: packages()), FakeGateway());
+    // What the user has to see needs no tap.
+    expect(
+      inCard(find.text('Made for x ^2, PiDroid has 1.0.0.')),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('dep-a 1.0.0')), findsNothing);
+    expect(inCard(find.text('and 2 more they need')), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Show all packages'));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('dep-a 1.0.0')), findsOneWidget);
+    expect(inCard(find.text('dep-b 2.0.0')), findsOneWidget);
+    // The list takes the place of the line that stood for it, under the package that was asked for.
+    expect(inCard(find.text('and 2 more they need')), findsNothing);
+    double top(String text) => tester.getTopLeft(inCard(find.text(text))).dy;
+    expect(top('dep-a 1.0.0'), greaterThan(top('lib 1.0.0')));
+    expect(
+      top('dep-b 2.0.0'),
+      lessThan(top('Made for x ^2, PiDroid has 1.0.0.')),
+    );
+  });
+
+  testWidgets('an_install_under_way_shows_progress_and_stops', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(
+      tester,
+      updateProposal(
+        applying: true,
+        progress: 'Downloading 2 of 5: yaml@2.9.1',
+        canStop: true,
+      ),
+      gateway,
+    );
+    expect(inCard(find.text('Downloading 2 of 5: yaml@2.9.1')), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Dismiss'), findsNothing);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['stopReview(prop_1)']);
+  });
+
+  testWidgets('progress_does_not_disarm_stop', (tester) async {
+    final gateway = FakeGateway();
+    UiReview at(String progress) =>
+        updateProposal(applying: true, progress: progress, canStop: true);
+    await pumpCard(tester, at('Downloading 1 of 2: a@1.0.0'), gateway);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(colorSchemeSeed: Colors.indigo),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: ReviewCard(
+              review: at('Downloading 2 of 2: b@1.0.0'),
+              gateway: gateway,
+              host: FakeHost(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Stop'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['stopReview(prop_1)']);
+  });
+
+  testWidgets('an_install_past_stopping_offers_no_stop', (tester) async {
+    await pumpCard(
+      tester,
+      updateProposal(applying: true, progress: 'Installing'),
+      FakeGateway(),
+    );
+    expect(find.widgetWithText(OutlinedButton, 'Stop'), findsNothing);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Dismiss'),
+          )
+          .onPressed,
+      isNull,
+    );
+  });
+
   testWidgets('a_source_card_shows_what_rust_wrote', (tester) async {
     await pumpCard(tester, sourceReview(), FakeGateway());
     expect(inCard(find.text('Change PiDroid itself?')), findsOneWidget);

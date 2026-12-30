@@ -1,5 +1,6 @@
-//! Adding a lock's packages to the store, over a mock registry and the real converter child.
+//! Adding a lock's packages to the store and building with them, over a mock registry and the real converter child.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,16 +9,19 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use flate2::{write::GzEncoder, Compression};
+use pidroid_bundle::{BuildRequest, Tree};
 use pidroid_core::broker::capability::Defaults;
 use pidroid_core::broker::{Broker, SystemClock};
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
 use pidroid_core::egress::{Egress, EgressConfig};
 use pidroid_core::jsbuild::packages::{
-    add, tarball_url, CheckedEntry, FetchEnv, LockEntry, PackageError, PackageStore, Progress,
-    Reason, REGISTRY,
+    add, build, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock, LockEntry,
+    PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
+use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
+use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
 use tar::EntryType;
 use test_support::{MockRegistry, Served};
@@ -25,11 +29,11 @@ use test_support::{MockRegistry, Served};
 const CHILD: &str = env!("CARGO_BIN_EXE_pidroid-convert");
 
 /// A tarball being built, entry names put in the headers as they are.
-struct Tgz(tar::Builder<GzEncoder<Vec<u8>>>);
+pub(crate) struct Tgz(tar::Builder<GzEncoder<Vec<u8>>>);
 
 impl Tgz {
     /// One holding the `package.json` of `name` at `version` 1.0.0.
-    fn of(name: &str) -> Self {
+    pub(crate) fn of(name: &str) -> Self {
         let gz = GzEncoder::new(Vec::new(), Compression::fast());
         let manifest = format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
         Self(tar::Builder::new(gz)).file("package/package.json", manifest.as_bytes())
@@ -46,17 +50,17 @@ impl Tgz {
         self
     }
 
-    fn file(self, path: &str, data: &[u8]) -> Self {
+    pub(crate) fn file(self, path: &str, data: &[u8]) -> Self {
         self.entry(EntryType::Regular, path, data.len() as u64, data)
     }
 
-    fn build(self) -> Vec<u8> {
+    pub(crate) fn build(self) -> Vec<u8> {
         self.0.into_inner().unwrap().finish().unwrap()
     }
 }
 
 /// The checked lock entry of `name` 1.0.0 whose tarball is `bytes`.
-fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
+pub(crate) fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
     let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
     LockEntry {
         name: name.into(),
@@ -66,6 +70,31 @@ fn entry(name: &str, bytes: &[u8]) -> CheckedEntry {
     }
     .check()
     .unwrap()
+}
+
+/// Stores `packages` (each 1.0.0) in the store of data directory `dir`, over a mock registry that is stopped when this
+/// returns: whatever is done with them afterwards reaches no registry.
+pub(crate) async fn store_in(dir: &Path, packages: &[(&str, &[u8])]) {
+    let mock = registry(packages).await;
+    let policy_dir = tempfile::tempdir().unwrap();
+    let policy = PolicyStore::open(&policy_dir.path().join("policy.db")).unwrap();
+    let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
+    let egress = Arc::new(Egress::new(EgressConfig {
+        origin_rewrites: vec![(REGISTRY.into(), mock.origin())],
+        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker.clone())
+    }));
+    let env = FetchEnv {
+        broker,
+        fetch: egress.private_fetch(),
+        converter: Arc::new(ChildRunner::new(CHILD)),
+    };
+    let store =
+        Arc::new(PackageStore::open(dir.join("packages"), None, DiskSpace::default()).unwrap());
+    let entries: Vec<CheckedEntry> = packages
+        .iter()
+        .map(|(name, bytes)| entry(name, bytes))
+        .collect();
+    add(&store, &env, &entries, &|_| {}).await.unwrap();
 }
 
 /// The registry's path of `name` 1.0.0.
@@ -127,7 +156,7 @@ impl Fixture {
     }
 }
 
-async fn registry(files: &[(&str, &[u8])]) -> MockRegistry {
+pub(crate) async fn registry(files: &[(&str, &[u8])]) -> MockRegistry {
     let served = files
         .iter()
         .map(|(name, bytes)| (at(name), Served::Ok(bytes.to_vec())))
@@ -516,4 +545,367 @@ fn an_unpack_that_would_hold_too_much_ends_its_converter() {
     };
     assert!(unpacks(8 << 20));
     assert!(!unpacks(384 << 20));
+}
+
+/// The installed base (`runtime-js/dist/base`).
+fn base() -> Tree {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/base");
+    Tree::from_dir(&root, None).expect("runtime-js is built (npm run build)")
+}
+
+/// An extension with `source` as its `index.ts`, locked to `packages` (each 1.0.0, a dependency).
+struct Extension {
+    files: BTreeMap<String, Vec<u8>>,
+    lock: Lock,
+}
+
+impl Extension {
+    fn new(source: &str, packages: &[(&str, &[u8])]) -> Self {
+        let dependencies: serde_json::Map<String, Value> = packages
+            .iter()
+            .map(|(name, _)| (name.to_string(), json!("1.0.0")))
+            .collect();
+        let manifest = json!({"dependencies": dependencies}).to_string();
+        let mut locked = serde_json::Map::new();
+        locked.insert("".into(), json!({"dependencies": dependencies}));
+        for (name, bytes) in packages {
+            let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
+            locked.insert(
+                format!("node_modules/{name}"),
+                json!({"version": "1.0.0", "resolved": tarball_url(name, "1.0.0"), "integrity": format!("sha512-{digest}")}),
+            );
+        }
+        let lock = json!({"lockfileVersion": 3, "packages": locked}).to_string();
+        let declared = Declared::parse(manifest.as_bytes()).unwrap();
+        Self {
+            files: [
+                ("index.ts".to_string(), source.as_bytes().to_vec()),
+                ("package.json".to_string(), manifest.into_bytes()),
+            ]
+            .into(),
+            lock: Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap(),
+        }
+    }
+
+    /// Builds into a new folder: the folder and the names of the built files.
+    fn build(
+        &self,
+        fixture: &Fixture,
+        converter: &dyn Converter,
+    ) -> Result<(tempfile::TempDir, Vec<String>), PackagesBuildError> {
+        let (out, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let consumer = Consumer {
+            files: &self.files,
+            request: BuildRequest {
+                entries: vec!["index.ts".into()],
+                test: None,
+                shared: [(
+                    "node:path".to_string(),
+                    vec!["default".to_string(), "join".into()],
+                )]
+                .into(),
+            },
+            lock: &self.lock,
+        };
+        let names = build(
+            &fixture.store,
+            &base(),
+            converter,
+            &consumer,
+            out.path(),
+            &AtomicBool::new(false),
+            data.path(),
+        )?;
+        Ok((out, names))
+    }
+}
+
+fn library(source: &str) -> Vec<u8> {
+    Tgz::of("lib")
+        .file("package/index.js", source.as_bytes())
+        .build()
+}
+
+/// A fixture whose store holds `lib`.
+async fn stored(lib: &[u8]) -> Fixture {
+    let mock = registry(&[("lib", lib)]).await;
+    let fixture = Fixture::new(&mock);
+    fixture.add(&[entry("lib", lib)]).await.unwrap();
+    fixture
+}
+
+/// The desktop child, keeping the input of its last build.
+struct Keeping {
+    child: ChildRunner,
+    input: Arc<Mutex<Vec<u8>>>,
+}
+
+struct Tee {
+    inner: Box<dyn Read + Send>,
+    into: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Read for Tee {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.into.lock().unwrap().extend_from_slice(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl Converter for Keeping {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        self.child.run(op, input, read_limit, timeout)
+    }
+
+    fn open(
+        &self,
+        op: Op,
+        input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        let into = self.input.clone();
+        self.child
+            .open(op, Box::new(Tee { inner: input, into }), stall)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_is_built_with_its_package_from_the_store() {
+    let lib = Tgz::of("lib")
+        .file(
+            "package/index.js",
+            b"export const greeting = 'from the package';",
+        )
+        .file(
+            "package/index.d.ts",
+            b"export declare const greeting: string;",
+        )
+        .file("package/index.d.mts", b"")
+        .file("package/index.d.cts", b"")
+        .file("package/index.js.map", b"{}")
+        .file("package/README.md", b"# lib")
+        .build();
+    let fixture = stored(&lib).await;
+    let extension = Extension::new(
+        "import { greeting } from 'lib';\nexport const E = greeting;\n",
+        &[("lib", &lib)],
+    );
+    let converter = Keeping {
+        child: ChildRunner::new(CHILD),
+        input: Arc::default(),
+    };
+    let (out, names) = extension.build(&fixture, &converter).unwrap();
+    assert_eq!(names, ["e0.mjs"]);
+    let built = std::fs::read_to_string(out.path().join("e0.mjs")).unwrap();
+    assert!(built.contains("from the package"), "{built}");
+
+    let input = converter.input.lock().unwrap();
+    let mut archive = tar::Archive::new(&input[..]);
+    let paths: Vec<String> = archive
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let of_lib: Vec<&str> = paths
+        .iter()
+        .filter_map(|p| p.strip_prefix("ext/node_modules/lib/"))
+        .collect();
+    assert_eq!(of_lib, ["index.js", "package.json"]);
+    fixture.holds_only(1);
+}
+
+/// Every Node shim a package may be given is in what the build takes from the base.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_may_import_every_shim() {
+    let config: Value = serde_json::from_slice(&base().files["build-config.json"]).unwrap();
+    let specs: Vec<&String> = config["shims"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|s| *s != "pako")
+        .collect();
+    assert!(specs.len() > 10, "{specs:?}");
+    let source: String = specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("import * as m{i} from '{s}';\n"))
+        .chain([format!(
+            "export const all = [{}];\n",
+            (0..specs.len())
+                .map(|i| format!("m{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )])
+        .collect();
+    let lib = library(&source);
+    let fixture = stored(&lib).await;
+    let extension = Extension::new(
+        "import { all } from 'lib';\nexport const E = all;\n",
+        &[("lib", &lib)],
+    );
+    extension.build(&fixture, &ChildRunner::new(CHILD)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_is_not_stored_is_named() {
+    let lib = library("export default 1;");
+    let fixture = Fixture::new(&registry(&[]).await);
+    let extension = Extension::new("export const E = 1;\n", &[("lib", &lib)]);
+    let e = extension
+        .build(&fixture, &ChildRunner::new(CHILD))
+        .unwrap_err();
+    assert_eq!(e, PackagesBuildError::Missing("lib@1.0.0".into()));
+    fixture.holds_only(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_does_not_fit_in_memory_gives_both_numbers() {
+    let lib = library("export default 1;");
+    let fixture = stored(&lib).await;
+    let extension = Extension::new("export const E = 1;\n", &[("lib", &lib)]);
+    let converter = ChildRunner::new(CHILD).with_free_memory(1_000_000);
+    let e = extension.build(&fixture, &converter).unwrap_err();
+    assert!(
+        matches!(e, PackagesBuildError::Memory { needed, free: 1_000_000, started: false } if needed > 1_000_000),
+        "{e:?}"
+    );
+    let text = e.to_string();
+    assert!(
+        text.starts_with("Its packages need about ")
+            && text.ends_with(" MB of memory to build, and 1 MB is free."),
+        "{text}"
+    );
+    fixture.holds_only(1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_build_and_a_file_too_large_to_load_leave_nothing_behind() {
+    let lib = library("import 'node:net';");
+    let fixture = stored(&lib).await;
+    let extension = Extension::new("import 'lib';\n", &[("lib", &lib)]);
+    let e = extension
+        .build(&fixture, &ChildRunner::new(CHILD))
+        .unwrap_err();
+    assert!(
+        matches!(&e, PackagesBuildError::Refused(why) if why.contains("lib") && why.contains("node:net")),
+        "{e:?}"
+    );
+    fixture.holds_only(1);
+
+    let big = library(&format!("export default '{}';", "x".repeat(17 << 20)));
+    let fixture = stored(&big).await;
+    let extension = Extension::new(
+        "import big from 'lib';\nexport const E = big;\n",
+        &[("lib", &big)],
+    );
+    let e = extension
+        .build(&fixture, &ChildRunner::new(CHILD))
+        .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "One built file is 18 MB; PiDroid loads at most 16 MB."
+    );
+    fixture.holds_only(1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_is_stopped_or_refused_for_storage() {
+    let lib = library("export default 1;");
+    let mock = registry(&[("lib", &lib)]).await;
+    let free = Arc::new(Mutex::new(u64::MAX));
+    let disk = {
+        let free = free.clone();
+        DiskSpace::new(move |_| Ok(*free.lock().unwrap()))
+    };
+    let fixture = Fixture::with(&mock, disk, Arc::new(ChildRunner::new(CHILD)));
+    fixture.add(&[entry("lib", &lib)]).await.unwrap();
+    let extension = Extension::new("export const E = 1;\n", &[("lib", &lib)]);
+    let out = tempfile::tempdir().unwrap();
+    let consumer = Consumer {
+        files: &extension.files,
+        request: BuildRequest {
+            entries: vec!["index.ts".into()],
+            ..Default::default()
+        },
+        lock: &extension.lock,
+    };
+    let stopped = build(
+        &fixture.store,
+        &base(),
+        &ChildRunner::new(CHILD),
+        &consumer,
+        out.path(),
+        &AtomicBool::new(true),
+        out.path(),
+    );
+    assert_eq!(stopped, Err(PackagesBuildError::Stopped));
+    *free.lock().unwrap() = RESERVE_BYTES;
+    let e = extension
+        .build(&fixture, &ChildRunner::new(CHILD))
+        .unwrap_err();
+    assert_eq!(e, PackagesBuildError::StorageFull);
+    fixture.holds_only(1);
+}
+
+/// A build under a memory limit says how it ended, whether the converter died under it or was told to stop.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_dies_or_is_stopped_is_recorded() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let lib = library("export default 1;");
+    let fixture = stored(&lib).await;
+    let extension = Extension::new("export const E = 1;\n", &[("lib", &lib)]);
+    let dir = tempfile::tempdir().unwrap();
+    for (script, stop_after, outcome) in [
+        ("cat >/dev/null; kill -9 $$", None, BuildOutcome::RanOut),
+        (
+            "cat >/dev/null; exec /bin/sleep 60",
+            Some(Duration::from_millis(500)),
+            BuildOutcome::Stopped,
+        ),
+    ] {
+        let exe = dir.path().join(format!("{outcome:?}"));
+        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let converter = ChildRunner::new(&exe).with_free_memory(2 << 30);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        if let Some(after) = stop_after {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                flag.store(true, Ordering::SeqCst);
+            });
+        }
+        let out = tempfile::tempdir().unwrap();
+        let consumer = Consumer {
+            files: &extension.files,
+            request: BuildRequest {
+                entries: vec!["index.ts".into()],
+                ..Default::default()
+            },
+            lock: &extension.lock,
+        };
+        build(
+            &fixture.store,
+            &base(),
+            &converter,
+            &consumer,
+            out.path(),
+            &stop,
+            dir.path(),
+        )
+        .unwrap_err();
+        let last = recorded_builds(dir.path()).remove(0);
+        assert_eq!(last.outcome, outcome);
+        assert_eq!(last.free_bytes, 2 << 30);
+        assert!(last.needed_bytes > 0 && last.peak_bytes.is_none());
+    }
 }

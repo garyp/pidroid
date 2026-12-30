@@ -404,6 +404,9 @@ UiReview updateProposal({
   bool replaced = false,
   int attempt = 0,
   String cardDigest = 'digest_1',
+  UiReviewSection? packages,
+  String? progress,
+  bool canStop = false,
 }) {
   final cut = [
     for (final k in skills)
@@ -422,6 +425,8 @@ UiReview updateProposal({
         UiDiffLine(kind: kind, text: text, continued: false),
   ];
   return UiReview(
+    progress: progress,
+    canStop: canStop,
     createdMs: createdMs,
     attempt: attempt,
     id: 'prop_1',
@@ -438,15 +443,20 @@ UiReview updateProposal({
     sections: [
       UiReviewSection(
         key: 'capabilities',
+        folded: const [],
+        foldedAt: 0,
         title: 'Capabilities',
         lines: [
           if (capabilities.isEmpty) reviewLine('None'),
           for (final c in capabilities) reviewLine(c),
         ],
       ),
+      ?packages,
       if (providers.isNotEmpty)
         UiReviewSection(
           key: 'providers',
+          folded: const [],
+          foldedAt: 0,
           title: 'Model providers',
           lines: [
             for (final (n, p) in providers.indexed) ...[
@@ -455,7 +465,12 @@ UiReview updateProposal({
             ],
           ],
         ),
-      UiReviewSection(key: 'files', lines: [reviewLine('Files: 3')]),
+      UiReviewSection(
+        key: 'files',
+        folded: const [],
+        foldedAt: 0,
+        lines: [reviewLine('Files: 3')],
+      ),
     ],
     preview: rows.take(collapsedDiffLines).toList(),
     diffRows: diffRows ?? rows.length,
@@ -465,6 +480,8 @@ UiReview updateProposal({
       if (skills.isNotEmpty || skillNotes.isNotEmpty)
         UiReviewSection(
           key: 'skills',
+          folded: const [],
+          foldedAt: 0,
           title: 'Skills',
           lines: [
             for (final k in skills)
@@ -489,6 +506,8 @@ UiReview updateProposal({
         ),
       UiReviewSection(
         key: 'checks',
+        folded: const [],
+        foldedAt: 0,
         lines: [
           reviewLine('Tests: passed: 2 tests in 1.4 s'),
           reviewLine('Digest: 0123456789ab', mono: true),
@@ -576,11 +595,15 @@ UiReview sourceReview({
   sections: [
     UiReviewSection(
       key: 'commit',
+      folded: const [],
+      foldedAt: 0,
       title: 'Commit 0a1b2c3d4e5f',
       lines: [reviewLine('\u2022 Greet the user by name', framed: true)],
     ),
     UiReviewSection(
       key: 'files',
+      folded: const [],
+      foldedAt: 0,
       title: 'Files: 1',
       lines: [
         reviewLine(
@@ -604,6 +627,8 @@ UiReview sourceReview({
     if (failedCheck)
       UiReviewSection(
         key: 'checks',
+        folded: const [],
+        foldedAt: 0,
         title: 'Checks',
         lines: [
           reviewLine('Build: passed'),
@@ -614,15 +639,21 @@ UiReview sourceReview({
     else
       UiReviewSection(
         key: 'checks',
+        folded: const [],
+        foldedAt: 0,
         summary: 'Checks: all 2 passed',
         lines: [reviewLine('Build: passed'), reviewLine('boot: passed')],
       ),
     UiReviewSection(
       key: 'applies',
+      folded: const [],
+      foldedAt: 0,
       lines: [reviewLine('Applies when the agent is idle')],
     ),
     UiReviewSection(
       key: 'left-out',
+      folded: const [],
+      foldedAt: 0,
       lines: [
         reviewLine(
           "This doesn't build on your installed change below.",
@@ -636,6 +667,7 @@ UiReview sourceReview({
   canRetry: false,
   blocked: false,
   applying: false,
+  canStop: false,
   attempt: 0,
   replaced: false,
 );

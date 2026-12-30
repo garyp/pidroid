@@ -644,8 +644,8 @@ async fn interrupted_restore_keeps_the_old_git_store() {
     std::fs::create_dir_all(root.join("js/git")).unwrap();
     std::fs::write(root.join("js/git/marker"), b"mine").unwrap();
     let before = snapshot(&root);
-    // The store is the last of the nine swapped directories (`datadir::SWAPPED`).
-    let n = 9;
+    // The store is the last of the ten swapped directories (`datadir::SWAPPED`).
+    let n = 10;
     // The live store moved away only, then the staged one moved in.
     for moves in [2 * (n - 1) + 1, 2 * n] {
         let res = export::debug_restore_interrupted(
@@ -1486,6 +1486,7 @@ fn restore_refuses_bad_extension_rows() {
         "UPDATE extensions SET version = '../../files/y';",
         "UPDATE extensions SET version = '2.0.0';",
         "UPDATE extensions SET digest = 'zz';",
+        "UPDATE extensions SET bundled = 'yes';",
     ] {
         let bad = tmp.path().join("bad.age");
         rebuild(

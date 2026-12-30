@@ -33,6 +33,16 @@ pub async fn answer_ask(id: String, answer: UiAnswer) -> Result<(), UiError> {
     run(move |app| async move { app.answer_ask(&id, parse_answer(answer)?).await }).await
 }
 
+/// **Stop** on a review that is being installed: its download, build or test ends, nothing is installed, and it waits
+/// again. Once the version is being placed, or with nothing under way, it does nothing.
+pub async fn stop_review(id: String) -> Result<(), UiError> {
+    run(move |app| async move {
+        app.stop_apply(&id);
+        Ok(())
+    })
+    .await
+}
+
 fn parse_answer(answer: UiAnswer) -> Result<Answer, AppError> {
     let invalid = |why: &str| AppError::Invalid(why.into());
     Ok(match answer {

@@ -70,6 +70,14 @@
 //! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
 //! cancels the alarm, so nothing restarts the process by itself.
 //!
+//! **Installs** (`crate::ext::install`) run beside the agent, holding the app awake. Closing the
+//! agent ([`App::shutdown`], a failed agent's close) takes it out of the slot first, then ends them.
+//!
+//! **Core work** (`crate::awake`). While core work the user started holds the app awake, the plan
+//! is computed as if the wake were active, so the service and the wakelock are on, the agent is not
+//! closed for waiting on the user, and the awake cap's window runs as for any work. A user Stop
+//! still wins.
+//!
 //! **Waiting on the user** (plan 2c Task 7, owner answer 2: "No, fully pause"). While every
 //! live task waits only on the user (an approval card, a call parked at its gate, a script
 //! awaiting such calls), the runtime reports its wake inactive with
@@ -128,6 +136,7 @@ use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval};
 use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::export::{ExportError, ExportSummary};
+use crate::ext::install::Installs;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::NoticeKind;
 use crate::policy::PolicyError;
@@ -605,6 +614,8 @@ pub struct App {
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
+    /// The installs of extensions with packages under way.
+    pub(crate) installs: Installs,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty, except while
     /// suspended, when it holds the closed agent's last report.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
@@ -740,6 +751,7 @@ impl App {
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
+            installs: Installs::default(),
             wake: Mutex::new(None),
             approvals: Mutex::new(None),
             suspending: AtomicBool::new(false),
@@ -1180,6 +1192,7 @@ impl App {
         *self.wake.lock().unwrap() = None;
         *self.approvals.lock().unwrap() = None;
         self.suspended.store(false, Ordering::SeqCst);
+        self.stop_installs().await;
         let closed = match agent {
             Some(agent) => agent.close().await,
             None => Ok(()),
@@ -1187,6 +1200,18 @@ impl App {
         self.set_status(AppStatus::Paused);
         self.reapply().await;
         Ok(closed?)
+    }
+
+    /// Ends the installs under way, which hold parts of the agent being closed. Each review stays applying, and the
+    /// next start returns it to waiting. The caller has taken the agent out of the slot.
+    async fn stop_installs(&self) {
+        let bound = self.cfg.agent.close_timeout;
+        if tokio::time::timeout(bound, self.installs.stop_all())
+            .await
+            .is_err()
+        {
+            log::error!(target: LOG, "an install did not end within {bound:?}");
+        }
     }
 
     /// Test-only: how often [`Agent::resume`] was called, retries included.
@@ -1460,6 +1485,7 @@ impl App {
         let failed = slot.take();
         drop(slot);
         *self.wake.lock().unwrap() = None;
+        self.stop_installs().await;
         if let Some(agent) = failed {
             if let Err(e) = agent.close().await {
                 log::error!(target: LOG, "closing the failed agent: {e}");
@@ -1563,6 +1589,7 @@ impl App {
             && !self.ui_visible.load(Ordering::SeqCst)
             && !self.paused.load(Ordering::SeqCst)
             && !self.awake.lock().unwrap().paused
+            && !self.cfg.agent.awake.held()
             && wake.is_some_and(|w| w.waiting_on_user && w.suspendable)
             && approvals.is_some()
             && seen.is_none_or(|seen| approvals == Some(seen))
@@ -1803,8 +1830,12 @@ impl App {
         let _apply = self.apply_lock.lock().await;
         let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
         let now = self.cfg.agent.clock.now_ms();
+        let held = self.cfg.agent.awake.held()
+            && matches!(self.status(), AppStatus::Running | AppStatus::Starting);
+        // Core work with no agent to report it (a boot) holds too.
+        let wake = wake.or_else(|| held.then_some(WakeState::IDLE));
         let next = match wake {
-            Some(wake) if self.status() == AppStatus::Running => {
+            Some(wake) if held || self.status() == AppStatus::Running => {
                 let wake = match self.failed_resumes.lock().unwrap().1 {
                     Some(retry_at) => WakeState {
                         active: false,
@@ -1813,6 +1844,13 @@ impl App {
                         ..WakeState::IDLE
                     },
                     None => wake,
+                };
+                let wake = match held {
+                    true => WakeState {
+                        active: true,
+                        ..wake
+                    },
+                    false => wake,
                 };
                 let paused = self.paused.load(Ordering::SeqCst);
                 let next = plan_with(wake, now, paused, self.cfg.heartbeat_ms);
@@ -1931,9 +1969,11 @@ impl App {
     fn spawn_waker(self: &Arc<Self>) {
         let app: Weak<Self> = Arc::downgrade(self);
         let mut kick = self.kick.subscribe();
+        let mut holds = self.cfg.agent.awake.subscribe();
         tokio::spawn(async move {
             loop {
                 let Some(a) = app.upgrade() else { return };
+                holds.borrow_and_update();
                 kick.borrow_and_update();
                 let mut wake = a.wake.lock().unwrap().clone();
                 if let Some(rx) = wake.as_mut() {
@@ -1944,6 +1984,7 @@ impl App {
                 drop(a);
                 tokio::select! {
                     changed = kick.changed() => if changed.is_err() { return },
+                    changed = holds.changed() => if changed.is_err() { return },
                     () = wake_changed(&mut wake) => {}
                     () = tokio::time::sleep(tick), if plan.service => {}
                 }

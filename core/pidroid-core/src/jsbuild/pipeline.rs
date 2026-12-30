@@ -105,6 +105,7 @@ impl From<BundleError> for PipelineError {
             BundleError::Refused(m) => Self::Build(m),
             BundleError::Unavailable(m) => Self::Unavailable(m),
             BundleError::Killed => Self::ConverterKilled,
+            e @ BundleError::Stopped => Self::Unavailable(e.to_string()),
             e @ BundleError::Memory { started, .. } => Self::Memory {
                 why: e.to_string(),
                 started,

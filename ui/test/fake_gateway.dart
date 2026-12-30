@@ -397,6 +397,7 @@ class FakeGateway implements Gateway {
     surfacesSchema: 2,
     platform: 'test',
     target: 'linux-x86_64',
+    packageBuilds: const [],
   );
 
   /// What [trustedProcessEnabled] answers.
@@ -800,6 +801,9 @@ class FakeGateway implements Gateway {
       null,
     );
   }
+
+  @override
+  Future<void> stopReview(String id) => _call('stopReview($id)', null);
 
   @override
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);

@@ -6,15 +6,18 @@ use std::sync::{Arc, PoisonError};
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
+use crate::awake::AwakeHold;
 use crate::datadir::{diff_cache_dir, diff_guard_dir};
-use crate::ext::proposal::{clean, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
-use crate::ext::review::{rebuild, Extensions, Standing};
+use crate::ext::install::{prepare_install, stopped, Run};
+use crate::ext::proposal::{clean, diffed, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
+use crate::ext::review::{card_has_packages, rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::card::{CardFile, FileStatus};
+use crate::jsbuild::packages::PackagesSummary;
 use crate::jsbuild::proposal_recovery::proposal_sides;
 use crate::jsbuild::{history, InstallError, SourceCard, StagedSource};
 use crate::review::diff::{self, memory_budget, Spool};
-use crate::review::{self, Kind, Review, Start, State};
+use crate::review::{self, Failure, Kind, Review, Start, State};
 use crate::ui::api::types::{
     UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
 };
@@ -50,6 +53,8 @@ fn section(key: &str, title: Option<&str>, lines: Vec<UiReviewLine>) -> UiReview
         title: title.map(str::to_owned),
         summary: None,
         lines,
+        folded: vec![],
+        folded_at: 0,
     }
 }
 
@@ -81,6 +86,64 @@ fn reason(review: &Review) -> Option<String> {
     } else {
         why.clone()
     })
+}
+
+/// A size as a card says it.
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} kB", bytes.div_ceil(1_000)),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+/// What the card says of the packages an extension brings: what it asks for, how much more that is, and where a
+/// shared package is not the one asked for. The other packages are folded away.
+fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
+    let mut lines: Vec<UiReviewLine> = packages.asked.iter().map(line).collect();
+    // The line that stands for the other packages follows the asked ones.
+    let folded_at = lines.len() as u32;
+    let others = &packages.others;
+    let needed = others.iter().filter(|l| !l.starts_with("− ")).count();
+    if needed > 0 {
+        let changed = others
+            .iter()
+            .filter(|l| l.starts_with("+ ") || l.starts_with("− ") || l.contains(" → "))
+            .count();
+        let changed = match changed {
+            0 => String::new(),
+            n => format!(" ({n} changed)"),
+        };
+        lines.push(line(format!("and {needed} more they need{changed}")));
+    } else if !others.is_empty() {
+        lines.push(line(format!("and {} no longer needed", others.len())));
+    }
+    lines.push(line("From npm."));
+    let stored = packages.stored_bytes;
+    match packages.to_download {
+        0 => lines.push(line(format!(
+            "Nothing to download: {} is already on the phone.",
+            size_text(stored)
+        ))),
+        n => {
+            let noun = if n == 1 { "package" } else { "packages" };
+            lines.push(line(format!(
+                "Download size: not known yet for {n} {noun}."
+            )));
+            if stored > 0 {
+                let stored = size_text(stored);
+                lines.push(line(format!("Already on the phone: {stored}.")));
+            }
+        }
+    }
+    lines.extend(packages.warnings.iter().map(line));
+    lines.push(line(
+        "This code runs as part of the extension, with the extension's permissions and no more.",
+    ));
+    UiReviewSection {
+        folded: others.iter().map(line).collect(),
+        folded_at,
+        ..section("packages", Some("Packages"), lines)
+    }
 }
 
 /// The card of extension review `review`, whose stored card is `card`; `secrets` gives its secret entries' lines.
@@ -125,6 +188,9 @@ pub(crate) fn extension_card(
         sections.push(section("off", None, vec![strong]));
     }
     sections.push(section("capabilities", Some("Capabilities"), capabilities));
+    if let Some(packages) = &card.packages {
+        sections.push(packages_section(packages));
+    }
     if !card.providers.is_empty() {
         let lines = entries(card.providers.iter().map(|p| p.lines.as_slice()));
         sections.push(section("providers", Some("Model providers"), lines));
@@ -200,6 +266,8 @@ pub(crate) fn extension_card(
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
+        progress: None,
+        can_stop: false,
         attempt: review.attempts,
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
@@ -339,6 +407,8 @@ pub(crate) fn source_card(
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
+        progress: None,
+        can_stop: false,
         attempt: review.attempts,
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
@@ -389,14 +459,9 @@ fn card_spool(
             .staged(&review.id)
             .map_err(|e| AppError::Failed(e.to_string()))?;
         let sides = sides(store, &review.item).map_err(AppError::Failed)?;
-        Spool::open(
-            &dir,
-            sides.note.as_deref(),
-            &sides.old,
-            &snap.files,
-            store.diff_bounds(),
-        )
-        .map_err(storage_error)
+        let (old, new) = diffed(&sides.old, &snap.files);
+        Spool::open(&dir, sides.note.as_deref(), &old, &new, store.diff_bounds())
+            .map_err(storage_error)
     })();
     // It may have been answered, replaced or built again meanwhile, and then what failed is beside the point.
     let stands = store
@@ -856,6 +921,13 @@ impl App {
         let Some(app) = self.arc() else {
             return Ok(None);
         };
+        if review.card_json.as_deref().is_some_and(card_has_packages) {
+            // Listed and held while the slot is still held here, so no suspend or shutdown comes in between.
+            let run = self.installs.start(id);
+            let awake = self.cfg.agent.awake.hold();
+            tokio::spawn(app.install(review, run, awake));
+            return Ok(None);
+        }
         tokio::spawn(async move {
             let slot = app.slot().await;
             // With no agent, the row stays applying, and the next start settles it.
@@ -866,6 +938,75 @@ impl App {
             agent.deliver_review_notes().await;
         });
         Ok(None)
+    }
+
+    /// What the install of review `id` is doing and whether it can still be stopped; `None` when none is under way.
+    pub fn install_state(&self, id: &str) -> Option<(String, bool)> {
+        self.installs.state(id)
+    }
+
+    /// Stops the install of review `id` while nothing of it is placed yet; the review then waits again. Stop is not an
+    /// answer: it does nothing to a review that is not being installed.
+    pub fn stop_apply(&self, id: &str) {
+        self.installs.stop(id);
+    }
+
+    /// Applies `review`, whose extension has packages: downloads, builds and tests holding no agent slot, then
+    /// installs on the agent it started with. Without that agent the review stays applying, and the next start
+    /// returns it to waiting.
+    async fn install(self: Arc<Self>, review: Review, run: Run, _awake: AwakeHold) {
+        let deps = {
+            let slot = self.agent.read().await;
+            let Some(agent) = slot.as_ref() else { return };
+            agent.install_deps().await
+        };
+        let (store, prepared) = match deps {
+            Ok(deps) => {
+                let progress = |text: String| {
+                    run.progress(&text);
+                    deps.store.touch();
+                };
+                let prepared = prepare_install(&deps, &review, &progress, &run.stop).await;
+                (deps.store.clone(), prepared)
+            }
+            Err(e) => {
+                let slot = self.agent.read().await;
+                let Some(agent) = slot.as_ref() else { return };
+                let failure = Failure {
+                    reason: e.to_string(),
+                    retry: true,
+                };
+                drop(run);
+                review::failed(&Extensions { agent }, &review, &failure);
+                return;
+            }
+        };
+        let slot = self.agent.read().await;
+        let Some(agent) = slot
+            .as_ref()
+            .filter(|a| Arc::ptr_eq(a.extensions(), &store))
+        else {
+            return;
+        };
+        let kind = Extensions { agent };
+        let applied = match prepared {
+            Ok(built) if run.commit() => {
+                store.touch();
+                kind.apply_built(&review, Some(built)).await
+            }
+            prepared => {
+                let failure = prepared.err().unwrap_or_else(stopped);
+                Err(Failure {
+                    reason: kind.still_on(&review.item, failure.reason),
+                    ..failure
+                })
+            }
+        };
+        drop(run);
+        if let Err(failure) = applied {
+            review::failed(&kind, &review, &failure);
+        }
+        agent.deliver_review_notes().await;
     }
 
     /// Delivers the waiting notes to their conversations in the background.
@@ -882,7 +1023,9 @@ impl App {
 
     /// After a start: settles the reviews as `left` by the last process, once the installed versions were re-tested.
     /// A start whose agent closed first leaves them to the next one.
-    pub(crate) fn resume_reviews(self: &Arc<Self>, agent: &Agent, left: Vec<Review>) {
+    pub(crate) fn resume_reviews(self: &Arc<Self>, agent: &Agent, mut left: Vec<Review>) {
+        // One being installed by this process is not left over.
+        left.retain(|r| !self.installs.contains(&r.id));
         let app = self.clone();
         let mut retested = agent.retests_done();
         let store = Arc::downgrade(agent.extensions());
@@ -1091,5 +1234,79 @@ mod tests {
                 "| Louder beeps",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod packages_tests {
+    use super::*;
+
+    fn strings(of: &[&str]) -> Vec<String> {
+        of.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn texts(lines: &[UiReviewLine]) -> Vec<&str> {
+        lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_packages_section_says_what_the_user_needs_and_folds_the_rest() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["+ extra 1.0.0", "lib 1.0.0 → 2.0.0", "same 1.0.0"]),
+            others: strings(&["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]),
+            stored_bytes: 1_234_567,
+            to_download: 2,
+            warnings: strings(&["Made for x ^2, PiDroid has 1.0.0."]),
+        });
+        assert_eq!(section.title.as_deref(), Some("Packages"));
+        assert_eq!(
+            texts(&section.lines),
+            [
+                "+ extra 1.0.0",
+                "lib 1.0.0 → 2.0.0",
+                "same 1.0.0",
+                "and 2 more they need (2 changed)",
+                "From npm.",
+                "Download size: not known yet for 2 packages.",
+                "Already on the phone: 1.2 MB.",
+                "Made for x ^2, PiDroid has 1.0.0.",
+                "This code runs as part of the extension, with the extension's permissions and no more.",
+            ]
+        );
+        assert_eq!(
+            texts(&section.folded),
+            ["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]
+        );
+        assert_eq!(section.folded_at, 3);
+    }
+
+    #[test]
+    fn packages_that_only_go_away_are_stood_for_by_a_line() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["lib 1.0.0"]),
+            others: strings(&["− c 1.0.0"]),
+            ..Default::default()
+        });
+        assert_eq!(texts(&section.lines)[1], "and 1 no longer needed");
+        assert_eq!(section.folded_at, 1);
+    }
+
+    #[test]
+    fn packages_already_on_the_phone_are_sized() {
+        let section = packages_section(&PackagesSummary {
+            asked: strings(&["lib 1.0.0"]),
+            stored_bytes: 1_500,
+            ..Default::default()
+        });
+        assert_eq!(
+            texts(&section.lines),
+            [
+                "lib 1.0.0",
+                "From npm.",
+                "Nothing to download: 2 kB is already on the phone.",
+                "This code runs as part of the extension, with the extension's permissions and no more.",
+            ]
+        );
+        assert!(section.folded.is_empty());
     }
 }

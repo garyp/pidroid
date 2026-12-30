@@ -25,12 +25,16 @@ mod checks;
 #[cfg(feature = "build")]
 mod config;
 #[cfg(feature = "build")]
+mod extension;
+#[cfg(feature = "build")]
 mod plugins;
 #[cfg(feature = "build")]
 mod treefs;
 
 #[cfg(feature = "build")]
 pub use build::{build_agent, build_agent_module, build_node_module, runtime};
+#[cfg(feature = "build")]
+pub use extension::build_extension;
 
 mod derive;
 pub use derive::derive_static;
@@ -47,6 +51,21 @@ pub const BUILD_THREADS: usize = 4;
 
 /// The Rolldown version this crate builds with (`=1.5.1` in Cargo.toml).
 pub const ROLLDOWN_VERSION: &str = "1.5.1";
+
+/// The file at the root of a tree that makes it an extension's build rather than the agent's.
+pub const BUILD_REQUEST: &str = "pidroid-build.json";
+
+/// What `build_extension` is asked for, as [`BUILD_REQUEST`] holds it. The extension's files, and its packages'
+/// under `ext/node_modules/`, are under `ext/` in the tree.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct BuildRequest {
+    /// Paths under `ext/`.
+    pub entries: Vec<String>,
+    /// The test module, under `ext/`.
+    pub test: Option<String>,
+    /// What the host provides, which stays an import: each spec and its export names.
+    pub shared: BTreeMap<String, Vec<String>>,
+}
 
 /// The files of a build: `src/**`, `node_modules/**` and `build-config.json`, by relative `/`-separated path.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

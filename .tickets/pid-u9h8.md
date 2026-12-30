@@ -1,6 +1,6 @@
 ---
 id: pid-u9h8
-status: open
+status: closed
 deps: [pid-u2z3]
 links: []
 created: 2026-12-29T12:36:42Z
@@ -17,3 +17,9 @@ Owner decision 39: paths have no fitting web API (URL percent-encodes and cuts a
 
 An extension imports node:path; an extension installed from 2.5.0 that imports resolvePath still loads and works after the update; the guide marks resolvePath deprecated; the equality test passes.
 
+
+## Notes
+
+**2026-12-30T02:14:14Z**
+
+Architect's review of the npm loader plan, 2026-12-30: do not remove resolvePath in 2.6.0. Keep it as a deprecated alias over node:path's posix.resolve (an installed extension is the user's data). This replaces 'resolvePath is removed with a release note' in the description and acceptance; removal is pid-b9l1.

@@ -397,6 +397,7 @@ fn installed_view_failing_checks_dropped() {
         active: true,
         load_error: None,
         tests_stamp: None,
+        bundled: false,
     };
     let views = pidroid_core::a2ui::installed_tool_views(&[v]);
     let tools: Vec<_> = views.iter().map(|v| v.tool.as_str()).collect();
