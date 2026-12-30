@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use sha2::{Digest as _, Sha512};
 
-use super::{CheckedEntry, Integrity};
+use super::{CheckedEntry, Integrity, REGISTRY};
 use crate::broker::UserJob;
 use crate::disk_space::DiskSpace;
-use crate::egress::{EgressError, PrivateFetch};
+use crate::egress::{EgressError, FetchHead, PrivateFetch};
 
 /// The longest a download may go without a byte. There is no limit on its whole duration.
 pub const STALL: Duration = Duration::from_secs(60);
@@ -73,6 +73,82 @@ impl Drop for Body<'_> {
     }
 }
 
+/// Writes `body`, the answer to `head`, to the new file `to`, taking its room from `disk` and giving each piece to
+/// `seen`. A piece that does not come within `stall` is [`Reason::Stalled`].
+async fn save(
+    fetch: &PrivateFetch,
+    head: &FetchHead,
+    to: &Path,
+    disk: &DiskSpace,
+    stall: Duration,
+    mut seen: impl FnMut(&[u8]),
+) -> Result<(), Reason> {
+    let length: u64 = head
+        .headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse().ok())
+        .unwrap_or(0);
+    let mut file: File = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(write_failed)?;
+    let folder = to.parent().unwrap_or(to);
+    // A length that does not fit is refused before a byte is written.
+    drop(disk.claim(folder, length).map_err(write_failed)?);
+    loop {
+        let chunk = tokio::time::timeout(stall, fetch.read(head.id))
+            .await
+            .map_err(|_| Reason::Stalled)??;
+        let Some(chunk) = chunk else { return Ok(()) };
+        // Room for each piece as it comes: other writes take from the same storage.
+        let _room = disk
+            .claim(folder, chunk.len() as u64)
+            .map_err(write_failed)?;
+        file.write_all(&chunk).map_err(write_failed)?;
+        seen(&chunk);
+    }
+}
+
+/// Writes the registry's abbreviated document of `name`, a checked package name, into the new file `to` under the
+/// user job of `lease`. `false` when the registry has no package of that name.
+pub(super) async fn document(
+    fetch: &PrivateFetch,
+    lease: &str,
+    name: &str,
+    to: &Path,
+    disk: &DiskSpace,
+) -> Result<bool, Reason> {
+    document_within(fetch, lease, name, to, disk, STALL).await
+}
+
+/// [`document`] with its stall time.
+async fn document_within(
+    fetch: &PrivateFetch,
+    lease: &str,
+    name: &str,
+    to: &Path,
+    disk: &DiskSpace,
+    stall: Duration,
+) -> Result<bool, Reason> {
+    let accept = ("accept".into(), "application/vnd.npm.install-v1+json".into());
+    let head = fetch
+        .open_package(lease, &document_url(name), vec![accept])
+        .await?;
+    let _body = Body { fetch, id: head.id };
+    match head.status {
+        200 => save(fetch, &head, to, disk, stall, |_| {}).await.map(|()| true),
+        404 => Ok(false),
+        status => Err(Reason::Status(status)),
+    }
+}
+
+/// The registry's address of the document of `name`.
+pub(super) fn document_url(name: &str) -> String {
+    format!("{REGISTRY}/{name}")
+}
+
 /// Downloads `entry`'s tarball into the new file `to` under `job`, taking its room from `disk`
 /// ([`DiskSpace::claim`]). `Ok` means the file holds exactly the bytes the entry's integrity names. A failure
 /// leaves what was written: the caller removes the folder.
@@ -96,39 +172,14 @@ async fn download_within(
     stall: Duration,
 ) -> Result<(), Reason> {
     let head = fetch.open_for_job(job.lease(), entry.url.as_str()).await?;
-    let body = Body { fetch, id: head.id };
+    let _body = Body { fetch, id: head.id };
     match head.status {
         200 => {}
         404 => return Err(Reason::NotFound),
         status => return Err(Reason::Status(status)),
     }
-    let length: u64 = head
-        .headers
-        .iter()
-        .find(|(name, _)| name == "content-length")
-        .and_then(|(_, value)| value.parse().ok())
-        .unwrap_or(0);
-    let mut file: File = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)
-        .map_err(write_failed)?;
-    let folder = to.parent().unwrap_or(to);
-    // A length that does not fit is refused before a byte is written.
-    drop(disk.claim(folder, length).map_err(write_failed)?);
     let mut hash = Sha512::new();
-    loop {
-        let chunk = tokio::time::timeout(stall, fetch.read(body.id))
-            .await
-            .map_err(|_| Reason::Stalled)??;
-        let Some(chunk) = chunk else { break };
-        // Room for each piece as it comes: other writes take from the same storage.
-        let _room = disk
-            .claim(folder, chunk.len() as u64)
-            .map_err(write_failed)?;
-        file.write_all(&chunk).map_err(write_failed)?;
-        hash.update(&chunk);
-    }
+    save(fetch, &head, to, disk, stall, |chunk| hash.update(chunk)).await?;
     if Integrity::of(hash.finalize().into()) != entry.integrity {
         return Err(Reason::WrongBytes);
     }
@@ -149,7 +200,7 @@ mod tests {
     use crate::broker::path::{self, Match};
     use crate::broker::{Broker, GrantScope, GrantSpec, JobScope, SystemClock};
     use crate::egress::{Egress, EgressConfig};
-    use crate::jsbuild::packages::{tarball_url, LockEntry, REGISTRY};
+    use crate::jsbuild::packages::{tarball_url, LockEntry};
     use crate::policy::{AuditEvent, RecordingSink};
 
     const PATH: &str = "/yaml/-/yaml-2.9.1.tgz";
@@ -296,6 +347,32 @@ mod tests {
         .await;
         assert_eq!(got, Err(Reason::Stalled));
         assert_eq!(std::fs::metadata(&env.to).unwrap().len(), 70_000);
+    }
+
+    #[tokio::test]
+    async fn a_document_that_stops_is_stalled() {
+        let mock = MockRegistry::start(vec![(
+            "/yaml".into(),
+            Served::Stall {
+                send: 10,
+                body: bytes(100),
+            },
+        )])
+        .await;
+        let env = env(&mock);
+        let url = url::Url::parse(&document_url("yaml")).unwrap();
+        let scope = JobScope::new(&[("GET", url)], "/workspace/.package-job", false).unwrap();
+        let job = env.broker.user_job(scope).unwrap();
+        let got = document_within(
+            &env.fetch,
+            job.lease(),
+            "yaml",
+            &env.to,
+            &plenty(),
+            Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(got, Err(Reason::Stalled));
     }
 
     #[tokio::test]

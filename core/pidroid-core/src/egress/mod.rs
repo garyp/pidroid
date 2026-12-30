@@ -2790,10 +2790,20 @@ impl PrivateFetch {
     /// One GET of `url` under user job lease `lease`, redirects not followed: a 3xx comes back
     /// as it is. Audited as [`PACKAGE_STORE_EXT`].
     pub async fn open_for_job(&self, lease: &str, url: &str) -> Result<FetchHead, EgressError> {
+        self.open_package(lease, url, Vec::new()).await
+    }
+
+    /// [`Self::open_for_job`] with `headers`.
+    pub async fn open_package(
+        &self,
+        lease: &str,
+        url: &str,
+        headers: Vec<(String, String)>,
+    ) -> Result<FetchHead, EgressError> {
         self.send_one(
             url,
             "GET",
-            Vec::new(),
+            headers,
             false,
             Some(lease.to_owned()),
             PACKAGE_STORE_EXT,

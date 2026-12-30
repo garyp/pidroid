@@ -10,8 +10,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use flate2::{write::GzEncoder, Compression};
 use pidroid_bundle::{BuildRequest, Tree};
-use pidroid_core::broker::capability::Defaults;
-use pidroid_core::broker::{Broker, SystemClock};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::{self, Match};
+use pidroid_core::broker::{Broker, GrantScope, GrantSpec, SystemClock};
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
 use pidroid_core::egress::{Egress, EgressConfig};
@@ -20,7 +21,7 @@ use pidroid_core::jsbuild::packages::{
     LockEntry, PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
-use pidroid_core::jsbuild::packages::{resolve_stored, ResolveError, Wanted};
+use pidroid_core::jsbuild::packages::{resolve_registry, resolve_stored, ResolveError, Wanted};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
@@ -1080,4 +1081,130 @@ async fn resolving_stops_and_keeps_to_the_free_memory() {
         from_store(&fixture, &manifest, &plenty, true),
         Err(ResolveError::Stopped)
     );
+}
+
+/// The registry's abbreviated document of `name`: each `(version, the rest of its entry, its tarball)`, the last
+/// the latest.
+pub(crate) fn document(name: &str, versions: &[(&str, Value, &[u8])]) -> (String, Served) {
+    let mut listed = serde_json::Map::new();
+    for (version, more, bytes) in versions {
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
+        let mut entry = json!({"version": version, "dist": {
+            "integrity": format!("sha512-{digest}"), "tarball": tarball_url(name, version)}});
+        for (key, value) in more.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        listed.insert(version.to_string(), entry);
+    }
+    let latest = versions.last().unwrap().0;
+    let body = json!({"name": name, "dist-tags": {"latest": latest}, "versions": listed});
+    (format!("/{name}"), Served::Ok(body.to_string().into_bytes()))
+}
+
+async fn from_registry(fixture: &Fixture, dependencies: Value) -> Result<String, ResolveError> {
+    let package_json = json!({"dependencies": dependencies}).to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+    };
+    resolve_registry(&fixture.store, &fixture.env, &wanted).await
+}
+
+fn deny_registry(broker: &Arc<Broker>) {
+    broker
+        .admin()
+        .set(GrantSpec {
+            verb: path::Verb::Read,
+            path: path::net_origin(&url::Url::parse(REGISTRY).unwrap()).unwrap(),
+            matching: Match::Prefix,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+            conversation: None,
+            label: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registry_is_asked_a_level_at_a_time() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![
+        document("lib", &[("1.0.0", json!({"dependencies": {"@s/n": "^1"}}), &tgz)]),
+        document("@s/n", &[("1.2.0", json!({}), &tgz)]),
+    ])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let lock = from_registry(&fixture, json!({"lib": "^1"})).await.unwrap();
+    assert!(lock.contains("node_modules/@s/n"), "{lock}");
+    assert_eq!(mock.requests(), ["/lib", "/@s/n"]);
+    fixture.holds_only(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_is_not_on_the_registry_is_refused_by_name() {
+    let mock = MockRegistry::start(vec![]).await;
+    let fixture = Fixture::new(&mock);
+    assert_eq!(
+        from_registry(&fixture, json!({"nothing": "1"})).await,
+        Err(ResolveError::Refused("nothing is not on npm.".into()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_not_a_package_name_is_not_asked_for() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![document(
+        "lib",
+        &[("1.0.0", json!({"dependencies": {"../../x": "1"}}), &tgz)],
+    )])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let got = from_registry(&fixture, json!({"lib": "1"})).await;
+    assert!(matches!(got, Err(ResolveError::Refused(_))), "{got:?}");
+    assert_eq!(mock.requests(), ["/lib"]);
+    let got = from_registry(&fixture, json!({"..": "1"})).await;
+    assert!(matches!(got, Err(ResolveError::Refused(_))), "{got:?}");
+    assert_eq!(mock.requests(), ["/lib"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_registry_and_a_full_disk_give_no_lock() {
+    let tgz = package("x", json!({}));
+    let served = vec![document("lib", &[("1.0.0", json!({}), &tgz)])];
+    let mock = MockRegistry::start(served).await;
+    let full = Fixture::with(
+        &mock,
+        DiskSpace::new(|_| Ok(0)),
+        Arc::new(ChildRunner::new(CHILD)),
+    );
+    assert_eq!(
+        from_registry(&full, json!({"lib": "1"})).await,
+        Err(ResolveError::StorageFull)
+    );
+    full.holds_only(0);
+    let asked = mock.requests().len();
+    let fixture = Fixture::new(&mock);
+    deny_registry(&fixture.env.broker);
+    assert_eq!(
+        from_registry(&fixture, json!({"lib": "1"})).await,
+        Err(ResolveError::Blocked)
+    );
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_resolution_ends_its_requests_and_leaves_nothing() {
+    let mock = MockRegistry::start(vec![("/lib".into(), Served::Silent)]).await;
+    let fixture = Fixture::new(&mock);
+    {
+        let resolving = from_registry(&fixture, json!({"lib": "1"}));
+        tokio::pin!(resolving);
+        tokio::select! {
+            got = &mut resolving => panic!("no answer was sent: {got:?}"),
+            sent = until(|| !mock.requests().is_empty()) => assert!(sent),
+        }
+    }
+    assert!(until(|| mock.given_up() == 1).await);
+    fixture.holds_only(0);
 }
