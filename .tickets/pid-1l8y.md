@@ -38,3 +38,7 @@ Plan Tasks 1 to 5 built on claude/npm-loader (lock reader, card summary, extensi
 **2026-12-30T09:05:00Z**
 
 2026-12-30: the converter's memory on a real phone has no phone visit to ride on (the trusted-process trial is dropped, see pid-alfp). Architect's ask: each build's figures (input size, peak memory, the limit chosen) go into Diagnostics and the bug report in 2.6.0, so the owner's first real install gives the reading. Check them on the emulator.
+
+**2026-12-30T10:00:00Z**
+
+Plan Tasks 6 to 13 built on claude/npm-loader. Left: Task 14 (docs, emulator run, fresh review, PR). The card gives no download size for packages not yet stored until pid-vdfw's look-up.

@@ -498,6 +498,9 @@ still stop. A failure says which version is still on. `recover` turns the previo
 of the new one was placed, or the review has no packages: during a download the user may have turned it off. The bridge
 is regenerated for `stop_review`.
 
+What is installed is checked again, under the activation lock, when the version is about to be placed: a deleted or
+switched version withdraws the review, and any other change (turned off or on) returns it to waiting with a new card.
+
 ### Task 12: The card
 
 **Files:** modify `ui/api/types.rs`, `ui/review.rs`, `ui/lib/trusted/review_card.dart`, `ui/lib/gateway/{gateway,
@@ -517,11 +520,15 @@ button (calls `stopReview(id)`) in place of Dismiss. `folded` is part of the car
 disabled by what disables the answers while applying. Turning on an installed version that is older than the
 active one and `bundled` shows: `Data written by a newer version may not be readable by this one.`
 
-- [ ] **Step 1: failing tests:** Rust `ui/review.rs` unit test of the section's lines; widget tests: the folded list
+- [x] **Step 1: failing tests:** Rust `ui/review.rs` unit test of the section's lines; widget tests: the folded list
   opens on a tap; warnings visible without one; Stop shows while applying and calls `stopReview`.
-- [ ] **Step 2:** fail. **Step 3:** implement; regenerate the bridge (`commits-and-generated-code.md`).
-- [ ] **Step 4:** `flutter test`, `cargo nextest run -p pidroid-core review`. **Step 5:** commit `UI: packages on the
+- [x] **Step 2:** fail. **Step 3:** implement; regenerate the bridge (`commits-and-generated-code.md`).
+- [x] **Step 4:** `flutter test`, `cargo nextest run -p pidroid-core review`. **Step 5:** commit `UI: packages on the
   install card`.
+
+**As built.** The button reads `Show all packages`. The "more they need" line counts those that changed. Sizes are
+those of the stored packages; for the others the card says how many and that their size is not known yet (D7). The
+line about older versions is in Settings → Extensions (`extensions_page.dart`); `UiExtensionVersion.bundled` is new.
 
 ### Task 13: Backups carry the packages
 
@@ -537,13 +544,16 @@ writes counts against the core's one storage reserve (`disk_space::RESERVE_BYTES
 `SWAPPED` gains `("packages/incoming", "packages-incoming")`, swapped with the Extensions part. A rebuild (Task 8)
 therefore first runs `add` over its lock with nothing to download.
 
-- [ ] **Step 1: failing tests** in `tests/backup.rs` / `export.rs`: export, restore into an empty data dir with no
+- [x] **Step 1: failing tests** in `tests/backup.rs` / `export.rs`: export, restore into an empty data dir with no
   registry, start: the extension is rebuilt and its tool runs; a restore without the Extensions part keeps the
   device's; a tampered member installs nothing and the version reports the package; `packages/../x` and a non-hex
   name refused; the interrupted-restore recovery test covers the new swap.
-- [ ] **Step 2:** fails. **Step 3:** implement (`ExtBuilds::make` calls `add` when an entry is not stored but its
+- [x] **Step 2:** fails. **Step 3:** implement (`ExtBuilds::make` calls `add` when an entry is not stored but its
   tarball is incoming). **Step 4:** passes, all backup and export tests. **Step 5:** commit `Backups: carry
   packages`.
+
+**As built.** A restored file is stored by `add_incoming`, which needs no network and no broker, so `ExtBuilds::make`
+calls it directly and `add` calls it before downloading.
 
 ### Task 14: Docs, emulator, review, PR
 
