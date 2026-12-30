@@ -354,7 +354,7 @@ test("grep_past_its_limit_only_asks_whether_a_file_matches", async () => {
 test("a_file_with_no_room_to_read_it_is_named", async () => {
   const env = envFinding({ "/files/a": "needle", "/files/s": "" }, { "/files/s": { skipped: "busy" } });
   const r = await run("grep", { pattern: "needle" }, env);
-  assert.equal(r.text, "/files/a:1: needle\n[not searched, no room beside other shared-folder reads (grep again): /files/s]");
+  assert.equal(r.text, "/files/a:1: needle\n[not searched, no room beside other shared-folder reads (can be searched again): /files/s]");
   assert.deepEqual(r.value.notSearched.files, [{ path: "/files/s", reason: "busy" }]);
   assert.equal(r.value.truncated, true);
 });
@@ -364,13 +364,16 @@ test("names_past_their_budget_are_counted", async () => {
   const r = await run("grep", { pattern: "needle" }, envFinding({ ...files, "/files/z": "" }, { "/files/z": { skipped: "large" } }));
   const [first, binary, large] = r.text.split("\n");
   assert.equal(first, "No matches found");
-  const named = binary.split(", ").length - 1; // "not searched, binary: …" holds one comma of its own
-  assert.match(binary, new RegExp(`^\\[not searched, binary: /files/b000\\.bin, .* and ${200 - named} more\\]$`));
+  assert.equal(binary, "[not searched, binary: /files/b000.bin, /files/b001.bin, /files/b002.bin and 197 more]");
   // A file left out for its size is named before the binary ones take the room.
   assert.equal(large, "[not searched, over 32MB in a shared folder: /files/z]");
   assert.ok(m.utf8Length(r.text) < 1300, `${m.utf8Length(r.text)}`);
   assert.equal(r.value.notSearched.count, 201);
-  assert.equal(r.value.notSearched.files.length, named + 1);
+  // A script gets the names the byte budget holds, the large file's among them.
+  const { files: listed } = r.value.notSearched;
+  assert.ok(listed.length > 4 && listed.length < 201, `${listed.length}`);
+  assert.ok(listed.reduce((n, f) => n + m.utf8Length(f.path) + 2, 0) <= 1024);
+  assert.equal(listed.at(-1).path, "/files/z");
   // A name that does not fit on its own is only counted.
   const long = await run("grep", { pattern: "x" }, fakeEnv({ [`/files/${"n".repeat(1100)}`]: "\0" }));
   assert.equal(long.text, "No matches found\n[not searched, binary: 1 file]");

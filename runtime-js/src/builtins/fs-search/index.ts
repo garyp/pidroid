@@ -142,12 +142,12 @@ const grepOutput = obj({
       {
         count: int({ description: "Files not searched, or searched only in part." }),
         files: arr(obj({ path: str(), reason: oneOf([...NOT_SEARCHED_REASONS]) }), {
-          description: "The files the text names; it may hold fewer than count.",
+          description: "Files not searched, by name; it may hold fewer than count, and more than the text names.",
         }),
       },
       {
         description:
-          "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads) and files with a `longLine` (over 32MB).",
+          "What was not searched: binary files, `large` files (over 32MB in a shared folder), `busy` files (no room beside other shared-folder reads; they can be searched again) and files with a `longLine` (over 32MB).",
       },
     ),
   ),

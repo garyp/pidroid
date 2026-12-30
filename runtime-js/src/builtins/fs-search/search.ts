@@ -15,6 +15,8 @@ const NOTE_BYTES = 2048;
 const NOTE_LINES = 8;
 /** UTF-8 bytes the names of files not searched share: they are spent from the model's context. */
 const NOT_SEARCHED_NAME_BYTES = 1024;
+/** Binary files the note names: a tree may hold many, and the model seldom needs them. */
+const NOTED_BINARY_FILES = 3;
 
 /** The note that ends a result cut at its limit. */
 export function limitLine(limit: number): string {
@@ -37,7 +39,7 @@ export type NotSearchedReason = (typeof NOT_SEARCHED_REASONS)[number];
 const NOTE_OF: Record<NotSearchedReason, string> = {
   binary: "binary",
   large: "over 32MB in a shared folder",
-  busy: "no room beside other shared-folder reads (grep again)",
+  busy: "no room beside other shared-folder reads (can be searched again)",
   longLine: "lines over 32MB",
 };
 
@@ -74,7 +76,7 @@ export class NotSearched {
     return this.found.large.count + this.found.busy.count + this.found.longLine.count > 0;
   }
 
-  /** One note per reason, and the files the notes name. */
+  /** One note per reason, and the files named. The note names at most `NOTED_BINARY_FILES` of the binary ones. */
   report(): { notes: string[]; files: { path: string; reason: NotSearchedReason }[] } {
     let room = NOT_SEARCHED_NAME_BYTES;
     const named: Partial<Record<NotSearchedReason, { path: string; name: string }[]>> = {};
@@ -92,7 +94,8 @@ export class NotSearched {
     for (const reason of NOT_SEARCHED_REASONS) {
       const { count } = this.found[reason];
       if (count === 0) continue;
-      const names = named[reason]!;
+      const all = named[reason]!;
+      const names = reason === "binary" ? all.slice(0, NOTED_BINARY_FILES) : all;
       const more = count - names.length;
       const list =
         names.length === 0
@@ -101,7 +104,7 @@ export class NotSearched {
       // A file is named with one of its long lines, though it may hold more.
       const which = reason === "longLine" && names.length > 0 ? " (the first in each file)" : "";
       notes.push(`[not searched, ${NOTE_OF[reason]}${which}: ${list}]`);
-      files.push(...names.map(f => ({ path: f.path, reason })));
+      files.push(...all.map(f => ({ path: f.path, reason })));
     }
     return { notes, files };
   }
