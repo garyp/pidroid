@@ -2263,10 +2263,9 @@ async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
     .await;
     let blocked = proposals(&app, 1).await.remove(0);
     let reason = blocked.ui.reason.clone().unwrap();
-    assert!(
-        reason.starts_with("Its tests fail on this version of PiDroid (1 of 1):"),
-        "{reason}"
-    );
+    let says = "This can't be installed as it is. Ask the assistant to fix it and propose it again. The new \
+                proposal replaces this one.\n\nIts tests fail on this version of PiDroid (1 of 1):";
+    assert!(reason.starts_with(says), "{reason}");
     assert!(!blocked.ui.can_retry);
     assert_eq!(blocked.tests, "failed");
     assert!(answer(&app, blocked.id.clone(), true).await.is_err());

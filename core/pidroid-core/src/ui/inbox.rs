@@ -342,13 +342,6 @@ const CARRIED_SENTENCE: &str =
 /// ([`crate::jsbuild::follow::owed_notice`]).
 fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     let clean = |s: &str| crate::ext::proposal::clean(&s.chars().take(200).collect::<String>());
-    let base: String = detail["base"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .take(12)
-        .collect();
     let files: Vec<String> = detail["files"]
         .as_array()
         .map(|a| {
@@ -367,8 +360,19 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
     if more > 0 {
         list.push_str(&format!(" and {more} more"));
     }
-    let rebase =
-        format!("Ask the assistant to rebase your branch onto the tag pidroid-base-{base}.");
+    let edited = if list.is_empty() {
+        String::new()
+    } else {
+        format!(" The edited files are {list}.")
+    };
+    // For changes that are not running. The assistant learns how from the source folder's own note; the user needs no
+    // git terms.
+    let not_carried = |body: String| {
+        (
+            "Your code changes could not be carried over".into(),
+            format!("{body} Ask the assistant to carry them over to the new version."),
+        )
+    };
     match detail["result"].as_str() {
         // The source folder stayed on the older version ([`crate::jsbuild::follow`]).
         Some("behind") => {
@@ -399,33 +403,25 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
             }
             (CARRIED_TITLE.into(), body)
         }
-        Some("unchecked") => (
-            "Your code changes were set aside".into(),
-            format!(
-                "PiDroid was updated and could not check your changes to its own code against the new version after \
-                 several tries, so PiDroid is running its original code.{} {rebase}",
-                if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
-            ),
-        ),
-        // The assistant learns how from the source folder's own note; the user needs no git terms.
-        Some("conflict") => (
-            "Your code changes could not be carried over".into(),
-            format!(
-                "PiDroid was updated, and your change \"{}\" clashes with the new version{}. PiDroid is running \
-                 without your changes for now. Ask the assistant to carry them over to the new version.",
-                clean(detail["subject"].as_str().unwrap_or_default()),
-                if list.is_empty() { String::new() } else { format!(" in {list}") }
-            ),
-        ),
-        _ => (
-            "Your code changes need redoing".into(),
-            format!(
-                "PiDroid was updated, and your edits to its own code do not work with the new version ({}), so \
-                 PiDroid is running its original code.{} {rebase}",
-                clean(detail["reason"].as_str().unwrap_or("they could not be checked")),
-                if list.is_empty() { String::new() } else { format!(" The edited files are {list}.") }
-            ),
-        ),
+        Some("unchecked") => not_carried(format!(
+            "PiDroid was updated and could not check your changes to its own code against the new version after \
+             several tries. PiDroid is running without your changes for now.{edited}"
+        )),
+        Some("conflict") => not_carried(format!(
+            "PiDroid was updated, and your change \"{}\" clashes with the new version{}. PiDroid is running without \
+             your changes for now.",
+            clean(detail["subject"].as_str().unwrap_or_default()),
+            if list.is_empty() {
+                String::new()
+            } else {
+                format!(" in {list}")
+            }
+        )),
+        _ => not_carried(format!(
+            "PiDroid was updated, and your changes to its own code do not work with the new version ({}). PiDroid \
+             is running without your changes for now.{edited}",
+            clean(detail["reason"].as_str().unwrap_or("they could not be checked"))
+        )),
     }
 }
 
@@ -914,13 +910,15 @@ fn own_code_alert(r: &Review) -> Alert {
 /// The words of an extension review. They name the item alone: the rest of a review is the proposer's words, or a
 /// reason that can quote them.
 fn extension_alert(r: &Review) -> Alert {
-    let (title, text) = if r.attempts > 0 && r.reason.is_some() {
-        let update = r.card_json.as_deref().and_then(card_updates);
+    let failed = r.attempts > 0 && r.reason.is_some();
+    let (title, text) = if failed || r.blocked {
+        let update = r.card_json.as_deref().and_then(card_updates) == Some(true);
         (
-            if update == Some(true) {
-                "An extension wasn't updated"
-            } else {
-                "An extension wasn't installed"
+            match (failed, update) {
+                (true, true) => "An extension wasn't updated",
+                (true, false) => "An extension wasn't installed",
+                (false, true) => "An extension can't be updated",
+                (false, false) => "An extension can't be installed",
             },
             format!("Open PiDroid to see why: {}", r.item),
         )
@@ -1414,14 +1412,27 @@ mod tests {
         }
     }
 
-    /// A review that cannot be applied before the user ever said yes did not fail to install.
+    /// A review that cannot be applied says so, though the user never said yes to it.
     #[test]
-    fn a_blocked_review_never_tried_asks_for_a_review() {
-        let r = Review {
-            blocked: true,
-            ..review("r1", "plan-notes", 0, Some("Its tests fail"))
-        };
-        assert_eq!(review_alerts([&r])[0].title, "PiDroid asks for your review");
+    fn a_blocked_review_says_it_cannot_be_installed() {
+        for (card, title) in [
+            (r#"{}"#, "An extension can't be installed"),
+            (
+                r#"{"previous":{"version":"1.0.0"}}"#,
+                "An extension can't be updated",
+            ),
+        ] {
+            let r = Review {
+                blocked: true,
+                card_json: Some(card.into()),
+                ..review("r1", "plan-notes", 0, Some("Its tests fail"))
+            };
+            let [alert] = &review_alerts([&r])[..] else {
+                panic!()
+            };
+            assert_eq!(alert.title, title);
+            assert_eq!(alert.text, "Open PiDroid to see why: plan-notes");
+        }
     }
 
     #[test]
@@ -1703,15 +1714,16 @@ mod tests {
     }
 
     #[test]
-    fn an_update_check_given_up_says_the_changes_were_set_aside() {
+    fn an_update_check_given_up_says_the_changes_could_not_be_carried_over() {
         let (title, body) = notice_text(&notice(
             NoticeKind::SourceUpdate,
             json!({"result": "unchecked", "base": "0123456789ab", "files": ["runtime-js/src/a.ts"], "count": 1}),
         ));
-        assert_eq!(title, "Your code changes were set aside");
-        assert!(body.contains("could not check"), "{body}");
-        assert!(body.contains("runtime-js/src/a.ts"), "{body}");
-        assert!(body.contains("pidroid-base-0123456789ab"), "{body}");
+        assert_eq!(title, "Your code changes could not be carried over");
+        assert_eq!(
+            body,
+            "PiDroid was updated and could not check your changes to its own code against the new version after several tries. PiDroid is running without your changes for now. The edited files are runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
+        );
     }
 
     #[test]
@@ -1765,10 +1777,10 @@ mod tests {
                 "count": 1,
             }),
         ));
-        assert_eq!(title, "Your code changes need redoing");
+        assert_eq!(title, "Your code changes could not be carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your edits to its own code do not work with the new version (smoke step turn: it\u{FFFD}failed), so PiDroid is running its original code. The edited files are runtime-js/src/a.ts. Ask the assistant to rebase your branch onto the tag pidroid-base-0123456789ab."
+            "PiDroid was updated, and your changes to its own code do not work with the new version (smoke step turn: it\u{FFFD}failed). PiDroid is running without your changes for now. The edited files are runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
         );
     }
 
