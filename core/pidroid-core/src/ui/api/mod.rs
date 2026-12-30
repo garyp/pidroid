@@ -32,13 +32,14 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
-    UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
-    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
-    UiDraft, UiEntryText, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
-    UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
-    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
-    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiCommand, UiConversation, UiConversationMatches, UiConversationMeta, UiConversationSearch,
+    UiCustomProviderInput, UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine,
+    UiDiffOf, UiDiffSummary, UiDraft, UiEntryText, UiExportFile, UiExtension, UiFetchedModels,
+    UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsGeneration, UiJsVersion,
+    UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -583,10 +584,24 @@ pub async fn set_conversation_meta(
     .await
 }
 
-/// The listed conversations with a message (and no title) holding every word of `query`, each
+/// The listed conversations with a message holding every word of `query`, each
 /// with an excerpt of the latest such message. A newer search ends an older one.
 pub async fn search_conversations(query: String) -> Result<UiConversationSearch, UiError> {
     run(|app| async move { app.search_conversations(&query).await }).await
+}
+
+/// The other matches of a search's `query` in one conversation: those older than entry
+/// `before`, newest first, a page at a time.
+pub async fn search_conversation(
+    query: String,
+    conversation_id: String,
+    before: String,
+) -> Result<UiConversationMatches, UiError> {
+    run(|app| async move {
+        app.search_conversation(&query, &conversation_id, &before)
+            .await
+    })
+    .await
 }
 
 /// Loads a page of earlier entries; `false` when nothing was added.

@@ -186,6 +186,20 @@ class FakeGateway implements Gateway {
       const UiConversationSearch(hits: [], partial: false);
 
   @override
+  Future<UiConversationMatches> searchConversation(
+    String query,
+    String conversationId,
+    String before,
+  ) {
+    calls.add('searchConversation($query, $conversationId, $before)');
+    return onMatches(before);
+  }
+
+  /// What the page of a conversation's matches older than an entry holds.
+  Future<UiConversationMatches> Function(String before) onMatches = (_) async =>
+      const UiConversationMatches(matches: []);
+
+  @override
   Future<void> setConversationMeta(
     String id, {
     String? title,

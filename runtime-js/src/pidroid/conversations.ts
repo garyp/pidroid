@@ -62,6 +62,13 @@ export const SEARCH_BUDGET_CHARS = 16 * 1024 * 1024;
 /** What an entry costs a search besides its content. */
 const ENTRY_COST = 500;
 const SCAN_ENTRIES = 20;
+/**
+ * The most `searchMessages` loads, of what its search left, to count matches, in the same units. It protects how soon
+ * the results show, which all wait for the count. Measured in the app's QuickJS over SQLite on an x86-64 host, a
+ * loaded entry costs up to 0.31 µs a unit (short messages; long ones 0.08), so this is at most about 0.17 s there;
+ * with `SEARCH_BUDGET_CHARS` alone, counting took up to 1.8 s where finding took under 0.2 s.
+ */
+export const COUNT_BUDGET_CHARS = 512 * 1024;
 
 /** What loading `entry` costs a search's budget. */
 function cost(entry: EntryRecord): number {
@@ -80,20 +87,21 @@ function cost(entry: EntryRecord): number {
   return chars;
 }
 
-/** The entries of conversation `id` up to entry `max`, page by page. */
+/** The entries of conversation `id` up to entry `max`, page by page of `size`. */
 async function* entries(
   reader: SearchReader,
   id: string,
   order: "ascending" | "descending",
   max: EntryId | undefined,
   context: Context,
+  size = SCAN_ENTRIES,
 ): AsyncGenerator<readonly EntryRecord[]> {
   const conversationId = Number(id) as ConversationId;
   const query = { conversationId, order, ...(max === undefined ? {} : { maxEntryId: max }) };
   let cursor: Cursor | undefined;
   do {
     context.abortSignal?.throwIfAborted();
-    const page = await reader.commit(tx => tx.scanEntries(query, SCAN_ENTRIES, cursor), context);
+    const page = await reader.commit(tx => tx.scanEntries(query, size, cursor), context);
     yield page.items;
     cursor = page.next;
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -125,20 +133,52 @@ function find(patterns: RegExp[], text: string): number {
   return first;
 }
 
+const patternsFor = (words: string[]): RegExp[] =>
+  words.map(word => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
+
+/** The message of `entry` that holds every one of `patterns`: the first or the latest of its messages that does. */
+async function matchIn(
+  entry: EntryRecord,
+  patterns: RegExp[],
+  pick: SearchOptions["pick"],
+  clean?: SearchOptions["clean"],
+): Promise<{ who: Said["who"]; excerpt: string; entryId: EntryId } | undefined> {
+  const messages = said(entry);
+  if (pick === "latest") messages.reverse();
+  for (const message of messages) {
+    if (find(patterns, message.text) < 0) continue;
+    // Matched again and then cut: what `clean` took out neither counts nor shows.
+    const text = clean ? await clean.text(message.text) : message.text;
+    const at = find(patterns, text);
+    if (at >= 0) return { who: message.who, excerpt: excerpt(text, at), entryId: entry.id };
+  }
+  return undefined;
+}
+
 /**
  * The listed conversations whose title holds every one of `words`, or one of whose messages does (`said`): those not
  * archived first, then the archived ones, in each the one updated last first. Case is ignored and each word is literal;
  * no words find nothing.
  */
-async function search(
+function search(
+  reader: SearchReader,
+  words: string[],
+  context: Context,
+  options: SearchOptions,
+): Promise<SearchResult> {
+  return searchWithin({ left: SEARCH_BUDGET_CHARS }, reader, words, context, options);
+}
+
+/** `search`, loading what `budget` has left and taking what it loads from it. */
+async function searchWithin(
+  budget: { left: number },
   reader: SearchReader,
   words: string[],
   context: Context,
   { limit, pick, clean, bound, superseded }: SearchOptions,
 ): Promise<SearchResult> {
-  const patterns = words.map(word => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
+  const patterns = patternsFor(words);
   const matches: Match[] = [];
-  let budget = SEARCH_BUDGET_CHARS;
   let more = false;
   let unsearched = false;
   // Archived ones last, each group latest first: the budget and the limit go to the others first.
@@ -146,7 +186,7 @@ async function search(
     patterns.length === 0 ? [] : (await list(reader, context)).sort((a, b) => Number(a.archived) - Number(b.archived));
   for (const conversation of conversations) {
     if (superseded?.()) break;
-    if (budget <= 0) {
+    if (budget.left <= 0) {
       unsearched = true;
       break;
     }
@@ -159,20 +199,13 @@ async function search(
       scan: for await (const page of entries(reader, conversation.id, order, before, context)) {
         for (const entry of page) {
           if (entry.id === before) continue;
-          budget -= cost(entry);
-          const messages = said(entry);
-          if (pick === "latest") messages.reverse();
-          for (const message of messages) {
-            let at = find(patterns, message.text);
-            if (at < 0) continue;
-            // Matched again and then cut: what `clean` took out neither counts nor shows.
-            const text = clean ? await clean.text(message.text) : message.text;
-            at = find(patterns, text);
-            if (at < 0) continue;
-            match = { conversation, title, said: { who: message.who, excerpt: excerpt(text, at), entryId: entry.id } };
+          budget.left -= cost(entry);
+          const found = await matchIn(entry, patterns, pick, clean);
+          if (found !== undefined) {
+            match = { conversation, title, said: found };
             break scan;
           }
-          if (budget <= 0) {
+          if (budget.left <= 0) {
             unsearched = true;
             break scan;
           }
@@ -188,6 +221,107 @@ async function search(
     matches.push(match);
   }
   return { matches, more, unsearched };
+}
+
+/** A matching message, with the entry that holds it. */
+export type Hit = NonNullable<Match["said"]>;
+
+/**
+ * For the Chats list, which lists title matches itself: what to show under the conversations `search` finds, the
+ * latest updated first, archived ones last. A conversation's hit is its newest matching message, the number of other
+ * entries that match (`others`), and whether counting stopped before the oldest one (`uncounted`). Where it stopped
+ * before reaching any match, `excerpt` is empty and `entryId` is the oldest entry looked at, for `matchesBefore` to go
+ * on from. Conversations found by a message and those found by their title each give at most `limit` hits.
+ *
+ * The search and the count share one `SEARCH_BUDGET_CHARS`, and the count takes at most `COUNT_BUDGET_CHARS` of it.
+ * `partial`: some conversations found by a message, or some history, are left out.
+ */
+export async function searchMessages(
+  reader: SearchReader,
+  words: string[],
+  context: Context,
+  { limit, superseded }: Pick<SearchOptions, "limit" | "superseded">,
+): Promise<{ hits: (Hit & { conversation: ListedConversation; others: number; uncounted: boolean })[]; partial: boolean }> {
+  const budget = { left: SEARCH_BUDGET_CHARS };
+  const { matches, unsearched } = await searchWithin(budget, reader, words, context, {
+    // Title matches take none of the places of message matches.
+    limit: Number.POSITIVE_INFINITY,
+    pick: "latest",
+    superseded,
+  });
+  const count = { left: Math.min(budget.left, COUNT_BUDGET_CHARS) };
+  const patterns = patternsFor(words);
+  const hits = [];
+  let inText = 0;
+  let titled = 0;
+  for (const { conversation, said } of matches) {
+    if (superseded?.()) break;
+    if ((said ? inText++ : titled++) >= limit) continue;
+    let newest = said;
+    let others = 0;
+    let uncounted = false;
+    let last: EntryId | undefined;
+    // With nothing left to count with, a few entries still tell whether there are older ones.
+    const size = count.left > 0 ? SCAN_ENTRIES : 2;
+    count: for await (const page of entries(reader, conversation.id, "descending", said?.entryId, context, size)) {
+      if (superseded?.()) break;
+      for (const entry of page) {
+        if (entry.id === said?.entryId) continue;
+        // A title match's newest entry is looked at even so: `matchesBefore` goes on from an entry.
+        if (count.left <= 0 && (said !== undefined || last !== undefined)) {
+          uncounted = true;
+          break count;
+        }
+        count.left -= cost(entry);
+        const found = await matchIn(entry, patterns, "latest");
+        if (found !== undefined) {
+          if (newest === undefined) newest = found;
+          else others++;
+        }
+        last = entry.id;
+      }
+    }
+    if (newest !== undefined) hits.push({ conversation, ...newest, others, uncounted });
+    else if (uncounted) {
+      hits.push({ conversation, who: "user" as const, excerpt: "", entryId: last!, others, uncounted });
+    }
+  }
+  return { hits, partial: inText > limit || unsearched };
+}
+
+/**
+ * The newest `limit` matching messages of conversation `id` in entries older than `before`, one per entry, newest
+ * first. `next` is the `before` of the following call, there while older entries may match: after `limit` matches
+ * with more to come, or after loading `SEARCH_BUDGET_CHARS`.
+ */
+export async function matchesBefore(
+  reader: SearchReader,
+  words: string[],
+  id: string,
+  before: EntryId,
+  context: Context,
+  { limit, superseded }: Pick<SearchOptions, "limit" | "superseded">,
+): Promise<{ matches: Hit[]; next?: EntryId }> {
+  const patterns = patternsFor(words);
+  const matches: Hit[] = [];
+  if (patterns.length === 0) return { matches };
+  let left = SEARCH_BUDGET_CHARS;
+  let last = before;
+  for await (const page of entries(reader, id, "descending", before, context)) {
+    if (superseded?.()) return { matches, next: last };
+    for (const entry of page) {
+      if (entry.id === before) continue;
+      if (left <= 0) return { matches, next: last };
+      left -= cost(entry);
+      const found = await matchIn(entry, patterns, "latest");
+      if (found !== undefined) {
+        if (matches.length === limit) return { matches, next: matches[limit - 1]!.entryId };
+        matches.push(found);
+      }
+      last = entry.id;
+    }
+  }
+  return { matches };
 }
 
 async function list(api: Pick<DocumentReader, "snapshot">, context: Context): Promise<ListedConversation[]> {

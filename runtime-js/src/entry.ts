@@ -44,6 +44,7 @@ export {
   entriesAfter,
   entryText,
   searchConversations,
+  conversationMatches,
   exportMarkdown,
   createConversation,
   models,

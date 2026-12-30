@@ -55,11 +55,12 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
     .await
     .unwrap());
 
-    // The title is the first message, so this one matches by its title, which the list finds itself.
+    // The title is the first message, so this one matches by its title too, and keeps its hit.
     let titled = within("title", app.search_conversations("medlar"))
         .await
         .unwrap();
-    assert!(titled.hits.is_empty(), "{titled:?}");
+    assert_eq!(titled.hits.len(), 1, "{titled:?}");
+    assert_eq!(titled.hits[0].entry_id, shown.items[0].key);
 
     // A query of any length is searched for.
     let long = "there ".repeat(60);
@@ -184,6 +185,53 @@ async fn a_match_several_pages_back_is_paged_in() {
         .unwrap());
     for (conversation, entry) in [("x", "5"), (FIRST, "x"), (FIRST, "")] {
         assert!(app.show_entry(conversation, entry).await.is_err());
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A hit counts the other matching messages, and each is listed, newest first, and can be shown.
+#[tokio::test]
+async fn the_other_matches_of_a_conversation_are_counted_listed_and_shown() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    for text in ["turn 1", "the medlar", "a medlar", "one more medlar"] {
+        within("submit", app.submit_text(text, vec![]))
+            .await
+            .unwrap();
+    }
+    let found = within("search", app.search_conversations("medlar"))
+        .await
+        .unwrap();
+    assert_eq!(found.hits.len(), 1, "{found:?}");
+    let hit = &found.hits[0];
+    assert_eq!(hit.excerpt, "one more medlar");
+    assert_eq!((hit.others, hit.uncounted), (2, false));
+
+    let page = within(
+        "matches",
+        app.search_conversation("medlar", &hit.id, &hit.entry_id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.next, None);
+    let listed: Vec<_> = page
+        .matches
+        .iter()
+        .map(|m| (m.who.as_str(), m.excerpt.as_str()))
+        .collect();
+    assert_eq!(listed, [("user", "a medlar"), ("user", "the medlar")]);
+    assert!(
+        within("show", app.show_entry(FIRST, &page.matches[1].entry_id))
+            .await
+            .unwrap()
+    );
+
+    for (conversation, entry) in [("x", "5"), (FIRST, "x"), (FIRST, "")] {
+        assert!(app
+            .search_conversation("medlar", conversation, entry)
+            .await
+            .is_err());
     }
     within("shutdown", app.shutdown()).await.unwrap();
 }

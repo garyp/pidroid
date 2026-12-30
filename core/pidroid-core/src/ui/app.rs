@@ -33,11 +33,11 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiApproval, UiAsk, UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation,
-    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDraft, UiDraftAttachment,
-    UiEntryText, UiExportFile, UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult,
-    UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiRendererMessage, UiReturnedSend, UiReview,
-    UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface,
-    UiSurfaceInput, UiTemplate, UiToolView,
+    UiConversationMatches, UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDraft,
+    UiDraftAttachment, UiEntryText, UiExportFile, UiExtension, UiExtensionVersion, UiGrant,
+    UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiRendererMessage,
+    UiReturnedSend, UiReview, UiRunNotice, UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -1125,7 +1125,7 @@ impl App {
         }
     }
 
-    /// The listed conversations with a message (and no title) holding every word of `query`. A newer search
+    /// The listed conversations with a message holding every word of `query`. A newer search
     /// ends an older one. Needs a running agent.
     pub async fn search_conversations(
         &self,
@@ -1133,6 +1133,29 @@ impl App {
     ) -> Result<UiConversationSearch, AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.search_conversations(query).await?)
+    }
+
+    /// The other matches of a search's `query` in conversation `conversation_id`: those in
+    /// entries older than `before`, newest first, a page at a time. A newer search ends it.
+    /// Needs a running agent.
+    pub async fn search_conversation(
+        &self,
+        query: &str,
+        conversation_id: &str,
+        before: &str,
+    ) -> Result<UiConversationMatches, AppError> {
+        check_conversation_id(conversation_id)?;
+        if !crate::ui::conversation::valid_entry_id(before) {
+            return Err(AppError::Invalid(format!(
+                "{:?} is not an entry id",
+                before.chars().take(64).collect::<String>()
+            )));
+        }
+        let slot = self.slot().await;
+        Ok(self
+            .running(&slot)?
+            .conversation_matches(query, conversation_id, before)
+            .await?)
     }
 
     /// Renames (`title`: 1 to 200 bytes, no control, format or line-break characters) and/or
