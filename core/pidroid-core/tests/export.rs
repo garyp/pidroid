@@ -1486,6 +1486,7 @@ fn restore_refuses_bad_extension_rows() {
         "UPDATE extensions SET version = '../../files/y';",
         "UPDATE extensions SET version = '2.0.0';",
         "UPDATE extensions SET digest = 'zz';",
+        "UPDATE extensions SET bundled = 'yes';",
     ] {
         let bad = tmp.path().join("bad.age");
         rebuild(

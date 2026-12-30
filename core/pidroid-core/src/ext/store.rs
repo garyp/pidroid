@@ -181,7 +181,6 @@ impl ExtensionStore {
         Ok(store)
     }
 
-    /// Where the spools of the cards' diffs are.
     /// Gives the store the package store its cards are described from.
     pub fn attach_packages(&self, packages: Arc<PackageStore>) {
         let _ = self.packages.set(packages);
@@ -196,6 +195,7 @@ impl ExtensionStore {
         ExtBuilds::new(self.dir.ext_builds_dir())
     }
 
+    /// Where the spools of the cards' diffs are.
     pub(crate) fn diff_dir(&self) -> PathBuf {
         self.dir.diff_cache_dir()
     }

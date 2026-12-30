@@ -569,8 +569,8 @@ fn write_archive(
 }
 
 /// Appends the compressed file of every package an installed version is built with (`packages/<sha512 hex>.tgz`), so a
-/// restore rebuilds it with no network. One that cannot be found is logged and left out: that version then asks the
-/// registry for it when it is turned on.
+/// restore rebuilds it with no network. One that cannot be found is logged and left out: it is downloaded when the user
+/// next turns that version on.
 fn append_packages<W: Write>(
     tar: &mut tar::Builder<W>,
     root: &Path,
@@ -1452,19 +1452,22 @@ fn stage(
     compose::settings(&policy)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
-    // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
-    // later, when the store lists the versions.
-    let bad_stamps: i64 = policy
+    // A `tests_stamp` that is not text or a `bundled` that is not an integer (a crafted archive) is refused here rather
+    // than failing later, when the store lists the versions.
+    let bad_types: i64 = policy
         .with_tx(|tx| {
             Ok(tx.query_row(
-                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null')",
+                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null') \
+                 OR typeof(bundled) != 'integer'",
                 [],
                 |r| r.get(0),
             )?)
         })
         .map_err(corrupt)?;
-    if bad_stamps > 0 {
-        return Err(corrupt("an extension's tests_stamp is not text"));
+    if bad_types > 0 {
+        return Err(corrupt(
+            "an extension's tests_stamp or bundled is of the wrong type",
+        ));
     }
     let rows: Vec<(String, String, String, String, bool)> = policy
         .with_tx(|tx| {

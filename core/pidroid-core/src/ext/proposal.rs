@@ -337,17 +337,21 @@ fn running_versions() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// What the card says of the packages `new` brings, against those of `old`; `None` when it needs none.
+/// What the card says of the packages `new` brings, against those the installed version `before` runs with; `None`
+/// when `new` needs none. A version installed without its packages runs with none of them.
 fn packages_of(
     store: &ExtensionStore,
-    old: &diff::Files,
+    before: Option<(&ExtensionVersion, &diff::Files)>,
     new: &diff::Files,
 ) -> Result<Option<PackagesSummary>, String> {
     let Some((declared, lock)) = locked(new)? else {
         return Ok(None);
     };
     let packages = store.packages().ok_or("the package store is not open")?;
-    let previous = locked(old).ok().flatten();
+    let previous = before.and_then(|(v, files)| match v.bundled {
+        true => locked(files).ok().flatten(),
+        false => Some(Default::default()),
+    });
     let mut summary = summarize(
         &declared,
         &lock,
@@ -394,9 +398,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map(|v| v.manifest.secrets.clone())
         .unwrap_or_default();
     let previous_version = previous.as_ref().map(|v| v.version.clone());
+    let before = previous.as_ref().or(off.as_ref());
+    let packages = packages_of(store, before.map(|v| (v, &old_files)), &snap.files)?;
     let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
-    let packages = packages_of(store, &old_files, &snap.files)?;
     let (diff_old, diff_new) = diffed(&old_files, &snap.files);
     let shown = card_diff(
         &store.diff_dir(),

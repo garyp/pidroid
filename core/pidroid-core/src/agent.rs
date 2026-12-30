@@ -86,7 +86,7 @@ use crate::ext::{
     TranspileError,
 };
 use crate::gateway::ModelBudget;
-use crate::jsbuild::packages::{FetchEnv, PackageStore};
+use crate::jsbuild::packages::{CheckedEntry, FetchEnv, PackageStore};
 use crate::mcp::McpState;
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
@@ -191,6 +191,9 @@ const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
 /// Load error (no notice) of an active version whose re-test could not run (fix wave M2),
 /// followed by ` (<why>)`; cleared once a re-test passes.
 const RETEST_UNAVAILABLE: &str = "its tests could not run yet; turn it off and on to retry";
+/// [`RETEST_UNAVAILABLE`] of a version that lacks a package: turning it on downloads it.
+const RETEST_LACKS_PACKAGES: &str =
+    "a package it needs is not downloaded; turn it off and on while online to download it";
 /// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
 const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -995,8 +998,9 @@ struct Settings {
     /// ([`Agent::start`]'s drop of a cached base build keys on this).
     code_refused: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
-    /// The converter of every runtime's `html_text` and `image_prepare`.
+    /// Held by core work that keeps the foreground service up ([`crate::waker`]).
     awake: AwakeHolds,
+    /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
     /// Starts the codemode children of every runtime's `codemode_*` host functions.
     codemode_spawner: Arc<dyn CodemodeSpawner>,
@@ -1884,12 +1888,15 @@ impl Agent {
             };
         let extensions = Arc::new(extensions);
         let packages = match cfg.packages.get() {
-            Some(store) => store.clone(),
-            None => {
-                let store = PackageStore::open(data_dir.packages_dir(), None, cfg.disk.clone())
-                    .map_err(|e| AgentError::Io(format!("opening the package store: {e}")))?;
-                cfg.packages.get_or_init(|| Arc::new(store)).clone()
-            }
+            Some(store) => Some(store.clone()),
+            // Without it only extensions with packages do not work.
+            None => match PackageStore::open(data_dir.packages_dir(), None, cfg.disk.clone()) {
+                Ok(store) => Some(cfg.packages.get_or_init(|| Arc::new(store)).clone()),
+                Err(e) => {
+                    log::error!(target: "pidroid::agent", "opening the package store: {e}");
+                    None
+                }
+            },
         };
         let root = data_dir.root().to_path_buf();
         // Installed by the JS load already.
@@ -1904,7 +1911,9 @@ impl Agent {
             base: Arc::new(base),
             converter: cfg.converter.clone(),
         };
-        extensions.attach_packages(builds.packages.clone());
+        if let Some(packages) = &builds.packages {
+            extensions.attach_packages(packages.clone());
+        }
         // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
         // an install records the ones its card showed in full.
         skills.attach_extensions(extensions.clone());
@@ -3106,6 +3115,24 @@ impl Agent {
             build: self.build_deps(),
             store: self.extensions().clone(),
             tests: self.extension_tests().clone(),
+        })
+    }
+
+    /// The packages `version` of `name` has to download before it can be turned on.
+    pub(crate) async fn lacking_packages(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Vec<CheckedEntry>, AgentError> {
+        let found = self
+            .settings
+            .extensions
+            .all_versions()?
+            .into_iter()
+            .find(|v| v.name == name && v.version == version);
+        Ok(match found {
+            Some(v) => lacking_packages(&self.settings, &v).await,
+            None => Vec::new(),
         })
     }
 
@@ -6497,6 +6524,21 @@ fn is_stale(settings: &Settings, v: &ExtensionVersion) -> bool {
         || v.bundled && !settings.extensions.builds().current(v)
 }
 
+/// The packages `v` lacks before it can be built ([`crate::ext::bundle::ExtBuilds::lacking`]); none when its files
+/// cannot be read, which loading it then reports.
+async fn lacking_packages(settings: &Settings, v: &ExtensionVersion) -> Vec<CheckedEntry> {
+    let Some(packages) = settings.builds.packages.clone() else {
+        return Vec::new();
+    };
+    let (ext, v) = (settings.extensions.clone(), v.clone());
+    let looked = tokio::task::spawn_blocking(move || {
+        let snap = ext.verify(&v).ok()?;
+        Some(ext.builds().lacking(&packages, &v, &snap))
+    })
+    .await;
+    looked.ok().flatten().unwrap_or_default()
+}
+
 /// Why a re-test ([`retest`]) did not pass.
 enum NotPassed {
     /// The version's own fault (a failing case, its files no longer matching their pin): the
@@ -6773,7 +6815,12 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
             // Settings shows why it is not loaded (no notice: not its fault).
             Err(NotPassed::Unavailable(reason)) => {
                 log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
-                let error = ext_error_text(&format!("{RETEST_UNAVAILABLE} ({reason})"));
+                let what = if lacking_packages(&settings, &v).await.is_empty() {
+                    RETEST_UNAVAILABLE
+                } else {
+                    RETEST_LACKS_PACKAGES
+                };
+                let error = ext_error_text(&format!("{what} ({reason})"));
                 if let Err(e) =
                     settings
                         .extensions

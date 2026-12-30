@@ -396,6 +396,43 @@ fn nothing_outside_the_extension_and_its_lock_is_bundled() {
         ("node_modules/a/m.js", "import \"unlisted\";\n"),
     ]);
     assert!(e.contains("the package a imports unlisted"), "{e}");
+
+    // What resolving ends at counts, however the import is written.
+    let shim = "../../../src/node-shims/fs.ts";
+    for (index, manifest, module) in [
+        (
+            "import \"a/../../../src/node-shims/fs.ts\";\n",
+            r#"{"name":"a","main":"m.js"}"#.to_string(),
+            "",
+        ),
+        (
+            "import \"a\";\n",
+            format!(r#"{{"name":"a","main":"{shim}"}}"#),
+            "",
+        ),
+        (
+            "import \"a\";\n",
+            format!(r#"{{"name":"a","main":"m.js","browser":{{"./m.js":"{shim}"}}}}"#),
+            "",
+        ),
+        (
+            "import \"a\";\n",
+            format!(r#"{{"name":"a","main":"m.js","browser":{{"./n.js":"{shim}"}}}}"#),
+            "import \"./n.js\";\n",
+        ),
+    ] {
+        let e = refusal(&[
+            MANIFEST,
+            ("index.ts", index),
+            ("node_modules/a/package.json", &manifest),
+            ("node_modules/a/m.js", module),
+            ("node_modules/a/n.js", ""),
+        ]);
+        assert!(
+            e.contains("outside the extension"),
+            "{index}{manifest}: {e}"
+        );
+    }
 }
 
 #[test]

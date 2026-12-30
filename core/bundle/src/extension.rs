@@ -6,19 +6,20 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arcstr::ArcStr;
 use rolldown::{BundlerOptions, CodeSplittingMode};
 use rolldown_common::{
     ChunkFilenamesOutputOption, HashCharacters, ImportKind, InputItem, ModuleType, OutputChunk,
-    OutputFormat, Platform, ResolvedExternal,
+    OutputFormat, Platform, ResolvedExternal, TsConfig,
 };
 use rolldown_plugin::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
     HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
 };
+use rolldown_resolver::Resolver;
 use serde_json::Value;
 
 use crate::build::{inject_imports, reject_unresolved, report_of, run};
@@ -101,6 +102,15 @@ fn package_at(path: &str) -> &str {
     package_of(under)
 }
 
+/// What a message calls the module at the tree path `importer`, under `ext/`.
+fn who(importer: &str) -> String {
+    if importer.starts_with(PACKAGES) {
+        format!("the package {}", package_at(importer))
+    } else {
+        show(importer).trim_start_matches("ext/").to_string()
+    }
+}
+
 /// The folder of `path`; `""` at the root.
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
@@ -115,6 +125,8 @@ struct ExtensionImports {
     shared: BTreeMap<String, Vec<String>>,
     tree: Arc<Tree>,
     errors: ErrorSink,
+    /// Resolves as the build does, to see where an import ends ([`ExtensionImports::stays_inside`]).
+    resolver: Resolver<TreeFs>,
 }
 
 impl ExtensionImports {
@@ -156,6 +168,33 @@ impl ExtensionImports {
         false
     }
 
+    /// Refuses an import from under `ext/` that the resolver would end outside it. The specifier alone does not show
+    /// that: a path inside a package's name, its `main` or its `browser` map can each climb out.
+    fn stays_inside(&self, args: &HookResolveIdArgs<'_>) -> anyhow::Result<()> {
+        let spec = args.specifier;
+        let Some(importer) = args.importer.filter(|i| {
+            rel(i).is_some_and(|path| path.starts_with("ext/")) && !self.injected.contains(spec)
+        }) else {
+            return Ok(());
+        };
+        // What does not resolve is reported by the build itself.
+        let Ok(to) = self
+            .resolver
+            .resolve(Some(Path::new(importer)), spec, args.kind, false)
+        else {
+            return Ok(());
+        };
+        let outside = rel(&to.path)
+            .is_some_and(|path| !path.starts_with("ext/") || path.split('/').any(|s| s == ".."));
+        if outside {
+            return Err(self.refused(format!(
+                "{} imports {spec}, which is outside the extension",
+                who(rel(importer).unwrap_or(importer))
+            )));
+        }
+        Ok(())
+    }
+
     fn refused(&self, text: String) -> anyhow::Error {
         refuse(&self.errors, BuildError::Resolve(text))
     }
@@ -178,11 +217,7 @@ impl ExtensionImports {
             return Ok(None);
         }
         let from_package = importer.starts_with(PACKAGES);
-        let who = if from_package {
-            format!("the package {}", package_at(importer))
-        } else {
-            show(importer).trim_start_matches("ext/").to_string()
-        };
+        let who = who(importer);
         if spec.starts_with("pidroid:") {
             return match from_package {
                 false => external(spec),
@@ -279,7 +314,11 @@ impl Plugin for ExtensionImports {
         _ctx: &PluginContext,
         args: &HookResolveIdArgs<'_>,
     ) -> HookResolveIdReturn {
-        self.resolve(args)
+        let resolved = self.resolve(args)?;
+        if resolved.is_none() {
+            self.stays_inside(args)?;
+        }
+        Ok(resolved)
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
@@ -356,6 +395,12 @@ pub fn build_extension(tree: &Tree, request: &BuildRequest) -> Result<BuildOutpu
     }
     let fs = TreeFs::new(&tree);
     let sink = ErrorSink::default();
+    let resolve = rolldown::ResolveOptions {
+        main_fields: Some(vec!["module".into(), "main".into()]),
+        condition_names: Some(vec!["browser".into(), "import".into(), "default".into()]),
+        alias_fields: Some(vec![vec!["browser".into()]]),
+        ..Default::default()
+    };
     let opts = BundlerOptions {
         input: Some(input),
         cwd: Some(PathBuf::from(ROOT)),
@@ -369,12 +414,7 @@ pub fn build_extension(tree: &Tree, request: &BuildRequest) -> Result<BuildOutpu
         hash_characters: Some(HashCharacters::Base36),
         code_splitting: Some(CodeSplittingMode::Bool(true)),
         inject: Some(inject_imports(&tree, &config)?),
-        resolve: Some(rolldown::ResolveOptions {
-            main_fields: Some(vec!["module".into(), "main".into()]),
-            condition_names: Some(vec!["browser".into(), "import".into(), "default".into()]),
-            alias_fields: Some(vec![vec!["browser".into()]]),
-            ..Default::default()
-        }),
+        resolve: Some(resolve.clone()),
         ..Default::default()
     };
     let plugin = ExtensionImports {
@@ -387,6 +427,13 @@ pub fn build_extension(tree: &Tree, request: &BuildRequest) -> Result<BuildOutpu
         shared: request.shared.clone(),
         tree: tree.clone(),
         errors: sink.clone(),
+        resolver: Resolver::new(
+            fs.with_new_record(),
+            PathBuf::from(ROOT),
+            Platform::Neutral,
+            &TsConfig::default(),
+            resolve,
+        ),
     };
     let generated = run(&fs, opts, vec![ExtensionImports::new_shared(plugin)], &sink)?;
     reject_unresolved(&generated.warnings)?;

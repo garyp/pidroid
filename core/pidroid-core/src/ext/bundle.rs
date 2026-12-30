@@ -20,7 +20,7 @@ use super::store::{hex, ExtensionVersion};
 use super::{ExtTests, Manifest, Snapshot, TestError, TestReport};
 use crate::convert::Converter;
 use crate::jsbuild::packages::{
-    add_incoming, build, package_of, Consumer, Declared, Lock, PackageStore, PackagesBuildError,
+    add_incoming, build, package_of, CheckedEntry, Consumer, Declared, Lock, PackageStore, PackagesBuildError,
     StopOnDrop, LOCK_FILE,
 };
 use crate::jsbuild::BaseTree;
@@ -50,9 +50,18 @@ pub struct BuildMeta {
 /// What a build is made with.
 #[derive(Clone)]
 pub struct BuildDeps {
-    pub packages: Arc<PackageStore>,
+    /// `None` when it could not be opened: nothing with packages can then be downloaded or built.
+    pub packages: Option<Arc<PackageStore>>,
     pub base: Arc<BaseTree>,
     pub converter: Arc<dyn Converter>,
+}
+
+impl BuildDeps {
+    pub(crate) fn package_store(&self) -> Result<&Arc<PackageStore>, BuildFail> {
+        self.packages
+            .as_ref()
+            .ok_or_else(|| BuildFail::Later("The package store could not be opened.".into()))
+    }
 }
 
 /// Why there is no build.
@@ -164,10 +173,11 @@ pub(crate) async fn test_proposal(
         let Some((_, lock)) = locked(&snap.files).map_err(BuildFail::Version)? else {
             return Ok::<_, BuildFail>(Err(Tested::Files));
         };
+        let packages = deps.package_store()?;
         if lock
             .entries()
             .iter()
-            .any(|e| deps.packages.get(&e.integrity).is_none())
+            .any(|e| packages.get(&e.integrity).is_none())
         {
             return Ok(Err(Tested::AfterDownload));
         }
@@ -242,9 +252,10 @@ impl ExtBuilds {
             },
             lock: &lock,
         };
+        let packages = deps.package_store()?;
         for entry in lock.entries() {
-            if deps.packages.get(&entry.integrity).is_none() {
-                add_incoming(&deps.packages, &*deps.converter, &entry, stop).map_err(|e| {
+            if packages.get(&entry.integrity).is_none() {
+                add_incoming(packages, &*deps.converter, &entry, stop).map_err(|e| {
                     BuildFail::Later(format!(
                         "Could not add {}@{}: {e}.",
                         entry.name, entry.version
@@ -257,7 +268,7 @@ impl ExtBuilds {
         fs::create_dir_all(&staging).map_err(later)?;
         let dir = tempfile::tempdir_in(&staging).map_err(later)?;
         let names = build(
-            &deps.packages,
+            packages,
             &base,
             &*deps.converter,
             &consumer,
@@ -330,6 +341,25 @@ impl ExtBuilds {
     /// Whether `v` has a build this PiDroid can load.
     pub fn current(&self, v: &ExtensionVersion) -> bool {
         Self::read(&self.of(&v.name, &v.version), &v.digest).is_some()
+    }
+
+    /// The locked packages `v`, whose files are `snap`, lacks before it can be built: none when it has a build.
+    /// Blocking.
+    pub(crate) fn lacking(
+        &self,
+        packages: &PackageStore,
+        v: &ExtensionVersion,
+        snap: &Snapshot,
+    ) -> Vec<CheckedEntry> {
+        if !v.bundled || self.current(v) {
+            return Vec::new();
+        }
+        let Ok(Some((_, lock))) = locked(&snap.files) else {
+            return Vec::new();
+        };
+        let mut entries = lock.entries();
+        entries.retain(|e| packages.get(&e.integrity).is_none());
+        entries
     }
 
     /// The kept build of `v`, whose files are `snap` and manifest `m`. Blocking.

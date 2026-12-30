@@ -19,6 +19,7 @@ use crate::broker::Request;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::egress::SecretBinding;
+use crate::ext::install::download;
 use crate::ext::review::Extensions;
 use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
@@ -2304,6 +2305,15 @@ fn activation_error(e: AgentError) -> AppError {
     }
 }
 
+/// The version of extension `name` that is on.
+fn active_version(agent: &Agent, name: &str) -> Result<Option<String>, AppError> {
+    let active = agent.extensions().active().map_err(ext_error)?;
+    Ok(active
+        .into_iter()
+        .find(|v| v.name == name)
+        .map(|v| v.version))
+}
+
 /// The card of `review`, once it has one; `None`, logged, if its stored card does not parse.
 fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
     fn card<T: serde::de::DeserializeOwned>(review: &Review) -> Option<T> {
@@ -3107,18 +3117,64 @@ impl App {
     /// enable), or with `None` turns `name` off: its tools are gone from the next model request.
     /// Trusted UI only, and audited. A version that fails to load is [`AppError::Failed`] and
     /// the active version stays.
+    ///
+    /// Turning on a version that lacks packages downloads them first, holding no agent slot; a package that cannot be
+    /// downloaded is [`AppError::Failed`]. When another change of what is on for the name comes in during the download,
+    /// that one stands and nothing is turned on.
     pub async fn set_extension_active(
         &self,
         name: String,
         version: Option<String>,
     ) -> Result<(), AppError> {
+        let before = match &version {
+            Some(v) => self.download_lacking(&name, v).await?,
+            None => None,
+        };
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
-        match version {
-            Some(v) => agent.activate(&name, &v).await,
-            None => agent.deactivate(&name).await,
+        let Some(version) = version else {
+            return agent.deactivate(&name).await.map_err(activation_error);
+        };
+        let held = agent.hold_versions().await;
+        if let Some(before) = before {
+            if before != active_version(agent, &name)? {
+                return Ok(());
+            }
         }
-        .map_err(activation_error)
+        let activated = agent.activate_held(&held, &name, &version).await;
+        drop(held);
+        agent.activated().await;
+        activated.map_err(activation_error)
+    }
+
+    /// Downloads the packages `version` of `name` lacks. When there were some: which version of the name was on before.
+    async fn download_lacking(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<Option<String>>, AppError> {
+        let (deps, lacking, before, run, _awake) = {
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            let lacking = agent
+                .lacking_packages(name, version)
+                .await
+                .map_err(activation_error)?;
+            if lacking.is_empty() {
+                return Ok(None);
+            }
+            let deps = agent.install_deps().await.map_err(activation_error)?;
+            let before = active_version(agent, name)?;
+            // Listed while the slot is still held, so a shutdown ends it.
+            let run = self.installs.start_turn_on();
+            (deps, lacking, before, run, self.cfg.agent.awake.hold())
+        };
+        let downloaded = download(&deps, &lacking, &run.stop).await;
+        // Nothing of the agent is held once the run is gone.
+        drop(deps);
+        drop(run);
+        downloaded.map_err(AppError::Failed)?;
+        Ok(Some(before))
     }
 
     /// Deletes `version` of extension `name`, or with `None` every version

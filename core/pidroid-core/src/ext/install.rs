@@ -2,14 +2,14 @@
 //! and the installs under way, which the user can stop and `App` ends when it closes its agent ([`Installs`]).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::{watch, Notify};
 
 use super::bundle::{locked, BuildDeps, BuildFail, Staged};
 use super::{proposal, ExtError, ExtTests, ExtensionStore, TestError};
-use crate::jsbuild::packages::{add, FetchEnv, Progress, Reason};
+use crate::jsbuild::packages::{add, CheckedEntry, FetchEnv, Progress, Reason};
 use crate::review::{Failure, Review};
 
 /// Tells one install to stop.
@@ -50,7 +50,7 @@ struct Running {
     stoppable: bool,
 }
 
-/// The installs under way, by review id.
+/// The downloads and installs under way: an install under its review's id.
 #[derive(Default)]
 pub(crate) struct Installs(watch::Sender<BTreeMap<String, Running>>);
 
@@ -111,6 +111,12 @@ impl Installs {
         }
     }
 
+    /// [`Installs::start`] of the download a turn-on waits for, which has no review.
+    pub fn start_turn_on(&self) -> Run {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        self.start(&format!("turn-on {}", NEXT.fetch_add(1, Ordering::Relaxed)))
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.0.borrow().contains_key(id)
     }
@@ -153,6 +159,22 @@ pub(crate) struct InstallDeps {
     pub tests: Arc<ExtTests>,
 }
 
+/// Stores `entries`, the packages an installed version lacks, unless `stop` is told to first. The error is for the
+/// user.
+pub(crate) async fn download(
+    deps: &InstallDeps,
+    entries: &[CheckedEntry],
+    stop: &Stopper,
+) -> Result<(), String> {
+    let packages = deps.build.package_store().map_err(|e| e.to_string())?;
+    let downloading = add(packages, &deps.env, entries, &|_| {});
+    tokio::select! {
+        biased;
+        () = stop.stopped() => Err(stopped().reason),
+        added = downloading => added.map_err(|e| e.to_string()),
+    }
+}
+
 pub(crate) fn stopped() -> Failure {
     Failure {
         reason: "Stopped.".into(),
@@ -192,6 +214,10 @@ pub(crate) async fn prepare_install(
     .map_err(|e| failed(format!("Installing stopped: {e}"), true))??;
 
     let entries = lock.entries();
+    let packages = deps
+        .build
+        .package_store()
+        .map_err(|e| failed(e.to_string(), true))?;
     let note = |p: Progress| {
         progress(format!(
             "Downloading {} of {}: {}",
@@ -200,7 +226,7 @@ pub(crate) async fn prepare_install(
             p.package
         ))
     };
-    let downloading = add(&deps.build.packages, &deps.env, &entries, &note);
+    let downloading = add(packages, &deps.env, &entries, &note);
     tokio::select! {
         biased;
         () = stop.stopped() => return Err(stopped()),

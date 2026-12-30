@@ -114,16 +114,28 @@ impl Turn {
         self.taken.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn take(&self, wait: Duration) -> Option<Taken<'_>> {
-        let (mut taken, _) = self
-            .given
-            .wait_timeout_while(self.lock(), wait, |taken| *taken)
-            .unwrap_or_else(|e| e.into_inner());
-        if *taken {
-            return None;
+    /// The turn; None once `wait` has passed or `stop` is set, which is looked at every [`WATCH_STEP`].
+    fn take(&self, wait: Duration, stop: Option<&AtomicBool>) -> Option<Taken<'_>> {
+        let deadline = Instant::now() + wait;
+        let mut taken = self.lock();
+        loop {
+            if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+                return None;
+            }
+            if !*taken {
+                *taken = true;
+                return Some(Taken(self));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            taken = self
+                .given
+                .wait_timeout(taken, left.min(WATCH_STEP))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
-        *taken = true;
-        Some(Taken(self))
     }
 }
 
@@ -362,7 +374,7 @@ pub trait Converter: Send + Sync {
             set_bytes,
         };
         let deadline = Instant::now() + timeout;
-        let taken = limited(self, size, timeout)?;
+        let taken = limited(self, size, timeout, None)?;
         let limit = taken.as_ref().map(|(_, limit)| *limit);
         let out = match &limit {
             None => self
@@ -449,7 +461,7 @@ pub trait Converter: Send + Sync {
         if stopped() {
             return not_run(BundleError::Stopped);
         }
-        let taken = match limited(self, size, stall) {
+        let taken = match limited(self, size, stall, stop) {
             Ok(taken) => taken,
             Err(e) => return not_run(e),
         };
@@ -507,11 +519,12 @@ fn whole(
 }
 
 /// The turn and the memory limit of a build of `size`, waiting at most `wait` for the build
-/// before it; None where the build is not limited.
+/// before it, or until `stop` is set; None where the build is not limited.
 fn limited(
     converter: &(impl Converter + ?Sized),
     size: BundleInput,
     wait: Duration,
+    stop: Option<&AtomicBool>,
 ) -> Result<Option<(Taken<'static>, MemoryLimit)>, BundleError> {
     let free = || {
         converter.free_memory().map_err(|e| {
@@ -521,9 +534,12 @@ fn limited(
     if size.bounded() || free()?.is_none() {
         return Ok(None);
     }
-    let taken = BUILDING
-        .take(wait)
-        .ok_or_else(|| BundleError::Unavailable(BUSY.into()))?;
+    let taken = BUILDING.take(wait, stop).ok_or_else(|| {
+        match stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            true => BundleError::Stopped,
+            false => BundleError::Unavailable(BUSY.into()),
+        }
+    })?;
     // Read again: the build before this one has given its memory back.
     Ok(MemoryLimit::of(free()?, size)?.map(|limit| (taken, limit)))
 }
@@ -1015,5 +1031,56 @@ impl Converter for ChildRunner {
     #[cfg(not(unix))]
     fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
         Err(ConvertError::Failed("no converter on this platform".into()))
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    /// Memory is limited, so a build of packages takes its turn; nothing is ever run.
+    struct Limited;
+
+    impl Converter for Limited {
+        fn free_memory(&self) -> Result<Option<u64>, String> {
+            Ok(Some(u64::MAX))
+        }
+
+        fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+            Err(ConvertError::Failed("not run".into()))
+        }
+    }
+
+    #[test]
+    fn a_build_waiting_for_its_turn_can_be_stopped() {
+        let _before = BUILDING
+            .take(Duration::from_secs(10), None)
+            .expect("the turn is free");
+        let dir = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(false);
+        let start = Instant::now();
+        let streamed = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::SeqCst);
+            });
+            Limited.bundle_measured(
+                Box::new(io::empty()),
+                BundleInput {
+                    bytes: 1,
+                    set_bytes: 1,
+                },
+                &dir.path().join("out"),
+                &DiskSpace::default(),
+                Duration::from_secs(5),
+                Some(&stop),
+            )
+        });
+        assert_eq!(streamed.result, Err(BundleError::Stopped));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

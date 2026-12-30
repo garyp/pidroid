@@ -549,6 +549,144 @@ async fn the_packages_are_compared_with_the_installed_version() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn packages_an_unbundled_version_never_ran_with_are_shown_as_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    {
+        let store = store(dir.path());
+        let snap = greeter("0.9.0", &lib);
+        let id = store.stage(&snap, "{}", &api_stamp()).unwrap();
+        let v = store.install(&id).unwrap();
+        store.set_active(&v.name, Some(&v.version)).unwrap();
+    }
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let (app, card, _registry) = card_of(dir.path(), &snap).await;
+    assert_eq!(
+        card.packages.as_ref().unwrap().asked,
+        ["+ extra 1.0.0", "+ lib 1.0.0"]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An app over `dir`, whose greeter is on and lacks `lib`, with its re-tests done.
+async fn lacking(
+    dir: &Path,
+    served: Vec<(String, Served)>,
+) -> (Arc<App>, ScriptedServer, MockRegistry) {
+    let (app, model, registry, _platform) = app_over(dir, served).await;
+    app.with_agent(async |a| within("retests", a.debug_retests_done()).await)
+        .await
+        .unwrap();
+    (app, model, registry)
+}
+
+async fn load_error(app: &App) -> Option<String> {
+    app.with_agent(async |a| version(a).load_error)
+        .await
+        .unwrap()
+}
+
+async fn turn_on(app: &App) -> Result<(), String> {
+    within(
+        "turn on",
+        app.set_extension_active("greeter".into(), Some("1.0.0".into())),
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_a_version_on_downloads_the_packages_it_lacks() {
+    let dir = installed().await;
+    std::fs::remove_dir_all(dir.path().join("packages/downloaded")).unwrap();
+    let (app, _model, registry) = lacking(dir.path(), vec![]).await;
+    let error = load_error(&app).await.expect("a load error");
+    assert!(error.contains("turn it off and on while online"), "{error}");
+    assert_eq!(registry.requests().len(), 0);
+    let why = turn_on(&app).await.unwrap_err();
+    assert!(why.contains("Could not add lib@1.0.0"), "{why}");
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let served = serving(&[("lib", &lib("hello from lib"))]);
+    let (app, _model, registry) = lacking(dir.path(), served).await;
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    turn_on(&app).await.unwrap();
+    assert_eq!(registry.requests().len(), 1);
+    assert_eq!(load_error(&app).await, None);
+    let on = app.with_agent(async |a| loaded(a).await).await.unwrap();
+    assert!(on);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_off_while_turning_on_downloads_leaves_it_off() {
+    let dir = installed().await;
+    std::fs::remove_dir_all(dir.path().join("packages/downloaded")).unwrap();
+    let gate = Arc::new(Notify::new());
+    let mut served = serving(&[("lib", &lib("hello from lib"))]);
+    served[0].1 = Served::Held {
+        gate: gate.clone(),
+        body: lib("hello from lib"),
+    };
+    let (app, _model, registry) = lacking(dir.path(), served).await;
+    let turning = tokio::spawn({
+        let app = app.clone();
+        async move { turn_on(&app).await }
+    });
+    within("downloading", async {
+        while registry.requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    gate.notify_one();
+    within("turn on", turning).await.unwrap().unwrap();
+    assert_eq!(versions(&app).await, [("1.0.0".to_string(), false)]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutting_down_ends_the_download_of_a_turn_on() {
+    let dir = installed().await;
+    std::fs::remove_dir_all(dir.path().join("packages/downloaded")).unwrap();
+    let served = stalled("lib", &lib("hello from lib"));
+    let (app, _model, registry) = lacking(dir.path(), served).await;
+    let turning = tokio::spawn({
+        let app = app.clone();
+        async move { turn_on(&app).await }
+    });
+    within("downloading", async {
+        while registry.requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    within("turn on", turning).await.unwrap().unwrap_err();
+    nothing_staged(dir.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_store_that_cannot_open_does_not_stop_the_start() {
+    let dir = installed().await;
+    std::fs::remove_dir_all(dir.path().join("packages")).unwrap();
+    std::fs::write(dir.path().join("packages"), b"not a folder").unwrap();
+    let (cfg, _model) = config(dir.path(), 0, None).await;
+    let agent = start(cfg).await;
+    let v = version(&agent);
+    assert!(v.active && !loaded(&agent).await);
+    let error = v.load_error.expect("a load error");
+    assert!(error.contains("package store"), "{error}");
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failing_test_or_a_bad_lock_makes_no_card() {
     let lib = lib("hi");
     let mut missing = greeter("1.0.0", &lib);
