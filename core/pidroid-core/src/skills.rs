@@ -309,7 +309,9 @@ pub enum SkillsError {
     #[error("Changed while reviewing; review again")]
     ChangedWhileReviewing,
     /// [`Skills::answer_proposal`]: the installed skill is not the one the card compared with.
-    #[error("{}", crate::ui::review::CHANGED)]
+    #[error(
+        "The skill on your phone changed after this card was made. The changes shown are now up to date. Look again before you update."
+    )]
     ProposalChanged,
     /// [`Skills::answer_proposal`]: the card has no diff yet.
     #[error("PiDroid is still comparing this skill. Try Add again in a moment.")]

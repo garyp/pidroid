@@ -115,3 +115,48 @@ fn an_update_compares_the_files_it_holds_turn_on_to() {
     let diff: Vec<&str> = review.preview.iter().map(|l| l.text.as_str()).collect();
     assert!(diff.contains(&"-Installed."), "{diff:?}");
 }
+
+/// A row as 2.5.0 stored it, with no counts and no digest, is compared at the start and listed with its diff.
+#[tokio::test]
+async fn a_row_as_2_5_0_stored_it_is_compared_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = skills(dir.path());
+    let policy = crate::policy::PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+    let text = md("trip", "New.");
+    let digest = crate::ext::store::hex(&snapshot(&text).digest());
+    let view = serde_json::json!({
+        "id": "p1", "name": "trip", "description": "D.", "skill_md": text, "skill_md_more_bytes": 0,
+        "files": [{"path": "SKILL.md", "bytes": text.len()}],
+        "diff_from_current": "+New.", "diff_truncated": 0, "scripts": 0, "replaces": false
+    })
+    .to_string();
+    policy
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO skill_proposals(id, name, view_json, digest, replaces, created_ms) \
+                 VALUES ('p1', 'trip', ?1, ?2, 0, 1)",
+                rusqlite::params![view, digest],
+            )?;
+            tx.execute(
+                "INSERT INTO skill_proposal_files(proposal, path, bytes) VALUES ('p1', 'SKILL.md', ?1)",
+                [text.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    skills.attach_proposals(policy);
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let listed = skills.proposals();
+            if !listed.is_empty() {
+                break listed;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(listed[0].preview.iter().any(|row| row.text == "+New."));
+    assert!(!listed[0].diff_digest.is_empty());
+    assert_eq!(listed[0].diff_unreadable, 0);
+}

@@ -780,7 +780,8 @@ fn spools(dir: &Path) -> Vec<String> {
     l
 }
 
-const CHANGED: &str = "This proposal changed since you saw it. Look at it again.";
+const CHANGED: &str =
+    "The skill on your phone changed after this card was made. The changes shown are now up to date. Look again before you update.";
 
 /// Add writes over the installed files only if they are the ones the card compared with; otherwise the card shows the
 /// diff against them, and can be answered again.
