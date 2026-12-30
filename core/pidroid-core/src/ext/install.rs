@@ -254,8 +254,8 @@ pub(crate) async fn prepare_install(
         BuildFail::Later(why) => failed(why, true),
         e @ BuildFail::Memory { .. } => failed(
             format!(
-                "This can't be installed right now. {e} Close other apps and ask the assistant to propose it again, \
-                 or ask it to use smaller packages."
+                "This can't be installed right now. {e} Close other apps and try again, or ask the assistant to use \
+                 smaller packages."
             ),
             true,
         ),
