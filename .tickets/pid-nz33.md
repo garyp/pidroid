@@ -1,6 +1,6 @@
 ---
 id: pid-nz33
-status: in_progress
+status: closed
 deps: []
 links: [pid-pqqz, pid-pvfa]
 created: 2026-12-28T22:06:44Z
@@ -42,3 +42,7 @@ What can still get past the check:
 **2026-12-29T18:04:18Z**
 
 2026-12-29, while timing pid-w425: in a 4-core cloud container on main (c2ea8df7), git_tool::whole_tree_commands_on_the_most_files_they_take failed with Runtime(CpuBudgetExceeded) in 2 of 2 runs, and whole_tree_commands_on_the_widest_folder_they_take and stop_ends_a_clone_in_each_phase failed in 1 of 2 (all 32 git-affected tests running together the first time, the three alone the second). The 2.5.0 release suite passed. Ticketed as pid-pvfa.
+
+**2026-12-30T03:13:09Z**
+
+Done. Folders of up to 200,000 entries work; vfs_list refuses more with a message. On a slow phone about 135,000 could reach the CPU slice (pid-qaov).

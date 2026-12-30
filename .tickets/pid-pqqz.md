@@ -1,6 +1,6 @@
 ---
 id: pid-pqqz
-status: in_progress
+status: closed
 deps: []
 links: [pid-nz33, pid-ncm5, pid-chcu, pid-zpas, pid-w1qd, pid-9szg, pid-a58j, pid-h54s, pid-w5m2]
 created: 2026-12-28T13:58:17Z
@@ -29,3 +29,7 @@ Product manager, 2026-12-28: P2. add, commit and push at any file count move int
 **2026-12-29T00:05:23Z**
 
 2026-12-29, from the review of PR #366: abortMerge on 9,900 files at 20 to a folder works but takes 113 s (desktop, debug build). With 3,000 files in one folder it takes 35 s at a 0.5 s CPU slice. Make it faster with the rest of this.
+
+**2026-12-30T03:13:09Z**
+
+Done. Linux at depth 2 on a run.cloud emulator, in /workspace: clone 83 to 101 s, status 10.5 s, switch to the merge's other parent 50 s, back 49 s, a changed file refuses the switch, fast-forward pull 76 s. In /files each removed file asks (pid-7lb3).

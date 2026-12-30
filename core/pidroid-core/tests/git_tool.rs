@@ -671,7 +671,9 @@ async fn clones_a_file_of_300_mb() {
     let repo = dir.path().join("vfs/files/repos/r");
     assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
     assert_eq!(
-        std::fs::metadata(repo.join("media/film.bin")).unwrap().len(),
+        std::fs::metadata(repo.join("media/film.bin"))
+            .unwrap()
+            .len(),
         300_000_000
     );
     rig.close().await;
