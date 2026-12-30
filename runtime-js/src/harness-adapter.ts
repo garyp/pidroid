@@ -1005,9 +1005,10 @@ const queryWords = (query: string): string[] => query.split(/\s+/).filter(word =
 
 /**
  * The message half of the Chats list's search (the list matches titles itself): the conversations with one message
- * holding every word of `query`, and no title that does, each with the latest such message's excerpt and entry id and
- * how many other entries match (`searchMessages`). The user's own search, so nothing is redacted. A newer search ends
- * an older one. `partial`: some conversations or some history are left out.
+ * holding every word of `query`, whether or not their title does, each with the latest such message's excerpt and
+ * entry id and how many other entries match (`searchMessages`, which says when the excerpt is empty). The user's own
+ * search, so nothing is redacted. A newer search ends an older one. `partial`: some conversations or some history are
+ * left out.
  */
 export async function searchConversations(query: string): Promise<{
   hits: { id: string; who: string; excerpt: string; entryId: string; others: number; uncounted: boolean }[];

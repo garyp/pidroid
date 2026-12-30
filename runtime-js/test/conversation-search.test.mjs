@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "conversation-search-"));
 const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
-    'export { bind, searchMessages, matchesBefore, SEARCH_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
+    'export { bind, searchMessages, matchesBefore, SEARCH_BUDGET_CHARS, COUNT_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
     'export { conversationCreated, touch, setMeta } from "./src/core/conversation-meta/index.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
@@ -234,14 +234,13 @@ test("archived_conversations_are_scanned_after_the_others_and_say_so", async () 
 const messages = (s, words, more) => m.searchMessages(s.harness, words, ctx, { limit: 50, ...more });
 const before = (s, words, c, id, more) => m.matchesBefore(s.harness, words, String(c.id), id, ctx, { limit: 20, ...more });
 
-test("a_hit_counts_the_other_matching_entries_and_a_title_match_is_left_out", async () => {
+test("a_hit_counts_the_other_matching_entries", async () => {
   const s = await setup();
   const c = await s.open("one");
   for (const text of ["medlar 1", "quince", "medlar 2", "medlar 3"]) await s.user(c, text);
   await s.exchange(c, { question: "medlar?", answer: { fields: [{ value: "medlar" }] } });
   const single = await s.open("two");
   await s.user(single, "medlar");
-  await s.user(await s.open("medlar titled"), "medlar");
   const r = await messages(s, ["medlar"]);
   assert.deepEqual(
     r.hits.map(h => [h.conversation.id, h.who, h.others, h.uncounted]),
@@ -301,5 +300,75 @@ test("past_the_budget_the_count_says_so_and_paging_goes_on", async () => {
   const rest = await before(s, ["medlar"], c, page.next);
   assert.deepEqual(rest.matches.map(match => match.excerpt), ["medlar first"]);
   assert.equal(rest.next, undefined);
+  await s.harness.close(ctx);
+});
+
+const shape = r => r.hits.map(h => [h.conversation.id, h.excerpt, h.others, h.uncounted]);
+
+test("a_title_match_gives_its_newest_matching_message_and_counts_the_others", async () => {
+  const s = await setup();
+  const c = await s.open("medlar titled");
+  for (const text of ["medlar 1", "medlar 2", "quince"]) await s.user(c, text);
+  // A title match with no matching message has no hit.
+  await s.user(await s.open("medlar empty"), "quince");
+  const gone = await s.open("medlar archived");
+  await s.user(gone, "medlar old");
+  await s.archive(gone);
+  const r = await messages(s, ["medlar"]);
+  assert.deepEqual(shape(r), [
+    [String(c.id), "medlar 2", 1, false],
+    [String(gone.id), "medlar old", 0, false],
+  ]);
+  await s.harness.close(ctx);
+});
+
+test("title_matches_take_none_of_the_places_of_message_matches", async () => {
+  const s = await setup();
+  const inText = await s.open("one");
+  await s.user(inText, "medlar");
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const titled = [];
+  for (const title of ["medlar a", "medlar b"]) {
+    const c = await s.open(title);
+    await s.user(c, "medlar");
+    titled.push(String(c.id));
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  const r = await messages(s, ["medlar"], { limit: 1 });
+  assert.deepEqual(r.hits.map(h => h.conversation.id), [titled[1], String(inText.id)]);
+  assert.equal(r.partial, false);
+  await s.harness.close(ctx);
+});
+
+test("counting_stops_at_its_own_budget_so_results_come_soon", async () => {
+  const s = await setup();
+  const big = "x".repeat(m.COUNT_BUDGET_CHARS);
+  const older = await s.open("one");
+  await s.user(older, "medlar first");
+  await s.user(older, "medlar last");
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const c = await s.open("two");
+  await s.user(c, "medlar first");
+  await s.user(c, big);
+  await s.user(c, "medlar last");
+  // The latest conversation takes the whole budget; the one after it has a match to go and look for.
+  const r = await messages(s, ["medlar"]);
+  assert.deepEqual(shape(r), [
+    [String(c.id), "medlar last", 0, true],
+    [String(older.id), "medlar last", 0, true],
+  ]);
+  assert.equal(r.partial, false);
+  await s.harness.close(ctx);
+});
+
+test("a_title_match_past_the_count_budget_is_paged_from_where_it_stopped", async () => {
+  const s = await setup();
+  const c = await s.open("medlar titled");
+  await s.user(c, "medlar old");
+  await s.user(c, "x".repeat(m.COUNT_BUDGET_CHARS));
+  const [hit] = (await messages(s, ["medlar"])).hits;
+  assert.deepEqual([hit.excerpt, hit.others, hit.uncounted], ["", 0, true]);
+  const page = await before(s, ["medlar"], c, hit.entryId);
+  assert.deepEqual(page.matches.map(match => match.excerpt), ["medlar old"]);
   await s.harness.close(ctx);
 });

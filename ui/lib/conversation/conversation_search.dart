@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -63,7 +64,7 @@ class ConversationSearch extends ChangeNotifier {
     final text = query.trim();
     _timer?.cancel();
     final mine = ++_latest;
-    if (text.isEmpty) _stop();
+    _stop();
     found = null;
     _others.clear();
     _text = text;
@@ -96,7 +97,8 @@ class ConversationSearch extends ChangeNotifier {
   void toggle(UiConversationHit hit) {
     final others = _others.putIfAbsent(hit.id, OtherMatches.new);
     others.open = !others.open;
-    if (others.open && !others.read) {
+    // A title match's line can have nothing older than the hit it already holds.
+    if (others.open && !others.read && (hit.others > 0 || hit.uncounted)) {
       readMore(hit);
     } else {
       notifyListeners();
@@ -211,23 +213,49 @@ class SearchExcerpt extends StatelessWidget {
   }
 }
 
-/// What goes under [hit]'s row when it has other matches: the line that says how many and,
-/// opened, their excerpts, newest first, each handed to [onTap] by its entry id.
+/// What goes under [hit]'s row when it has matches the row does not show: the line that says
+/// how many and, opened, their excerpts, newest first, each handed to [onTap] by its entry id.
+///
+/// A [titled] row (found by its title) shows none itself, so its line counts them all and the
+/// opened list starts with [hit]'s own.
 List<Widget> otherMatchRows(
   ConversationSearch search,
   UiConversationHit hit, {
   required List<String> words,
   required void Function(String entryId) onTap,
+  bool titled = false,
 }) {
-  if (hit.others == 0 && !hit.uncounted) return const [];
+  if (!titled && hit.others == 0 && !hit.uncounted) return const [];
   final others = search.others(hit.id);
   final open = others?.open ?? false;
   final complete = others?.complete ?? false;
-  final count = complete ? others!.matches.length : hit.others;
+  final loaded = others?.matches ?? const <UiConversationMatch>[];
+  final shown = [
+    if (titled && hit.excerpt.isNotEmpty)
+      UiConversationMatch(
+        who: hit.who,
+        excerpt: hit.excerpt,
+        entryId: hit.entryId,
+      ),
+    ...loaded,
+  ];
+  // Those of [shown] that [hit.others] does not count.
+  final own = shown.length - loaded.length;
+  final count =
+      own + (complete ? loaded.length : max(hit.others, loaded.length));
   final uncounted = hit.uncounted && !complete;
+  final number = '$count${uncounted ? '+' : ''}';
+  final noun = count == 1 && !uncounted ? 'match' : 'matches';
   final label = count == 0
-      ? (uncounted ? 'Look for earlier matches' : 'No earlier matches')
-      : '$count${uncounted ? '+' : ''} more ${count == 1 && !uncounted ? 'match' : 'matches'}';
+      ? switch ((titled, uncounted)) {
+          (true, true) => 'Look for matches in messages',
+          (true, false) => 'No matches in messages',
+          (false, true) => 'Look for earlier matches',
+          (false, false) => 'No earlier matches',
+        }
+      : titled
+      ? '$number $noun in messages'
+      : '$number more $noun';
   Widget button(String text, VoidCallback onPressed, {IconData? icon}) =>
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -251,7 +279,7 @@ List<Widget> otherMatchRows(
       icon: open ? Icons.expand_less : Icons.expand_more,
     ),
     if (others != null && open) ...[
-      for (final m in others.matches)
+      for (final m in shown)
         ListTile(
           key: ValueKey('${hit.id}:${m.entryId}'),
           contentPadding: const EdgeInsets.only(left: 32, right: 16),
@@ -263,8 +291,10 @@ List<Widget> otherMatchRows(
       if (others.failed) ...[
         line("Couldn't search this conversation."),
         button('Try again', () => search.readMore(hit)),
-      ] else if (!others.loading && others.next != null)
+      ] else if (!others.loading && others.next != null) ...[
+        if (shown.isEmpty) line('None found so far.'),
         button('Show more', () => search.readMore(hit)),
+      ],
     ],
   ];
 }

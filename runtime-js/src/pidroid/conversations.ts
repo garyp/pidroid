@@ -62,6 +62,13 @@ export const SEARCH_BUDGET_CHARS = 16 * 1024 * 1024;
 /** What an entry costs a search besides its content. */
 const ENTRY_COST = 500;
 const SCAN_ENTRIES = 20;
+/**
+ * The most `searchMessages` loads, of what its search left, to count matches, in the same units. It protects how soon
+ * the results show, which all wait for the count. Measured in the app's QuickJS over SQLite on an x86-64 host, a
+ * loaded entry costs up to 0.31 µs a unit (short messages; long ones 0.08), so this is at most about 0.17 s there;
+ * with `SEARCH_BUDGET_CHARS` alone, counting took up to 1.8 s where finding took under 0.2 s.
+ */
+export const COUNT_BUDGET_CHARS = 512 * 1024;
 
 /** What loading `entry` costs a search's budget. */
 function cost(entry: EntryRecord): number {
@@ -80,20 +87,21 @@ function cost(entry: EntryRecord): number {
   return chars;
 }
 
-/** The entries of conversation `id` up to entry `max`, page by page. */
+/** The entries of conversation `id` up to entry `max`, page by page of `size`. */
 async function* entries(
   reader: SearchReader,
   id: string,
   order: "ascending" | "descending",
   max: EntryId | undefined,
   context: Context,
+  size = SCAN_ENTRIES,
 ): AsyncGenerator<readonly EntryRecord[]> {
   const conversationId = Number(id) as ConversationId;
   const query = { conversationId, order, ...(max === undefined ? {} : { maxEntryId: max }) };
   let cursor: Cursor | undefined;
   do {
     context.abortSignal?.throwIfAborted();
-    const page = await reader.commit(tx => tx.scanEntries(query, SCAN_ENTRIES, cursor), context);
+    const page = await reader.commit(tx => tx.scanEntries(query, size, cursor), context);
     yield page.items;
     cursor = page.next;
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -219,10 +227,14 @@ async function searchWithin(
 export type Hit = NonNullable<Match["said"]>;
 
 /**
- * For the Chats list, which shows title matches itself: the first `limit` conversations of `search` found by a
- * message, each with its newest one, the number of other entries that match (`others`), and whether the budget ran
- * out before all of them were counted (`uncounted`). The search and the count share one `SEARCH_BUDGET_CHARS`.
- * `partial`: some conversations or some history are left out.
+ * For the Chats list, which lists title matches itself: what to show under the conversations `search` finds, the
+ * latest updated first, archived ones last. A conversation's hit is its newest matching message, the number of other
+ * entries that match (`others`), and whether counting stopped before the oldest one (`uncounted`). Where it stopped
+ * before reaching any match, `excerpt` is empty and `entryId` is the oldest entry looked at, for `matchesBefore` to go
+ * on from. Conversations found by a message and those found by their title each give at most `limit` hits.
+ *
+ * The search and the count share one `SEARCH_BUDGET_CHARS`, and the count takes at most `COUNT_BUDGET_CHARS` of it.
+ * `partial`: some conversations found by a message, or some history, are left out.
  */
 export async function searchMessages(
   reader: SearchReader,
@@ -232,33 +244,49 @@ export async function searchMessages(
 ): Promise<{ hits: (Hit & { conversation: ListedConversation; others: number; uncounted: boolean })[]; partial: boolean }> {
   const budget = { left: SEARCH_BUDGET_CHARS };
   const { matches, unsearched } = await searchWithin(budget, reader, words, context, {
-    // Title matches are dropped, so they must not take a message match's place.
+    // Title matches take none of the places of message matches.
     limit: Number.POSITIVE_INFINITY,
     pick: "latest",
     superseded,
   });
-  const found = matches.flatMap(({ conversation, said }) => (said ? [{ conversation, ...said }] : []));
+  const count = { left: Math.min(budget.left, COUNT_BUDGET_CHARS) };
   const patterns = patternsFor(words);
   const hits = [];
-  for (const hit of found.slice(0, limit)) {
+  let inText = 0;
+  let titled = 0;
+  for (const { conversation, said } of matches) {
     if (superseded?.()) break;
+    if ((said ? inText++ : titled++) >= limit) continue;
+    let newest = said;
     let others = 0;
     let uncounted = false;
-    count: for await (const page of entries(reader, hit.conversation.id, "descending", hit.entryId, context)) {
+    let last: EntryId | undefined;
+    // With nothing left to count with, a few entries still tell whether there are older ones.
+    const size = count.left > 0 ? SCAN_ENTRIES : 2;
+    count: for await (const page of entries(reader, conversation.id, "descending", said?.entryId, context, size)) {
       if (superseded?.()) break;
       for (const entry of page) {
-        if (entry.id === hit.entryId) continue;
-        if (budget.left <= 0) {
+        if (entry.id === said?.entryId) continue;
+        // A title match's newest entry is looked at even so: `matchesBefore` goes on from an entry.
+        if (count.left <= 0 && (said !== undefined || last !== undefined)) {
           uncounted = true;
           break count;
         }
-        budget.left -= cost(entry);
-        if ((await matchIn(entry, patterns, "latest")) !== undefined) others++;
+        count.left -= cost(entry);
+        const found = await matchIn(entry, patterns, "latest");
+        if (found !== undefined) {
+          if (newest === undefined) newest = found;
+          else others++;
+        }
+        last = entry.id;
       }
     }
-    hits.push({ ...hit, others, uncounted });
+    if (newest !== undefined) hits.push({ conversation, ...newest, others, uncounted });
+    else if (uncounted) {
+      hits.push({ conversation, who: "user" as const, excerpt: "", entryId: last!, others, uncounted });
+    }
   }
-  return { hits, partial: found.length > limit || unsearched };
+  return { hits, partial: inText > limit || unsearched };
 }
 
 /**

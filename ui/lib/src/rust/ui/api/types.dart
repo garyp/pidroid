@@ -751,13 +751,16 @@ class UiConversation {
           conversationId == other.conversationId;
 }
 
-/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
+/// A conversation's matching messages, for one a search found by a message, its title matching or not. Every field is runtime-reported: `excerpt` is untrusted text
 /// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
 class UiConversationHit {
   final String id;
 
   /// `user` or `assistant`, whoever said `excerpt`.
   final String who;
+
+  /// Empty when counting stopped before reaching a matching message, as it can for a
+  /// conversation the title of which matches: `entry_id` is then the oldest entry looked at.
   final String excerpt;
 
   /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
@@ -766,7 +769,7 @@ class UiConversationHit {
   /// How many other entries of the conversation match, for [`crate::app::App::search_conversation`].
   final int others;
 
-  /// The search's budget ran out before all of them were counted: `others` is a lower bound.
+  /// The budget for counting ran out before all of them were counted: `others` is a lower bound.
   final bool uncounted;
 
   const UiConversationHit({

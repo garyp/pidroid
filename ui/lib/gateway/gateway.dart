@@ -77,7 +77,7 @@ abstract interface class Gateway {
   /// (`invalid`: not a listed conversation; `not_running`).
   Future<void> openConversation(String id);
 
-  /// The listed conversations with a message (and no title) holding every word of
+  /// The listed conversations with a message holding every word of
   /// [query], each with an excerpt of the latest such message. A newer search ends an older one.
   Future<UiConversationSearch> searchConversations(String query);
 

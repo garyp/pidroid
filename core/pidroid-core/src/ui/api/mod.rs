@@ -584,7 +584,7 @@ pub async fn set_conversation_meta(
     .await
 }
 
-/// The listed conversations with a message (and no title) holding every word of `query`, each
+/// The listed conversations with a message holding every word of `query`, each
 /// with an excerpt of the latest such message. A newer search ends an older one.
 pub async fn search_conversations(query: String) -> Result<UiConversationSearch, UiError> {
     run(|app| async move { app.search_conversations(&query).await }).await

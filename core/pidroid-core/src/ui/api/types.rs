@@ -440,19 +440,21 @@ pub struct UiConversationSearch {
     pub partial: bool,
 }
 
-/// A conversation a search found by a message. Every field is runtime-reported: `excerpt` is untrusted text
+/// A conversation's matching messages, for one a search found by a message, its title matching or not. Every field is runtime-reported: `excerpt` is untrusted text
 /// (card-unsafe characters stripped, at most 1000 bytes) that the UI shows as plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiConversationHit {
     pub id: String,
     /// `user` or `assistant`, whoever said `excerpt`.
     pub who: String,
+    /// Empty when counting stopped before reaching a matching message, as it can for a
+    /// conversation the title of which matches: `entry_id` is then the oldest entry looked at.
     pub excerpt: String,
     /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
     pub entry_id: String,
     /// How many other entries of the conversation match, for [`crate::app::App::search_conversation`].
     pub others: u32,
-    /// The search's budget ran out before all of them were counted: `others` is a lower bound.
+    /// The budget for counting ran out before all of them were counted: `others` is a lower bound.
     pub uncounted: bool,
 }
 

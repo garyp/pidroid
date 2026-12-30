@@ -592,13 +592,14 @@ fn parse_match(v: &Value) -> Option<UiConversationMatch> {
 }
 
 /// Parses `searchConversations`'s `{hits: [{id, who, excerpt, entryId, others, uncounted}],
-/// partial}`: hits past [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), and a
+/// partial}`: hits past twice [`MAX_SEARCH_HITS`] (the runtime's limit, once for title matches and
+/// once for the others) are dropped (and reported as `partial`), and a
 /// malformed one is an error ([`parse_match`]).
 pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     let bad = || format!("searchConversations: {}", cut_for_error(&v.to_string()));
     let all = v["hits"].as_array().ok_or_else(bad)?;
     let mut hits = Vec::new();
-    for hit in all.iter().take(MAX_SEARCH_HITS) {
+    for hit in all.iter().take(2 * MAX_SEARCH_HITS) {
         let id = hit["id"]
             .as_str()
             .filter(|id| valid_conversation_id(id))
@@ -622,7 +623,7 @@ pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     }
     Ok(UiConversationSearch {
         hits,
-        partial: v["partial"].as_bool().ok_or_else(bad)? || all.len() > MAX_SEARCH_HITS,
+        partial: v["partial"].as_bool().ok_or_else(bad)? || all.len() > 2 * MAX_SEARCH_HITS,
     })
 }
 

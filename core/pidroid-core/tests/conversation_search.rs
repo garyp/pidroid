@@ -55,11 +55,12 @@ async fn a_phrase_from_a_reply_finds_its_conversation_with_an_excerpt() {
     .await
     .unwrap());
 
-    // The title is the first message, so this one matches by its title, which the list finds itself.
+    // The title is the first message, so this one matches by its title too, and keeps its hit.
     let titled = within("title", app.search_conversations("medlar"))
         .await
         .unwrap();
-    assert!(titled.hits.is_empty(), "{titled:?}");
+    assert_eq!(titled.hits.len(), 1, "{titled:?}");
+    assert_eq!(titled.hits[0].entry_id, shown.items[0].key);
 
     // A query of any length is searched for.
     let long = "there ".repeat(60);

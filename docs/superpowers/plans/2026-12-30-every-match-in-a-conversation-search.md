@@ -7,12 +7,14 @@ under it that opens to the other matches, newest first, each a jump to its messa
 
 - A match is an entry (one chat item, one jump target), as the newest match already is.
 - The search counts the older matches, keeping one integer per hit. It counts with what the search left of
-  `SEARCH_BUDGET_CHARS`, so one search still loads no more than that and finds the same conversations. When the budget
-  runs out the line says `3+ more matches`.
+  `SEARCH_BUDGET_CHARS`, so one search still loads no more than that and finds the same conversations, and with no
+  more than `COUNT_BUDGET_CHARS`, so the results do not wait long for the count. When that runs out the line says
+  `3+ more matches`.
 - Excerpts are read when the line is opened, 20 at a time (`Show more`), by a second call that pages from an entry id
   with a budget of its own. Neither call's memory grows with a transcript's length. The 20 bounds one answer's size
   and the rows one tap adds.
-- A conversation found by its title has no excerpt and no line, as before.
+- A conversation found by its title has no excerpt; when its messages match too, a line `3 matches in messages`
+  opens to all of them.
 - `pidroid:conversations` `search` and its result are unchanged. The two new functions are exports of its module that
   are not among the `pidroid:*` names (`build-config.json` `pidroidModules`), so only the core reaches them.
 

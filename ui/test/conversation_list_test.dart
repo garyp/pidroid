@@ -435,6 +435,49 @@ void main() {
       expect(onPage('1 more match'), findsOneWidget);
     });
 
+    testWidgets('the_label_is_never_less_than_the_rows_shown', (tester) async {
+      await search(
+        tester,
+        hit(1, uncounted: true),
+        matches: (_) async => UiConversationMatches(
+          matches: [match('medlar middle', '7'), match('medlar oldest', '3')],
+          next: '3',
+        ),
+      );
+      await press(tester, '1+ more matches');
+      expect(onPage('2+ more matches'), findsOneWidget);
+    });
+
+    testWidgets('an_empty_page_with_more_to_read_says_none_so_far', (
+      tester,
+    ) async {
+      await search(
+        tester,
+        hit(0, uncounted: true),
+        matches: (before) async => before == '9'
+            ? const UiConversationMatches(matches: [], next: '5')
+            : UiConversationMatches(matches: [match('medlar oldest', '3')]),
+      );
+      await press(tester, 'Look for earlier matches');
+      expect(onPage('None found so far.'), findsOneWidget);
+      await press(tester, 'Show more');
+      expect(onPage('None found so far.'), findsNothing);
+      expect(onPage('medlar oldest'), findsOneWidget);
+    });
+
+    testWidgets('a_new_query_stops_a_page_being_read', (tester) async {
+      final late = Completer<UiConversationMatches>();
+      final gateway = await search(tester, hit(1), matches: (_) => late.future);
+      await tester.tap(onPage('1 more match'));
+      await tester.pump();
+      gateway.calls.clear();
+      await tester.enterText(find.byType(SearchBar), 'medla');
+      // At once, not after the pause.
+      expect(gateway.calls, ['searchConversations()']);
+      await settleSearch(tester);
+      late.complete(const UiConversationMatches(matches: []));
+    });
+
     testWidgets('open_the_same_under_archived', (tester) async {
       await search(
         tester,
@@ -446,6 +489,103 @@ void main() {
       expect(top(tester, 'Archived'), lessThan(top(tester, '1 more match')));
       await press(tester, '1 more match');
       expect(onPage('medlar oldest'), findsOneWidget);
+    });
+  });
+
+  group('matches of a title match', () {
+    Finder onPage(String t) => find.descendant(
+      of: find.byType(ConversationListPage),
+      matching: find.textContaining(t),
+    );
+
+    Future<FakeGateway> search(
+      WidgetTester tester,
+      UiConversationHit hit, {
+      List<UiConversationMatch> older = const [],
+      bool archived = false,
+    }) async {
+      final gateway = FakeGateway()
+        ..onSearch = ((_) async =>
+            UiConversationSearch(hits: [hit], partial: false))
+        ..onMatches = ((_) async => UiConversationMatches(matches: older));
+      await pumpList(tester, gateway, [
+        meta('1', 'Trip'),
+        meta('2', 'Medlar jam', archived: archived),
+      ]);
+      await openChats(tester);
+      await tester.enterText(find.byType(SearchBar), 'medlar');
+      await settleSearch(tester);
+      return gateway;
+    }
+
+    UiConversationHit hit(
+      int others, {
+      String excerpt = 'medlar newest',
+      bool uncounted = false,
+    }) => UiConversationHit(
+      id: '2',
+      who: 'user',
+      excerpt: excerpt,
+      entryId: '9',
+      others: others,
+      uncounted: uncounted,
+    );
+    const oldest = UiConversationMatch(
+      who: 'user',
+      excerpt: 'medlar oldest',
+      entryId: '3',
+    );
+
+    Future<void> press(WidgetTester tester, String t) async {
+      await tester.tap(onPage(t));
+      await tester.pumpAndSettle();
+    }
+
+    for (final archived in [false, true]) {
+      testWidgets('open_from_a_line_counting_them_all archived: $archived', (
+        tester,
+      ) async {
+        final gateway = await search(
+          tester,
+          hit(1),
+          older: [oldest],
+          archived: archived,
+        );
+        expect(onPage('medlar newest'), findsNothing);
+        await press(tester, '2 matches in messages');
+        expect(onPage('medlar newest'), findsOneWidget);
+        expect(onPage('medlar oldest'), findsOneWidget);
+        await press(tester, 'medlar newest');
+        expect(gateway.calls, contains('showEntry(2, 9)'));
+      });
+    }
+
+    testWidgets('one_is_singular_and_the_row_opens_the_conversation', (
+      tester,
+    ) async {
+      final gateway = await search(tester, hit(0));
+      expect(onPage('1 match in messages'), findsOneWidget);
+      await press(tester, 'Medlar jam');
+      expect(gateway.calls, contains('openConversation(2)'));
+      expect(gateway.calls.where((c) => c.startsWith('showEntry')), isEmpty);
+    });
+
+    testWidgets('none_reached_yet_can_be_looked_for', (tester) async {
+      await search(
+        tester,
+        hit(0, excerpt: '', uncounted: true),
+        older: [oldest],
+      );
+      await press(tester, 'Look for matches in messages');
+      expect(onPage('medlar oldest'), findsOneWidget);
+      expect(onPage('1 match in messages'), findsOneWidget);
+      expect(onPage('You: \n'), findsNothing);
+    });
+
+    testWidgets('none_at_all_says_so', (tester) async {
+      await search(tester, hit(0, excerpt: '', uncounted: true));
+      await press(tester, 'Look for matches in messages');
+      expect(onPage('No matches in messages'), findsOneWidget);
     });
   });
 

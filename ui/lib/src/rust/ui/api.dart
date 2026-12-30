@@ -157,7 +157,7 @@ Future<void> setConversationMeta({
   archived: archived,
 );
 
-/// The listed conversations with a message (and no title) holding every word of `query`, each
+/// The listed conversations with a message holding every word of `query`, each
 /// with an excerpt of the latest such message. A newer search ends an older one.
 Future<UiConversationSearch> searchConversations({required String query}) =>
     RustLib.instance.api.crateUiApiSearchConversations(query: query);

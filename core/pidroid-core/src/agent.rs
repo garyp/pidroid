@@ -2340,7 +2340,7 @@ impl Agent {
         parse_entry_text(&v, offset).map_err(AgentError::BadResult)
     }
 
-    /// The listed conversations with a message (and no title) holding every word of `query`
+    /// The listed conversations with a message holding every word of `query`
     /// (`searchConversations` in the runtime, which reads the transcripts).
     pub(crate) async fn search_conversations(
         &self,

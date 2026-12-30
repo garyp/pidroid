@@ -344,7 +344,8 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 - **Expected:** each conversation shows only its own entries; the renamed title in the drawer and
   the app bar; the pinned row first with its pin icon; the list's search shows title matches at once, then the
   conversations that match in their messages only, with the newest matching message and, when more than one
-  matches, a line that opens to the others, each opening its message; system Back
+  matches, a line that opens to the others, each opening its message (a title match with matching messages has that
+  line too, counting them all); system Back
   closes an open drawer first, then goes from Chat to Home, never out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`, `search_conversations`, `search_conversation`) → core → JS (`conversation-meta`, `pidroid:conversations`,
