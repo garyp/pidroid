@@ -2090,7 +2090,7 @@ mod tests {
         assert_eq!(matching, Match::Exact);
     }
     use crate::broker::capability::Defaults;
-    use crate::broker::{wire, SystemClock};
+    use crate::broker::{card, wire, SystemClock};
     use crate::policy::PolicyStore;
 
     fn broker(dir: &std::path::Path) -> Arc<Broker> {
@@ -2134,6 +2134,90 @@ mod tests {
             );
         }
         assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// The package look-up's card is a read of the registry's origin path, so an Allow of it covers no package's
+    /// document or file: only the look-up takes it as permission, and fetches under its own job.
+    #[test]
+    fn an_allowed_package_look_up_covers_no_package() {
+        let registry = crate::jsbuild::packages::REGISTRY;
+        let asked = || json!({"verb": "read", "path": "/net/https/org.npmjs.registry/"});
+        let get = |url: String| Request::net("GET", &url).unwrap();
+        for scope in [
+            GrantScope::Once,
+            GrantScope::Conversation,
+            GrantScope::Always,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let b = broker(dir.path());
+            let args = json!({"taskId": "t1", "tool": "propose_extension", "requests": [asked()],
+                              "conversationId": "7", "threadId": "7"});
+            let v = b.check_json(&args.to_string()).unwrap();
+            assert_eq!(v["verdict"], "ask", "{v}");
+            let card = b.pending().unwrap().remove(0);
+            assert_eq!(
+                card.what,
+                "propose_extension wants to open a page on registry.npmjs.org"
+            );
+            b.answer(&card.id, ApprovalAnswer::Allow(scope)).unwrap();
+            let v = b.check_json(&args.to_string()).unwrap();
+            assert_eq!(v["verdict"], "allow", "{scope:?}: {v}");
+            let lease = v["lease"].as_str().unwrap();
+            for url in [
+                format!("{registry}/yaml"),
+                format!("{registry}/yaml/-/yaml-2.0.0.tgz"),
+                format!("{registry}/@s/n"),
+            ] {
+                assert!(
+                    b.authorize(&get(url.clone()), None, Some(lease)).is_err(),
+                    "{scope:?}: {url}"
+                );
+            }
+            if scope != GrantScope::Once {
+                let later = json!({"taskId": "t2", "tool": "propose_extension",
+                    "requests": [asked()], "conversationId": "7", "threadId": "7"});
+                let v = b.check_json(&later.to_string()).unwrap();
+                assert_eq!(v["verdict"], "allow", "{scope:?}: {v}");
+                let grants = b.admin().list().unwrap();
+                let lasting: Vec<_> = grants.iter().filter(|g| !g.is_lease()).collect();
+                assert_eq!(lasting.len(), 1, "{grants:?}");
+                assert_eq!(card::grant_sentence(lasting[0]), "Look up packages on npm");
+            }
+        }
+    }
+
+    /// Only the grant the look-up's own card mints is named for it.
+    #[test]
+    fn a_grant_of_a_page_or_a_site_is_not_named_a_package_look_up() {
+        let sentence = |path: &str, matching: Match| {
+            card::grant_sentence(&super::super::Grant {
+                id: 1,
+                verb: Verb::Read,
+                path: crate::broker::path::parse(path).unwrap(),
+                matching,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                created_ms: 0,
+                expires_ms: None,
+                consumed: false,
+                label: None,
+                args_pin: None,
+                approval: None,
+            })
+        };
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/", Match::Prefix),
+            "Open pages on registry.npmjs.org"
+        );
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/yaml", Match::Exact),
+            "Open the page https://registry.npmjs.org/yaml"
+        );
+        assert_eq!(
+            sentence("/net/https/org.example/", Match::Exact),
+            "Open the page https://example.org/"
+        );
     }
 
     /// Scheduling is never allowed everywhere: `request_grant` for it is refused at the gate,

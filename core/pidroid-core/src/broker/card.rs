@@ -17,6 +17,7 @@ use super::request::Request;
 use crate::device::decl;
 use crate::device::kinds::{card_text_whole, cut_for_card, CARD_TEXT_CHARS};
 use crate::ext::manifest::{Template, TemplateTarget};
+use crate::jsbuild::packages::REGISTRY;
 
 /// The card's one line ([`card_what`]) and where its parts are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,6 +443,11 @@ fn permission(g: &Grant, ext: &str) -> String {
     format!("{ext}: {}{at}", quoted(&what))
 }
 
+/// Whether `path` is the origin path of the npm registry.
+fn is_registry_origin(path: &ResourcePath) -> bool {
+    path_url(path).is_some_and(|url| url.strip_suffix('/').unwrap_or(&url) == REGISTRY)
+}
+
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
 pub fn grant_sentence(g: &Grant) -> String {
     let (path, exact) = (&g.path, g.matching == Match::Exact);
@@ -462,6 +468,11 @@ pub fn grant_sentence(g: &Grant) -> String {
                 (_, false) if mount_root(x) => format!("Read all of {x}"),
                 (_, false) => format!("Read files in {x} and below"),
             }
+        }
+        // The exact grant on the registry's origin path is what the package look-up's card mints: it covers no
+        // package's document, and lets the look-up run without asking (`ext::lookup`).
+        Root::Net if exact && g.verb == Verb::Read && is_registry_origin(path) => {
+            "Look up packages on npm".into()
         }
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());
