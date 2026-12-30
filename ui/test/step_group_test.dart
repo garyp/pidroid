@@ -84,6 +84,17 @@ void main() {
     expect(parts, ['tool:c1', '[tool:c2]', 'tool:c3', '[tool:c4]']);
   });
 
+  test('a question and its answer are content between the steps', () {
+    final conv = conversation([
+      toolItem('c1', name: 'ask_user'),
+      exchangeItem('x', 'Which?', button: 'green'),
+      toolItem('c2'),
+      exchangeItem('y', 'And now?'),
+      toolItem('c3'),
+    ]);
+    expect(shape(conv), ['[tool:c1]', 'x', '[tool:c2]', 'y', '[tool:c3]']);
+  });
+
   test('a script that drew surfaces is a step, and they follow its group', () {
     final conv = conversation([
       toolItem('c1'),
