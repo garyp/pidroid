@@ -516,11 +516,11 @@ class _FileDiffPageState extends State<FileDiffPage> {
                       const Text('No lines differ.')
                     else
                       SelectionArea(
-                        child: DiffText([
+                        child: DiffText.rows([
                           // The page names the file: the header's two file
                           // lines would say it again.
                           for (final l in diff.lines)
-                            if (!_fileHeader(l)) (l.kind, l.text),
+                            if (!_fileHeader(l)) l,
                         ]),
                       ),
                   ],

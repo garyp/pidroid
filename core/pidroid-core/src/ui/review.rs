@@ -133,7 +133,7 @@ pub(crate) fn extension_card(
         }
         if !cut.is_empty() {
             lines.push(line(
-                "Too long to show here; review these in Settings → Skills after installing:",
+                "These can't be shown here; review them in Settings → Skills after installing:",
             ));
             lines.extend(cut.iter().map(|k| framed(k.name.clone())));
         }

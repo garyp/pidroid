@@ -434,6 +434,17 @@ class RustGateway implements Gateway {
       api.answerSourceProposal(id: id, install: install);
 
   @override
+  Future<UiDiffSummary> diffSummary(UiDiffOf of) => api.diffSummary(of: of);
+
+  @override
+  Future<List<UiDiffFile>> diffFiles(UiDiffOf of, String digest, int from) =>
+      api.diffFiles(of: of, digest: digest, from: from);
+
+  @override
+  Future<List<UiDiffLine>> diffChunk(UiDiffOf of, String digest, int chunk) =>
+      api.diffChunk(of: of, digest: digest, chunk: chunk);
+
+  @override
   Future<void> answerSkillProposal(String id, bool add) =>
       api.answerSkillProposal(id: id, add: add);
 

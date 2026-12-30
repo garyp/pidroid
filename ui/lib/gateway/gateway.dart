@@ -469,6 +469,18 @@ abstract interface class Gateway {
   /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.
   Future<List<UiToolView>> toolViews();
 
+  /// What there is to page of the diff [of] (trusted UI only, as the two calls below).
+  /// Throws [UiError] (`invalid`: the change was replaced, or it cannot be read).
+  Future<UiDiffSummary> diffSummary(UiDiffOf of);
+
+  /// A page of the files of diff [digest], from number [from]; none past the end. Throws
+  /// [UiError] (`invalid`, with the text to show).
+  Future<List<UiDiffFile>> diffFiles(UiDiffOf of, String digest, int from);
+
+  /// The rows of chunk [chunk] of diff [digest]; none past the end. Throws [UiError]
+  /// (`invalid`, with the text to show).
+  Future<List<UiDiffLine>> diffChunk(UiDiffOf of, String digest, int chunk);
+
   /// Answers the source-change card [id] (trusted UI only): [install] records the approval
   /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws
   /// [UiError] (`invalid`, with plain text: the card was answered or replaced, or PiDroid's

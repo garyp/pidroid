@@ -2,6 +2,8 @@ import 'package:diff_match_patch/diff_match_patch.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../src/rust/ui/api/types.dart';
+
 /// The lines of a unified diff as [DiffText] takes them: each with its kind (`header`, `hunk`,
 /// `added`, `removed` or `context`), read from the line's first characters.
 List<(String, String)> unifiedDiffLines(String diff) {
@@ -59,7 +61,13 @@ final _token = RegExp(
 /// The parts of each line that differ from the line it replaces, as `(start, end)` in the line's text. The removed
 /// lines of a run pair in order with the added lines right after it. A line with no partner has none, and so has a pair
 /// where more than half the words differ: there the line colour says as much.
-List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
+///
+/// The rows named in [continued] are later pieces of a long line split over several rows: they carry no `-` or `+`, and
+/// a split line has no emphasis.
+List<List<(int, int)>> wordEmphasis(
+  List<(String, String)> lines, [
+  Set<int> continued = const {},
+]) {
   final out = List<List<(int, int)>>.generate(lines.length, (_) => const []);
   int run(int from, String kind) {
     var i = from;
@@ -69,13 +77,21 @@ List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
     return i;
   }
 
+  // The first row of each line of the run [from]..[to].
+  List<int> starts(int from, int to) => [
+    for (var i = from; i < to; i++)
+      if (i == from || !continued.contains(i)) i,
+  ];
+  bool split(int i) => continued.contains(i) || continued.contains(i + 1);
+
   var budget = maxDiffEmphasisTokens;
   var i = 0;
   while (i < lines.length) {
     final added = run(i, 'removed');
     final end = run(added, 'added');
-    for (var k = 0; i + k < added && added + k < end; k++) {
-      final old = _tokens(lines[i + k].$2), now = _tokens(lines[added + k].$2);
+    for (final (r, a) in _zip(starts(i, added), starts(added, end))) {
+      if (split(r) || split(a)) continue;
+      final old = _tokens(lines[r].$2), now = _tokens(lines[a].$2);
       if (old.length > maxEmphasisTokens ||
           now.length > maxEmphasisTokens ||
           old.length + now.length > budget) {
@@ -83,13 +99,20 @@ List<List<(int, int)>> wordEmphasis(List<(String, String)> lines) {
       }
       budget -= old.length + now.length;
       if (_compare(old, now) case (final removed, final inserted)) {
-        out[i + k] = removed;
-        out[added + k] = inserted;
+        out[r] = removed;
+        out[a] = inserted;
       }
     }
     i = end > i ? end : i + 1;
   }
   return out;
+}
+
+/// The pairs of [a] and [b] in order, as far as the shorter goes.
+Iterable<(int, int)> _zip(List<int> a, List<int> b) sync* {
+  for (var k = 0; k < a.length && k < b.length; k++) {
+    yield (a[k], b[k]);
+  }
 }
 
 /// A line's words, spaces and marks, past its `-` or `+`.
@@ -151,7 +174,23 @@ List<String> _tokens(String line) => [
 /// [Text], so a selection copies it with its line breaks. No Markdown and no links: the lines
 /// are the agent's.
 class DiffText extends StatefulWidget {
-  const DiffText(this.lines, {super.key, this.textKey});
+  const DiffText(
+    this.lines, {
+    super.key,
+    this.textKey,
+    this.continued = const {},
+  });
+
+  /// The diff as Rust pages it.
+  DiffText.rows(List<UiDiffLine> rows, {super.key, this.textKey})
+    : lines = [for (final r in rows) (r.kind, r.text)],
+      continued = {
+        for (final (i, r) in rows.indexed)
+          if (r.continued) i,
+      };
+
+  /// The indexes of [lines] that are later pieces of a split line.
+  final Set<int> continued;
 
   /// Each line's kind, as [unifiedDiffLines] and Rust's `UiDiffLine` name them, and its text.
   final List<(String, String)> lines;
@@ -165,13 +204,17 @@ class DiffText extends StatefulWidget {
 
 class _DiffTextState extends State<DiffText> {
   // Made once for the lines shown: a card rebuilds for its buttons, and comparing words is the slow part.
-  late List<List<(int, int)>> _emphasis = wordEmphasis(widget.lines);
+  late List<List<(int, int)>> _emphasis = _compared();
+
+  List<List<(int, int)>> _compared() =>
+      wordEmphasis(widget.lines, widget.continued);
 
   @override
   void didUpdateWidget(DiffText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!listEquals(oldWidget.lines, widget.lines)) {
-      _emphasis = wordEmphasis(widget.lines);
+    if (!listEquals(oldWidget.lines, widget.lines) ||
+        !setEquals(oldWidget.continued, widget.continued)) {
+      _emphasis = _compared();
     }
   }
 
