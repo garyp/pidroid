@@ -20,7 +20,8 @@ const varint = n => {
   for (; n > 127; n = Math.floor(n / 128)) out.push((n % 128) | 128);
   return Buffer.from([...out, n]);
 };
-const entryHead = (type, size) => {
+/** The head of an entry of `type` that inflates to `size` bytes. */
+export const entryHead = (type, size) => {
   const out = [];
   let c = (type << 4) | size % 16;
   for (let n = Math.floor(size / 16); n > 0; n = Math.floor(n / 128)) {

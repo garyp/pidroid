@@ -7,7 +7,7 @@ import type { NodeFsPromises } from "pidroid:files";
 import { PackError } from "./entries.ts";
 import { must, TooLarge } from "./files.ts";
 import type { GitHttpRequest, GitHttpResponse } from "./http.ts";
-import { largeJob } from "./pace.ts";
+import { largeJob, WAITING } from "./pace.ts";
 import type { Progress } from "./receive.ts";
 
 /** The most files an index lists, or a commit has, for a command that loads all of them. */
@@ -203,7 +203,7 @@ export function uploadPackHttp(http: GitHttp, receive: (pack: AsyncIterator<Uint
         } finally {
           await res.body.return?.();
         }
-      }, () => report("Waiting for another git download", 0));
+      }, () => report(WAITING, 0));
     },
   };
 }

@@ -2,15 +2,16 @@
 // where real git takes the pack.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import zlib from "node:zlib";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost } from "./fake-host.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
-import { appending, commitAll, copying, git, gitIndex, inPieces, oidOf, PackWriter, repository, scattered, varint, withShared } from "./packs.mjs";
+import { appending, commitAll, copying, entryHead, git, gitIndex, inPieces, oidOf, PackWriter, repository, scattered, varint, withShared } from "./packs.mjs";
 
 installFakeHost();
 installNativeBytes();
@@ -21,6 +22,7 @@ await bundleNode({
   contents: [
     'export * from "./receive.ts";',
     'export * from "./pace.ts";',
+    'export { inUse } from "./files.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
   ].join("\n"),
@@ -40,9 +42,9 @@ const holding = (type, bytes) => async (oid, start) => {
 };
 
 /** Receives `bytes` into the git folder `gitdir`. */
-async function receive(bytes, { gitdir = fresh(), base = none, on = env, signal = new AbortController().signal, report = () => {}, budget = new m.Budget(m.RECEIVE_BUDGET), pace = new m.Pace(signal), source, temporary } = {}) {
+async function receive(bytes, { gitdir = fresh(), base = none, on = env, signal = new AbortController().signal, report = () => {}, budget = new m.Budget(m.RECEIVE_BUDGET), pace = new m.Pace(signal), source, caches } = {}) {
   const context = m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
-  const got = await m.receivePack(on, context, gitdir, source ?? inPieces(bytes), base, pace, report, budget, temporary);
+  const got = await m.receivePack(on, context, gitdir, source ?? inPieces(bytes), base, pace, report, budget, caches);
   assert.equal(budget.used <= budget.limit, true);
   return { got, gitdir, budget };
 }
@@ -188,19 +190,209 @@ test("a_delta_that_makes_over_2_gb_is_refused_before_it_is_written", async () =>
   await assert.rejects(receive(of(2 ** 31)), /a delta makes the wrong size/);
 });
 
-test("temporary_objects_made_from_deltas_have_a_limit_together", async () => {
-  // Each object is kept while the chain below it is made.
-  const size = 9 << 20;
+test("objects_made_from_deltas_may_fill_what_storage_there_is", async () => {
+  // Each object is kept while the chain below it is made. The core refuses a write when storage is full.
   const gitdir = fresh();
-  await assert.rejects(receive(wideTreeById(8, size, false), { gitdir, temporary: 30 << 20 }), {
-    message: "Unpacking this repository takes more than 4 GB of temporary files, which is PiDroid's safety limit.",
-  });
+  let room = 30 << 20;
+  const on = Object.create(env);
+  for (const name of ["writeFile", "appendFile"]) {
+    on[name] = async (p, data, ...rest) => {
+      room -= data.length;
+      if (room < 0) return { ok: false, error: Object.assign(new Error(`${p}: your phone's storage is full`), { code: "unknown" }) };
+      return env[name](p, data, ...rest);
+    };
+  }
+  await assert.rejects(receive(wideTreeById(8, 9 << 20, false), { gitdir, on }), /^Error: Your phone's storage is full\. \d.* had arrived, and unpacking it takes more\.$/);
   assert.deepEqual(files(gitdir), []);
-  // One after the other they are within it. So is a whole object of any size.
-  await receive(wideTree(8, size), { temporary: 30 << 20 });
+});
+
+/** Tables of four pages each, and sorts in parts of 100 rows. */
+const page = 16 << 10;
+const SMALL = { entries: 4 * page, deltas: 4 * page, waiting: 4 * page, sort: 16 * page, rows: 100 };
+/** `env` with files that open for reading and writing, which `opened` is told of. */
+const withFiles = opened => {
+  const on = withShared(env, "/nowhere");
+  const { openFile } = on;
+  on.openFile = (p, flag, ...rest) => (opened(path.basename(p), flag), openFile(p, flag, ...rest));
+  return on;
+};
+
+/** A pack of `count` blobs and deltas on them and on each other, near and far; `named` puts the base in by its id. */
+function mixed(count, named) {
   const w = new PackWriter();
-  w.ofs(w.whole(3, Buffer.alloc(40 << 20)), copying(40 << 20, 3, 200, 5));
-  await receive(w.finish(), { temporary: 1 << 20 });
+  const made = [];
+  let seed = 1;
+  const random = below => (seed = (seed * 48271) % 2147483647) % below;
+  for (let i = 0; i < count; i++) {
+    const base = i > 0 && i % 5 ? made[random(3) ? Math.max(0, i - 1 - random(60)) : random(i)] : undefined;
+    if (base === undefined || base.depth > 40) {
+      const bytes = Buffer.from(`object ${i}`);
+      made.push({ at: w.whole(3, bytes), bytes, depth: 0 });
+      continue;
+    }
+    const tail = Buffer.from(`+${i}`);
+    const delta = appending(base.bytes.length, tail);
+    const bytes = Buffer.concat([base.bytes, tail]);
+    made.push({ at: named(i) ? w.ref(oidOf("blob", base.bytes), delta) : w.ofs(base.at, delta), bytes, depth: base.depth + 1 });
+  }
+  return w.finish();
+}
+
+// Offsets past 2 GiB have a table of their own in an index. By hand, since it takes about a minute and 5 GB of storage:
+// PIDROID_BIG_PACK=1 node --test --test-name-pattern=past_2_gib test/git-receive.test.mjs
+test("a_pack_past_2_gib_has_the_index_of_git", { skip: process.env.PIDROID_BIG_PACK === undefined && "PIDROID_BIG_PACK is not set" }, async () => {
+  const [LARGE, AFTER] = [6, 600];
+  const file = path.join(tmp, "large.pack");
+  const fd = fs.openSync(file, "w");
+  const sum = createHash("sha1");
+  let at = 0;
+  const put = (...parts) => {
+    for (const b of parts) {
+      fs.writeSync(fd, b);
+      sum.update(b);
+      at += b.length;
+    }
+  };
+  /** Puts the entry that `add` gives a writer. */
+  const entry = add => {
+    const w = new PackWriter();
+    w.size = at;
+    add(w);
+    put(...w.parts);
+  };
+  const head = Buffer.from("PACK\0\0\0\x02....");
+  head.writeUInt32BE(LARGE * (AFTER + 1), 8);
+  put(head);
+  // 400 MiB that are stored and not compressed, then whole objects and deltas on objects anywhere before them.
+  const bases = [];
+  for (let k = 0; k < LARGE; k++) {
+    const large = Buffer.alloc(400 << 20, k + 1);
+    put(entryHead(3, large.length), zlib.deflateSync(large, { level: 0 }));
+    for (let i = 0; i < AFTER; i++) {
+      const start = at;
+      let bytes = Buffer.from(`object ${k} ${i} `);
+      if (i % 3 === 0) entry(w => w.whole(3, bytes));
+      else {
+        const base = bases[(i * 7919 + k) % bases.length];
+        const delta = appending(base.bytes.length, bytes);
+        bytes = Buffer.concat([base.bytes, bytes]);
+        entry(w => (i % 2 ? w.ref(oidOf("blob", base.bytes), delta) : w.ofs(base.at, delta)));
+      }
+      if (bytes.length < 100) bases.push({ at: start, bytes });
+    }
+  }
+  assert.ok(at > 2 ** 31);
+  fs.writeSync(fd, sum.digest());
+  fs.closeSync(fd);
+  const source = (async function* () {
+    for await (const b of fs.createReadStream(file, { highWaterMark: 256 << 10 })) yield new Uint8Array(b);
+  })();
+  const { got } = await receive(undefined, { source, on: withShared(env, "/nowhere"), caches: SMALL });
+  assert.equal(got.objects, LARGE * (AFTER + 1));
+  git(tmp, ["index-pack", "--index-version=2", file]);
+  assert.ok(fs.readFileSync(`${got.path}.idx`).equals(fs.readFileSync(path.join(tmp, "large.idx"))), "the index");
+});
+
+test("an_index_made_through_files_is_gits", { timeout: 300_000 }, async () => {
+  const opened = new Set();
+  const on = withFiles((name, flag) => flag === "r+" && opened.add(name.split("_")[1]));
+  for (const options of [["--delta-base-offset"], []]) await sameAsGit(packed(sample(), "--depth=50", "--no-reuse-delta", ...options), { on, caches: SMALL });
+  for (const named of [() => false, () => true, i => i % 3 === 0]) await sameAsGit(mixed(20_000, named), { on, caches: SMALL });
+  assert.deepEqual([...opened].sort(), ["deltas", "entries", "sort", "waiting"]);
+});
+
+test("many_deltas_that_name_one_base", { timeout: 300_000 }, async () => {
+  const on = withFiles(() => {});
+  const base = Buffer.from("the one base");
+  const last = Buffer.concat([base, Buffer.from("!")]);
+  // A base that is whole, one that is itself a delta and comes last, and one that the repository has.
+  for (const of of ["whole", "delta", "outside"]) {
+    const w = new PackWriter();
+    const target = of === "delta" ? last : base;
+    if (of === "whole") w.whole(3, base);
+    for (let i = 0; i < 8000; i++) w.ref(oidOf("blob", target), appending(target.length, Buffer.from(`${i}`)));
+    if (of === "delta") w.ofs(w.whole(3, base), appending(base.length, Buffer.from("!")));
+    const bytes = w.finish();
+    if (of !== "outside") await sameAsGit(bytes, { on, caches: SMALL });
+    else {
+      const { got } = await receive(bytes, { on, caches: SMALL, base: holding("blob", base) });
+      assert.equal(got.objects, 8001);
+      assert.ok(fs.readFileSync(`${got.path}.idx`).equals(gitIndex(fresh(), fs.readFileSync(`${got.path}.pack`))));
+    }
+  }
+});
+
+test("tables_in_files_leave_nothing_behind", async () => {
+  const bytes = mixed(20_000, i => i % 3 === 0);
+  const seen = [];
+  await receive(bytes, { on: withFiles(() => {}), caches: SMALL, report: (phase, loaded, total) => seen.push([phase, loaded, total]) });
+  const phases = [...new Set(seen.map(s => s[0]))];
+  assert.deepEqual(phases, ["Receiving objects", "Linking deltas", "Resolving deltas", "Writing the index"]);
+  for (const phase of phases) {
+    const loaded = seen.filter(s => s[0] === phase);
+    assert.ok(loaded.every(([, n, total], i) => n <= total && n >= (loaded[i - 1]?.[1] ?? 0)), `${phase}: ${loaded.map(s => s[1])}`);
+    assert.equal(loaded.at(-1)[1], loaded.at(-1)[2]);
+    // Stop at the first and the last word of each phase.
+    for (const at of ["first", "last"]) {
+      const gitdir = fresh();
+      const stop = new AbortController();
+      const report = (p, n) => p === phase && (at === "first" || n === loaded.at(-1)[2]) && stop.abort(new Error("stopped"));
+      const done = await receive(bytes, { gitdir, on: withFiles(() => {}), caches: SMALL, signal: stop.signal, report }).then(() => true, e => assert.match(e.message, /stopped|abort/i));
+      assert.ok(stop.signal.aborted);
+      if (!done) assert.deepEqual(files(gitdir), [], `${phase} at ${at}`);
+    }
+  }
+  // A write that is stopped answers at once and is still carried out later, as in the app (`vfs-env.ts`).
+  const slow = withFiles(() => {});
+  const later = (call, context) => {
+    const signal = context?.abortSignal;
+    const done = new Promise(resolve => setTimeout(resolve, 15)).then(call);
+    if (signal === undefined) return done;
+    const stopped = () => ({ ok: false, error: Object.assign(new Error("aborted"), { code: "aborted" }) });
+    if (signal.aborted) return Promise.resolve(stopped());
+    return Promise.race([done, new Promise(resolve => signal.addEventListener("abort", () => resolve(stopped()), { once: true }))]);
+  };
+  const { writeFile, openFile: openNow } = slow;
+  slow.writeFile = (p, data, context) => later(() => writeFile(p, data, m.BACKGROUND_CONTEXT), context);
+  slow.openFile = (p, flag, context) => later(() => openNow(p, flag, m.BACKGROUND_CONTEXT), context);
+  for (const what of ["entries", "deltas", "waiting", "pack"]) {
+    const gitdir = fresh();
+    const stop = new AbortController();
+    const on = Object.create(slow);
+    const stopping = name => (p, ...rest) => {
+      if (path.basename(p).startsWith(`tmp_${what}`) && !stop.signal.aborted) setTimeout(() => stop.abort(new Error("stopped")), 1);
+      return slow[name](p, ...rest);
+    };
+    for (const name of ["writeFile", "openFile"]) on[name] = stopping(name);
+    await assert.rejects(receive(bytes, { gitdir, on, caches: SMALL, signal: stop.signal }), /stopped|abort/i, what);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.deepEqual(files(gitdir), [], what);
+  }
+  // Each write of a table that finds storage full.
+  const full = Object.assign(new Error("x: your phone's storage is full"), { code: "unknown" });
+  let writes = 0;
+  const failing = at => {
+    writes = 0;
+    const on = withFiles(() => {});
+    const { openFile } = on;
+    on.openFile = async (p, flag, ...rest) => {
+      const r = await openFile(p, flag, ...rest);
+      if (flag !== "r+") return r;
+      const { write } = r.value;
+      r.value.write = (...args) => (++writes === at ? { ok: false, error: full } : write.apply(r.value, args));
+      return r;
+    };
+    return on;
+  };
+  await receive(bytes, { on: failing(-1), caches: SMALL });
+  const all = writes;
+  assert.ok(all > 100, `${all} writes`);
+  for (let i = 0; i < 12; i++) {
+    const gitdir = fresh();
+    await assert.rejects(receive(bytes, { gitdir, on: failing(1 + Math.floor((all * i) / 12)), caches: SMALL }), /^Error: Your phone's storage is full\. /);
+    assert.deepEqual(files(gitdir), [], `write ${i}`);
+  }
+  assert.equal(m.inUse.size, 0);
 });
 
 test("an_object_over_8_mib_goes_through_files", async () => {
@@ -303,8 +495,9 @@ test("a_chain_longer_than_git_makes_is_refused", async () => {
   await receive(single(4096));
 });
 
-test("the_tables_of_the_largest_pack_leave_room_in_the_budget", { timeout: 300_000 }, async () => {
-  // As many copies of one object as a pack may have, and a wide tree of large deltas.
+test("the_tables_of_a_large_pack_leave_room_in_the_budget", { timeout: 300_000 }, async () => {
+  // More objects than the tables have memory for, copies of one, and a wide tree of large deltas.
+  const objects = 1_500_000;
   const w = new PackWriter();
   const size = 6 << 20;
   let at = w.whole(3, Buffer.alloc(size));
@@ -315,7 +508,7 @@ test("the_tables_of_the_largest_pack_leave_room_in_the_budget", { timeout: 300_0
   }
   const same = new PackWriter();
   same.whole(3, Buffer.from("x"));
-  const left = m.MAX_PACK_OBJECTS - w.count;
+  const left = objects - w.count;
   w.add(Buffer.concat(Array(left).fill(same.parts[0])), left);
   const gaps = [];
   const pace = new m.Pace(new AbortController().signal);
@@ -326,8 +519,8 @@ test("the_tables_of_the_largest_pack_leave_room_in_the_budget", { timeout: 300_0
     await pause();
     last = performance.now();
   };
-  const { got, budget } = await receive(w.finish(), { pace });
-  assert.equal(got.objects, m.MAX_PACK_OBJECTS);
+  const { got, budget } = await receive(w.finish(), { pace, on: withFiles(() => {}) });
+  assert.equal(got.objects, objects);
   assert.ok(budget.most <= m.RECEIVE_BUDGET, `${budget.most} bytes held`);
   // The longest run, but for the rare one that a pause of Node's own falls into.
   gaps.sort((a, b) => b - a);
@@ -397,13 +590,13 @@ test("too_many_objects_is_refused_from_the_header", async () => {
   const gitdir = fresh();
   let asked = 0;
   async function* source() {
-    for await (const b of inPieces(Buffer.concat([w.finish(2_100_000), Buffer.alloc(10 << 20)]))) {
+    for await (const b of inPieces(Buffer.concat([w.finish(2 ** 31), Buffer.alloc(10 << 20)]))) {
       asked += b.length;
       yield b;
     }
   }
   await assert.rejects(receive(undefined, { gitdir, source: source() }), {
-    message: "This repository's history has more than 1.5 million objects, which is more than PiDroid can clone yet. Clone it with less history, for example depth 1.",
+    message: "This repository's history has more than 2 billion objects, which is more than PiDroid's tables can number. Clone it with less history, for example depth 1.",
   });
   assert.equal(fs.existsSync(gitdir), false);
   assert.ok(asked < 1 << 20);
@@ -424,6 +617,19 @@ test("a_pack_in_shared", async () => {
   assert.deepEqual(names(), [`pack-${sum}.idx`, `pack-${sum}.pack`]);
   assert.equal(written.at(-1), `pack-${sum}.idx`, "the index comes last");
   assert.ok(fs.readFileSync(path.join(root, `r/objects/pack/pack-${sum}.idx`)).equals(gitIndex(fresh(), bytes)));
+  // The tables of many objects are files on the device's own storage.
+  const temporary = [];
+  const many = Object.create(watched);
+  many.createTempFile = async (...args) => {
+    const r = await on.createTempFile(...args);
+    temporary.push(r.value);
+    return r;
+  };
+  const before = names();
+  const { got: manyObjects } = await receive(mixed(20_000, i => i % 3 === 0), { gitdir: "/shared/r", on: many, caches: SMALL });
+  assert.equal(names().length, before.length + 2);
+  assert.equal(manyObjects.objects, 20_000);
+  assert.ok(temporary.length > 3 && temporary.every(p => !p.startsWith("/shared/") && !fs.existsSync(p)), temporary.join());
   // A failure keeps what was there.
   await assert.rejects(receive(bytes.subarray(0, -30), { gitdir: "/shared/r", on }), /damaged/);
   const w = new PackWriter();
@@ -471,13 +677,13 @@ test("stop_leaves_nothing", async () => {
   const bytes = w.finish();
   const seen = new Set();
   await receive(bytes, { report: phase => seen.add(phase) });
-  assert.deepEqual([...seen], ["Receiving objects", "Resolving deltas", "Writing the index"]);
+  assert.deepEqual([...seen], ["Receiving objects", "Linking deltas", "Resolving deltas", "Writing the index"]);
   for (const phase of seen) {
     const gitdir = fresh();
     const stop = new AbortController();
     let during;
     const report = (p, loaded) => {
-      if (p !== phase || (loaded === 0 && phase !== "Writing the index") || stop.signal.aborted) return;
+      if (p !== phase || (loaded === 0 && phase === "Receiving objects") || stop.signal.aborted) return;
       during = files(gitdir);
       stop.abort(new Error("stopped"));
     };
@@ -503,6 +709,15 @@ test("stale_temporary_files_go", async () => {
   w.whole(3, Buffer.from("x"));
   await receive(w.finish(), { gitdir });
   assert.deepEqual(files(gitdir).filter(f => !/^pack-[0-9a-f]{40}/.test(f)), ["pack-old.keep", "tmp_pack_y"]);
+  // One that a running job has not written to for as long is kept.
+  at("tmp_entries_z", 120);
+  const kept = { path: path.join(packDir(gitdir), "tmp_entries_z") };
+  m.inUse.add(kept);
+  const other = new PackWriter();
+  other.whole(3, Buffer.from("y"));
+  await receive(other.finish(), { gitdir });
+  m.inUse.delete(kept);
+  assert.ok(files(gitdir).includes("tmp_entries_z"));
 });
 
 test("one_large_job_at_a_time", async () => {

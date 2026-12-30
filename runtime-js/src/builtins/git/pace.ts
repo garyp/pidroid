@@ -68,6 +68,9 @@ export const fetchTurns = new Turns();
 
 const large = new Turns();
 
+/** The phase of a job that waits for another large one, or to fetch: what its row says. */
+export const WAITING = "Waiting for another git download to finish";
+
 /**
  * Runs `job`, which may take up to `RECEIVE_BUDGET` of the runtime's heap (`receive.ts`), when no other such job runs
  * in any conversation: two at once would not fit. `waiting` is called when it has to wait.

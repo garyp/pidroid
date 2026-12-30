@@ -67,11 +67,14 @@ surprise you.
   share it.
 - **Changes to PiDroid's own code can be lost.** A new change can drop earlier ones that it was not built on (the
   approval card warns you), and an approved change is dropped if it cannot be saved.
-- **A few things do not work on very large git repositories.** A history of more than 1.5 million objects cannot be
-  cloned whole, only its newest part. A folder with more than 200,000 files directly in it cannot be listed, or its
-  repository checked. With more than 10,000 files, or more than 3,000 in one folder, the AI cannot
-  stash changes, and in a repository set to rewrite line endings (`core.autocrlf`) it also cannot check what changed,
-  switch branches, pull or merge. When both sides changed a very long text, a merge leaves it for you to settle.
+- **Cloning the whole history of a very large git repository takes long.** Linux's took an hour and 8 GB on a computer,
+  and a phone takes longer. If Android closes PiDroid meanwhile, the clone starts again from nothing. The newest
+  part alone, which the AI clones unless you ask for more, takes minutes. Other clones wait until it ends.
+- **A few things do not work on very large git repositories.** A folder with more than 200,000 files directly in it
+  cannot be listed, or its repository checked. With more than 10,000 files, or more than 3,000 in one folder, the AI
+  cannot stash changes, and in a repository set to rewrite line endings (`core.autocrlf`) it also cannot check what
+  changed, switch branches, pull or merge. When both sides changed a very long text, a merge leaves it for you to
+  settle.
 - **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
   `/workspace/recovered`, where the AI can read it without asking, until you or the AI delete it. Ask the AI to copy it
   back.

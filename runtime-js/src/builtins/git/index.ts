@@ -28,7 +28,7 @@ import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, Write
 import type { Repo } from "./loose.ts";
 import { EMPTY_TREE, ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack, packObjects } from "./pack-write.ts";
-import { fetchTurns, largeJob, Pace, repoTurns } from "./pace.ts";
+import { fetchTurns, largeJob, Pace, repoTurns, WAITING } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
@@ -309,16 +309,26 @@ const PLAIN_PHASES = new Map([
   ["Compressing objects", "Preparing"],
   ["Writing objects", "Sending"],
   ["Receiving objects", "Receiving"],
+  ["Linking deltas", "Sorting"],
   ["Resolving deltas", "Unpacking"],
   ["Writing the index", "Saving"],
   ["Analyzing workdir", "Finding files"],
   ["Updating workdir", "Writing files"],
 ]);
 
-/** Progress as it follows the folder on the call's row: "· Receiving 45%". */
-function said(phase: string, loaded: number, total: number | undefined): string {
+/** The depth that asks a server for all of the history a shallow repository lacks: what git's `--unshallow` sends. */
+const WHOLE_HISTORY = 2147483647;
+
+/** From this many on, a percent can take half a minute, so the count is shown too. */
+const COUNTED = 1_000_000;
+
+/** Progress as it follows the folder on the call's row: "· Receiving 45%", or "· Receiving 45% (5,412,007 of 12,026,791)". */
+export function said(phase: string, loaded: number, total: number | undefined): string {
   const words = `· ${PLAIN_PHASES.get(phase) ?? phase}`;
-  return total ? `${words} ${Math.min(100, Math.floor((100 * loaded) / total))}%` : words;
+  if (!total) return words;
+  const n = Math.min(loaded, total);
+  const counted = (count: number): string => String(count).replace(/\B(?=(\d{3})+$)/g, ",");
+  return `${words} ${Math.floor((100 * n) / total)}%${total < COUNTED ? "" : ` (${counted(n)} of ${counted(total)})`}`;
 }
 
 /**
@@ -474,7 +484,8 @@ const tool = defineTool({
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `statusMatrix` lists only the files that changed, not every file: one it leaves out is " +
     "unchanged. `clone` needs `url`, " +
-    "refuses a folder that already has files, and defaults to one branch and depth 1. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. `depth: 0` clones the whole history: for a large repository that takes far longer and " +
+    "far more storage, up to hours, and starts again from nothing when it is interrupted, so ask for it only when the history is needed. `fetch` with `depth: 0` gets the rest of the history of a shallow clone, at the same cost. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
     "branch moves, and one that was stopped can be run again; with `abortOnConflict: false` `merge` and `cherryPick` write conflicts out, " +
     "and `abortMerge` undoes that. When such a call was stopped, `abortMerge` leaves files the merge had already written: run the same call again first, then `abortMerge`. `stash` works up to 10,000 files. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
@@ -550,10 +561,12 @@ const tool = defineTool({
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
       const waiting = () => tell(WAITING, 0);
+      if (op === "fetch" && options.depth === 0) options.depth = WHOLE_HISTORY;
       if (op === "clone") {
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
         options.depth ??= 1;
+        if (options.depth === 0) delete options.depth;
         const clone = async (): Promise<unknown> => {
           tell("Connecting", 0);
           await git.clone({ ...base, ...options, noCheckout: true } as any);
@@ -805,7 +818,7 @@ async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options:
   const { env, context, dir, gitdir, store, pace } = repo;
   let left: Skipped;
   if (options.filepaths === undefined && options.conflicts === undefined && !dryRun && !(await hasFiles(repo))) {
-    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report("Waiting for another git download", 0));
+    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report(WAITING, 0));
   } else {
     const planned = await plan(repo, tree, options, report);
     if (planned.blockingCount > 0) throw blockedError(planned);
@@ -947,9 +960,6 @@ const refusedFor = (op: string): string =>
   ALWAYS.has(op)
     ? `That is too large for git ${op} in PiDroid. Other git commands still work.`
     : `That is too large for git ${op} in a repository whose git settings have core.autocrlf. Without that setting it works.`;
-
-/** The phase of a call that waits for its turn to download. */
-const WAITING = "Waiting for another git download";
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =

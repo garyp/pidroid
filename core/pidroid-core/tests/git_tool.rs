@@ -429,11 +429,13 @@ async fn a_clone_whose_indexing_outlasts_the_cpu_slice_completes() {
     assert!(cloned.contains("Script completed"), "clone: {cloned}");
 }
 
-/// The largest pack PiDroid takes leaves room in the runtime's default heap for everything else it holds, and a second
-/// clone waits for the first. A runtime that ran out of memory would be restarted, and the script with it lost.
+/// A pack whose tables take more memory than they may leaves room in the runtime's default heap for everything else it
+/// holds, and a second clone waits for the first. A runtime that ran out of memory would be restarted, and the script
+/// with it lost.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_largest_pack_leaves_the_heap_room() {
-    let server = GitServer::start_largest();
+async fn a_pack_of_many_objects_leaves_the_heap_room() {
+    const OBJECTS: u64 = 1_500_000;
+    let server = GitServer::start_largest(OBJECTS as usize);
     let dir = tempfile::tempdir().unwrap();
     let clone = |name: &str| {
         json!({"op": "clone", "dir": format!("/files/repos/{name}"),
@@ -476,7 +478,7 @@ async fn the_largest_pack_leaves_the_heap_room() {
     assert_eq!(names.len(), 2, "{names:?}");
     // A version 2 index: 28 bytes an object, a table of 1,024, and 48 more.
     let index = std::fs::metadata(&names[0]).unwrap().len();
-    assert_eq!(index, 1_500_000 * 28 + 1024 + 48);
+    assert_eq!(index, OBJECTS * 28 + 1024 + 48);
     within("close", agent.close()).await.unwrap();
 }
 
@@ -488,6 +490,8 @@ struct Rig {
     pid: u32,
     conversation: String,
     turn: usize,
+    /// How long a call may take.
+    longest: Duration,
     _model: ScriptedServer,
 }
 
@@ -580,6 +584,7 @@ impl Rig {
             pid: factory.last_pid().unwrap(),
             conversation,
             turn: 0,
+            longest: Duration::from_secs(900),
             _model: model,
         };
         rig.next().await;
@@ -593,7 +598,7 @@ impl Rig {
         let started = Instant::now();
         let request = format!("t{}", self.turn);
         let turn = self.agent.submit("go", &request, Some(&self.conversation));
-        let outcome = tokio::time::timeout(Duration::from_secs(900), turn)
+        let outcome = tokio::time::timeout(self.longest, turn)
             .await
             .expect("a turn ends");
         assert!(
@@ -636,6 +641,11 @@ impl Rig {
         let kib: u64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
         kib << 10
     }
+}
+
+/// A clone of all of the history of a repository that is served as one pack.
+fn whole_clone_of(name: &str) -> Value {
+    json!({"op": "clone", "args": {"url": format!("{REMOTE}/{name}.git"), "depth": 0, "noCheckout": true}})
 }
 
 fn clone_of(branch: &str) -> Value {
@@ -714,6 +724,91 @@ async fn clones_with_a_quarter_of_the_cpu_slice() {
         rig.ok(args).await;
         rig.close().await;
     }
+}
+
+/// The memory a clone takes does not grow with the number of objects.
+#[tokio::test(flavor = "multi_thread")]
+async fn clones_three_million_objects() {
+    let server = GitServer::start_largest(3_000_000);
+    let dir = tempfile::tempdir().unwrap();
+    let call = whole_clone_of("largest");
+    let mut rig = Rig::start(dir.path(), &server, &[call], SHORT_SLICE).await;
+    rig.ok("clone of 3,000,000 objects").await;
+    assert!(rig.peak() < 230 << 20, "{} MiB", rig.peak() >> 20);
+    let packs = dir.path().join("vfs/files/repos/r/.git/objects/pack");
+    let names: Vec<_> = std::fs::read_dir(&packs)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    rig.close().await;
+}
+
+/// The whole history of a real repository: a bare one with one pack, at `PIDROID_GIT_HISTORY`. It prints the time of
+/// each phase, the most memory and the most storage used, and real git checks what was stored. An index beside the pack
+/// that is served has to be the same as the one made here.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn clones_a_real_history() {
+    let Some(bare) = std::env::var_os("PIDROID_GIT_HISTORY") else {
+        eprintln!("skipped: PIDROID_GIT_HISTORY is not set");
+        return;
+    };
+    let server = GitServer::with_args(&[&format!("history={}", bare.to_str().unwrap())]);
+    let base = std::env::var_os("PIDROID_GIT_DATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = tempfile::tempdir_in(base).unwrap();
+    let mut clone = whole_clone_of("history");
+    clone["args"]["noCheckout"] = false.into();
+    let calls = [
+        clone,
+        json!({"op": "log", "args": {"depth": 5}}),
+        json!({"op": "statusMatrix"}),
+    ];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
+    rig.longest = Duration::from_secs(6 * 3600);
+    let repo = dir.path().join("vfs/files/repos/r");
+    let packs = repo.join(".git/objects/pack");
+    let watch = tokio::spawn(async move {
+        let started = Instant::now();
+        let mut most = 0;
+        let mut names = std::collections::BTreeSet::new();
+        loop {
+            let mut size = 0;
+            for e in std::fs::read_dir(&packs).into_iter().flatten().flatten() {
+                size += e.metadata().map_or(0, |m| m.len());
+                let name = e.file_name().into_string().unwrap();
+                let kind = name.split('_').nth(1).unwrap_or(&name).to_string();
+                if names.insert(kind.clone()) {
+                    println!("{kind} after {:.0?}", started.elapsed());
+                }
+            }
+            if size > most {
+                most = size;
+                println!("{} MB after {:.0?}", most / 1_000_000, started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    rig.ok("clone of the whole history").await;
+    watch.abort();
+    let (log, took) = rig.next().await;
+    assert!(log.contains(r#""oid""#), "{log:.500}");
+    println!("log: {took:.1?}");
+    rig.ok("status").await;
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+    real_git(&repo, &["fsck", "--connectivity-only"]);
+    let index = |dir: &Path| {
+        let names = std::fs::read_dir(dir).unwrap();
+        names
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "idx"))
+    };
+    if let Some(theirs) = index(&Path::new(&bare).join("objects/pack")) {
+        let ours = index(&repo.join(".git/objects/pack")).unwrap();
+        assert!(std::fs::read(ours).unwrap() == std::fs::read(theirs).unwrap());
+        println!("the index is git's");
+    }
+    rig.close().await;
 }
 
 /// What a hostile server sends is refused with a plain message, before it fills the heap or the storage: the runtime

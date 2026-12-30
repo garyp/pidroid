@@ -81,7 +81,11 @@ What stands where a limit below was removed or changed, copied here from section
 | 100,000 files in conflict that a merge writes out | the 256 MiB heap | An estimate: about 300 bytes a file until they are written. Without `abortOnConflict: false` they are counted, and the first 100 named | pid-w5m2 | new |
 | 10,000,000 files and folders in one commit | storage, against a commit that repeats one small folder | 40 GB at one block of 4 KiB each. An extension cannot ask how much storage is free, so it is a fixed number; Stop works in it | pid-a58j | new |
 | 64 MiB of trees of the folders that are open at once | the 256 MiB heap | A quarter of it. A folder of 200,000 files has about 7 MB | pid-qaov | new |
+| 2,147,483,647 objects in one pack | the tables number objects in 32 bits | Not reachable in practice: Linux, with 12,226,791, is 180 times smaller, and so many would take over 140 GB of tables. git's own index ends at 4,294,967,295. Below it, storage and time are the limits: about 70 bytes an object of temporary files, with 128 MiB of memory at most for a pack of any size | none | git row 25 |
+| One object made from a delta: 2 GiB | storage and CPU, against a hostile pack | 1 KB can ask for any size. git makes no deltas for files over 512 MB. For all of the temporary files together the storage reserve is the limit | pid-7ej0 | git rows 28 and 29 |
+| One clone, fetch or whole checkout at a time in all conversations | the 256 MiB heap | Each may take 128 MiB. Others wait, say so, and can be stopped | pid-jil0 | new |
 
+Git's 1,500,000 objects in the history of one fetch (git row 25) and 4 GiB for temporary files (row 28) are gone.
 Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone,
 and so is its 32 MB for one push (row 8). Its 10,000 files, 3,000 in one folder and 2.5 MB of index (rows 5 to 7) and
 32 MB for a file that is checked out (row 11) stand only where the table says so. The 32 MiB for one file in `/shared`

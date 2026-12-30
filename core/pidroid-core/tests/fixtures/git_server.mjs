@@ -3,8 +3,9 @@
 // stdout when it is listening and exits when stdin closes. A line `requests` on stdin is answered with one JSON line:
 // the headers of every request so far. With the argument `large`, `demo` also holds 1500 files of text that does not
 // compress well, so its pack takes seconds of CPU to index. With `bomb`, `demo` also holds a file of 300 MiB of zeros,
-// and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest`, a
-// repository `largest` is served too, whose pack has as many objects as PiDroid takes, and with `hostile` a repository
+// and with `delta-bomb` one of 300 MiB sent as a small delta: either is under 1 MiB on the wire. With `largest=N`, a
+// repository `largest` is served too, whose pack has N objects, and with `history=PATH` a repository `history`: the one
+// pack of the bare repository at PATH and the commit of its `HEAD`, whatever a client asks for. `hostile` serves a repository
 // `hostile`, whose small pack makes many large objects. With `files=N`, `demo` has a branch `many` of N small files, 20
 // to a folder, or M with `per=M`; with `film`, a branch `film` with one file of 300 MB that does not compress. With `attack=KIND`, a
 // repository `attack` is served as the hostile server KIND of `git-attacks.mjs` does it.
@@ -180,9 +181,22 @@ function largestPack(objects) {
   return { commit: id("commit", commit), pack: Buffer.concat([body, crypto.createHash("sha1").update(body).digest()]) };
 }
 
-/** Answers for the repository `name`, whose pack has `objects` objects, as `git http-backend` would for a clone of its one commit. */
-function packAnswer(name, objects) {
-  const { commit, pack } = largestPack(objects);
+/** The pack `pack` in pieces of a packet. */
+function* pieces(pack) {
+  for (let i = 0; i < pack.length; i += 65515) yield pack.subarray(i, i + 65515);
+}
+
+/** What `history=PATH` serves. */
+function historyAt(bare) {
+  const dir = path.join(bare, "objects/pack");
+  const packs = fs.readdirSync(dir).filter(f => f.endsWith(".pack"));
+  if (packs.length !== 1) throw new Error(`${bare} has ${packs.length} packs`);
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: bare }).toString().trim();
+  return { commit, pack: () => fs.createReadStream(path.join(dir, packs[0]), { highWaterMark: 65515 }) };
+}
+
+/** Answers for the repository `name`, as `git http-backend` would for a clone of its one commit `commit`, with what `pack` gives. */
+function packAnswer(name, { commit, pack }) {
   const packet = b => Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]);
   const line = text => packet(Buffer.from(text));
   const flush = Buffer.from("0000");
@@ -193,18 +207,32 @@ function packAnswer(name, objects) {
       res.end(Buffer.concat([line("# service=git-upload-pack\n"), flush, line(`${commit} HEAD\0${caps}\n`), line(`${commit} refs/heads/main\n`), flush]));
       return true;
     }
-    req.resume().on("end", () => {
-      const parts = [line("NAK\n")];
-      for (let i = 0; i < pack.length; i += 65515) parts.push(packet(Buffer.concat([Buffer.from([1]), pack.subarray(i, i + 65515)])));
-      res.end(Buffer.concat([...parts, flush]));
+    let wake = () => {};
+    for (const event of ["drain", "close"]) res.on(event, () => wake());
+    req.resume().on("end", async () => {
+      res.write(line("NAK\n"));
+      for await (const piece of pack()) {
+        if (res.destroyed) return;
+        if (!res.write(packet(Buffer.concat([Buffer.from([1]), piece])))) await new Promise(resolve => (wake = resolve));
+      }
+      res.end(flush);
     });
     return true;
   };
 }
 
+/** The answers for a repository that is only a pack. */
+function served() {
+  if (option("history")) return packAnswer("history", historyAt(option("history")));
+  const [name, objects] = option("largest") ? ["largest", Number(option("largest"))] : ["hostile", 200];
+  if (name === "hostile" && !process.argv.includes("hostile")) return undefined;
+  const { commit, pack } = largestPack(objects);
+  return packAnswer(name, { commit, pack: () => pieces(pack) });
+}
+
 const server = await startGitServer({
   repos: ["demo"],
-  answer: option("attack") ? attack(option("attack")) : process.argv.includes("largest") ? packAnswer("largest", 1_500_000) : process.argv.includes("hostile") ? packAnswer("hostile", 200) : undefined,
+  answer: option("attack") ? attack(option("attack")) : served(),
   finish,
   seed(work) {
     for (let i = 0; i < 300; i++) {
