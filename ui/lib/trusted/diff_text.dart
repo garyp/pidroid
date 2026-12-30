@@ -169,6 +169,10 @@ List<String> _tokens(String line) => [
   return changed * 2 > words ? null : (ar, br);
 }
 
+/// What stands before a row that carries on a split line, so it does not read as a line of the file. It is drawn
+/// beside the text, not in it: a selection does not copy it.
+const continuedMark = '↪ ';
+
 /// A diff on a proposal card: plain monospace text, added and removed lines on a tint, and the words that differ
 /// between a pair of them ([wordEmphasis]) on a stronger one, underlined. One
 /// [Text], so a selection copies it with its line breaks. No Markdown and no links: the lines
@@ -283,6 +287,22 @@ class _DiffTextState extends State<DiffText> {
         children: [
           for (final (i, (kind, text)) in lines.indexed) ...[
             if (i > 0) const TextSpan(text: '\n'),
+            if (widget.continued.contains(i))
+              WidgetSpan(
+                alignment: PlaceholderAlignment.baseline,
+                baseline: TextBaseline.alphabetic,
+                child: SelectionContainer.disabled(
+                  child: Text(
+                    continuedMark,
+                    semanticsLabel: 'line continued',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontFamily: 'monospace',
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
             whole(i, kind, text),
           ],
         ],
