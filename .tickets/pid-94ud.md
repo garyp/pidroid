@@ -22,3 +22,7 @@ A user entry appended by a tool is not shown, searched or exported as the user's
 **2026-12-30T04:22:46Z**
 
 2026-12-30: the pid-jrvy review found a second write path: a tool can append an entry through the conversation's submit call, and Pi Durable puts no task stamp on it, so the byTaskId guard does not cover it. This ticket now covers both kinds (a plain user message and the question-and-answer entry) and both paths. Architect's ruling: pid-jrvy ships with the cheap guard and its design says what it does not cover; the real fix is one mechanism here: Rust tags what it delivered as the user's with a key only Rust holds, and checks the tag where entries reach the app, search and export. It needs a design, including how the key travels with a Conversations backup. Product ruling: raised to P1 for 2.7.0, since it concerns what the transcript says the user said, and listed in docs/release/known-limits.md for 2.6.0 in one line; remove that line when this is fixed.
+
+**2026-12-30T04:23:10Z**
+
+2026-12-30, correction: no new line in the known limits. The existing entry 'Install only extensions you trust' already says a hostile extension can 'write in the chat as if it were you', which covers this; the line added in PR 443 was a duplicate and is removed. When this ticket is fixed, take those words out of that entry.
