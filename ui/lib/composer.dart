@@ -41,9 +41,6 @@ bool _sentAsImage(StagedAttachment f) {
           _imageExtensions.contains(mime.substring('image/'.length)));
 }
 
-/// The attachments one send takes (Rust's `MAX_ATTACHMENTS`).
-const maxAttachments = 8;
-
 /// One conversation's draft and send state. The shell owns one per conversation
 /// ([ComposerDrafts] in composer_drafts.dart), so each outlives the composer (which Settings
 /// hides), tab switches and conversation switches.
@@ -52,6 +49,9 @@ class ComposerState {
   final ValueNotifier<List<StagedAttachment>> attachments = ValueNotifier(
     const [],
   );
+
+  /// The picks whose files are still being added: Send waits for them.
+  final ValueNotifier<int> adding = ValueNotifier(0);
 
   /// The skill chosen in the picker, sent with the text; null when none.
   final ValueNotifier<String?> skill = ValueNotifier(null);
@@ -139,6 +139,7 @@ class ComposerState {
   }
 
   void dispose() {
+    adding.dispose();
     sending.dispose();
     notice.dispose();
     stopping.dispose();
@@ -378,7 +379,7 @@ class _ComposerWidgetState extends State<Composer> {
     if (text.isEmpty && files.isEmpty && skill == null && template == null) {
       return;
     }
-    if (files.length > maxAttachments) return;
+    if (state.adding.value > 0) return;
     state.text.clear();
     state.attachments.value = const [];
     state.skill.value = null;
@@ -500,30 +501,29 @@ class _ComposerWidgetState extends State<Composer> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          children: [
-                            for (final f in files)
-                              InputChip(
-                                avatar: const Icon(Icons.attach_file),
-                                label: Text(
-                                  f.name,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onDeleted: () => _remove(f),
-                              ),
-                          ],
-                        ),
-                        if (files.length > maxAttachments)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              'A message takes $maxAttachments files. Remove '
-                              '${files.length - maxAttachments} to send.',
-                              style: Theme.of(context).textTheme.bodySmall,
+                        // However many there are, the field and Send stay on screen.
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(context).height / 4,
+                          ),
+                          child: SingleChildScrollView(
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              children: [
+                                for (final f in files)
+                                  InputChip(
+                                    avatar: const Icon(Icons.attach_file),
+                                    label: Text(
+                                      f.name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onDeleted: () => _remove(f),
+                                  ),
+                              ],
                             ),
                           ),
+                        ),
                         if (!widget.modelTakesImages && files.any(_sentAsImage))
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
@@ -535,6 +535,18 @@ class _ComposerWidgetState extends State<Composer> {
                             ),
                           ),
                       ],
+                    ),
+                  ),
+          ),
+          ValueListenableBuilder(
+            valueListenable: _state.adding,
+            builder: (context, adding, _) => adding == 0
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                    child: Text(
+                      'Adding files…',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
           ),
@@ -594,7 +606,7 @@ class _ComposerWidgetState extends State<Composer> {
                 listenable: Listenable.merge([
                   _state.sending,
                   _state.stopping,
-                  _state.attachments,
+                  _state.adding,
                 ]),
                 builder: (context, _) {
                   final running = _state.sending.value > 0;
@@ -616,7 +628,7 @@ class _ComposerWidgetState extends State<Composer> {
                     onPressed:
                         widget.enabled &&
                             !_state.stopping.value &&
-                            _state.attachments.value.length <= maxAttachments
+                            _state.adding.value == 0
                         ? _send
                         : null,
                   );

@@ -5,7 +5,7 @@
 //! its conversation and is part of backups (owner 2026-11-28, plan 2a Task 0).
 //!
 //! F3: the source must be a regular file directly inside the staging directory Kotlin copies
-//! into (`<cache>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
+//! into (`<no backup>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
 //! can name nothing else. Kotlin names staging files itself (`File.createTempFile("att", …)`,
 //! P0-3: never the provider's display name), which travels only as `name` and is cleaned by
 //! [`safe_name`].
@@ -22,13 +22,9 @@ use crate::app::AppError;
 use crate::broker::Clock;
 use crate::ui::conversation::visible_conversation_id;
 
-/// Largest file one import takes (Global Constraints "Attachment import").
-pub const MAX_IMPORT_BYTES: u64 = 64 << 20;
-/// Most attachments of one submission.
-pub const MAX_ATTACHMENTS: usize = 8;
 /// Longest imported name, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 120;
-/// The staging directory's name inside the app's cache directory.
+/// The staging directory's name inside the app's `noBackupFilesDir`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub const STAGING_DIR: &str = "attachments-staging";
 
@@ -144,12 +140,6 @@ pub(crate) fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metad
     if !meta.is_file() {
         return Err(invalid("not a regular file"));
     }
-    if meta.len() > MAX_IMPORT_BYTES {
-        return Err(AppError::Invalid(format!(
-            "the file is {} bytes; attachments are limited to {MAX_IMPORT_BYTES}",
-            meta.len()
-        )));
-    }
     Ok((file, meta))
 }
 
@@ -157,8 +147,8 @@ pub(crate) fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metad
 /// `<vfs_root>/inbox/<kind>/<conversation>/<stamp>/<safe name>` and returns its VFS path.
 /// `conversation` must be a conversation id other than root's ([`AppError::Invalid`]; whether it
 /// is listed is checked when it is submitted). Renames when source and target share a
-/// filesystem, else copies from the opened source and then deletes it. A refused `src` is left
-/// where it is (the caller deletes it).
+/// filesystem, else copies from the opened source and then deletes it. A staged file whose import
+/// fails is deleted; a `src` that is not one (F3) is left alone.
 pub(crate) fn import(
     vfs_root: &Path,
     staging: &Path,
@@ -168,8 +158,28 @@ pub(crate) fn import(
     name: &str,
     src: &Path,
 ) -> Result<String, AppError> {
+    let (file, meta) = open_staged(staging, src)?;
+    let placed = place(vfs_root, clock, kind, conversation, name, src, file, &meta);
+    if placed.is_err() {
+        // Nothing else would delete it before the next start.
+        let _ = fs::remove_file(src);
+    }
+    placed
+}
+
+/// [`import`] of the opened staged file.
+#[allow(clippy::too_many_arguments)]
+fn place(
+    vfs_root: &Path,
+    clock: &dyn Clock,
+    kind: ImportKind,
+    conversation: &str,
+    name: &str,
+    src: &Path,
+    mut file: File,
+    meta: &fs::Metadata,
+) -> Result<String, AppError> {
     check_conversation(conversation)?;
-    let (mut file, meta) = open_staged(staging, src)?;
     let name = safe_name(name);
     let kind_dir = vfs_root.join("inbox").join(kind.dir()).join(conversation);
     fs::create_dir_all(&kind_dir).map_err(|e| io_err("inbox", e))?;
@@ -217,14 +227,7 @@ fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(),
             .create_new(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(target)?;
-        // At most the cap and one byte more: a file that grew is refused.
-        let n = io::copy(
-            &mut io::Read::take(&mut *file, MAX_IMPORT_BYTES + 1),
-            &mut out,
-        )?;
-        if n > MAX_IMPORT_BYTES {
-            return Err(io::Error::other("the file grew past the limit"));
-        }
+        io::copy(file, &mut out)?;
         out.sync_all()
     })();
     match res {
@@ -252,7 +255,7 @@ fn check_conversation(id: &str) -> Result<(), AppError> {
     }
 }
 
-/// Checks the attachments of a submission to `conversation`: at most [`MAX_ATTACHMENTS`], each
+/// Checks the attachments of a submission to `conversation`: each
 /// `/inbox/attachments/<conversation>/<stamp>/<name>` (that conversation's own directory)
 /// naming an existing regular file (not a link) under `vfs_root`.
 pub(crate) fn check_attachments(
@@ -260,12 +263,6 @@ pub(crate) fn check_attachments(
     conversation: &str,
     paths: &[String],
 ) -> Result<(), AppError> {
-    if paths.len() > MAX_ATTACHMENTS {
-        return Err(AppError::LimitExceeded(format!(
-            "{} attachments; at most {MAX_ATTACHMENTS} per message",
-            paths.len()
-        )));
-    }
     for p in paths {
         let shown = p.chars().take(200).collect::<String>();
         let bad = || AppError::Invalid(format!("{shown:?} is not an attachment in /inbox"));
@@ -346,10 +343,7 @@ mod tests {
                 "{bad}"
             );
         }
-        let nine = vec![good.to_string(); 9];
-        assert!(matches!(
-            check_attachments(root, "7", &nine),
-            Err(AppError::LimitExceeded(_))
-        ));
+        let many = vec![good.to_string(); 200];
+        assert!(check_attachments(root, "7", &many).is_ok());
     }
 }

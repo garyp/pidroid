@@ -21,12 +21,19 @@ import 'package:pigeon/pigeon.dart';
 /// A file Kotlin copied into the app's staging directory (`Attachments.stage`): [name] is the
 /// provider's display name (untrusted; Rust's `safe_name` cleans it on import), [path] the
 /// staging file (named by Kotlin, `att…`), [mime] the provider's type (bytes are copied as
-/// they are; a HEIF or AVIF stays one until it is prepared for the model).
+/// they are; a HEIF or AVIF stays one until it is prepared for the model). A picked file that
+/// could not be copied has [error], why in words for the user, and an empty [path] and [mime].
 class StagedFile {
-  StagedFile({required this.name, required this.path, required this.mime});
+  StagedFile({
+    required this.name,
+    required this.path,
+    required this.mime,
+    this.error,
+  });
   String name;
   String path;
   String mime;
+  String? error;
 }
 
 /// The installed build's version, as `PackageManager` reports it (Settings → About).
@@ -87,11 +94,16 @@ abstract class PidroidHostApi {
   /// then); the installed version counts as seen from this call on.
   bool takeWhatsNew();
 
-  /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
-  /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
-  /// empty when the user backed out.
+  /// Shows the photo picker (`PickMultipleVisualMedia`) when [media], else the document
+  /// picker (`OpenMultipleDocuments`), and stages what the user picked: one entry per picked
+  /// file, those that failed with their reason; empty when the user backed out.
   @asyncCallback
   List<StagedFile> pickAttachments(bool media);
+
+  /// Shows the document picker for one file (`OpenDocument`) and stages it, or answers its
+  /// failure as [pickAttachments] does; null when the user backed out.
+  @asyncCallback
+  StagedFile? pickDocument();
 
   /// Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
   /// `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when

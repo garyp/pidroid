@@ -23,6 +23,9 @@ class FakeHost implements Host {
   AppVersion nextVersion = AppVersion(name: '2.0.0', code: 20000);
   List<StagedFile> nextAttachments = [];
 
+  /// Holds [pickAttachments]' answer while set, as a long copy does.
+  Completer<void>? holdAttachments;
+
   /// What [takeWhatsNew] answers; [whatsNewError] is thrown instead.
   bool nextWhatsNew = false;
   HostError? whatsNewError;
@@ -151,7 +154,14 @@ class FakeHost implements Host {
   @override
   Future<List<StagedFile>> pickAttachments({required bool media}) async {
     calls.add('pickAttachments(${media ? 'media' : 'files'})');
+    await holdAttachments?.future;
     return nextAttachments;
+  }
+
+  @override
+  Future<StagedFile?> pickDocument() async {
+    calls.add('pickDocument');
+    return nextAttachments.firstOrNull;
   }
 
   @override

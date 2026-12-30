@@ -697,3 +697,21 @@ async fn app_import_review_and_name_winner_refresh() {
     assert!(app.delete_skill("builtin/a2ui").await.is_err());
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_staged_file_is_removed_when_no_agent_can_review_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let src = staging.join("att1");
+    std::fs::write(&src, good_archive()).unwrap();
+    let mut cfg = AppConfig::new(
+        test_config(&tmp.path().join("data"), "http://127.0.0.1:9"),
+        RecordingPlatform::new(),
+    );
+    cfg.attachments_staging = Some(staging);
+    let app = App::new(cfg);
+    let res = app.import_skill(src.to_str().unwrap()).await;
+    assert!(res.is_err());
+    assert!(!src.exists());
+}

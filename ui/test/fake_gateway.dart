@@ -236,6 +236,9 @@ class FakeGateway implements Gateway {
   /// and writes drafts all the time.
   final storedDrafts = <String, UiDraft>{};
 
+  /// How often [saveComposerDraft] was called.
+  int draftSaves = 0;
+
   /// When set, [composerDraft] waits for it.
   Completer<void>? holdDraftLoad;
 
@@ -254,6 +257,7 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> saveComposerDraft(String conversationId, UiDraft draft) async {
+    draftSaves++;
     if (draft.text.isEmpty &&
         draft.attachments.isEmpty &&
         draft.skill == null &&

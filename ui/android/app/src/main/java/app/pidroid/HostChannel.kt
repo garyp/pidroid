@@ -30,6 +30,7 @@ import app.pidroid.signin.SignInService
 import app.pidroid.signin.SignInUrl
 import io.flutter.plugin.common.BinaryMessenger
 import org.json.JSONObject
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
@@ -43,6 +44,7 @@ import java.util.concurrent.Executors
  *
  * The pickers are Activity Result contracts (J2) that [MainActivity] registers in `onCreate`
  * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments],
+ * [openDocument],
  * [createMarkdown], [approveAnytype] for Anytype's approval screen, and [askPermission] for
  * Settings → Device access); their callbacks are [onTreePicked], [onExportTarget],
  * [onBackupPicked], [onAttachmentsPicked], [onSaveTarget], [onAnytypeApproval] and
@@ -71,6 +73,9 @@ class HostChannel(
 
     /** A picker's follow-up (staging, a core call): no channel call, so no task queue of its own. */
     private val worker = Executors.newSingleThreadExecutor()
+
+    /** Stages picked files: a long copy, which holds up nothing on [worker]. */
+    private val stager = Executors.newSingleThreadExecutor()
     private var messenger: BinaryMessenger? = null
     private var events: PidroidHostEvents? = null
 
@@ -116,6 +121,7 @@ class HostChannel(
     lateinit var openBackup: ActivityResultLauncher<Array<String>>
     lateinit var pickMedia: ActivityResultLauncher<PickVisualMediaRequest>
     lateinit var pickDocuments: ActivityResultLauncher<Array<String>>
+    lateinit var openDocument: ActivityResultLauncher<Array<String>>
     lateinit var createMarkdown: ActivityResultLauncher<String>
     lateinit var approveAnytype: ActivityResultLauncher<Intent>
     lateinit var askPermission: ActivityResultLauncher<String>
@@ -139,6 +145,7 @@ class HostChannel(
     fun close() {
         detach()
         worker.shutdown()
+        stager.shutdown()
     }
 
     /** Restores [exportTarget] from [saved] (`MainActivity.onCreate`). */
@@ -232,6 +239,12 @@ class HostChannel(
             }
         }
         if (open(callback, pendingAttachments, launch)) pendingAttachments = callback
+    }
+
+    override fun pickDocument(callback: (Result<StagedFile?>) -> Unit) {
+        // One picked-file request at a time, of either kind.
+        val answer: (Result<List<StagedFile>>) -> Unit = { files -> callback(files.map { it.firstOrNull() }) }
+        if (open(answer, pendingAttachments) { openDocument.launch(arrayOf("*/*")) }) pendingAttachments = answer
     }
 
     override fun pickSaveTarget(mime: String, suggestedName: String, callback: (Result<String?>) -> Unit) {
@@ -502,8 +515,8 @@ class HostChannel(
     }
 
     /**
-     * `PickMultipleVisualMedia`'s or `OpenMultipleDocuments`' answer: each picked file staged
-     * ([Attachments.stageAll], F2 and P0-3), at most [Attachments.MAX_FILES]; an empty pick
+     * `PickMultipleVisualMedia`'s, `OpenMultipleDocuments`' or `OpenDocument`'s answer: each picked file staged
+     * ([Attachments.stageAll], F2 and P0-3), answered one by one, failures included; an empty pick
      * answers an empty list. A pick with no caller (the process died meanwhile) is dropped: the
      * picker's grant ends with the activity, so the user picks again.
      */
@@ -515,8 +528,10 @@ class HostChannel(
             return
         }
         if (uris.isEmpty()) return callback(Result.success(emptyList()))
-        offMain(callback) {
-            Attachments.stageAll(app, uris).map { StagedFile(name = it.name, path = it.path, mime = it.mime) }
+        offMain(callback, stager) {
+            Attachments.stageAll(app, uris).map {
+                StagedFile(name = it.name, path = it.path, mime = it.mime, error = it.error)
+            }
         }
     }
 
@@ -580,9 +595,9 @@ class HostChannel(
         throw failure(e.message ?: e.toString())
     }
 
-    /** Runs the blocking [call] on the worker and answers [callback] on the main thread. */
-    private fun <T> offMain(callback: (Result<T>) -> Unit, call: () -> T) {
-        worker.execute {
+    /** Runs the blocking [call] on [on] and answers [callback] on the main thread. */
+    private fun <T> offMain(callback: (Result<T>) -> Unit, on: Executor = worker, call: () -> T) {
+        on.execute {
             val result = try {
                 Result.success(host(call))
             } catch (e: FlutterError) {

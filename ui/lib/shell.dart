@@ -739,47 +739,96 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
 
   /// Shows a picker (`Host.pickAttachments`), then imports each picked file into
   /// `/inbox/attachments/<conversation shown>/` and stages it in that conversation's draft, also
-  /// if another is shown by then. A file Rust refuses is reported and left out; the rest are
-  /// staged.
+  /// if another is shown by then. The files that could not be copied or imported are listed with
+  /// their reasons; the rest are staged, all in one change to the draft.
   Future<void> _attach({required bool media}) async {
     final conversation = _pending == null ? _current : null;
     if (conversation == null) {
       _tell('Open a conversation first.');
       return;
     }
-    final List<StagedFile> picked;
+    final draft = _drafts.of(conversation);
+    final failed = <(String, String)>[];
+    final added = <StagedAttachment>[];
+    draft.adding.value++;
     try {
-      picked = await widget.host.pickAttachments(media: media);
+      final picked = await widget.host.pickAttachments(media: media);
+      for (final f in picked) {
+        if (f.error case final error?) {
+          failed.add((f.name, error));
+          continue;
+        }
+        try {
+          final path = await _gateway.importAttachment(
+            'attachments',
+            conversation,
+            f.name,
+            f.path,
+          );
+          added.add(
+            StagedAttachment(
+              name: path.substring(path.lastIndexOf('/') + 1),
+              vfsPath: path,
+              mime: f.mime,
+            ),
+          );
+        } catch (e) {
+          failed.add((f.name, e is UiError ? e.message : '$e'));
+        }
+      }
     } on HostError catch (e) {
       if (!e.cancelled) _tell(e.message);
-      return;
-    }
-    final staged = _drafts.of(conversation).attachments;
-    for (final f in picked) {
-      if (staged.value.length >= maxAttachments) {
-        _tell('At most $maxAttachments attachments per message.');
-        return;
-      }
-      try {
-        final path = await _gateway.importAttachment(
-          'attachments',
-          conversation,
-          f.name,
-          f.path,
-        );
-        staged.value = [
-          ...staged.value,
-          StagedAttachment(
-            name: path.substring(path.lastIndexOf('/') + 1),
-            vfsPath: path,
-            mime: f.mime,
-          ),
-        ];
-      } catch (e) {
-        _tell(e is UiError ? e.message : '$e');
+    } finally {
+      // The drafts go with the shell.
+      if (mounted) {
+        if (added.isNotEmpty) {
+          draft.attachments.value = [...draft.attachments.value, ...added];
+        }
+        draft.adding.value--;
       }
     }
+    if (failed.isNotEmpty) await _showNotAttached(failed);
   }
+
+  /// Names each file that was not attached, and why.
+  Future<void> _showNotAttached(List<(String, String)> failed) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Some files were not attached'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (name, reason) in failed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('${_shownName(name)}: $reason'),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A provider's display name as a line of PiDroid's own dialog: without the characters that
+  /// break or reorder a line.
+  static String _shownName(String name) {
+    final shown = name.replaceAll(_unprintable, '');
+    return shown.isEmpty ? 'A file' : shown;
+  }
+
+  static final _unprintable = RegExp(
+    r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',
+    unicode: true,
+  );
 
   /// The conversation menu's Save as Markdown…: Rust exports the conversation shown
   /// and stages the file; the system save picker (suggesting its name) picks where it goes,

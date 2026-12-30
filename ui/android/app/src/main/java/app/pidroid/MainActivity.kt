@@ -48,16 +48,20 @@ class MainActivity : FlutterFragmentActivity() {
             ActivityResultContracts.CreateDocument(HostChannel.MARKDOWN),
             host::onSaveTarget,
         )
-        // The composer's attach button (Task 11): the photo picker, up to the 8-attachment cap,
-        // and the document picker.
+        // The composer's attach button (Task 11): the photo picker, up to the platform's own limit
+        // (`MediaStore.getPickImagesMaxLimit`, which it shows), and the document picker.
         host.pickMedia = registerForActivityResult(
-            ActivityResultContracts.PickMultipleVisualMedia(Attachments.MAX_FILES),
+            ActivityResultContracts.PickMultipleVisualMedia(),
             host::onAttachmentsPicked,
         )
         host.pickDocuments = registerForActivityResult(
             ActivityResultContracts.OpenMultipleDocuments(),
             host::onAttachmentsPicked,
         )
+        // Settings → Skills → Import: one file.
+        host.openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+            host.onAttachmentsPicked(listOfNotNull(it))
+        }
         // Anytype's approval screen (Anytype phase): for a result, so Anytype sees the caller.
         host.approveAnytype = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),

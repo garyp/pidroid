@@ -174,7 +174,7 @@ pub struct AppConfig {
     /// [`HEARTBEAT_MS`] by default. The debug APK sets it lower (with a lower `tick`) in its jni
     /// init, so `kill_resume_via_alarm` waits ~10 s for the alarm instead of ~60 s.
     pub heartbeat_ms: u64,
-    /// Where Kotlin stages attachments and shared files (`<cache>/attachments-staging`, F3):
+    /// Where Kotlin stages attachments and shared files (`<no backup>/attachments-staging`, F3):
     /// [`App::import_attachment`] takes files directly inside it and nothing else. `None` (the
     /// default) refuses every import.
     pub attachments_staging: Option<std::path::PathBuf>,

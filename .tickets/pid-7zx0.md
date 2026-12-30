@@ -20,6 +20,10 @@ Sizes are bounded by free storage and reviews are paged.
 
 ## Notes
 
+**2026-12-29T23:17:00Z**
+
+Split agreed with the coordinator (2026-12-29): skill and git skill-package import staged on disk stays with the limits-audit thread, after its three fixes; review snapshots on disk go with pid-c5au; paged diffs are with pid-vzsn; package download and unpack go with the npm packages work.
+
 **2026-12-29T23:17:56Z**
 
 2026-12-29, software architect: the snapshot-storage part of pid-7zx0 is done with the skills move (pid-1m5w and pid-a55s), not pid-c5au, so skills are migrated once. Extension and skill snapshot size caps stay until those paths stop reading snapshots whole; own code needs no new storage.

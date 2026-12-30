@@ -209,7 +209,7 @@ void main() {
     gateway.nextReview = review();
     await tester.tap(find.widgetWithText(TextButton, 'Import'));
     await tester.pumpAndSettle();
-    expect(host.calls, contains('pickAttachments(files)'));
+    expect(host.calls, contains('pickDocument'));
     expect(gateway.calls, contains('importSkill(/stage/att1)'));
     expect(find.byType(SkillReviewPage), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, 'Not now'));
@@ -327,6 +327,22 @@ void main() {
     for (final key in ['ext/pack/skills/trip-notes', 'ext/pack/skills/cut']) {
       expect(rowButton(key, 'Delete'), findsNothing, reason: key);
     }
+  });
+
+  testWidgets('import_says_why_the_file_could_not_be_copied', (tester) async {
+    final (gateway, host) = await pumpPage(tester, [skill('fresh')]);
+    host.nextAttachments = [
+      StagedFile(
+        name: 'pack.tgz',
+        path: '',
+        mime: '',
+        error: 'Not enough free storage.',
+      ),
+    ];
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not enough free storage.'), findsOneWidget);
+    expect(gateway.calls.where((c) => c.startsWith('importSkill')), isEmpty);
   });
 
   // Plan 2f Task 8: Import takes a skill or a Pi package; a package opens its own review.

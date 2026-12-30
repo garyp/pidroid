@@ -32,9 +32,6 @@ export const ATTACHMENTS_SECTION =
 /** The entry kind of a user input with attachments; `data.attachments` lists their paths. */
 export const USER_INPUT_KIND = "pidroid.user-input";
 
-/** Most attachments per submission (Rust checks it too). */
-export const MAX_ATTACHMENTS = 8;
-
 /** Most base64 bytes of images in one submission: one request's image budget (`image-budget.ts`), so a message's
  * images all reach its first request. */
 export const SUBMISSION_IMAGE_BYTES = MAX_REQUEST_IMAGE_BYTES;

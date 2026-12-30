@@ -52,11 +52,11 @@ object Native {
     external fun alarm()
 
     /**
-     * Moves [src], a file staged directly inside `cacheDir/attachments-staging/` (F3), into
+     * Moves [src], a file staged directly inside `noBackupFilesDir/attachments-staging/` (F3), into
      * `/inbox/<kind>/<conversationId>/…` (`kind`: `attachments`, the only kind; share-in is deferred) under
      * [name], sanitized by Rust; the file belongs to conversation [conversationId].
-     * `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
-     * deletes [src]. Blocks.
+     * `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; a staged [src] that is
+     * not imported is deleted. Blocks.
      */
     @JvmStatic
     external fun importAttachment(kind: String, conversationId: String, name: String, src: String): String
