@@ -224,3 +224,62 @@ test("an extension's message exports under its name", async () => {
   const md = await exportPages(META, pager([user(1, "hi"), sent]).page);
   assert.ok(md.includes("## You\nhi\n\n## You (via review)\nReview it\n"), md);
 });
+
+function exchange(id, data, more = {}) {
+  return { id, conversationId: 7, kind: "pidroid.exchange", data: { asker: "Assistant", question: "Which *colour*?", atMs: 5, ...data }, ...more };
+}
+
+const calls = (...ids) => ids.map(id => ({ type: "toolCall", id, name: "bash", arguments: {} }));
+
+test("a_question_and_its_answer_follow_the_call_that_asked", async () => {
+  const answer = { fields: [{ label: "# A [b]", value: "x\ny" }, { value: "soon" }], button: "1. Go" };
+  const entries = [
+    user(1, "go"),
+    assistant(2, calls("c1", "c2")),
+    exchange(3, { asker: "Assistant (quiz_ extension)", answer }),
+    exchange(4, { question: "And now?" }),
+    result(5, "c1", "one"),
+    result(6, "c2", "two"),
+    assistant(7, [{ type: "text", text: "Done." }]),
+  ];
+  const md = await exportPages(META, pager(entries).page);
+  const want = [
+    "## You",
+    "go",
+    "## PiDroid",
+    "**Tool `bash`**",
+    "one",
+    "**Tool `bash`**",
+    "two",
+    "*Assistant (quiz\\_ extension) asks:*",
+    "Which *colour*?",
+    "## You",
+    "**# A \\[b\\]:** x\ny",
+    "soon",
+    "1\\. Go",
+    "## PiDroid",
+    "And now?",
+    "*You dismissed the question.*",
+    "Done.",
+  ];
+  let at = 0;
+  for (const part of want) {
+    const found = md.indexOf(`\n${part}\n`, at);
+    assert.ok(found >= 0, `${JSON.stringify(part)} in order in:\n${md}`);
+    at = found + part.length;
+  }
+  assert.equal(md.match(/^## /gm).length, 4);
+});
+
+test("a_question_whose_call_has_no_result_is_exported", async () => {
+  const answer = { fields: [{ label: "Note", value: "```\ncode" }] };
+  const last = await exportPages(META, pager([assistant(1, calls("c1")), exchange(2, { answer })]).page);
+  assert.match(last, /\*\*Tool `bash`\*\*\n\nWhich \*colour\*\?\n\n## You\n\*\*Note:\*\* ```\ncode\n$/);
+  const next = await exportPages(META, pager([assistant(1, calls("c1")), exchange(2, {}), user(3, "next")]).page);
+  assert.match(next, /\*\*Tool `bash`\*\*\n\nWhich \*colour\*\?\n\n\*You dismissed the question\.\*\n\n## You\nnext\n$/);
+});
+
+test("a_question_a_tool_wrote_is_not_exported", async () => {
+  const md = await exportPages(META, pager([user(1, "go"), exchange(2, { answer: { fields: [], button: "Yes" } }, { byTaskId: 4 })]).page);
+  assert.doesNotMatch(md, /colour|Yes/);
+});

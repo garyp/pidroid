@@ -897,3 +897,40 @@ pub fn commit_append(root: &Path, path: &str, tail: &str) -> String {
     git(&work, &["commit", "-q", "-m", &format!("Append to {path}")]);
     git(&work, &["rev-parse", "HEAD"])
 }
+
+/// Asks `ask_user`'s "Which colour?" in the first conversation, "2" (`server` scripts the call and then
+/// a reply), taps "green" and waits until the chat shows the reply.
+pub async fn ask_and_answer(app: &pidroid_core::app::App, dir: &Path) {
+    use pidroid_core::ui::api::types::UiItemKind;
+    within("submit", app.submit("pick a colour", "r1"))
+        .await
+        .unwrap();
+    let db = dir.join("policy").join("policy.db");
+    let dialog = within("the dialog", async {
+        loop {
+            if let Some(d) = pidroid_core::ui_runs::read_custom_input(&db, "2").unwrap() {
+                return d;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let green = json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option_1"});
+    within(
+        "answer",
+        app.answer_custom_input(&dialog.run_id, dialog.n, Some(green)),
+    )
+    .await
+    .unwrap();
+    let mut conv = app.watch_conversation();
+    within(
+        "the reply",
+        conv.wait_for(|c| {
+            c.items
+                .last()
+                .is_some_and(|i| i.kind == UiItemKind::Assistant)
+        }),
+    )
+    .await
+    .unwrap();
+}

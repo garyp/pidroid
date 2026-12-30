@@ -100,6 +100,11 @@ function inline(text: string): string {
     .replace(/[\\`*<[\]~]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?[A-Za-z0-9]+;)/g, c => `\\${c}`);
 }
 
+/** A line of plain text on its own: {@link inline}, and nothing at its start makes it a heading, a quote or a list. */
+function plainLine(text: string): string {
+  return inline(text).replace(/^(\d{0,9})([#>+\-.)])/, "$1\\$2");
+}
+
 /** A heading's text: {@link inline}, with a trailing run of `#` escaped so it is not read as a closing sequence. */
 function headingText(text: string): string {
   return inline(text).replace(/#+$/, m => m.replace(/#/g, "\\#"));
@@ -222,6 +227,8 @@ class Writer {
   private afterHeading = false;
   /** The current assistant turn's tool call lines whose results have not come yet, in call order. */
   private calls: { id: string; line: string }[] = [];
+  /** The questions asked while those calls ran, with their answers: written after the calls, so that these keep their results. */
+  private exchanges: (FeedEntry & { role: "exchange" })[] = [];
 
   constructor(meta: ExportMeta) {
     const title = meta.title.trim() === "" ? "Conversation" : meta.title;
@@ -248,11 +255,33 @@ class Writer {
     this.afterHeading = true;
   }
 
-  /** The tool call lines still waiting for a result, in call order. */
+  /** The tool call lines still waiting for a result, in call order, then the questions held for them. */
   private flushCalls(): void {
     const calls = this.calls;
     this.calls = [];
     for (const c of calls) this.block(c.line);
+    this.flushExchanges();
+  }
+
+  /** The held questions and answers, once no call waits for its result. */
+  private flushExchanges(): void {
+    if (this.calls.length > 0) return;
+    const exchanges = this.exchanges;
+    this.exchanges = [];
+    for (const { asker, question, answer } of exchanges) {
+      this.heading("PiDroid");
+      if (asker !== undefined) this.block(`*${inline(asker)} asks:*`);
+      this.block(safeMarkdown(question));
+      if (answer === undefined) {
+        this.block("*You dismissed the question.*");
+        continue;
+      }
+      this.heading("You");
+      for (const { label, value } of answer.fields) {
+        this.block(safeMarkdown(label === undefined ? value : `**${inline(label)}:** ${value}`));
+      }
+      if (answer.button !== undefined) this.block(plainLine(answer.button));
+    }
   }
 
   entry(e: EntryRecord): void {
@@ -283,6 +312,11 @@ class Writer {
     // The export says what ran, not how it ended.
     if (f.role === "runEnd") return;
     if (f.role === "note") return;
+    if (f.role === "exchange") {
+      this.exchanges.push(f);
+      this.flushExchanges();
+      return;
+    }
     if (f.role === "run") {
       // An extension run's row: what ran, never what the extension did (that is not in the transcript).
       this.flushCalls();
@@ -322,6 +356,7 @@ class Writer {
     }
     const [call] = this.calls.splice(at, 1);
     this.block(`${call!.line}\n${result}`);
+    this.flushExchanges();
   }
 
   finish(): string {

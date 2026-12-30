@@ -224,6 +224,34 @@ pub enum UiItemKind {
     Run,
     /// A line of the app's own about something that happened here ([`UiItem::text`]).
     Note,
+    /// A question a tool asked and what the user did with it ([`UiItem::exchange`]).
+    Exchange,
+}
+
+/// A question a tool asked, in the assistant's place, and the user's answer. Runtime-reported,
+/// like the rest of [`UiItem`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExchange {
+    /// Who asked, when that is more than the assistant ("Assistant (quiz extension)").
+    pub asker: Option<String>,
+    /// Markdown.
+    pub question: String,
+    /// `None`: the user dismissed the question.
+    pub answer: Option<UiExchangeAnswer>,
+}
+
+/// What the user put in, and the label of the tapped button where that alone does not say what
+/// they chose. Plain text, never Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExchangeAnswer {
+    pub fields: Vec<UiExchangeField>,
+    pub button: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExchangeField {
+    pub label: Option<String>,
+    pub value: String,
 }
 
 /// What a [`UiItemKind::Run`] item ran: an extension's command, or its handler of taps on its
@@ -319,6 +347,8 @@ pub struct UiItem {
     pub tool: Option<UiToolCall>,
     /// Set for [`UiItemKind::Run`].
     pub run: Option<UiRunRow>,
+    /// Set for [`UiItemKind::Exchange`].
+    pub exchange: Option<UiExchange>,
     /// A user item made by a surface: `action` (its text is the surface's
     /// `userMessage` or `Action: <name>`, agent-written) or `error`; `scheduled` or `extension`
     /// for a schedule's or an extension's message; `None` for typed input.
@@ -340,7 +370,7 @@ pub struct UiItem {
     /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
     /// for other kinds. Runtime-reported, like the rest.
     pub redacted: bool,
-    /// When a user item was sent, or an assistant item's response ended, in Unix
+    /// When a user item was sent, an assistant item's response ended or a question was answered, in Unix
     /// milliseconds; `None` for other kinds, and for an entry without a usable time.
     /// Runtime-reported, like the rest.
     pub at_ms: Option<i64>,

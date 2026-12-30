@@ -144,6 +144,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDraft dco_decode_box_autoadd_ui_draft(dynamic raw);
 
   @protected
+  UiExchange dco_decode_box_autoadd_ui_exchange(dynamic raw);
+
+  @protected
+  UiExchangeAnswer dco_decode_box_autoadd_ui_exchange_answer(dynamic raw);
+
+  @protected
   UiMcpServerInput dco_decode_box_autoadd_ui_mcp_server_input(dynamic raw);
 
   @protected
@@ -247,6 +253,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiDraftAttachment> dco_decode_list_ui_draft_attachment(dynamic raw);
+
+  @protected
+  List<UiExchangeField> dco_decode_list_ui_exchange_field(dynamic raw);
 
   @protected
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
@@ -382,6 +391,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDraft? dco_decode_opt_box_autoadd_ui_draft(dynamic raw);
+
+  @protected
+  UiExchange? dco_decode_opt_box_autoadd_ui_exchange(dynamic raw);
+
+  @protected
+  UiExchangeAnswer? dco_decode_opt_box_autoadd_ui_exchange_answer(dynamic raw);
 
   @protected
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
@@ -538,6 +553,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiError dco_decode_ui_error(dynamic raw);
+
+  @protected
+  UiExchange dco_decode_ui_exchange(dynamic raw);
+
+  @protected
+  UiExchangeAnswer dco_decode_ui_exchange_answer(dynamic raw);
+
+  @protected
+  UiExchangeField dco_decode_ui_exchange_field(dynamic raw);
 
   @protected
   UiExportFile dco_decode_ui_export_file(dynamic raw);
@@ -900,6 +924,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDraft sse_decode_box_autoadd_ui_draft(SseDeserializer deserializer);
 
   @protected
+  UiExchange sse_decode_box_autoadd_ui_exchange(SseDeserializer deserializer);
+
+  @protected
+  UiExchangeAnswer sse_decode_box_autoadd_ui_exchange_answer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiMcpServerInput sse_decode_box_autoadd_ui_mcp_server_input(
     SseDeserializer deserializer,
   );
@@ -1037,6 +1069,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiDraftAttachment> sse_decode_list_ui_draft_attachment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiExchangeField> sse_decode_list_ui_exchange_field(
     SseDeserializer deserializer,
   );
 
@@ -1212,6 +1249,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiDraft? sse_decode_opt_box_autoadd_ui_draft(SseDeserializer deserializer);
+
+  @protected
+  UiExchange? sse_decode_opt_box_autoadd_ui_exchange(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiExchangeAnswer? sse_decode_opt_box_autoadd_ui_exchange_answer(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiPackageReview? sse_decode_opt_box_autoadd_ui_package_review(
@@ -1402,6 +1449,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
+
+  @protected
+  UiExchange sse_decode_ui_exchange(SseDeserializer deserializer);
+
+  @protected
+  UiExchangeAnswer sse_decode_ui_exchange_answer(SseDeserializer deserializer);
+
+  @protected
+  UiExchangeField sse_decode_ui_exchange_field(SseDeserializer deserializer);
 
   @protected
   UiExportFile sse_decode_ui_export_file(SseDeserializer deserializer);
@@ -1804,6 +1860,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_ui_draft(UiDraft self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ui_exchange(
+    UiExchange self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_exchange_answer(
+    UiExchangeAnswer self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_mcp_server_input(
     UiMcpServerInput self,
     SseSerializer serializer,
@@ -1986,6 +2054,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_draft_attachment(
     List<UiDraftAttachment> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_exchange_field(
+    List<UiExchangeField> self,
     SseSerializer serializer,
   );
 
@@ -2224,6 +2298,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_exchange(
+    UiExchange? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_exchange_answer(
+    UiExchangeAnswer? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_package_review(
     UiPackageReview? self,
     SseSerializer serializer,
@@ -2456,6 +2542,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_exchange(UiExchange self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_exchange_answer(
+    UiExchangeAnswer self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_exchange_field(
+    UiExchangeField self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_export_file(UiExportFile self, SseSerializer serializer);

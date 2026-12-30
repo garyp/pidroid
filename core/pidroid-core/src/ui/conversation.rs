@@ -24,7 +24,7 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
     UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
-    UiEntryText, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
+    UiEntryText, UiExchange, UiExchangeAnswer, UiExchangeField, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting,
     UiWaitingState,
 };
 
@@ -78,6 +78,39 @@ pub struct FeedToolCall {
     /// Bytes cut or dropped from this call by the caps, counted on its own row.
     #[serde(default, rename = "truncatedBytes", deserialize_with = "truncated")]
     pub truncated_bytes: u64,
+}
+
+/// What the user answered to a tool's question.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedAnswer {
+    pub fields: Vec<FeedAnswerField>,
+    #[serde(default)]
+    pub button: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedAnswerField {
+    #[serde(default)]
+    pub label: Option<String>,
+    pub value: String,
+}
+
+impl FeedAnswer {
+    fn texts(&self) -> impl Iterator<Item = &String> {
+        self.fields
+            .iter()
+            .flat_map(|f| f.label.iter().chain([&f.value]))
+            .chain(&self.button)
+    }
+
+    fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        self.fields
+            .iter_mut()
+            .flat_map(|f| f.label.iter_mut().chain([&mut f.value]))
+            .chain(&mut self.button)
+    }
 }
 
 /// One conversation entry as the runtime shapes it.
@@ -183,6 +216,23 @@ pub enum FeedEntry {
     Note {
         id: String,
         text: String,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    /// A tool's question and what the user did with it.
+    Exchange {
+        id: String,
+        /// Who asked, when that is more than the assistant. Cleaned by [`FeedEntry::cap`].
+        #[serde(default)]
+        asker: Option<String>,
+        /// Markdown.
+        question: String,
+        /// Absent: the user dismissed the question.
+        #[serde(default)]
+        answer: Option<FeedAnswer>,
+        /// When the user answered (Unix ms), as [`FeedEntry::User`]'s.
+        #[serde(default, deserialize_with = "lenient")]
+        at_ms: Option<u64>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -813,6 +863,17 @@ impl FeedEntry {
             }
             Self::RunEnd { id, task_id, .. } => id.len() + task_id.len(),
             Self::Note { id, text, .. } => id.len() + text.len(),
+            Self::Exchange {
+                id,
+                asker,
+                question,
+                answer,
+                ..
+            } => {
+                let answer = answer.iter().flat_map(FeedAnswer::texts);
+                let texts = asker.iter().chain([question]).chain(answer);
+                id.len() + texts.map(String::len).sum::<usize>()
+            }
         }
     }
 
@@ -823,7 +884,8 @@ impl FeedEntry {
             | Self::ToolResult { id, .. }
             | Self::Run { id, .. }
             | Self::RunEnd { id, .. }
-            | Self::Note { id, .. } => id,
+            | Self::Note { id, .. }
+            | Self::Exchange { id, .. } => id,
         }
     }
 
@@ -845,6 +907,9 @@ impl FeedEntry {
                 truncated_bytes, ..
             }
             | Self::Note {
+                truncated_bytes, ..
+            }
+            | Self::Exchange {
                 truncated_bytes, ..
             } => *truncated_bytes,
         }
@@ -940,6 +1005,21 @@ impl FeedEntry {
                 truncated_bytes: cut,
                 ..
             } => cap_text(text, cut),
+            Self::Exchange {
+                asker,
+                question,
+                answer,
+                truncated_bytes: cut,
+                ..
+            } => {
+                if let Some(name) = asker {
+                    *name = crate::skills::clean(name, MAX_UI_ID);
+                }
+                cap_text(question, cut);
+                for text in answer.iter_mut().flat_map(FeedAnswer::texts_mut) {
+                    cap_text(text, cut);
+                }
+            }
         }
     }
 }
@@ -1345,7 +1425,10 @@ impl ConvHolder {
         let mut start = self.entries.len();
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
-                FeedEntry::User { .. } | FeedEntry::Run { .. } | FeedEntry::Note { .. } => 1,
+                FeedEntry::User { .. }
+                | FeedEntry::Run { .. }
+                | FeedEntry::Note { .. }
+                | FeedEntry::Exchange { .. } => 1,
                 FeedEntry::RunEnd { .. } => 0,
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.insert(call_id);
@@ -1559,7 +1642,8 @@ impl ConvHolder {
                 FeedEntry::User { .. }
                 | FeedEntry::Run { .. }
                 | FeedEntry::RunEnd { .. }
-                | FeedEntry::Note { .. } => {}
+                | FeedEntry::Note { .. }
+                | FeedEntry::Exchange { .. } => {}
             }
         }
         // How each run ended, from every held entry: a row can be placed after its run's end.
@@ -1599,6 +1683,7 @@ impl ConvHolder {
                         error: None,
                         tool: None,
                         run: None,
+                        exchange: None,
                         origin: origin.clone(),
                         ext: ext.clone(),
                         skill: skill.clone(),
@@ -1627,6 +1712,7 @@ impl ConvHolder {
                             error: None,
                             tool: None,
                             run: None,
+                            exchange: None,
                             origin: None,
                             ext: None,
                             skill: None,
@@ -1658,6 +1744,7 @@ impl ConvHolder {
                             error: error.clone(),
                             tool: None,
                             run: None,
+                            exchange: None,
                             origin: None,
                             ext: None,
                             skill: None,
@@ -1724,6 +1811,7 @@ impl ConvHolder {
                             action,
                             outcome: ends.get(task_id.as_str()).copied(),
                         }),
+                        exchange: None,
                         origin: None,
                         ext: None,
                         skill: None,
@@ -1740,12 +1828,40 @@ impl ConvHolder {
                     error: None,
                     tool: None,
                     run: None,
+                    exchange: None,
                     origin: None,
                     ext: None,
                     skill: None,
                     template: None,
                     redacted: false,
                     at_ms: None,
+                    truncated_bytes: to_i64(e.truncated()),
+                }),
+                FeedEntry::Exchange {
+                    id,
+                    asker,
+                    question,
+                    answer,
+                    at_ms,
+                    ..
+                } => items.push(UiItem {
+                    key: id.clone(),
+                    kind: UiItemKind::Exchange,
+                    text: String::new(),
+                    error: None,
+                    tool: None,
+                    run: None,
+                    exchange: Some(UiExchange {
+                        asker: asker.clone(),
+                        question: question.clone(),
+                        answer: answer.as_ref().map(answer_from),
+                    }),
+                    origin: None,
+                    ext: None,
+                    skill: None,
+                    template: None,
+                    redacted: false,
+                    at_ms: shown_time(*at_ms),
                     truncated_bytes: to_i64(e.truncated()),
                 }),
                 FeedEntry::RunEnd { .. } => {}
@@ -1760,6 +1876,20 @@ impl ConvHolder {
             // Set by the feed, which knows the conversation.
             conversation_id: String::new(),
         }
+    }
+}
+
+fn answer_from(answer: &FeedAnswer) -> UiExchangeAnswer {
+    UiExchangeAnswer {
+        fields: answer
+            .fields
+            .iter()
+            .map(|f| UiExchangeField {
+                label: f.label.clone(),
+                value: f.value.clone(),
+            })
+            .collect(),
+        button: answer.button.clone(),
     }
 }
 
@@ -1822,6 +1952,7 @@ fn tool_item(
             ver,
         }),
         run: None,
+        exchange: None,
         origin: None,
         ext: None,
         skill: None,
@@ -1937,6 +2068,96 @@ mod tests {
             ext: None,
             ver: None,
             truncated_bytes: 0,
+        }
+    }
+
+    fn exchange(id: u32, more: Value) -> FeedEntry {
+        let mut entry = json!({"id": id.to_string(), "role": "exchange", "question": "Which?", "atMs": 7});
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        serde_json::from_value(entry).unwrap()
+    }
+
+    #[test]
+    fn a_question_and_its_answer_are_one_item() {
+        let mut h = ConvHolder::default();
+        let answer = json!({"fields": [{"label": "Shade", "value": "dark"}, {"value": "matt"}], "button": "Send"});
+        h.replace(
+            vec![
+                user(1, "go"),
+                exchange(2, json!({"asker": "Assistant (quiz extension)", "answer": answer})),
+                exchange(3, json!({})),
+            ],
+            false,
+        );
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["1", "2", "3"]);
+        let field = |label: Option<&str>, value: &str| UiExchangeField {
+            label: label.map(str::to_owned),
+            value: value.into(),
+        };
+        let item = &c.items[1];
+        assert_eq!((item.kind, item.at_ms), (UiItemKind::Exchange, Some(7)));
+        assert_eq!(
+            item.exchange,
+            Some(UiExchange {
+                asker: Some("Assistant (quiz extension)".into()),
+                question: "Which?".into(),
+                answer: Some(UiExchangeAnswer {
+                    fields: vec![field(Some("Shade"), "dark"), field(None, "matt")],
+                    button: Some("Send".into()),
+                }),
+            })
+        );
+        let dismissed = c.items[2].exchange.as_ref().unwrap();
+        assert_eq!((&dismissed.asker, &dismissed.answer), (&None, &None));
+    }
+
+    /// The turn being answered is still the prompt before the question.
+    #[test]
+    fn an_answer_to_a_question_is_no_turn() {
+        let mut prompt = user(1, "Scheduled: brief");
+        if let FeedEntry::User { origin, .. } = &mut prompt {
+            *origin = Some("scheduled".into());
+        }
+        let held = [prompt, exchange(2, json!({"answer": {"fields": []}}))];
+        assert_eq!(last_turn(&held), Turn::Scheduled);
+    }
+
+    #[test]
+    fn a_question_s_texts_are_held_and_capped() {
+        let answer = json!({"fields": [{"label": "ab", "value": "cde"}], "button": "fg"});
+        let e = exchange(12, json!({"asker": "hij", "answer": answer}));
+        assert_eq!(e.held_bytes(), "12".len() + "Which?".len() + 10);
+
+        let long = "x".repeat(MAX_UI_TEXT + 5);
+        let answer = json!({"fields": [{"label": long, "value": long}], "button": long});
+        let mut e = exchange(
+            1,
+            json!({"asker": "a\u{202e}b", "question": long, "answer": answer, "truncatedBytes": 1}),
+        );
+        e.cap();
+        assert_eq!(e.truncated(), 21);
+        let FeedEntry::Exchange {
+            asker,
+            question,
+            answer: Some(answer),
+            ..
+        } = e
+        else {
+            panic!("an answered question")
+        };
+        assert_eq!(asker.as_deref(), Some("a\u{fffd}b"));
+        let field = &answer.fields[0];
+        for text in [
+            &question,
+            field.label.as_ref().unwrap(),
+            &field.value,
+            answer.button.as_ref().unwrap(),
+        ] {
+            assert_eq!(text.len(), MAX_UI_TEXT);
         }
     }
 

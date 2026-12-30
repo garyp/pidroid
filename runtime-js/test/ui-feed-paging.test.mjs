@@ -6,14 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
-import { installFakeHost } from "./fake-host.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
 const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
-    'export { shapeEntry, entriesAfterIn, entryTextIn, ENTRY_TEXT_UNITS, MAX_UI_TEXT } from "./src/ui-feed.ts";',
+    'export { shapeEntry, entriesAfterIn, entriesBeforeIn, entryTextIn, startUiFeed, stopUiFeed, ENTRY_TEXT_UNITS, MAX_UI_TEXT } from "./src/ui-feed.ts";',
     'export { Harness, MemoryStorage, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";',
     'export { obj, str } from "@earendil-works/pi-schema";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
@@ -131,5 +131,33 @@ test("cut_arguments_are_counted_on_their_call", async () => {
   assert.equal(shaped.truncatedBytes, undefined);
   assert.ok(shaped.toolCalls[0].truncatedBytes > 100_000);
   assert.equal(shaped.toolCalls[1].truncatedBytes, undefined);
+  await harness.close(ctx);
+});
+
+test("a_question_is_paged_and_read_whole_like_a_message", async () => {
+  const { harness, conversation, say, all } = await setup();
+  await say("go", "asking");
+  const data = {
+    asker: "Assistant",
+    question: "Which?",
+    atMs: 5,
+    answer: { fields: [{ label: "Colour", value: "green" }], button: "Send" },
+  };
+  await harness.commit(tx => tx.appendEntry(conversation.id, { kind: "pidroid.exchange", data }), ctx);
+  await say("next", "done");
+  const entries = await all();
+  const asked = String(entries.find(e => e.kind === "pidroid.exchange").id);
+  const after = await m.entriesAfterIn(conversation, "0", 50);
+  assert.deepEqual(after.entries.map(e => e.role), ["user", "assistant", "exchange", "user", "assistant"]);
+  const next = after.entries[3].id;
+  const before = await m.entriesBeforeIn(conversation, next, 1);
+  assert.deepEqual([before.entries.map(e => e.id), before.more], [[asked], true]);
+  assert.equal(await whole(conversation, [asked]), "Question\n\nWhich?\n\nAnswer\n\nColour: green\nSend");
+  // The window right after the question says that it comes before.
+  const pushes = [];
+  useHost({ ui_conversation: async json => (pushes.push(JSON.parse(json)), ["{}", []]) });
+  await m.startUiFeed(conversation, { from: Number(next) });
+  await m.stopUiFeed();
+  assert.deepEqual([pushes[0].entries[0].id, pushes[0].before], [next, asked]);
   await harness.close(ctx);
 });

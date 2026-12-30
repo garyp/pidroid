@@ -41,7 +41,7 @@ export function exchangeOf(entry: EntryRecord): Exchange | undefined {
 }
 
 /** The answer as text: `label: value` per field, then the button, one per line; `undefined` for a dismissal. */
-export function answerText({ answer }: Exchange): string | undefined {
+export function answerText({ answer }: Pick<Exchange, "answer">): string | undefined {
   if (answer === undefined) return undefined;
   const fields = answer.fields.map(f => (f.label === undefined ? f.value : `${f.label}: ${f.value}`));
   return [...fields, ...(answer.button === undefined ? [] : [answer.button])].join("\n");

@@ -143,6 +143,36 @@ test("keep_visible_survives_a_codemode_fallback", () => {
   }
 });
 
+const exchange = (data, more = {}) => ({
+  id: "x",
+  conversationId: "c",
+  kind: "pidroid.exchange",
+  data: { asker: "Assistant", question: "Which colour?", atMs: 5, ...data },
+  ...more,
+});
+
+test("a_question_and_its_answer_are_one_entry", () => {
+  const answer = { fields: [{ label: "Shade", value: "dark" }, { value: "matt" }], button: "Send" };
+  const own = { id: "x", role: "exchange", question: "Which colour?", atMs: 5 };
+  assert.deepEqual(shapeEntries([exchange({ answer })]), [{ ...own, answer }]);
+  // A dismissal has no answer, and whoever is more than the assistant is named.
+  const asker = "Assistant (quiz extension)";
+  assert.deepEqual(shapeEntries([exchange({ asker })]), [{ ...own, asker }]);
+  // A tool's own append is not the user's answer.
+  assert.deepEqual(shapeEntries([exchange({ answer }, { byTaskId: 4 })]), []);
+});
+
+test("a_long_question_and_answer_are_cut_and_counted", () => {
+  const long = "x".repeat(MAX_UI_TEXT + 10);
+  const [cut] = shapeEntries([
+    exchange({ question: long, answer: { fields: [{ label: long, value: long }], button: long } }),
+  ]);
+  for (const text of [cut.question, cut.answer.fields[0].label, cut.answer.fields[0].value, cut.answer.button]) {
+    assert.equal(text.length, MAX_UI_TEXT);
+  }
+  assert.equal(cut.truncatedBytes, 40);
+});
+
 /** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
 test("image_references_hidden", () => {
   const userInput = {
