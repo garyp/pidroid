@@ -8,6 +8,7 @@ import * as piAiModels from "@earendil-works/pi-ai/models";
 import * as anthropicMessagesApi from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import * as openAICompletionsApi from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import * as openAIResponsesApi from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import * as nodePath from "node:path";
 
 /**
  * The bundle's own module namespaces that installed extensions import by package name, as
@@ -22,6 +23,8 @@ import * as openAIResponsesApi from "@earendil-works/pi-ai/api/openai-responses.
  * module only wraps a dynamic `import()` of its API, which the build keeps in a chunk that loads on the API's first
  * request, so listing one adds no SDK to the entry. These are pi-ai's own modules: PiDroid's provider set and
  * credential store are not among them, and a key in JS is only a placeholder that egress swaps for the real one.
+ *
+ * `node:path` is the one Node module an extension may import ([`node-shims/path.ts`](node-shims/path.ts)).
  */
 export const virtualModules: Record<string, object> = Object.freeze({
   "@earendil-works/pi-durable": durable,
@@ -34,5 +37,6 @@ export const virtualModules: Record<string, object> = Object.freeze({
   "@earendil-works/pi-ai/api/anthropic-messages.lazy": anthropicMessagesApi,
   "@earendil-works/pi-ai/api/openai-completions.lazy": openAICompletionsApi,
   "@earendil-works/pi-ai/api/openai-responses.lazy": openAIResponsesApi,
+  "node:path": nodePath,
 });
 

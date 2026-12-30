@@ -485,10 +485,19 @@ impl ExtModules {
     }
 }
 
+/// The one Node module an extension may import. It has a default export, as in Node; the import map's names never
+/// hold `default`.
+pub(crate) const NODE_PATH: &str = "node:path";
+
 /// A generated module re-exporting `names` of the bundle's `<table>["<spec>"]`.
 fn reexport(table: &str, spec: &str, names: &[String]) -> String {
+    let default = if spec == NODE_PATH {
+        "export default m.default;\n"
+    } else {
+        ""
+    };
     format!(
-        "import {{ {table} }} from \"agent\";\nconst m = {table}[{}];\nexport const {{ {} }} = m;\n",
+        "import {{ {table} }} from \"agent\";\nconst m = {table}[{}];\nexport const {{ {} }} = m;\n{default}",
         serde_json::to_string(spec).expect("a string serializes"),
         names.join(", "),
     )

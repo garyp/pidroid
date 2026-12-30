@@ -227,6 +227,33 @@ async fn virtual_modules_are_the_bundle_instances() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// `node:path` is the one Node module an installed extension may import, by name or as its default.
+#[tokio::test]
+async fn an_extension_imports_node_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = inline(
+        "paths",
+        r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+import path, { posix } from "node:path";
+export const E = defineExtension({
+  name: "paths",
+  tools: [defineTool({ name: "where", description: "x", parameters: obj({}),
+    execute: async () => ({ output: [{ type: "text", text: posix.resolve("/files", "a/../b") + " " + path.join("c", "d") }] }) })],
+});
+"#,
+    );
+    install(dir.path(), &[snap]);
+    let model = model(&[Some(("where", json!({})))]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    let outcome = within("submit", agent.submit("where", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    assert_eq!(tool_results(&agent).await.pop().unwrap(), "/files/b c/d");
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn pidroid_instance_carries_the_rust_name() {
     let dir = tempfile::tempdir().unwrap();

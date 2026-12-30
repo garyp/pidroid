@@ -225,7 +225,8 @@
     "@earendil-works/pi-ai/models",
     "@earendil-works/pi-ai/api/anthropic-messages.lazy",
     "@earendil-works/pi-ai/api/openai-completions.lazy",
-    "@earendil-works/pi-ai/api/openai-responses.lazy"
+    "@earendil-works/pi-ai/api/openai-responses.lazy",
+    "node:path"
   ],
   "stampedPackages": [
     "@earendil-works/pi-durable",

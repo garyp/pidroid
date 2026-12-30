@@ -1,12 +1,11 @@
 // `pidroid:files`: a tool's paths and files, for extensions that run a library of their own over them
-// (docs/superpowers/plans/2026-12-28-extension-apis.md). `resolvePath` is how PiDroid's own tools resolve a `path`
-// argument, so a computed permission names the path the tool then uses; `envFs` is the `fs` object such a library
+// (docs/superpowers/plans/2026-12-28-extension-apis.md). `envFs` is the `fs` object such a library
 // takes, over the call's `ExecutionEnv`. Neither reaches anything by itself: the environment's own calls are what the
 // core checks.
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { envFs, OpenFiles, ReadSlots, type FileHandle, type IsoGitFsPromises } from "../iso-fs.ts";
-import { toolPath } from "../tool-paths.ts";
+import { posix } from "../node-shims/path.ts";
 
 /** The promise functions of Node's `fs` that `envFs` provides (see [`bind`]). */
 export type NodeFsPromises = IsoGitFsPromises;
@@ -35,10 +34,9 @@ export function bind(ext: string): {
   /** The extension this instance is bound to. */
   readonly ext: string;
   /**
-   * The absolute path `path`, as written, names from the folder `cwd`: what the `write` tool creates or replaces there.
-   * `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly
-   * apostrophes); this does not. It reads no file, so computed permissions can use it (upstream's
-   * `FileSystem.absolutePath` needs an environment, which they do not have).
+   * `posix.resolve(cwd, path)` of `node:path`.
+   *
+   * @deprecated Use `posix.resolve(cwd, path)` from `node:path`.
    */
   resolvePath(path: string, cwd: string): string;
   /**
@@ -64,5 +62,5 @@ export function bind(ext: string): {
    */
   envFs(env: ExecutionEnv, context: Context): { promises: NodeFsPromises };
 } {
-  return { ext, resolvePath: toolPath, envFs: boundEnvFs(ext) };
+  return { ext, resolvePath: (path, cwd) => posix.resolve(cwd, path), envFs: boundEnvFs(ext) };
 }

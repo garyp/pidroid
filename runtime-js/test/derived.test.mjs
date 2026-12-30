@@ -44,7 +44,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
   // Each virtual spec's names are the names Node finds in the same package (the bundle's namespaces are those modules).
   assert.deepEqual(Object.keys(importMap.virtual).sort(), [...config.virtualSpecs].sort());
   const ROOT = "@earendil-works/pi-ai";
-  for (const spec of config.virtualSpecs.filter(s => s !== ROOT)) assert.deepEqual(importMap.virtual[spec], await nodeNames(spec), spec);
+  for (const spec of config.virtualSpecs.filter(s => s !== ROOT && s !== "node:path")) assert.deepEqual(importMap.virtual[spec], await nodeNames(spec), spec);
   // pi-ai's root is a curated view: names Node finds in the root, minus the host's (stores, session cleanup, faux, telemetry).
   const root = importMap.virtual[ROOT];
   const full = await nodeNames(ROOT);

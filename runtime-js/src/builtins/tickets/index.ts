@@ -14,7 +14,7 @@ import { type Context } from "@earendil-works/chord/context";
 import { arr, nullable, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { definePiDroidExtension } from "pidroid:extension";
-import { resolvePath } from "pidroid:files";
+import { posix } from "node:path";
 import { fsRequest, type Declarations } from "pidroid:permissions";
 import * as cmd from "./lib/commands.ts";
 import { CLOSED_WINDOW, depTree, type Listing } from "./lib/commands.ts";
@@ -69,7 +69,7 @@ function done<V>(result: string | { text: string; value: V }) {
 function ticketsRequests(verbs: readonly ("read" | "write")[]) {
   return (args: Record<string, unknown>, { cwd }: { cwd: string }) => {
     if (typeof args.dir !== "string") return [];
-    const dir = resolvePath(args.dir, cwd).replace(/\/+$/, "");
+    const dir = posix.resolve(cwd, args.dir).replace(/\/+$/, "");
     return verbs.flatMap(verb => fsRequest(verb, `${dir}/.tickets`));
   };
 }
