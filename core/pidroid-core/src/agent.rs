@@ -3688,10 +3688,7 @@ impl Agent {
         }
         let at_ms = self.broker().clock().now_ms();
         let zone = self.broker().clock().zone();
-        if runs
-            .answer_input(run_id, n, answer, at_ms, &zone)?
-            .is_err()
-        {
+        if runs.answer_input(run_id, n, answer, at_ms, &zone)?.is_err() {
             return Ok(false);
         }
         let at_ms = i64::try_from(at_ms).unwrap_or(i64::MAX);

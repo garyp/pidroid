@@ -1111,7 +1111,11 @@ mod tests {
             (json!({"max": 10}), json!(2.5), "2.5"),
             // A maximum under the minimum is the minimum.
             (json!({"min": 8, "max": 3}), json!(1), "8"),
-            (json!({"min": at("/low"), "max": at("/none")}), json!(1), "20"),
+            (
+                json!({"min": at("/low"), "max": at("/none")}),
+                json!(1),
+                "20",
+            ),
         ] {
             let mut slider = json!({"id": "s", "component": "Slider", "value": at("/s")});
             slider

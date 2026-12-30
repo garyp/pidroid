@@ -562,7 +562,11 @@ impl RunRoutes {
         end: &DialogEnd,
     ) -> Result<Option<Exchange>, PolicyError> {
         let (action, at_ms, tz) = match end {
-            DialogEnd::Answered { action, at_ms, zone } => (Some(action), *at_ms, zone.clone()),
+            DialogEnd::Answered {
+                action,
+                at_ms,
+                zone,
+            } => (Some(action), *at_ms, zone.clone()),
             // No answer, so no time to tell.
             DialogEnd::Dismissed { at_ms } => (None, *at_ms, TimeZone::UTC),
             DialogEnd::Lost => return Ok(None),
