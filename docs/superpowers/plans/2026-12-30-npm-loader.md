@@ -413,9 +413,12 @@ tried again at the next start and when the user turns the version on, with no re
 
 In `ext_propose` and in `Kind::prepare`: when `needs_packages`: no lock is refused with "`package.json` asks for
 packages and there is no `package-lock.json`." ; a bad lock is refused with `NpmLockError`'s text. When every entry is
-stored, `make` the build and `run_built` (a build error is the tool error); else skip the tests. `source_diff` leaves
-`package-lock.json` out when the manifest needs packages (the Packages section lists all it brings); `summarize`
-compares with the previous version's lock when it had one; every string goes through `clean`.
+stored, `make` the build and `run_built` (a build error is the tool error); else skip the tests. The diff leaves
+`package-lock.json` out when the manifest needs packages (the Packages section lists all it brings): both the card
+(`proposal::card`) and the paged diff (`ui/review.rs` `card_spool`) take their two file sets from one function, so
+their digests agree. `summarize` compares with the previous version's lock when it had one; every string goes through
+`clean`. A card built again (`ext::review::rebuild`) summarizes again, so `card` reaches the package store and the
+running versions itself.
 
 - [ ] **Step 1: failing tests** in `tests/ext_packages.rs`: the card lists asked and other packages and is not
   blocked with nothing stored (no registry request is made); with all stored the test line is the passed run; a
@@ -466,7 +469,8 @@ pub async fn prepare_install(deps: &InstallDeps, review: &Review,
     progress: &(dyn Fn(String) + Send + Sync), stop: &AtomicBool) -> Result<Staged, Failure>;
 ```
 
-`answer_ask` with an accepted review whose card has packages: `start_apply`; take the slot only to clone `InstallDeps` (broker,
+An accepted review whose card has packages (`ui/review.rs` `answer_review_in`, after the card still stands and
+`start_apply`): the spawned apply, which otherwise holds the slot throughout, takes it only to clone `InstallDeps` (broker,
 private fetch, converter, stores, `ExtTests`); release it; take `AwakeHolds::hold`; `add` the lock's entries
 (progress `Downloading 2 of 5: yaml@2.9.1`), `make` (`Building`), `run_built` (`Testing`); take the slot again, check
 it is the same agent's store, and run `Kind::apply`, which calls `place(id, true)`, `keep`, then activates. A failed
@@ -490,8 +494,10 @@ Progress changes call the store's `touch()`.
 
 ### Task 12: The card
 
-**Files:** modify `ui/api/types.rs`, `ui/review.rs`, `ui/lib/trusted/review_card.dart`, the Settings extension
-version row, generated bridge files; test `ui/test/review_card_test.dart`.
+**Files:** modify `ui/api/types.rs`, `ui/review.rs`, `ui/lib/trusted/review_card.dart`, `ui/lib/gateway/{gateway,
+rust_gateway}.dart`, `ui/lib/settings/version_page.dart`, generated bridge files; test `ui/test/review_card_test.dart`,
+`ui/test/fake_gateway.dart`. The conversation and the Inbox's one list both draw `ReviewCard`, so the card is the
+only screen.
 
 **Produces:** `UiReviewSection.folded: Vec<UiReviewLine>` (shown by `Show all <n> packages`), `UiReview.progress:
 Option<String>`, `UiReview.can_stop: bool`.
@@ -500,7 +506,9 @@ Section `packages`, title `Packages`, after `capabilities`: the asked lines; `an
 `Download size: not known yet (N packages)` or, with all stored, `Nothing to download.`; each warning;
 `This code runs as part of the extension, with the extension's permissions and no more.` Folded: the other packages.
 Warnings are never folded. While applying: the progress line under the title and, when `can_stop`, one **Stop**
-button (calls `stopReview(id)`) in place of Dismiss. Turning on an installed version that is older than the
+button (calls `stopReview(id)`) in place of Dismiss. `folded` is part of the card's content key
+(`_sections`); `progress` is not, or each change of it would disarm Stop before it could be tapped. Stop is not
+disabled by what disables the answers while applying. Turning on an installed version that is older than the
 active one and `bundled` shows: `Data written by a newer version may not be readable by this one.`
 
 - [ ] **Step 1: failing tests:** Rust `ui/review.rs` unit test of the section's lines; widget tests: the folded list
