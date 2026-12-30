@@ -71,15 +71,16 @@ export class NewIndex {
   private view = new DataView(this.buf.buffer);
   private n = 0;
 
-  /** `extended` is whether an entry may have extended flags. */
+  /** `extended` is whether an entry may have extended flags; `stop` is that of `Output`. */
   constructor(
     env: ExecutionEnv,
     context: Context,
     private readonly gitdir: string,
     count: number,
     extended: boolean,
+    stop?: AbortSignal,
   ) {
-    this.out = new Output(env, `${gitdir}/index.lock`, context);
+    this.out = new Output(env, `${gitdir}/index.lock`, context, stop);
     this.view.setUint32(0, 0x44495243);
     this.view.setUint32(4, extended ? 3 : 2);
     this.view.setUint32(8, count);

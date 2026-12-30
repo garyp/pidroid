@@ -286,6 +286,98 @@ test("a_clone_stopped_during_writes_leaves_nothing_once_they_end", async () => {
   }
 });
 
+/**
+ * `withShared` over a new folder, aborting `abort` during the first write to `target`. `writes` and `closes` say what
+ * that file got, and `temps` are the temporary files made.
+ */
+function stoppedInCopy(target, abort) {
+  const root = fresh();
+  fs.mkdirSync(root);
+  const shared = withShared(env, root);
+  const on = Object.create(shared);
+  const seen = { writes: 0, closes: [], temps: [] };
+  on.createTempFile = async (...args) => {
+    const made = await env.createTempFile(...args);
+    seen.temps.push(made.value);
+    return made;
+  };
+  on.openFile = async (p, ...rest) => {
+    const opened = await shared.openFile(p, ...rest);
+    if (p !== target || rest[0] !== "w") return opened;
+    const file = opened.value;
+    const { write, close } = file;
+    file.write = (...args) => {
+      seen.writes++;
+      abort.abort(new Error("stopped"));
+      return write(...args);
+    };
+    file.close = (commit, context) => {
+      seen.closes.push(commit);
+      return close(commit, context);
+    };
+    return opened;
+  };
+  return { on, root, seen };
+}
+
+test("stop_ends_the_copy_of_a_large_file_into_shared", async () => {
+  branch("large", tree(["100644", "film.bin", line(Buffer.alloc(3 << 20, "film "))]));
+  // An index of more than one piece is copied to its place as well.
+  const x = line("x\n");
+  branch("large-index", tree(...Array.from({ length: 4000 }, (_, i) => ["100644", `${"i".repeat(240)}${String(i).padStart(4, "0")}`, x])));
+  for (const [ref, file] of [["large", "film.bin"], ["large-index", ".git/index"]]) {
+    const abort = new AbortController();
+    const { on, root, seen } = stoppedInCopy(`/shared/r/${file}`, abort);
+    await assert.rejects(run("clone", "/shared/r", { url, ref }, { on, signal: abort.signal }), undefined, ref);
+    // One piece, and then what was written is discarded: nothing takes the file's place.
+    assert.deepEqual([seen.writes, seen.closes], [1, [false]], ref);
+    assert.ok(seen.temps.length > 0, ref);
+    assert.deepEqual(seen.temps.filter(f => fs.existsSync(f)), [], ref);
+    assert.equal(fs.existsSync(path.join(root, "r")), false, ref);
+  }
+});
+
+// A stopped write answers at once while it is still carried out, so none of the checkout's takes the signal.
+test("the_temporary_objects_of_a_checkout_are_written_without_the_stop_signal", async () => {
+  const base = Buffer.from(Array.from({ length: 800_000 }, (_, i) => `line ${i}\n`).join(""));
+  assert.ok(base.length > 8 << 20);
+  branch("deltified", tree(["100644", "a", line(base)], ["100644", "b", line(Buffer.concat([base, Buffer.from("more\n")]))]));
+  const abort = new AbortController();
+  const root = fresh();
+  const shared = withShared(env, root);
+  const on = Object.create(shared);
+  let checkingOut = false;
+  const signals = [];
+  let writes = 0;
+  const temporary = p => checkingOut && p.includes("/objects/pack");
+  on.createDir = (p, options, context) => {
+    if (temporary(p)) signals.push(context.abortSignal);
+    return shared.createDir(p, options, context);
+  };
+  on.openFile = async (p, ...rest) => {
+    const opened = await shared.openFile(p, ...rest);
+    if (!temporary(p) || rest[0] !== "w") return opened;
+    const file = opened.value;
+    const { write } = file;
+    file.write = (offset, data, context) => {
+      signals.push(context.abortSignal);
+      writes++;
+      abort.abort(new Error("stopped"));
+      return write(offset, data, context);
+    };
+    return opened;
+  };
+  const details = async v => {
+    checkingOut ||= v.phase === "Updating workdir";
+  };
+  const dir = fresh();
+  await assert.rejects(run("clone", dir, { url, ref: "deltified" }, { on, signal: abort.signal, details }));
+  assert.equal(writes, 1);
+  assert.ok(signals.length > 1);
+  assert.deepEqual(signals.filter(s => s !== undefined), []);
+  assert.equal(fs.existsSync(dir), false);
+});
+
 test("a_checkout_waits_for_another_large_job", async () => {
   const phases = [];
   let waits;

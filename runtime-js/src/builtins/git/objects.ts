@@ -1,6 +1,6 @@
 // Reads a repository's objects from its packs and its loose files (https://git-scm.com/docs/pack-format), without
 // holding a pack or its index in memory.
-import type { Context } from "@earendil-works/chord/context";
+import { type Context, withoutAbortSignal } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { Hasher, Inflater } from "pidroid:bytes";
@@ -462,7 +462,8 @@ export class ObjectStore {
     /** A new file for an object too large for memory. */
     const output = (): Output => {
       const path = `${this.gitdir}/objects/pack/${TEMPORARY}object_${Math.random().toString(36).slice(2, 12)}`;
-      const file = new Output(this.env, path, this.context);
+      // Each write is waited for, so none is carried out after a stopped clone's folder is removed (`vfs-env.ts`).
+      const file = new Output(this.env, path, withoutAbortSignal(this.context), this.pace.signal);
       temporary.add(file);
       return file;
     };

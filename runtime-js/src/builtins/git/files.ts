@@ -1,5 +1,5 @@
 // Files larger than memory, over the call's `ExecutionEnv`: range reads through a page cache, and buffered writes.
-import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import { withAbortSignal, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import type { BinaryReader, ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import { envFs, type FileHandle } from "pidroid:files";
 
@@ -129,6 +129,9 @@ export async function removeStale(env: ExecutionEnv, context: Context, dir: stri
  * Writes one new file in pieces of 1 MiB. `path` is where its bytes are: at first the one given, but for a file in
  * `/shared`. There is no rename there, and an app that is killed must not leave half a file, so that one is made as a
  * temporary file elsewhere, and `place` copies it.
+ *
+ * `stop` ends the writing and the copying between two pieces. A caller whose `context` has no signal, so that each write
+ * is waited for, gives it.
  */
 export class Output {
   private buf = new Uint8Array(PIECE);
@@ -144,6 +147,7 @@ export class Output {
     private readonly env: ExecutionEnv,
     public path: string,
     private readonly context: Context,
+    private readonly stop?: AbortSignal,
   ) {
     this.shared = isShared(path);
   }
@@ -169,6 +173,7 @@ export class Output {
   }
 
   private async write(): Promise<void> {
+    this.stop?.throwIfAborted();
     const { n } = this;
     this.n = 0;
     if (this.file === undefined) {
@@ -216,7 +221,7 @@ export class Output {
       await this.finish();
       if (this.path === path) return;
       if (this.shared) {
-        await copy(env, context, this.path, path);
+        await copy(env, context, this.path, path, this.stop);
         must(await env.remove(this.path, { force: true }, context));
       } else must(await env.renameFile(this.path, path, context));
     }
@@ -235,16 +240,22 @@ export class Output {
   }
 }
 
-/** Copies the file `from` to `to`, which stays as it was when that fails. */
-async function copy(env: ExecutionEnv, context: Context, from: string, to: string): Promise<void> {
-  const { promises } = envFs(env, context);
-  const input = await promises.open(from);
+/** Copies the file `from` to `to` in `/shared`, which stays as it was when that fails or `stop` ends it. */
+async function copy(env: ExecutionEnv, context: Context, from: string, to: string, stop?: AbortSignal): Promise<void> {
+  const input = await envFs(env, context).promises.open(from);
+  // Closing a file in `/shared` whose context is aborted discards it. This aborts it between two writes.
+  const discard = new AbortController();
   try {
-    const output = await promises.open(to, "w");
+    const output = await envFs(env, withAbortSignal(discard.signal, context)).promises.open(to, "w");
     const b = new Uint8Array(PIECE);
     for (;;) {
       // Closing `output` puts what it has in place, so when this fails it is left for the garbage collector to discard.
       const { bytesRead } = await input.read(b);
+      if (stop?.aborted) {
+        discard.abort(stop.reason);
+        await output.close().catch(() => {});
+        stop.throwIfAborted();
+      }
       if (bytesRead === 0) break;
       try {
         await output.write(b, 0, bytesRead);
