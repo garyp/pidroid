@@ -532,7 +532,7 @@ pub struct AgentConfig {
     /// Test-only: the wall cap of the agent's [`ExtTests`] runs, instead of 30 s.
     #[cfg(feature = "test-hooks")]
     pub debug_ext_tests_wall: Option<Duration>,
-    /// Test-only: unpack the bundled resources without syncing every file to disk (the sync
+    /// Test-only: unpack the bundled resources and the base without syncing every file to disk (the sync
     /// costs about a second per start). `false` by default, the shipped behavior, so the debug
     /// APK (built with `test-hooks`) still fsyncs on device; the desktop tests' helpers
     /// (`tests/common`) set it.
@@ -962,7 +962,7 @@ struct Settings {
     /// Set (for good) by [`Agent::close`] and drop: a switch waiting for idle ends instead of restarting a runtime on a
     /// closed agent, and so lets go of the data directory.
     closing: tokio::sync::watch::Sender<bool>,
-    /// Test-only: the per-file `/resources` fsync is skipped ([`AgentConfig::debug_skip_resources_sync`]).
+    /// Test-only: the per-file fsync of `/resources` and the base is skipped ([`AgentConfig::debug_skip_resources_sync`]).
     skip_resources_sync: bool,
     /// Where free space is read from ([`AgentConfig::disk`]).
     disk: crate::disk_space::DiskSpace,
@@ -1414,9 +1414,17 @@ async fn watchdog_begin(
 /// Installs the base and seeds the source repository from it ([`crate::jsbuild::install_base`]), and returns the
 /// commit of PiDroid's source this app was built from. A failure is logged and fails nothing here: [`load_js`]
 /// installs the base again and reports what is wrong with it.
-async fn seed_source_repository(data_dir: &DataDir) -> Option<String> {
+async fn seed_source_repository(data_dir: &DataDir, skip_sync: bool) -> Option<String> {
     let root = data_dir.root().to_path_buf();
-    match tokio::task::spawn_blocking(move || crate::jsbuild::install_base(&root)).await {
+    let installed = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "test-hooks")]
+        if skip_sync {
+            return crate::jsbuild::install_base_unsynced(&root);
+        }
+        let _ = skip_sync;
+        crate::jsbuild::install_base(&root)
+    });
+    match installed.await {
         Ok(Ok(base)) => return Some(base.manifest.repo_commit),
         Ok(Err(e)) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
         Err(e) => log::error!(target: "pidroid::agent", "installing the base: {e}"),
@@ -1804,7 +1812,7 @@ impl Agent {
         // watchdog does not see it.
         // The source repository (the store and the working copy) is seeded first: it comes from the base's shipped
         // pack, and the reconciliation reads the store.
-        let repo_commit = seed_source_repository(&data_dir).await;
+        let repo_commit = seed_source_repository(&data_dir, skip_sync).await;
         if let Some(repo_commit) = &repo_commit {
             follow_source_folder(&data_dir, repo_commit.clone(), &cfg.disk).await;
         }

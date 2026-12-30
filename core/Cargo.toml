@@ -147,6 +147,8 @@ opt-level = 3
 # Every test agent start unpacks the 7.8 MB gzip tar of /resources (miniz_oxide, flate2, tar,
 # sha2 for the stamp) and then runs on SQLite (libsqlite3-sys compiles the C with the profile's
 # opt-level): unoptimised, those dominate a start. Optimised once, they are cheap on every start.
+# flate2 decompresses with zlib-rs (gix turns that backend on) and checks sums with crc32fast;
+# tests/crate_rules.rs holds each of flate2's dependencies to this list.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 [profile.dev.package.rusqlite]
@@ -154,6 +156,10 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 [profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.crc32fast]
 opt-level = 3
 [profile.dev.package.tar]
 opt-level = 3

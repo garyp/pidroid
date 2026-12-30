@@ -1,13 +1,15 @@
 ---
 name: Timing tests and load
 description: Warm lazy globals before a clock starts; wait for events with gate.rs, not sleeps; give load-sensitive tests their own CPU budget
-last-checked: 2026-12-23
+last-checked: 2026-12-29
 ---
 
 - A test that times something must warm lazy globals before starting the clock. In a test build, the first
-  `jsbuild::derived::current()` before any boot builds, compiles and describes the base (several seconds
-  unoptimized; a boot's `set` skips it); see `slow_transpile_is_converter_failed` in
+  `jsbuild::derived::current()` before any boot reads the prefilled cache entry, or, with a missing or stale one,
+  builds, compiles and describes the base (several seconds); see `slow_transpile_is_converter_failed` in
   `core/pidroid-core/tests/ext_tests.rs`.
+- A booting test slows down without failing when a hot crate is unoptimised in the dev profile (`core/Cargo.toml`):
+  a dependency can switch flate2's backend. Profile one test with `perf` and read the symbols' crates.
 - Per-process test memos (`jsbuild::test_support`'s `OnceLock`s) don't help across tests: nextest runs each test in a
   process of its own, so a memo a typical test reaches costs every test. Profile a slow test with `perf`
   (`apt-get install linux-tools-generic`, then `/usr/lib/linux-tools/*/perf record -g` on the integration binary

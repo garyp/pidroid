@@ -144,7 +144,7 @@ impl BaseTree {
         #[cfg(test)]
         REPAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::fs::remove_file(self.dir.join(crate::resources::STAMP))?;
-        install_base_from(root, BASE_TGZ, BASE_SHA256).map(|_| ())
+        install_base_from(root, BASE_TGZ, BASE_SHA256, true).map(|_| ())
     }
 
     fn read_verified(&self) -> io::Result<pidroid_bundle::Tree> {
@@ -253,8 +253,20 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
 /// (opening `<root>/js` first, so older JS data is refused), reads its manifest and seeds the source repository
 /// ([`super::repo::seed`]).
 pub fn install_base(root: &Path) -> io::Result<BaseTree> {
+    install_and_seed(root, true)
+}
+
+/// [`install_base`] without the sync of the unpacked tree (test hooks,
+/// [`crate::agent::AgentConfig::debug_skip_resources_sync`]): a test agent in a throwaway directory does not need a
+/// power-loss guarantee.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn install_base_unsynced(root: &Path) -> io::Result<BaseTree> {
+    install_and_seed(root, false)
+}
+
+fn install_and_seed(root: &Path, sync: bool) -> io::Result<BaseTree> {
     let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let base = install_base_from(root, BASE_TGZ, BASE_SHA256)?;
+    let base = install_base_from(root, BASE_TGZ, BASE_SHA256, sync)?;
     // The store and the working copy come from the base's shipped pack. They are not what the build reads, so a
     // failure here is logged and never fails the start; the next start tries again.
     match super::repo::seed(root, &root.join("vfs").join("files"), &base) {
@@ -270,7 +282,7 @@ pub fn install_base(root: &Path) -> io::Result<BaseTree> {
 /// agent's start seeds once, first).
 pub fn install_base_unseeded(root: &Path) -> io::Result<BaseTree> {
     let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    install_base_from(root, BASE_TGZ, BASE_SHA256)
+    install_base_from(root, BASE_TGZ, BASE_SHA256, true)
 }
 
 /// Held while the base directory is unpacked or swapped (`install_archive` works in fixed `base.tmp` and `base.old`
@@ -282,13 +294,18 @@ static BASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 static REPAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn install_base_from(root: &Path, archive: &[u8], sha256: &str) -> io::Result<BaseTree> {
+fn install_base_from(
+    root: &Path,
+    archive: &[u8],
+    sha256: &str,
+    sync: bool,
+) -> io::Result<BaseTree> {
     let js = open_js_dir(root).map_err(|e| match e {
         JsDirError::Incompatible => io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
         JsDirError::Io(m) => io::Error::other(m),
     })?;
     let t = std::time::Instant::now();
-    let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, true)?;
+    let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, sync)?;
     let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
     let dir = js.join(BASE_DIR);
     let manifest_bytes = std::fs::read(dir.join("manifest.json"))?;
