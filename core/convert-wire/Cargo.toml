@@ -12,6 +12,8 @@ license.workspace = true
 # The result types only (no `build` feature: this crate is linked by pidroid-core, which must not hold
 # Rolldown).
 pidroid-bundle = { path = "../bundle" }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

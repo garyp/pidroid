@@ -41,13 +41,14 @@ pub fn limit(counted: Counted, headroom: u64) -> Result<u64, String> {
         .map_err(|e| format!("cannot limit {field} to {cap}: {e}"))
 }
 
-/// Applies `op`'s memory limit, if it has one: a bundle's is what it states, an unpack's is
+/// Applies `op`'s memory limit, if it has one: a bundle's and a resolve's are what they state, an unpack's is
 /// fixed. It is on data, or where that cannot be set, on address space. This process then does
 /// this op and no other.
 pub fn limit_op(op: Op) -> Result<(), String> {
     let headroom = match op {
         Op::Bundle { memory, .. } if memory > 0 => memory,
         Op::Unpack => UNPACK_HEADROOM_BYTES,
+        Op::Resolve { memory } if memory > 0 => memory,
         _ => return Ok(()),
     };
     limit(Counted::Data, headroom)
