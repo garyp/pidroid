@@ -2,6 +2,9 @@
 // and the like do with files. The trees, the index and the work tree are gone through together three times. The first
 // time finds what is in the way and changes nothing; the second removes files, the third writes files and the index.
 // Until the index is in its place, a second run of the same command finishes what a stopped one began.
+// A write that is stopped answers at once, whether it is then carried out, left out or left part done, so the writes of
+// `apply` take no stop signal: each is waited for, and the stop ends the run before the next one.
+import { withoutAbortSignal } from "@earendil-works/chord/context";
 import git from "isomorphic-git";
 import { envFs } from "pidroid:files";
 import { PackError } from "./entries.ts";
@@ -355,13 +358,14 @@ async function writeFile(repo: Repo, path: string, oid: string, fresh: boolean, 
         };
       }
       // It gets its name when it is whole: half of one would count as the user's change.
-      const file = (large = new Output(env, isShared(dir) ? full : temporaryFile(gitdir), context));
+      const file = (large = new Output(env, isShared(dir) ? full : temporaryFile(gitdir), context, repo.pace.signal));
       return b => {
         size += b.length;
         return file.add(b);
       };
     });
     if (!fresh) await recheck(repo, path, work);
+    repo.pace.signal.throwIfAborted();
     if (large !== undefined) {
       if (!isShared(dir)) must(await env.createDir(full.slice(0, full.lastIndexOf("/")), { recursive: true }, context));
       await large.place(full);
@@ -381,7 +385,10 @@ async function writeFile(repo: Repo, path: string, oid: string, fresh: boolean, 
  * repository.
  */
 export async function apply(repo: Repo, to: string | undefined, planned: Plan, options: SwitchOptions, report: Progress): Promise<Skipped> {
-  const { env, context, dir, gitdir } = repo;
+  const { env, dir, gitdir, pace: { signal } } = repo;
+  const context = withoutAbortSignal(repo.context);
+  /** `repo` for writing. */
+  const held: Repo = { ...repo, context };
   const result: Skipped = { skipped: [], count: 0 };
   if (planned.blockingCount > 0) throw blockedError(planned);
   if (!planned.index) return result;
@@ -399,7 +406,8 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
         if (at.work === undefined || (action !== "remove" && action !== "module")) return undefined;
         return (async () => {
           const path = pathText(at);
-          await recheck(repo, path, at.work);
+          await recheck(held, path, at.work);
+          signal.throwIfAborted();
           must(await env.remove(`${dir}/${path}`, { force: true }, context));
           return count;
         })();
@@ -407,6 +415,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
       async leave(at, frame) {
         if (at.work === undefined) return;
         const path = pathText(at);
+        signal.throwIfAborted();
         try {
           await rmdir(`${dir}/${path}`);
         } catch (e) {
@@ -420,7 +429,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
   }
 
   // Of a file that is written it may turn out that storage does not take its name, which needs the longer form.
-  const index = new NewIndex(env, context, gitdir, planned.entries, planned.extended || planned.writes > 0);
+  const index = new NewIndex(env, context, gitdir, planned.entries, planned.extended || planned.writes > 0, signal);
   let entries = 0;
   try {
     await pass(repo, to, options, {
@@ -461,12 +470,13 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
         if (action === "stage") return () => put(at.work, skip);
         if (action === "module") {
           return (async () => {
+            signal.throwIfAborted();
             must(await env.createDir(`${dir}/${path}`, { recursive: true }, context));
             return () => put(undefined, false);
           })();
         }
         return (async () => {
-          const is = await writeFile(repo, path, hex(oid), frame.fresh, at.work);
+          const is = await writeFile(held, path, hex(oid), frame.fresh, at.work);
           return () => {
             count();
             return put(is, is === undefined);
@@ -475,6 +485,8 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
       },
     });
     if (entries !== planned.entries) throw new Error("Files changed while they were being written. Run the same command again.");
+    // A stop that came after the last file.
+    signal.throwIfAborted();
     await index.finish();
   } catch (e) {
     await index.abandon();
