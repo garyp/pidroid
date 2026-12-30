@@ -906,10 +906,64 @@ class FakeGateway implements Gateway {
     UiJsFileDiff(
       lines:
           nextDiffLines ??
-          [UiDiffLine(kind: 'added', text: nextDiffs[commit] ?? '')],
+          [
+            UiDiffLine(
+              kind: 'added',
+              text: nextDiffs[commit] ?? '',
+              continued: false,
+            ),
+          ],
       leftOut: nextDiffLeftOut,
     ),
   );
+
+  /// The paged diff of a review: its chunks and files, under [nextDiffDigest].
+  List<List<UiDiffLine>> nextDiffChunks = [];
+  List<UiDiffFile> nextDiffFiles = [];
+  String nextDiffDigest = 'digest1';
+
+  /// Rust's refusal of a digest that is not the diff's.
+  void _checkDigest(String digest) {
+    if (digest != nextDiffDigest) {
+      throw const UiError(
+        code: 'invalid',
+        message: 'This change was replaced. Go back to the card.',
+      );
+    }
+  }
+
+  @override
+  Future<UiDiffSummary> diffSummary(UiDiffOf of) => _call(
+    'diffSummary(${of.id})',
+    UiDiffSummary(
+      digest: nextDiffDigest,
+      chunks: nextDiffChunks.length,
+      rows: nextDiffChunks.fold(0, (n, c) => n + c.length),
+      unreadable: 0,
+    ),
+  );
+
+  @override
+  Future<List<UiDiffFile>> diffFiles(
+    UiDiffOf of,
+    String digest,
+    int from,
+  ) async {
+    await _call('diffFiles(${of.id}, $from)', null);
+    _checkDigest(digest);
+    return nextDiffFiles.skip(from).take(2).toList();
+  }
+
+  @override
+  Future<List<UiDiffLine>> diffChunk(
+    UiDiffOf of,
+    String digest,
+    int chunk,
+  ) async {
+    await _call('diffChunk($chunk)', null);
+    _checkDigest(digest);
+    return nextDiffChunks.elementAtOrNull(chunk) ?? [];
+  }
 
   @override
   Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);

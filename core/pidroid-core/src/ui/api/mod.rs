@@ -33,12 +33,12 @@ use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
-    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDraft, UiExportFile, UiExtension,
-    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff,
-    UiJsGeneration, UiJsVersion, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope,
-    UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface,
-    UiSurfaceInput, UiTemplate, UiToolView,
+    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
+    UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -969,6 +969,30 @@ pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> 
 /// below) for `scope` and dismisses it.
 pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
     run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
+}
+
+/// What there is to page of the diff `of`. Throws `invalid` when the change was replaced.
+pub async fn diff_summary(of: UiDiffOf) -> Result<UiDiffSummary, UiError> {
+    run(move |app| async move { app.diff_summary(of).await }).await
+}
+
+/// A page of the files of diff `digest`, from number `from`; none past the end. Throws `invalid` when the change was
+/// replaced.
+pub async fn diff_files(
+    of: UiDiffOf,
+    digest: String,
+    from: i64,
+) -> Result<Vec<UiDiffFile>, UiError> {
+    run(move |app| async move { app.diff_files(of, digest, from).await }).await
+}
+
+/// The rows of chunk `chunk` of diff `digest`; none past the end. Throws `invalid` when the change was replaced.
+pub async fn diff_chunk(
+    of: UiDiffOf,
+    digest: String,
+    chunk: i64,
+) -> Result<Vec<UiDiffLine>, UiError> {
+    run(move |app| async move { app.diff_chunk(of, digest, chunk).await }).await
 }
 
 /// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;

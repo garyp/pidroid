@@ -4,10 +4,14 @@ use std::sync::Arc;
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
-use crate::ext::proposal::ProposalCard;
-use crate::ext::review::Extensions;
+use crate::ext::proposal::{sides, ProposalCard, NOT_STORED};
+use crate::ext::review::{rebuild, Extensions, Standing};
+use crate::ext::ExtensionStore;
+use crate::review::diff::Spool;
 use crate::review::{self, Kind, Review, Start, State};
-use crate::ui::api::types::{UiReview, UiReviewLine, UiReviewSection};
+use crate::ui::api::types::{
+    UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
+};
 
 /// The warning of an extension's card.
 const TRUST_WARNING: &str =
@@ -123,14 +127,14 @@ pub(crate) fn extension_card(
             .collect();
         if !card.skills.is_empty() {
             lines.push(line(if cut.is_empty() {
-                "Installing adds these skills. Their files are shown above."
+                "Installing adds these skills. Their files are in the changes above."
             } else {
                 "Installing adds these skills."
             }));
         }
         if !cut.is_empty() {
             lines.push(line(
-                "Too long to show here; review these in Settings → Skills after installing:",
+                "These can't be shown here; review them in Settings → Skills after installing:",
             ));
             lines.extend(cut.iter().map(|k| framed(k.name.clone())));
         }
@@ -163,8 +167,18 @@ pub(crate) fn extension_card(
         says_label: "The extension says".into(),
         says: card.description,
         sections,
-        diff: card.diff,
-        diff_truncated: i64::try_from(card.diff_truncated).unwrap_or(i64::MAX),
+        preview: card
+            .preview
+            .into_iter()
+            .map(|r| UiDiffLine {
+                kind: r.kind,
+                text: r.text,
+                continued: r.continued,
+            })
+            .collect(),
+        diff_rows: to_i64(card.diff_rows),
+        diff_digest: card.diff_digest,
+        diff_unreadable: to_i64(card.diff_unreadable),
         notes,
         warning: Some(TRUST_WARNING.into()),
         accept_label: "Install".into(),
@@ -178,19 +192,193 @@ pub(crate) fn extension_card(
     }
 }
 
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// The answer for a diff that is not the one the card names.
+const REPLACED: &str = "This change was replaced. Go back to the card.";
+
+/// The card of `review`, whose diff can be paged.
+fn paged_card(review: &Review) -> Option<ProposalCard> {
+    let card: ProposalCard = serde_json::from_str(review.card_json.as_deref()?).ok()?;
+    (!card.diff_digest.is_empty()).then_some(card)
+}
+
+fn replaced() -> AppError {
+    AppError::Invalid(REPLACED.into())
+}
+
+/// The spool of `card`, the card of `review`; see [`App::diff_spool`]. It may compare files.
+fn card_spool(
+    store: &ExtensionStore,
+    review: &Review,
+    card: &ProposalCard,
+) -> Result<Spool, AppError> {
+    let dir = store.diff_dir();
+    if let Ok(spool) = Spool::at(&dir, &card.diff_digest) {
+        return Ok(spool);
+    }
+    store.before_diff_build();
+    let built = (|| {
+        let snap = store
+            .staged(&review.id)
+            .map_err(|e| AppError::Failed(e.to_string()))?;
+        let sides = sides(store, &review.item).map_err(AppError::Failed)?;
+        Spool::open(
+            &dir,
+            sides.note.as_deref(),
+            &sides.old,
+            &snap.files,
+            store.diff_memory(),
+        )
+        .map_err(storage_error)
+    })();
+    // It may have been answered, replaced or built again meanwhile, and then what failed is beside the point.
+    let stands = store
+        .review(&review.id)
+        .ok()
+        .and_then(|r| paged_card(&r))
+        .is_some_and(|c| c.diff_digest == card.diff_digest);
+    let spool = match built {
+        Ok(spool) if stands && spool.summary().digest == card.diff_digest => return Ok(spool),
+        built if stands => built?,
+        built => {
+            if let Ok(spool) = built {
+                store.drop_spool(&spool.summary().digest);
+            }
+            return Err(replaced());
+        }
+    };
+    // What the card compares with is not what is installed.
+    store.drop_spool(&spool.summary().digest);
+    if review.state == State::Waiting {
+        rebuild(store, review).map_err(AppError::Failed)?;
+    }
+    Err(replaced())
+}
+
+fn storage_error(e: std::io::Error) -> AppError {
+    log::warn!(target: "pidroid::review", "reading a diff: {e}");
+    AppError::Failed(NOT_STORED.into())
+}
+
+/// A review whose card no longer compares with what is installed, met while answering it.
+pub(crate) struct StaleCard {
+    store: Arc<ExtensionStore>,
+    review: Review,
+}
+
+impl StaleCard {
+    /// Builds the card again and refuses the answer. It compares files: the caller holds no agent slot.
+    pub(crate) async fn refuse(self) -> Result<(), AppError> {
+        tokio::task::spawn_blocking(move || rebuild(&self.store, &self.review))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+            .map_err(AppError::Failed)?;
+        Err(AppError::Invalid(CHANGED.into()))
+    }
+}
+
 impl App {
+    /// What there is to page of the diff `of` (trusted UI only, as the two calls below).
+    pub async fn diff_summary(&self, of: UiDiffOf) -> Result<UiDiffSummary, AppError> {
+        let spool = self.diff_spool(&of, None).await?;
+        let summary = spool.summary();
+        Ok(UiDiffSummary {
+            digest: summary.digest.clone(),
+            chunks: to_i64(summary.chunks),
+            rows: to_i64(summary.rows),
+            unreadable: to_i64(summary.unreadable),
+        })
+    }
+
+    /// A page of the files of diff `digest`, from number `from`; none past the end.
+    pub async fn diff_files(
+        &self,
+        of: UiDiffOf,
+        digest: String,
+        from: i64,
+    ) -> Result<Vec<UiDiffFile>, AppError> {
+        let spool = self.diff_spool(&of, Some(&digest)).await?;
+        let from = u64::try_from(from).unwrap_or(0);
+        Ok(spool
+            .files(from)
+            .into_iter()
+            .map(|f| UiDiffFile {
+                shown: f.shown,
+                change: f.change.into(),
+                added: to_i64(f.added),
+                removed: to_i64(f.removed),
+                binary: f.binary,
+                first_chunk: to_i64(f.first_chunk),
+            })
+            .collect())
+    }
+
+    /// The rows of chunk `chunk` of diff `digest`; none past the end.
+    pub async fn diff_chunk(
+        &self,
+        of: UiDiffOf,
+        digest: String,
+        chunk: i64,
+    ) -> Result<Vec<UiDiffLine>, AppError> {
+        let spool = self.diff_spool(&of, Some(&digest)).await?;
+        let Ok(chunk) = u64::try_from(chunk) else {
+            return Ok(Vec::new());
+        };
+        Ok(spool
+            .chunk(chunk)
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|r| UiDiffLine {
+                kind: r.kind.into(),
+                text: r.text,
+                continued: r.continued,
+            })
+            .collect())
+    }
+
+    /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A
+    /// card that no longer matches what is installed is built again, and the call refused.
+    async fn diff_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
+        if of.kind != "review" {
+            return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
+        }
+        let (store, review, card) = {
+            // Not held while files are compared.
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            let review = Extensions { agent }
+                .reviews()
+                .map_err(AppError::Failed)?
+                .into_iter()
+                .find(|r| r.id == of.id && r.state != State::Preparing)
+                .ok_or_else(replaced)?;
+            let card = paged_card(&review).ok_or_else(replaced)?;
+            (agent.extensions().clone(), review, card)
+        };
+        if digest.is_some_and(|d| d != card.diff_digest) {
+            return Err(replaced());
+        }
+        tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+    }
+
     /// Answers review `id`, whose card had `card_digest` when the user saw it. `accept` moves it to applying and
     /// applies exactly its snapshot in the background: the outcome shows on the card, which leaves when it is in place
     /// and returns to waiting with the reason when it is not. Otherwise it ends and the proposing conversation is told.
     /// A review that is not waiting, or whose card is not the one the user saw or no longer stands, is
-    /// [`AppError::Invalid`].
+    /// [`AppError::Invalid`]. A card to build again is returned instead, for the caller to [`StaleCard::refuse`] once it
+    /// holds no agent slot.
     pub(crate) fn answer_review_in(
         &self,
         slot: &Option<Agent>,
         id: &str,
         accept: bool,
         card_digest: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<StaleCard>, AppError> {
         let agent = self.running(slot)?;
         let kind = Extensions { agent };
         let gone = || AppError::Invalid(GONE.into());
@@ -208,11 +396,20 @@ impl App {
             kind.dismiss(&review)
                 .map_err(|e| AppError::Failed(e.to_string()))?;
             self.deliver_review_notes();
-            return Ok(());
+            return Ok(None);
         }
-        if !kind.stand(&review).map_err(AppError::Failed)? {
-            self.deliver_review_notes();
-            return Err(changed());
+        match kind.stand(&review).map_err(AppError::Failed)? {
+            Standing::Current => {}
+            Standing::Withdraw(_) => {
+                self.deliver_review_notes();
+                return Err(changed());
+            }
+            Standing::Rebuild => {
+                return Ok(Some(StaleCard {
+                    store: agent.extensions().clone(),
+                    review,
+                }));
+            }
         }
         let started = agent
             .extensions()
@@ -224,7 +421,7 @@ impl App {
             Start::Changed => return Err(changed()),
         }
         let Some(app) = self.arc() else {
-            return Ok(());
+            return Ok(None);
         };
         tokio::spawn(async move {
             let slot = app.slot().await;
@@ -235,7 +432,7 @@ impl App {
             review::carry_out(&Extensions { agent }, &review).await;
             agent.deliver_review_notes().await;
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Delivers the waiting notes to their conversations in the background.

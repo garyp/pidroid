@@ -2148,6 +2148,10 @@ fn review_view(review: &Review, secrets: &SavedSecrets) -> Option<UiReview> {
             return None;
         }
     };
+    // It is built again after the start.
+    if card.diff_digest.is_empty() {
+        return None;
+    }
     let secret_lines = secrets
         .cards(&card.secrets)
         .into_iter()
@@ -2209,6 +2213,7 @@ fn source_view(c: &crate::jsbuild::SourceCard, secrets: &SavedSecrets) -> UiSour
             .map(|l| UiDiffLine {
                 kind: l.kind.as_str().into(),
                 text: l.text.clone(),
+                continued: false,
             })
             .collect(),
         truncated: to_i64(c.truncated),
@@ -2324,6 +2329,7 @@ impl App {
     /// (or reruns) at once.
     pub async fn answer_ask(&self, id: &str, answer: Answer) -> Result<(), AppError> {
         let (slot, reopened) = self.slot_reopened().await;
+        let mut stale = None;
         let res = match answer {
             Answer::Approval(answer) => self.answer_approval_in(&slot, id, answer).await,
             Answer::Picked { scope, ids } => self.answer_picked_in(&slot, id, scope, &ids).await,
@@ -2331,7 +2337,9 @@ impl App {
             Answer::Review {
                 accept,
                 card_digest,
-            } => self.answer_review_in(&slot, id, accept, &card_digest),
+            } => self
+                .answer_review_in(&slot, id, accept, &card_digest)
+                .map(|card| stale = card),
         };
         drop(slot);
         if reopened {
@@ -2339,7 +2347,10 @@ impl App {
                 app.wake();
             }
         }
-        res
+        match stale {
+            Some(card) => card.refuse().await,
+            None => res,
+        }
     }
 
     async fn answer_picked_in(
@@ -2933,6 +2944,7 @@ impl App {
                 .lines
                 .iter()
                 .map(|l| UiDiffLine {
+                    continued: false,
                     kind: l.kind.as_str().into(),
                     text: l.text.clone(),
                 })

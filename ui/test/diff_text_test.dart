@@ -211,4 +211,20 @@ void main() {
       );
     });
   }
+
+  testWidgets('a later piece of a split line is marked, one mark for each', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: DiffText(
+            [('added', '+one wor'), ('added', 'd split'), ('added', '+next')],
+            continued: {1},
+          ),
+        ),
+      ),
+    );
+    expect(find.text(continuedMark), findsOneWidget);
+  });
 }

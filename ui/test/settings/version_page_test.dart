@@ -181,10 +181,10 @@ void main() {
   testWidgets('a_file_diff_leaves_out_the_file_header_lines', (tester) async {
     final gateway = _gateway([_change('Shout', 'none')])
       ..nextDiffLines = const [
-        UiDiffLine(kind: 'header', text: '--- a/a.ts'),
-        UiDiffLine(kind: 'header', text: '+++ b/a.ts'),
-        UiDiffLine(kind: 'hunk', text: '@@ -1 +1 @@'),
-        UiDiffLine(kind: 'removed', text: '--- kept'),
+        UiDiffLine(kind: 'header', text: '--- a/a.ts', continued: false),
+        UiDiffLine(kind: 'header', text: '+++ b/a.ts', continued: false),
+        UiDiffLine(kind: 'hunk', text: '@@ -1 +1 @@', continued: false),
+        UiDiffLine(kind: 'removed', text: '--- kept', continued: false),
       ];
     await _pump(tester, gateway);
     await tester.tap(find.text('Shout'));

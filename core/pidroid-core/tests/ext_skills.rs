@@ -15,7 +15,7 @@ use std::time::Duration;
 use pidroid_core::agent::{Agent, AgentError};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::{ApprovalAnswer, ApprovalId, GrantScope};
-use pidroid_core::ext::proposal::{card, ProposalCard, MAX_DIFF_LINES};
+use pidroid_core::ext::proposal::{card, ProposalCard};
 use pidroid_core::ext::{api_stamp, extension_skills, read_draft, Snapshot};
 use pidroid_core::runtime::Message;
 use pidroid_core::skills::{SkillKey, SkillState, SkillsError};
@@ -80,6 +80,17 @@ fn key(extension: &str, root: &str) -> SkillKey {
 
 /// Stages `snap` with the card Rust builds for it, installs it and activates it, as the Inbox's
 /// Install does (no sandbox run: the card is stamped as passed). Returns the card.
+/// The whole diff of card `c`, whose spool is there until its review ends.
+fn diff(agent: &Agent, c: &ProposalCard) -> String {
+    let text = agent.extensions().debug_card_diff(&c.diff_digest);
+    assert!(!text.is_empty(), "no spool of {}", c.name);
+    text
+}
+
+/// Lines enough that a comparison of them needs more than [`SMALL_MEMORY`].
+const LONG_LINES: usize = 10_000;
+const SMALL_MEMORY: u64 = 200_000;
+
 async fn install(agent: &Agent, snap: &Snapshot) -> ProposalCard {
     let store = agent.extensions().clone();
     let c = card(&store, snap).unwrap();
@@ -460,16 +471,16 @@ async fn card_lists_binary_by_name_and_size() {
             ("skills/pics/old.png", PNG),
         ],
     );
-    let c = install(&agent, &v1).await;
+    let c = card(agent.extensions(), &v1).unwrap();
     assert!(
-        c.diff
-            .contains("Binary file skills/pics/logo.png, 4 bytes\n"),
+        diff(&agent, &c).contains("Binary file skills/pics/logo.png, 4 bytes\n"),
         "{}",
-        c.diff
+        diff(&agent, &c)
     );
-    assert!(!c.diff.contains("PNG"), "{}", c.diff);
+    assert!(!diff(&agent, &c).contains("PNG"), "{}", diff(&agent, &c));
     assert_eq!(c.skills.len(), 1);
     assert!(c.skills[0].shown_in_full);
+    install(&agent, &v1).await;
     let mut v2 = v1.clone();
     v2.files
         .insert("package.json".into(), v1.files["package.json"].clone());
@@ -483,15 +494,14 @@ async fn card_lists_binary_by_name_and_size() {
     v2.files.remove("skills/pics/old.png");
     let c = card(agent.extensions(), &v2).unwrap();
     assert!(
-        c.diff
-            .contains("Binary file skills/pics/logo.png: 4 → 6 bytes\n"),
+        diff(&agent, &c).contains("Binary file skills/pics/logo.png: 4 → 6 bytes\n"),
         "{}",
-        c.diff
+        diff(&agent, &c)
     );
     assert!(
-        c.diff.contains("Binary file skills/pics/old.png removed\n"),
+        diff(&agent, &c).contains("Binary file skills/pics/old.png removed\n"),
         "{}",
-        c.diff
+        diff(&agent, &c)
     );
     assert!(c.skills[0].shown_in_full);
     within("close", agent.close()).await.unwrap();
@@ -552,9 +562,8 @@ async fn cut_extension_skill_needs_review() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
-    let long: String = (0..MAX_DIFF_LINES + 10)
-        .map(|i| format!("line {i}\n"))
-        .collect();
+    agent.extensions().debug_set_diff_memory(SMALL_MEMORY);
+    let long: String = (0..LONG_LINES).map(|i| format!("line {i}\n")).collect();
     let snap = ext(
         "big",
         "1.0.0",
@@ -566,7 +575,7 @@ async fn cut_extension_skill_needs_review() {
     );
     let c = install(&agent, &snap).await;
     assert!(!c.skills[0].shown_in_full);
-    assert!(c.diff_truncated > 0);
+    assert!(c.diff_unreadable > 0);
     let k = key("big", "skills/big");
     assert_eq!(agent.skills().state(&k), SkillState::NeedsReview);
     assert!(listed(&agent, &server, "r1").await.is_empty());
@@ -598,9 +607,8 @@ async fn update_of_unreviewed_skill_stays_needs_review() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
-    let long: String = (0..MAX_DIFF_LINES + 10)
-        .map(|i| format!("line {i}\n"))
-        .collect();
+    agent.extensions().debug_set_diff_memory(SMALL_MEMORY);
+    let long: String = (0..LONG_LINES).map(|i| format!("line {i}\n")).collect();
     let v1 = ext(
         "upd",
         "1.0.0",
@@ -638,9 +646,8 @@ async fn update_of_turned_off_extension_keeps_skill_reviews() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
-    let long: String = (0..MAX_DIFF_LINES + 10)
-        .map(|i| format!("line {i}\n"))
-        .collect();
+    agent.extensions().debug_set_diff_memory(SMALL_MEMORY);
+    let long: String = (0..LONG_LINES).map(|i| format!("line {i}\n")).collect();
     let version = |v: &str, text: &str| {
         ext(
             "off",
@@ -692,11 +699,12 @@ async fn update_adding_skill_md_to_existing_folder_needs_review() {
             ("skills/n/notes.md", notes),
         ],
     );
+    let shown = card(agent.extensions(), &v2).unwrap();
+    assert!(!diff(&agent, &shown).contains("notes.md"));
     let c2 = install(&agent, &v2).await;
     assert_eq!(c2.skills.len(), 1);
     assert!(c2.skills[0].shown_in_full, "{:?}", c2.skills[0]);
     assert!(!c2.skills[0].new, "the folder existed: {:?}", c2.skills[0]);
-    assert!(!c2.diff.contains("notes.md"), "{}", c2.diff);
     let k = key("pre", "skills/n");
     assert_eq!(agent.skills().state(&k), SkillState::NeedsReview);
     assert!(listed(&agent, &server, "r1").await.is_empty());
@@ -708,6 +716,7 @@ async fn update_changing_skill() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
+    agent.extensions().debug_set_diff_memory(SMALL_MEMORY);
     let v1 = ext(
         "trips",
         "1.0.0",
@@ -745,9 +754,7 @@ async fn update_changing_skill() {
         vec!["/extensions/trips/1.1.0/skills/a/SKILL.md"]
     );
     // 1.2.0: a changes past the card's cut.
-    let long: String = (0..MAX_DIFF_LINES + 10)
-        .map(|i| format!("line {i}\n"))
-        .collect();
+    let long: String = (0..LONG_LINES).map(|i| format!("line {i}\n")).collect();
     let v3 = ext(
         "trips",
         "1.2.0",
@@ -952,9 +959,8 @@ async fn extension_skill_invocable_when_on() {
     let server = provider(&[]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = agent_on(dir.path(), &server).await;
-    let long: String = (0..MAX_DIFF_LINES + 10)
-        .map(|i| format!("line {i}\n"))
-        .collect();
+    agent.extensions().debug_set_diff_memory(SMALL_MEMORY);
+    let long: String = (0..LONG_LINES).map(|i| format!("line {i}\n")).collect();
     let snap = ext(
         "inv",
         "1.0.0",

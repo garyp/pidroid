@@ -11,6 +11,7 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
+import 'diff_screen.dart';
 import 'trusted_frame.dart';
 
 /// Source-change lines shown before **Show all**.
@@ -25,6 +26,16 @@ String cutInstallLabel(int truncated) =>
 
 /// The install button's text after its first tap, until [cutInstallConfirm] passes.
 const cutInstallAgain = 'Tap again to install';
+
+/// "1 file" or "3 files".
+String _files(int n) => n == 1 ? '1 file' : '$n files';
+
+/// The line under the diff while [unreadable] changed files are not in it.
+String unreadableNote(int unreadable) => "${_files(unreadable)} can't be shown";
+
+/// The install button's text while [unreadable] changed files are not in the diff.
+String unreadableInstallLabel(int unreadable) =>
+    'Install without seeing ${_files(unreadable)}';
 
 /// What the yes button reads while the review is being applied.
 const applyingLabel = 'Installing…';
@@ -83,8 +94,9 @@ mixin CutInstall<T extends StatefulWidget> on State<T> {
 /// double tap sends one call. A review that cannot be applied offers **Dismiss** alone.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
-/// ([CardShield]) on [host] while it is on screen. When Rust cut lines of the diff, the yes
-/// button reads "Install without seeing N lines" and needs a second tap ([CutInstall]).
+/// ([CardShield]) on [host] while it is on screen. The card shows the start of the source
+/// diff; **Show all** opens the rest ([DiffScreen]). When some changed files cannot be shown,
+/// the yes button reads "Install without seeing N files" and needs a second tap ([CutInstall]).
 class ReviewCard extends StatefulWidget {
   const ReviewCard({
     super.key,
@@ -111,7 +123,6 @@ class ReviewCard extends StatefulWidget {
 class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
   /// An answer is in flight or was given; both buttons stay disabled until the review changes.
   bool _busy = false;
-  bool _showAll = false;
   String? _error;
 
   static List<Object?> _sections(List<UiReviewSection> sections) => [
@@ -130,8 +141,12 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     p.title,
     p.says,
     _sections(p.sections),
-    p.diff,
-    p.diffTruncated.toString(),
+    [
+      for (final l in p.preview) [l.kind, l.text, l.continued],
+    ],
+    p.diffRows.toString(),
+    p.diffDigest,
+    p.diffUnreadable.toString(),
     _sections(p.notes),
     p.warning,
     p.acceptLabel,
@@ -147,7 +162,6 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
   void didUpdateWidget(ReviewCard old) {
     super.didUpdateWidget(old);
     if (old.review.id != widget.review.id) {
-      _showAll = false;
       _error = null;
     }
     if (_contentKey(old.review) != _contentKey(widget.review)) {
@@ -175,6 +189,22 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     }
   }
 
+  /// The whole diff, as of the digest the card was built with.
+  void _openDiff() {
+    final p = widget.review;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DiffScreen(
+          of: UiDiffOf(kind: 'review', id: p.id),
+          digest: p.diffDigest,
+          title: p.title,
+          gateway: widget.gateway,
+          host: widget.host,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.review;
@@ -185,10 +215,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
     );
     final body = theme.textTheme.bodyMedium;
     final failed = body?.copyWith(color: scheme.error);
-    final lines = p.diff.split('\n');
-    final collapsed = !_showAll && lines.length > collapsedDiffLines;
-    final diff = collapsed ? lines.take(collapsedDiffLines).join('\n') : p.diff;
-    final truncated = p.diffTruncated.toInt();
+    final rows = p.diffRows.toInt();
+    final unreadable = p.diffUnreadable.toInt();
     final off = widget.held || _busy || p.applying;
     final accept = p.applying
         ? applyingLabel
@@ -196,8 +224,8 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
         ? cutInstallAgain
         : p.canRetry
         ? 'Try again'
-        : truncated > 0
-        ? cutInstallLabel(truncated)
+        : unreadable > 0
+        ? unreadableInstallLabel(unreadable)
         : p.acceptLabel;
     return ArmedButtons(
       shieldHost: widget.host,
@@ -252,24 +280,29 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
                   // source cannot reorder the lines around it.
                   Directionality(
                     textDirection: TextDirection.ltr,
-                    child: DiffText(
-                      unifiedDiffLines(diff),
+                    child: DiffText.rows(
+                      p.preview,
                       textKey: const ValueKey('review-diff'),
                     ),
                   ),
                 ],
               ),
             ),
-            if (collapsed)
+            // With files not shown, the screen may still make them: a diff there was no room to store is made when
+            // it is asked for.
+            if (rows > p.preview.length || unreadable > 0)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
-                  onPressed: () => setState(() => _showAll = true),
-                  child: Text('Show all (${lines.length} lines)'),
+                  onPressed: _openDiff,
+                  child: Text(
+                    rows > p.preview.length
+                        ? 'Show all ($rows lines)'
+                        : 'Show all',
+                  ),
                 ),
               ),
-            if (truncated > 0)
-              Text('$truncated more lines not shown', style: body),
+            if (unreadable > 0) Text(unreadableNote(unreadable), style: body),
             SelectionArea(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -290,7 +323,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
               Text(error, style: failed),
             ],
             const SizedBox(height: 12),
-            // Wraps: "Install without seeing N lines" may not fit beside Dismiss.
+            // Wraps: "Install without seeing N files" may not fit beside Dismiss.
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 8,
@@ -305,7 +338,7 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
                     onPressed: !armed || off
                         ? null
                         : () => tapInstall(
-                            cut: truncated > 0,
+                            cut: unreadable > 0,
                             install: () => _answer(true),
                           ),
                     child: Text(accept),

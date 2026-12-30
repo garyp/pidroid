@@ -503,6 +503,33 @@ Future<void> grantFromNotice({
   required UiScope scope,
 }) => RustLib.instance.api.crateUiApiGrantFromNotice(id: id, scope: scope);
 
+/// What there is to page of the diff `of`. Throws `invalid` when the change was replaced.
+Future<UiDiffSummary> diffSummary({required UiDiffOf of}) =>
+    RustLib.instance.api.crateUiApiDiffSummary(of: of);
+
+/// A page of the files of diff `digest`, from number `from`; none past the end. Throws `invalid` when the change was
+/// replaced.
+Future<List<UiDiffFile>> diffFiles({
+  required UiDiffOf of,
+  required String digest,
+  required PlatformInt64 from,
+}) => RustLib.instance.api.crateUiApiDiffFiles(
+  of: of,
+  digest: digest,
+  from: from,
+);
+
+/// The rows of chunk `chunk` of diff `digest`; none past the end. Throws `invalid` when the change was replaced.
+Future<List<UiDiffLine>> diffChunk({
+  required UiDiffOf of,
+  required String digest,
+  required PlatformInt64 chunk,
+}) => RustLib.instance.api.crateUiApiDiffChunk(
+  of: of,
+  digest: digest,
+  chunk: chunk,
+);
+
 /// Answers the source-change card `id` (Inbox): `install` records the approval and the install path installs it;
 /// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or
 /// when PiDroid's source changed since the card was made (the card is then gone).

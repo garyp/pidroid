@@ -133,6 +133,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDialogAnswer dco_decode_box_autoadd_ui_dialog_answer(dynamic raw);
 
   @protected
+  UiDiffOf dco_decode_box_autoadd_ui_diff_of(dynamic raw);
+
+  @protected
   UiDraft dco_decode_box_autoadd_ui_draft(dynamic raw);
 
   @protected
@@ -227,6 +230,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiDeviceSource> dco_decode_list_ui_device_source(dynamic raw);
+
+  @protected
+  List<UiDiffFile> dco_decode_list_ui_diff_file(dynamic raw);
 
   @protected
   List<UiDiffLine> dco_decode_list_ui_diff_line(dynamic raw);
@@ -502,7 +508,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDialogAnswer dco_decode_ui_dialog_answer(dynamic raw);
 
   @protected
+  UiDiffFile dco_decode_ui_diff_file(dynamic raw);
+
+  @protected
   UiDiffLine dco_decode_ui_diff_line(dynamic raw);
+
+  @protected
+  UiDiffOf dco_decode_ui_diff_of(dynamic raw);
+
+  @protected
+  UiDiffSummary dco_decode_ui_diff_summary(dynamic raw);
 
   @protected
   UiDraft dco_decode_ui_draft(dynamic raw);
@@ -871,6 +886,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiDiffOf sse_decode_box_autoadd_ui_diff_of(SseDeserializer deserializer);
+
+  @protected
   UiDraft sse_decode_box_autoadd_ui_draft(SseDeserializer deserializer);
 
   @protected
@@ -999,6 +1017,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiDeviceSource> sse_decode_list_ui_device_source(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<UiDiffFile> sse_decode_list_ui_diff_file(SseDeserializer deserializer);
 
   @protected
   List<UiDiffLine> sse_decode_list_ui_diff_line(SseDeserializer deserializer);
@@ -1344,7 +1365,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDialogAnswer sse_decode_ui_dialog_answer(SseDeserializer deserializer);
 
   @protected
+  UiDiffFile sse_decode_ui_diff_file(SseDeserializer deserializer);
+
+  @protected
   UiDiffLine sse_decode_ui_diff_line(SseDeserializer deserializer);
+
+  @protected
+  UiDiffOf sse_decode_ui_diff_of(SseDeserializer deserializer);
+
+  @protected
+  UiDiffSummary sse_decode_ui_diff_summary(SseDeserializer deserializer);
 
   @protected
   UiDraft sse_decode_ui_draft(SseDeserializer deserializer);
@@ -1749,6 +1779,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_diff_of(
+    UiDiffOf self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_draft(UiDraft self, SseSerializer serializer);
 
   @protected
@@ -1913,6 +1949,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_device_source(
     List<UiDeviceSource> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_diff_file(
+    List<UiDiffFile> self,
     SseSerializer serializer,
   );
 
@@ -2367,7 +2409,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_diff_file(UiDiffFile self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_diff_line(UiDiffLine self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_diff_of(UiDiffOf self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_diff_summary(UiDiffSummary self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_draft(UiDraft self, SseSerializer serializer);

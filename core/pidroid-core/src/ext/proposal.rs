@@ -28,7 +28,7 @@ use crate::broker::card::template_line;
 use crate::broker::Broker;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
-use crate::review::Origin;
+use crate::review::{diff, Origin};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -40,7 +40,13 @@ pub const MAX_DIFF_LINES: usize = 3_000;
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
 /// How long one file's diff may search for the smallest edit before it settles for a larger one
 /// (`similar`'s deadline): the input is the agent's.
-const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Rows of the diff on a card, as many as its collapsed form draws (`collapsedDiffLines` in the app). It protects the
+/// size of the stored card and of each Inbox message, which carry them: with [`diff::CHUNK_BYTES`] it holds them to
+/// 64 KiB of text.
+pub(crate) const PREVIEW_ROWS: usize = 40;
+/// What stands for a diff that could not be written or read.
+pub(crate) const NOT_STORED: &str = "Not enough storage to show this diff.";
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
@@ -107,13 +113,19 @@ pub struct ProposalCard {
     pub secrets: Vec<SecretCardEntry>,
     /// Each file of the snapshot with its size, in path order.
     pub files: Vec<(String, u64)>,
-    /// A unified diff against the active version's files, with none active the newest installed
-    /// version's (or of the new files, whole), at most
-    /// [`MAX_DIFF_LINES`] lines.
-    pub diff: String,
-    /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
-    /// (a `… N lines not shown` line stands where they were, `… N more lines` at the end).
-    pub diff_truncated: u64,
+    /// The first rows of the diff against the active version's files, with none active the newest installed version's
+    /// (or of the new files, whole): at most [`PREVIEW_ROWS`].
+    #[serde(default)]
+    pub preview: Vec<CardRow>,
+    /// The rows of the whole diff.
+    #[serde(default)]
+    pub diff_rows: u64,
+    /// Names the whole diff ([`crate::review::diff`]); empty on a card that has none, which is built again.
+    #[serde(default)]
+    pub diff_digest: String,
+    /// The files whose change the diff cannot show.
+    #[serde(default)]
+    pub diff_unreadable: u64,
     /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]).
     pub tests: String,
     /// The skills the extension ships ([`super::skills::extension_skills`]), by path (plan 2d
@@ -125,6 +137,14 @@ pub struct ProposalCard {
     /// Where it was proposed, when a tool call of a conversation did.
     #[serde(default)]
     pub anchor: Option<ProposalAnchor>,
+}
+
+/// One row of a card's preview ([`crate::review::diff::Row`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardRow {
+    pub kind: String,
+    pub text: String,
+    pub continued: bool,
 }
 
 /// The tool call a proposal came from: the card also shows under it.
@@ -199,16 +219,25 @@ pub fn propose(
     Ok((id, card))
 }
 
-/// The card of `snap` against the active version of its name in `store`, its `tests` empty.
-/// With the name turned off, the source diff is against the newest installed version, while
-/// everything it declares is listed as new: turning it on grants all of it.
-pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
-    let m = snap.manifest()?;
+/// What the diff of a proposal is made from, beside the proposed files.
+pub(crate) struct Sides {
+    /// The active version, if any.
+    previous: Option<ExtensionVersion>,
+    /// The newest installed version, when the name is turned off.
+    off: Option<ExtensionVersion>,
+    /// The files compared with.
+    pub old: diff::Files,
+    /// What the diff's first row says of them, when they are not the active version's.
+    pub note: Option<String>,
+}
+
+/// The [`Sides`] of a proposal of `name` against what `store` has installed.
+pub(crate) fn sides(store: &ExtensionStore, name: &str) -> Result<Sides, String> {
     let previous = store
         .active()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .find(|v| v.name == m.name);
+        .find(|v| v.name == name);
     let off = match previous {
         Some(_) => None,
         None => store
@@ -216,7 +245,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .map_err(|e| e.to_string())?
             .into_iter()
             .rev()
-            .find(|v| v.name == m.name),
+            .find(|v| v.name == name),
     };
     // The pin check of the previous version fails with a mismatch (its files changed since the
     // install) or with an I/O error (they could not be read). Either way there is no diff base:
@@ -233,7 +262,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
                 Some(s.files)
             }
             Err(e) => {
-                log::warn!(target: "pidroid::ext", "card of {}: {e}", m.name);
+                log::warn!(target: "pidroid::ext", "card of {name}: {e}");
                 let line = match e {
                     ExtError::PinMismatch { .. } => PREVIOUS_CHANGED,
                     _ => PREVIOUS_UNREADABLE,
@@ -243,6 +272,25 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             }
         })
         .unwrap_or_default();
+    Ok(Sides {
+        previous,
+        off,
+        old: old_files,
+        note,
+    })
+}
+
+/// The card of `snap` against the active version of its name in `store`, its `tests` empty.
+/// With the name turned off, the source diff is against the newest installed version, while
+/// everything it declares is listed as new: turning it on grants all of it.
+pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
+    let m = snap.manifest()?;
+    let Sides {
+        previous,
+        off,
+        old: old_files,
+        note,
+    } = sides(store, &m.name)?;
     let old_caps = previous
         .as_ref()
         .map(|v| v.manifest.capabilities.clone())
@@ -262,11 +310,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     let previous_version = previous.as_ref().map(|v| v.version.clone());
     let diff_base = off.map(|v| v.version);
     let skills = super::skills::extension_skills(snap, &m)?;
-    let shown = diff_detail(&old_files, &snap.files);
-    let (mut diff, diff_truncated) = (shown.text, shown.more);
-    if let Some(note) = note {
-        diff = format!("{note}\n{diff}");
-    }
+    let shown = card_diff(store, note.as_deref(), &old_files, &snap.files);
     let card_skills = skills
         .skills
         .iter()
@@ -279,7 +323,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
                     &s.description,
                     crate::skills::MAX_DESCRIPTION_CHARS,
                 ),
-                shown_in_full: !shown.cut.iter().any(|p| p.starts_with(&prefix)),
+                shown_in_full: !shown
+                    .unreadable
+                    .iter()
+                    .any(|p| p.starts_with(&clean(&prefix))),
                 // New only when the previous version had nothing under the root: otherwise its
                 // unchanged files are not on the card, so the update rule applies.
                 new: !old_files.keys().any(|p| p.starts_with(&prefix)),
@@ -311,8 +358,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .iter()
             .map(|(p, b)| (clean(p), b.len() as u64))
             .collect(),
-        diff,
-        diff_truncated,
+        preview: shown.preview,
+        diff_rows: shown.rows,
+        diff_digest: shown.digest,
+        diff_unreadable: shown.unreadable.len() as u64,
         tests: String::new(),
         skills: card_skills,
         anchor: None,
@@ -322,6 +371,60 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .map(|d| crate::skills::clean(d, crate::skills::MAX_DIAGNOSTIC_CHARS))
             .collect(),
     })
+}
+
+/// What a card holds of its diff.
+struct CardDiff {
+    preview: Vec<CardRow>,
+    rows: u64,
+    digest: String,
+    /// The shown paths of the files whose change it cannot show.
+    unreadable: Vec<String>,
+}
+
+/// Spools the diff and reads the card's part of it. A diff that cannot be spooled leaves a card that says so and shows
+/// no file, so it can still be answered.
+fn card_diff(
+    store: &ExtensionStore,
+    note: Option<&str>,
+    old: &diff::Files,
+    new: &diff::Files,
+) -> CardDiff {
+    let spooled = diff::Spool::open(&store.diff_dir(), note, old, new, store.diff_memory())
+        .and_then(|spool| Ok((spool.preview(PREVIEW_ROWS)?, spool)));
+    match spooled {
+        Ok((rows, spool)) => CardDiff {
+            preview: rows
+                .into_iter()
+                .map(|r| CardRow {
+                    kind: r.kind.into(),
+                    text: r.text,
+                    continued: r.continued,
+                })
+                .collect(),
+            rows: spool.summary().rows,
+            digest: spool.summary().digest.clone(),
+            unreadable: spool.unreadable().map(str::to_owned).collect(),
+        },
+        Err(e) => {
+            log::warn!(target: "pidroid::review", "spooling a diff: {e}");
+            let paths: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+            CardDiff {
+                preview: vec![CardRow {
+                    kind: "context".into(),
+                    text: NOT_STORED.into(),
+                    continued: false,
+                }],
+                rows: 1,
+                digest: diff::digest_of(note, old, new),
+                unreadable: paths
+                    .into_iter()
+                    .filter(|p| old.get(*p) != new.get(*p))
+                    .map(|p| clean(p))
+                    .collect(),
+            }
+        }
+    }
 }
 
 /// `origin` as the card shows it, cleaned: the host (`https://api.example.com:8443` is
@@ -581,16 +684,14 @@ pub(crate) fn source_diff(
     (d.text, d.more)
 }
 
-/// [`source_diff`]'s diff, and which files the caps cut.
+/// [`source_diff`]'s diff.
 pub(crate) struct Diff {
     pub text: String,
     /// Lines left out.
     pub more: u64,
-    /// The paths with a line left out.
-    pub cut: std::collections::BTreeSet<String>,
 }
 
-/// [`source_diff`], with the paths the caps cut.
+/// [`source_diff`], as the source-change card takes it.
 pub(crate) fn diff_detail(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
@@ -605,8 +706,7 @@ pub(crate) fn diff_detail(
             .unwrap_or_default()
     };
     let binary = |b: Option<&Vec<u8>>| b.is_some_and(|b| std::str::from_utf8(b).is_err());
-    // Each line with its file.
-    let mut lines: Vec<(&String, String)> = vec![];
+    let mut lines: Vec<String> = vec![];
     for p in paths {
         let (o, n) = (old.get(p.as_str()), new.get(p.as_str()));
         if o == n {
@@ -621,7 +721,7 @@ pub(crate) fn diff_detail(
                 }
                 _ => format!("Binary file {shown} removed"),
             };
-            lines.push((p, line));
+            lines.push(line);
             continue;
         }
         let (a, b) = (text(old, p), text(new, p));
@@ -637,15 +737,14 @@ pub(crate) fn diff_detail(
         // no newline after it), so it ends one on the card.
         let unified = unified.replace("\r\n", "\n").replace('\r', "\n");
         for l in unified.lines() {
-            lines.push((p, clean(l)));
+            lines.push(clean(l));
         }
     }
     // Each line that fits both caps; each takes its length and a newline. One that does not is left out and the rest
     // go on, so one huge line cannot push a later change off the card. Where lines are left out, a line says so.
     let (mut bytes, mut kept, mut more, mut gap) = (0, 0, 0, 0);
-    let mut cut = std::collections::BTreeSet::new();
     let mut out: Vec<String> = vec![];
-    for (p, l) in lines {
+    for l in lines {
         if kept < MAX_DIFF_LINES && bytes + l.len() < MAX_DIFF_BYTES {
             if gap > 0 {
                 out.push(format!("… {gap} lines not shown"));
@@ -657,7 +756,6 @@ pub(crate) fn diff_detail(
         } else {
             more += 1;
             gap += 1;
-            cut.insert(p.clone());
         }
     }
     if gap > 0 {
@@ -667,7 +765,7 @@ pub(crate) fn diff_detail(
     if !text.is_empty() {
         text.push('\n');
     }
-    Diff { text, more, cut }
+    Diff { text, more }
 }
 
 /// The extension allowed to call `ext_propose`: the install flow's built-in.
@@ -1331,7 +1429,6 @@ mod tests {
         let d = diff_detail(&old, &new);
         assert!(d.text.lines().any(|l| l == format!("+{line}")));
         assert_eq!(d.more, 0);
-        assert!(d.cut.is_empty());
     }
 
     /// A line too long for the byte cap is left out whole and counted, never shown in part.
@@ -1344,7 +1441,6 @@ mod tests {
         assert!(!d.text.contains("+z"));
         assert_eq!(d.more, 1);
         assert!(d.text.ends_with("… 1 more lines\n"));
-        assert!(d.cut.contains("m.js"));
     }
 
     /// One line too long to show does not take the lines after it off the card, and the gap is said where it is.
@@ -1368,9 +1464,5 @@ mod tests {
         assert_eq!(lines[after - 1], "… 1 lines not shown");
         assert!(lines.contains(&"+evil();"));
         assert_eq!(d.more, 1);
-        assert_eq!(
-            d.cut,
-            std::collections::BTreeSet::from(["a.min.js".to_string()])
-        );
     }
 }

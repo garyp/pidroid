@@ -6,6 +6,7 @@ import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/diff_screen.dart';
 import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
@@ -221,28 +222,43 @@ void main() {
     expect(inCard(find.text('None')), findsOneWidget);
   });
 
-  testWidgets('long_diff_collapses_then_shows_all', (tester) async {
+  testWidgets('long_diff_shows_its_start_and_opens_the_rest', (tester) async {
     final lines = [for (var i = 0; i < 100; i++) '+line $i'];
-    await pumpCard(
-      tester,
-      updateProposal(diff: lines.join('\n')),
-      FakeGateway(),
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [
+          for (final l in lines)
+            UiDiffLine(kind: 'added', text: l, continued: false),
+        ],
+      ];
+    await pumpCard(tester, updateProposal(diff: lines.join('\n')), gateway);
+    final diff = tester.widget<Text>(
+      inCard(find.byKey(const ValueKey('review-diff'))),
     );
-    Text diff() =>
-        tester.widget<Text>(inCard(find.byKey(const ValueKey('review-diff'))));
     expect(
-      diff().textSpan!.toPlainText().split('\n'),
+      diff.textSpan!.toPlainText().split('\n'),
       lines.take(collapsedDiffLines).toList(),
     );
+    expect(find.textContaining("can't be shown"), findsNothing);
     await tester.ensureVisible(find.text('Show all (100 lines)'));
     await tester.tap(find.text('Show all (100 lines)'));
     await tester.pumpAndSettle();
-    expect(diff().textSpan!.toPlainText().split('\n'), lines);
+    expect(find.byType(DiffScreen), findsOneWidget);
+    expect(find.textContaining('+line 99', findRichText: true), findsOneWidget);
+    expect(gateway.calls, [
+      'diffFiles(prop_1, 0)',
+      'diffSummary(prop_1)',
+      'diffChunk(0)',
+    ]);
+  });
+
+  testWidgets('a_short_diff_has_no_show_all', (tester) async {
+    await pumpCard(tester, updateProposal(), FakeGateway());
     expect(find.textContaining('Show all'), findsNothing);
   });
 
   // Plan 2d Task 7: the skills an extension ships, a binary file's one diff line (as Rust
-  // writes it), and the count of diff lines Rust left out.
+  // writes it), and the count of files Rust could not show.
   testWidgets('review_card_lists_skills_and_binaries', (tester) async {
     final diff = [
       '--- /dev/null',
@@ -284,21 +300,21 @@ void main() {
     }
     for (final text in [
       'Skills',
-      'Installing adds these skills. Their files are shown above.',
+      'Installing adds these skills. Their files are in the changes above.',
       'Left out',
     ]) {
       final f = inCard(find.text(text));
       expect(f, findsOneWidget, reason: text);
       expect(framed(f), isFalse, reason: text);
     }
-    expect(inCard(find.textContaining('more lines not shown')), findsNothing);
+    expect(inCard(find.textContaining("can't be shown")), findsNothing);
 
-    // A skill the diff cut: Install leaves it for review in Settings → Skills.
+    // A skill the diff cannot show: Install leaves it for review in Settings → Skills.
     await pumpCard(
       tester,
       updateProposal(
         diff: diff,
-        diffTruncated: 12,
+        diffUnreadable: 1,
         skills: const [
           (name: 'pics', description: 'Pictures.', shownInFull: true),
           (name: 'long', description: 'Long.', shownInFull: false),
@@ -306,11 +322,11 @@ void main() {
       ),
       FakeGateway(),
     );
-    expect(inCard(find.text('12 more lines not shown')), findsOneWidget);
+    expect(inCard(find.text("1 file can't be shown")), findsOneWidget);
     expect(inCard(find.text('Installing adds these skills.')), findsOneWidget);
     final note = inCard(
       find.text(
-        'Too long to show here; review these in Settings → Skills after installing:',
+        "These can't be shown here; review them in Settings → Skills after installing:",
       ),
     );
     expect(note, findsOneWidget);
@@ -320,13 +336,43 @@ void main() {
     expect(framed(long), isTrue);
   });
 
-  // W14: Install with lines Rust left out of the diff takes two taps, the second within 5 s.
+  // The card of a diff that could not be stored holds one row that says so: the screen makes the diff when asked.
+  testWidgets('a_card_with_unshown_files_offers_the_diff', (tester) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [
+          const UiDiffLine(
+            kind: 'added',
+            text: '+made later',
+            continued: false,
+          ),
+        ],
+      ];
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: 'Not enough storage to show this diff.',
+        diffUnreadable: 3,
+      ),
+      gateway,
+    );
+    await tester.ensureVisible(find.text('Show all'));
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DiffScreen), findsOneWidget);
+    expect(
+      find.textContaining('+made later', findRichText: true),
+      findsOneWidget,
+    );
+  });
+
+  // W14: Install with files Rust could not show takes two taps, the second within 5 s.
   testWidgets('cut_diff_needs_two_taps', (tester) async {
     final gateway = FakeGateway();
-    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    await pumpCard(tester, updateProposal(diffUnreadable: 2), gateway);
     final install = find.widgetWithText(
       FilledButton,
-      'Install without seeing 120 lines',
+      'Install without seeing 2 files',
     );
     expect(install, findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Install'), findsNothing);
@@ -392,9 +438,9 @@ void main() {
   // Review M3: a quick double tap does not confirm; the second tap must come after Arming.delay.
   testWidgets('cut_diff_double_tap_does_not_install', (tester) async {
     final gateway = FakeGateway();
-    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    await pumpCard(tester, updateProposal(diffUnreadable: 2), gateway);
     await tester.tap(
-      find.widgetWithText(FilledButton, 'Install without seeing 120 lines'),
+      find.widgetWithText(FilledButton, 'Install without seeing 2 files'),
     );
     await tester.pump(const Duration(milliseconds: 80));
     final again = find.widgetWithText(FilledButton, 'Tap again to install');

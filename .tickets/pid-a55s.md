@@ -2,7 +2,7 @@
 id: pid-a55s
 status: open
 deps: [pid-h045, pid-1m5w, pid-oe8z]
-links: []
+links: [pid-1m5w, pid-dnwu]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 3

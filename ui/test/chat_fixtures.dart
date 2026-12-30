@@ -1,4 +1,6 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/diff_text.dart';
+import 'package:pidroid/trusted/review_card.dart' show collapsedDiffLines;
 
 /// Shared values for the conversation, overlay and Inbox tests.
 
@@ -349,7 +351,8 @@ UiReview updateProposal({
     '− greet: Read files at {args.path}',
   ],
   String? diff,
-  int diffTruncated = 0,
+  int diffUnreadable = 0,
+  int? diffRows,
   List<({String name, String description, bool shownInFull})> skills = const [],
   List<String> skillNotes = const [],
   List<UiProviderCard> providers = const [],
@@ -366,6 +369,18 @@ UiReview updateProposal({
   final cut = [
     for (final k in skills)
       if (!k.shownInFull) k,
+  ];
+  final rows = [
+    if (diff != '')
+      for (final (kind, text) in unifiedDiffLines(
+        diff ??
+            '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
+                ' import { defineExtension } from "@earendil-works/pi-durable";\n'
+                '-const GREETING = "Hello";\n'
+                '+const GREETING = "Hi";\n'
+                ' export const E = defineExtension({ name: "greeter" });',
+      ))
+        UiDiffLine(kind: kind, text: text, continued: false),
   ];
   return UiReview(
     createdMs: createdMs,
@@ -404,14 +419,10 @@ UiReview updateProposal({
         ),
       UiReviewSection(key: 'files', lines: [reviewLine('Files: 3')]),
     ],
-    diff:
-        diff ??
-        '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
-            ' import { defineExtension } from "@earendil-works/pi-durable";\n'
-            '-const GREETING = "Hello";\n'
-            '+const GREETING = "Hi";\n'
-            ' export const E = defineExtension({ name: "greeter" });',
-    diffTruncated: diffTruncated,
+    preview: rows.take(collapsedDiffLines).toList(),
+    diffRows: diffRows ?? rows.length,
+    diffDigest: 'digest1',
+    diffUnreadable: diffUnreadable,
     notes: [
       if (skills.isNotEmpty || skillNotes.isNotEmpty)
         UiReviewSection(
@@ -423,12 +434,12 @@ UiReview updateProposal({
             if (skills.isNotEmpty)
               reviewLine(
                 cut.isEmpty
-                    ? 'Installing adds these skills. Their files are shown above.'
+                    ? 'Installing adds these skills. Their files are in the changes above.'
                     : 'Installing adds these skills.',
               ),
             if (cut.isNotEmpty) ...[
               reviewLine(
-                'Too long to show here; review these in Settings → Skills after installing:',
+                'These can\'t be shown here; review them in Settings → Skills after installing:',
               ),
               for (final k in cut) reviewLine(k.name, framed: true),
             ],
@@ -543,11 +554,11 @@ UiSourceProposal sourceProposal({
         ),
       ],
   diff: const [
-    UiDiffLine(kind: 'header', text: '--- a/src/host.ts'),
-    UiDiffLine(kind: 'header', text: '+++ b/src/host.ts'),
-    UiDiffLine(kind: 'hunk', text: '@@ -1,2 +1,2 @@'),
-    UiDiffLine(kind: 'removed', text: '-const hello = 1;'),
-    UiDiffLine(kind: 'added', text: '+const hello = 2;'),
+    UiDiffLine(kind: 'header', text: '--- a/src/host.ts', continued: false),
+    UiDiffLine(kind: 'header', text: '+++ b/src/host.ts', continued: false),
+    UiDiffLine(kind: 'hunk', text: '@@ -1,2 +1,2 @@', continued: false),
+    UiDiffLine(kind: 'removed', text: '-const hello = 1;', continued: false),
+    UiDiffLine(kind: 'added', text: '+const hello = 2;', continued: false),
   ],
   truncated: truncated,
   buildOk: true,

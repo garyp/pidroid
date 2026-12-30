@@ -16,6 +16,8 @@ pub struct Proposal {
     pub call_id: Option<String>,
     pub created_ms: Option<i64>,
     pub ui: UiReview,
+    /// The whole diff the card's screen pages, one line each.
+    pub diff: String,
     card: ProposalCard,
 }
 
@@ -35,13 +37,19 @@ pub async fn proposal(app: &App, review: &UiReview) -> Proposal {
         .await
         .unwrap()
         .unwrap();
+    let card: ProposalCard = serde_json::from_str(&json).unwrap();
+    let diff = app
+        .with_agent(async |a| a.extensions().debug_card_diff(&card.diff_digest))
+        .await
+        .unwrap();
     Proposal {
         id: review.id.clone(),
         conversation_id: review.conversation_id.clone(),
         call_id: review.call_id.clone(),
         created_ms: review.created_ms,
         ui: review.clone(),
-        card: serde_json::from_str(&json).unwrap(),
+        diff,
+        card,
     }
 }
 
