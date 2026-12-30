@@ -109,6 +109,7 @@
 //! last failure: no service or wakelock, one alarm that tries again. A successful resume or
 //! an app open resets the count. The retry time is wall-clock: it is the alarm's epoch time.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -556,6 +557,8 @@ pub struct App {
     /// The extensions' load order the running agent last reported, kept for reading slots
     /// while no agent runs.
     pub(crate) slot_order: Mutex<Vec<String>>,
+    /// The dialogs (ask ids) whose answer the runtime is taking: the slots and the Inbox keep showing them.
+    pub(crate) answering: Mutex<BTreeSet<String>>,
     /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
     /// agent restarts.
     pub(crate) feed: Arc<ConvFeed>,
@@ -713,6 +716,7 @@ impl App {
             home_lock: Mutex::new(()),
             slots_tick: watch::Sender::new(0),
             slot_order: Mutex::new(slot_order),
+            answering: Mutex::default(),
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),

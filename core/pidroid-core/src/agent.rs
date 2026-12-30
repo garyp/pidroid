@@ -3656,6 +3656,8 @@ impl Agent {
             }
             Err(e) => {
                 log::warn!(target: "pidroid::agent", "the answer to dialog {n} of {run_id} waits for the next runtime: {e}");
+                // The answer is kept, so the dialog leaves the screen.
+                runs.inputs_changed();
                 Ok(true)
             }
         }

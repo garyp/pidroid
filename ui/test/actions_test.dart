@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -265,6 +266,25 @@ void main() {
       find.text('a surface message is at most 16384 bytes'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('action_refusal_shown_after_the_surface_is_gone', (tester) async {
+    final answer = Completer<void>();
+    final gateway = FakeGateway()
+      ..failOn['sendUiMessage'] = const UiError(
+        code: 'invalid',
+        message: 'the runtime refused it',
+      );
+    await pumpHome(tester, gateway, [saveSurface()]);
+    gateway.hold = answer;
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    gateway.homeController.add([]);
+    await tester.pumpAndSettle();
+    expect(find.text('Save'), findsNothing);
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('the runtime refused it'), findsOneWidget);
   });
 
   // Owner: never fall back silently. An action to a conversation whose model is gone asks

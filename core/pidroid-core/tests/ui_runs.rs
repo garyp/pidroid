@@ -765,6 +765,56 @@ async fn answer_after_agent_close_resumes_run() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// An answer the runtime refuses leaves the dialog in every slot push, so the view holding what
+/// the user typed stays.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn refused_answer_keeps_dialog_in_every_push() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[asker()]);
+    let app = running(dir.path(), &server).await;
+    with_button(&app).await;
+    ask(&app).await;
+    let first = shows(dir.path(), 1).await;
+    let (tx, mut pushes) = tokio::sync::mpsc::unbounded_channel();
+    app.watch_ui_slots(FIRST, &tokio::runtime::Handle::current(), move |s| {
+        tx.send(s).is_ok()
+    })
+    .unwrap();
+    let shown_first = within("the slots", pushes.recv()).await.unwrap();
+    assert!(shown_first.custom_input.is_some());
+    // The Inbox shows the dialog too: every value it takes is collected.
+    let mut inbox = app.watch_inbox();
+    within("the question", inbox.wait_for(|i| !i.questions.is_empty()))
+        .await
+        .unwrap();
+    let (inbox_tx, mut inboxes) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while inbox.changed().await.is_ok() {
+            let _ = inbox_tx.send(inbox.borrow_and_update().clone());
+        }
+    });
+    within(
+        "the fault",
+        app.with_agent_reopened(async |a| a.debug_fail_storage_commits(1)),
+    )
+    .await
+    .unwrap();
+    // As the UI answers it: through the app, which keeps the dialog on screen meanwhile.
+    let refused = within("answer", app.answer_custom_input(&first.run_id, 1, None)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(shown(dir.path()).as_ref(), Some(&first));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(push) = pushes.try_recv() {
+        assert!(push.custom_input.is_some(), "a push without the dialog");
+    }
+    while let Ok(value) = inboxes.try_recv() {
+        assert!(!value.questions.is_empty(), "an Inbox without the dialog");
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// One custom input per conversation: a second run's dialog waits behind the first, and each
 /// next dialog joins the back of the queue. A tap inside the custom input is its answer.
 #[tokio::test]

@@ -3,6 +3,7 @@
 //! merged and published for the UI, and the UI's composer.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -209,6 +210,34 @@ fn draft_attachment(path: &str) -> UiDraftAttachment {
         name: path.rsplit('/').next().unwrap_or(path).to_owned(),
         vfs_path: path.to_owned(),
         mime: String::new(),
+    }
+}
+
+/// Keeps dialog `id` on screen while the runtime takes its answer, whatever else re-reads the slots or the Inbox
+/// meanwhile, so that a refused answer leaves what the user typed. Dropped once the outcome is known, which the watchers
+/// are then told.
+struct Answering<'a> {
+    app: &'a App,
+    agent: &'a Agent,
+    /// `None` when another answer to the dialog holds it already.
+    id: Option<&'a str>,
+}
+
+impl<'a> Answering<'a> {
+    fn new(app: &'a App, agent: &'a Agent, id: &'a str) -> Self {
+        let mut ids = app.answering.lock().unwrap_or_else(|e| e.into_inner());
+        let id = ids.insert(id.to_owned()).then_some(id);
+        Self { app, agent, id }
+    }
+}
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        let Some(id) = self.id else { return };
+        let mut ids = self.app.answering.lock().unwrap_or_else(|e| e.into_inner());
+        ids.remove(id);
+        drop(ids);
+        self.agent.broker().runs().inputs_changed();
     }
 }
 
@@ -439,11 +468,15 @@ impl App {
                     vec![]
                 });
         let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
-        let custom =
-            crate::ui_runs::read_custom_input(&policy_db, conversation).unwrap_or_else(|e| {
-                log::error!(target: LOG, "reading the custom input: {e}");
-                None
-            });
+        let custom = crate::ui_runs::read_custom_input_answering(
+            &policy_db,
+            conversation,
+            &self.answering(),
+        )
+        .unwrap_or_else(|e| {
+            log::error!(target: LOG, "reading the custom input: {e}");
+            None
+        });
         let runs = crate::ui_runs::read_live_runs(&policy_db, conversation).unwrap_or_else(|e| {
             log::error!(target: LOG, "reading the live runs: {e}");
             vec![]
@@ -460,6 +493,12 @@ impl App {
             runs,
             asking,
         ))
+    }
+
+    /// [`App::answering`] as it is now.
+    fn answering(&self) -> BTreeSet<String> {
+        let ids = self.answering.lock().unwrap_or_else(|e| e.into_inner());
+        ids.clone()
     }
 
     /// Test-only: sets (or, with `entry` `None`, clears) a slot entry through the running
@@ -2328,10 +2367,11 @@ impl App {
             .filter(|(run, n)| valid_run_id(run) && *n > 0)
             .ok_or_else(not_showing)?;
         let answer = action.as_ref().map(custom_answer).transpose()?;
-        let taken = self
-            .running(slot)?
-            .answer_custom_input(run, n, answer.as_ref())
-            .await?;
+        let agent = self.running(slot)?;
+        let taken = {
+            let _shown = Answering::new(self, agent, id);
+            agent.answer_custom_input(run, n, answer.as_ref()).await?
+        };
         if taken {
             Ok(())
         } else {
@@ -3344,10 +3384,11 @@ impl App {
             }
         };
         let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
-        let questions = crate::ui_runs::read_questions(&policy_db).unwrap_or_else(|e| {
-            log::error!(target: LOG, "reading the waiting questions: {e}");
-            Vec::new()
-        });
+        let questions = crate::ui_runs::read_questions_answering(&policy_db, &self.answering())
+            .unwrap_or_else(|e| {
+                log::error!(target: LOG, "reading the waiting questions: {e}");
+                Vec::new()
+            });
         let bindings = agent.secret_bindings();
         let secrets = SavedSecrets {
             bindings: bindings.clone(),

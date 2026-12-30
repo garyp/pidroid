@@ -489,24 +489,23 @@ impl RunRoutes {
 
     /// Stores the user's `answer` (JSON, `null`: dismissed) to dialog `n` of task `task_id`'s run. Refused unless it
     /// waits and is the one its conversation shows.
+    ///
+    /// The watchers are not told: the caller does once it knows whether the runtime took the answer, so that a
+    /// refused one leaves the dialog on screen with what the user typed.
     pub(crate) fn answer_input(
         &self,
         task_id: &str,
         n: u32,
         answer: &Value,
     ) -> Result<Result<(), Refusal>, PolicyError> {
-        let answered = self.policy.with_tx(|tx| {
+        self.policy.with_tx(|tx| {
             asks::answered(
                 tx,
                 asks::Kind::Dialog,
                 &asks::dialog_id(task_id, n),
                 Some(&answer.to_string()),
             )
-        })?;
-        if answered.is_ok() {
-            self.inputs_changed();
-        }
-        Ok(answered)
+        })
     }
 
     /// The answer to dialog `n` could not be delivered: it waits again, in its place.
@@ -631,6 +630,16 @@ pub fn read_custom_input(
     policy_db: &Path,
     conversation: &str,
 ) -> Result<Option<UiCustomInput>, PolicyError> {
+    read_custom_input_answering(policy_db, conversation, &BTreeSet::new())
+}
+
+/// [`read_custom_input`], counting the dialogs `answering` names (ask ids) as waiting: those whose answer the runtime
+/// is taking, which stay on screen until the outcome is known.
+pub(crate) fn read_custom_input_answering(
+    policy_db: &Path,
+    conversation: &str,
+    answering: &BTreeSet<String>,
+) -> Result<Option<UiCustomInput>, PolicyError> {
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(None);
     };
@@ -638,8 +647,9 @@ pub fn read_custom_input(
         .query_row(
             "SELECT a.id, r.ext, a.surface_json, r.tool FROM asks a \
              JOIN ext_runs r ON r.task_id = a.task_id \
-             WHERE a.kind = 'dialog' AND a.state = 'waiting' AND a.conversation = ?1 ORDER BY a.seq LIMIT 1",
-            [conversation],
+             WHERE a.kind = 'dialog' AND (a.state = 'waiting' OR a.id IN (SELECT value FROM json_each(?2))) \
+             AND a.conversation = ?1 ORDER BY a.seq LIMIT 1",
+            [conversation, &json!(answering).to_string()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
@@ -676,16 +686,25 @@ fn stored_input(
 
 /// The dialog each conversation shows now, newest first, read as [`read_custom_input`] reads.
 pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> {
+    read_questions_answering(policy_db, &BTreeSet::new())
+}
+
+/// [`read_questions`], counting `answering` as [`read_custom_input_answering`] does.
+pub(crate) fn read_questions_answering(
+    policy_db: &Path,
+    answering: &BTreeSet<String>,
+) -> Result<Vec<UiQuestion>, PolicyError> {
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(
         "SELECT a.conversation, a.id, r.ext, a.surface_json, r.tool, ifnull(a.created_ms, 0) FROM asks a \
          JOIN ext_runs r ON r.task_id = a.task_id \
-         WHERE a.kind = 'dialog' AND a.state = 'waiting' ORDER BY a.conversation, a.seq",
+         WHERE a.kind = 'dialog' AND (a.state = 'waiting' OR a.id IN (SELECT value FROM json_each(?1))) \
+         ORDER BY a.conversation, a.seq",
     )?;
     let rows = stmt
-        .query_map([], |r| {
+        .query_map([json!(answering).to_string()], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

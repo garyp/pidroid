@@ -1,6 +1,7 @@
 //! Approvals: the `beforeTool` gate, answers from the trusted channel, and their delivery
 //! (spec §7.3 "Approvals").
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -396,8 +397,12 @@ pub(super) fn cancel_waiting(
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, task_id) in &cancelled {
+    for (id, _) in &cancelled {
         asks::ended(tx, asks::Kind::Approval, id)?;
+    }
+    // Checked once every ask is ended: until then a task's other approvals disagree with theirs.
+    let tasks: BTreeSet<&str> = cancelled.iter().map(|(_, task)| task.as_str()).collect();
+    for task_id in tasks {
         check_asks(tx, task_id)?;
     }
     Ok(cancelled.len())
