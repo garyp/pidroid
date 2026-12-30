@@ -232,7 +232,7 @@ test("a_merge_that_stopped_can_be_run_again", async () => {
   const main = text(dir, "rev-parse", "main");
   let left = 10;
   const on = watched((_, p) => {
-    if (p.startsWith(`${dir}/f`) && left-- === 0) throw new Error("your phone's storage is full");
+    if (p.startsWith(`${dir}/f`) && left-- === 0) throw Object.assign(new Error("your phone's storage is full"), { code: "unknown" });
   }, ["writeFile"]);
   assert.match((await run("merge", dir, { theirs: "other" }, { on })).text, /^Your phone's storage is full\. /);
   assert.equal(text(dir, "rev-parse", "main"), main);
@@ -249,7 +249,7 @@ test("a_merge_that_failed_while_its_conflicts_were_written_can_be_undone", async
     const at = twin(dir);
     let left = 10;
     const on = watched((_, p) => {
-      if (p.startsWith(`${at}/f`) && left-- === 0) throw new Error("your phone's storage is full");
+      if (p.startsWith(`${at}/f`) && left-- === 0) throw Object.assign(new Error("your phone's storage is full"), { code: "unknown" });
     }, ["writeFile"]);
     const r = await run(op, at, { ...args, abortOnConflict: false }, { on });
     assert.equal(r.text, `Your phone's storage is full. Some files of the ${op} may be written already. To undo them, free up some space, run the same ${op} again and then abortMerge.`);
@@ -258,6 +258,17 @@ test("a_merge_that_failed_while_its_conflicts_were_written_can_be_undone", async
     await good("abortMerge", at);
     assert.equal(text(at, "status", "--porcelain"), "");
   }
+});
+
+test("a_merge_that_may_have_damaged_a_shared_file_says_it_once", async () => {
+  const dir = diverged({ f: "a\n", k: "k\n" }, { f: "a\n", k: "1\n" }, { f: "b\n", k: "2\n" });
+  await tick();
+  const cause = "/shared/t/f: it may be damaged, its new content is in /workspace/recovered/f. /shared/t/f: your phone's storage is full";
+  const on = watched((_, p) => {
+    if (p === `${dir}/f`) throw Object.assign(new Error(cause), { code: "unknown" });
+  }, ["writeFile"]);
+  const r = await run("merge", dir, { theirs: "other", abortOnConflict: false }, { on });
+  assert.equal(r.text, `Your phone's storage is full. ${cause}. Some files of the merge may be written already. To undo them, free up some space, run the same merge again and then abortMerge.`);
 });
 
 test("abort_after_a_conflict", async () => {

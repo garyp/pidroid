@@ -253,10 +253,27 @@ function failing(dir, n, fail, names = ["writeFile", "remove"]) {
   }, names);
 }
 /** As the file system refuses a write that would take of PiDroid's reserve. */
-const full = () => {
-  throw new Error("/workspace/r/.git/tmp_file_x: PiDroid keeps 128 MB free for its own data: your phone's storage is full");
+const full = (message = "/workspace/r/.git/tmp_file_x: PiDroid keeps 128 MB free for its own data: your phone's storage is full") => {
+  throw Object.assign(new Error(message), { code: "unknown" });
 };
 const FULL = "Your phone's storage is full. Free up some space, then run the same command again.";
+
+test("what_a_full_disk_says_is_said_once_and_only_of_a_full_disk", async () => {
+  const dir = repo({ a: "one" });
+  branch(dir, "next", { a: "two" });
+  await tick();
+  // A shared file that may be damaged, as `env` and as `envFs` say it: where its content is stays in what is said.
+  const cause = "/shared/t/a: it may be damaged, its new content is in /workspace/recovered/a. /shared/t/a: your phone's storage is full";
+  for (const [code, message] of [["unknown", cause], ["ENOSPC", `Your phone's storage is full. ${cause}`]]) {
+    const at = twin(dir);
+    const r = await run("checkout", at, { ref: "next" }, { on: failing(at, 0, () => { throw Object.assign(new Error(message), { code }); }) });
+    assert.equal(r.text, `Your phone's storage is full. ${cause}. Free up some space, then run the same command again.`);
+  }
+  // Text of a server's or a name's that only ends the same way stays as it is.
+  const at = twin(dir);
+  const theirs = "The server refused: your phone's storage is full";
+  assert.equal((await run("checkout", at, { ref: "next" }, { on: failing(at, 0, () => { throw new Error(theirs); }) })).text, theirs);
+});
 
 test("stopped_or_full_then_run_again_finishes", async () => {
   const some = (prefix, n, content) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${prefix}${i}`, content]));

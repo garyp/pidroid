@@ -43,7 +43,7 @@ const CODES: Record<FileError["code"], string> = {
 
 function fail(error: FileError, path: string): FsError {
   // Durable has no code for a full disk; it is told by the message's ending (`extensions.md`).
-  if (error.message.endsWith("your phone's storage is full")) {
+  if (error.code === "unknown" && error.message.endsWith("your phone's storage is full")) {
     // A file in /shared that may be damaged: the message says where its new content is.
     const what = error.message.includes(": it may be damaged,") ? error.message : `Could not write ${path}: your phone's storage is full`;
     const full = new FsError("ENOSPC", "", path);

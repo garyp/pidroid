@@ -958,8 +958,10 @@ const NEEDS_TOKEN =
 
 /** What a call says when `e` found storage full; `next` is what there is to do. */
 function storageFull(e: Error, next: string): string {
-  // A file in /shared that may be damaged: the message says where its new content is.
-  return `Your phone's storage is full. ${next}${e.message.includes(": it may be damaged,") ? ` ${e.message}` : ""}`;
+  // A file in /shared that may be damaged: the message says where its new content is. It goes before `next`, so that
+  // what is said does not end as the error did and is not taken for it again.
+  const damaged = e.message.includes(": it may be damaged,") ? `${e.message.replace(/^Your phone's storage is full\. /, "")}. ` : "";
+  return `Your phone's storage is full. ${damaged}${next}`;
 }
 
 /** The address `options` pushes to or fetches from: `options.url`, else the configured remote's. */

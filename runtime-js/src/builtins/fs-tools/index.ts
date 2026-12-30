@@ -70,7 +70,7 @@ function saysWhenFull(env: ExecutionEnv): ExecutionEnv {
   const on = Object.create(env) as ExecutionEnv;
   on.writeFile = async (path, content, context) => {
     const done = await env.writeFile(path, content, context);
-    if (done.ok || !done.error.message.endsWith("your phone's storage is full")) return done;
+    if (done.ok || done.error.code !== "unknown" || !done.error.message.endsWith("your phone's storage is full")) return done;
     // A file in /shared that may be damaged: the message says where its new content is.
     const damaged = done.error.message.includes(": it may be damaged,") ? ` ${done.error.message}` : "";
     throw new Error(`Your phone's storage is full. ${path} could not be written.${damaged}`);
