@@ -12,12 +12,13 @@ use pidroid_core::convert::ChildRunner;
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
 use pidroid_core::jsbuild::packages::{tarball_url, REGISTRY};
-use pidroid_core::policy::PolicyStore;
+use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::ui::{api::types::UiReview, Answer};
 use pidroid_core::waker::{RecordingPlatform, WakePlan};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
 use test_support::{MockRegistry, ScriptedServer, Served};
+use tokio::sync::Notify;
 
 use crate::common::review::{answer, proposals, Proposal};
 use crate::common::{self, script, tool_results, within, ByKind};
@@ -771,4 +772,105 @@ async fn an_install_cut_off_in_its_download_turns_nothing_back_on() {
     .unwrap();
     assert_eq!(versions(&app).await, [("0.9.0".to_string(), false)]);
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// What is left after the user did `change` to the installed greeter while the packages of an approved update
+/// downloaded, and the download then finished: the versions installed, the card if one still waits, and the reasons of
+/// the withdrawals.
+async fn changed_while_downloading(
+    dir: &Path,
+    installed: &[&str],
+    change: impl AsyncFnOnce(&Agent),
+) -> (Vec<(String, bool)>, Option<UiReview>, Vec<String>) {
+    let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
+    store_in(dir, &[("lib", &lib)]).await;
+    for version in installed {
+        install_bundled(dir, &greeter(version, &lib));
+    }
+    let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
+    let gate = Arc::new(Notify::new());
+    let mut served = serving(&[("extra", &extra)]);
+    served[0].1 = Served::Held {
+        gate: gate.clone(),
+        body: extra,
+    };
+    let (app, card, registry, _platform, _model) = proposed(dir, &snap, served).await;
+    allow(&app, &card).await;
+    downloading(&app, &registry, &card.id).await;
+    app.with_agent(async |a| change(a).await).await.unwrap();
+    gate.notify_one();
+    let mut inbox = app.watch_inbox();
+    let seen = within(
+        "the install ended",
+        inbox.wait_for(|i| i.reviews().iter().all(|r| !r.applying)),
+    )
+    .await
+    .unwrap()
+    .clone();
+    let withdrawn = app
+        .with_agent(async |a| {
+            a.notices()
+                .unwrap()
+                .into_iter()
+                .filter(|n| n.kind == NoticeKind::ReviewWithdrawn)
+                .map(|n| n.detail["reason"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .await
+        .unwrap();
+    let mut now = versions(&app).await;
+    now.sort();
+    assert!(!dir.join("ext-builds/greeter/1.0.0").exists());
+    within("shutdown", app.shutdown()).await.unwrap();
+    (now, seen.reviews().pop(), withdrawn)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_extension_while_an_update_downloads_does_not_bring_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (versions, review, withdrawn) =
+        changed_while_downloading(dir.path(), &["0.9.0"], async |a| {
+            a.delete_extension("greeter", None).await.unwrap()
+        })
+        .await;
+    assert!(versions.is_empty(), "{versions:?}");
+    assert!(review.is_none(), "{review:?}");
+    assert_eq!(
+        withdrawn,
+        ["The version of greeter it would update is no longer installed."]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_versions_while_an_update_downloads_withdraws_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (versions, review, withdrawn) =
+        changed_while_downloading(dir.path(), &["0.8.0", "0.9.0"], async |a| {
+            a.activate("greeter", "0.8.0").await.unwrap()
+        })
+        .await;
+    assert_eq!(
+        versions,
+        [("0.8.0".to_string(), true), ("0.9.0".to_string(), false)]
+    );
+    assert!(review.is_none(), "{review:?}");
+    assert_eq!(withdrawn, ["Another version of greeter is turned on now."]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_extension_off_while_an_update_downloads_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (versions, review, withdrawn) =
+        changed_while_downloading(dir.path(), &["0.9.0"], async |a| {
+            a.deactivate("greeter").await.unwrap()
+        })
+        .await;
+    assert_eq!(versions, [("0.9.0".to_string(), false)]);
+    let review = review.expect("the card waits again");
+    assert_eq!(
+        review.reason.as_deref(),
+        Some("greeter changed while this was being installed. Look at it again.")
+    );
+    assert!(!review.blocked);
+    assert!(withdrawn.is_empty(), "{withdrawn:?}");
 }

@@ -1018,11 +1018,21 @@ impl ExtensionStore {
     /// Ends the review of waiting proposal `proposal` for a reason that is not the user's answer, removes its files and
     /// leaves `note` for its conversation. `false`: it is not waiting, and nothing was done.
     pub(crate) fn withdraw(&self, proposal: &str, note: Option<&str>) -> Result<bool, ExtError> {
+        self.withdraw_from(State::Waiting, proposal, note)
+    }
+
+    /// [`ExtensionStore::withdraw`] of a review in state `state`.
+    pub(crate) fn withdraw_from(
+        &self,
+        state: State,
+        proposal: &str,
+        note: Option<&str>,
+    ) -> Result<bool, ExtError> {
         let _w = self.lock();
         let shown = self.card_digests();
         let note = note_for(&self.review(proposal)?, note.map(|t| (t, "")))?;
         let withdrawn = self.policy.with_tx(|tx| {
-            if !in_state(tx, proposal, State::Waiting)? {
+            if !in_state(tx, proposal, state)? {
                 return Ok(false);
             }
             if let Some(note) = &note {

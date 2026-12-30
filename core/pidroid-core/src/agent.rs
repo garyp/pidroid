@@ -3206,14 +3206,41 @@ impl Agent {
     /// listed (plan 2d Task 7).
     pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let out = self.activate_now(name, version).await;
+        self.activated().await;
+        out
+    }
+
+    /// Holds off activating, turning off and deleting versions while it is held: for an install, which looks at what
+    /// is installed and then changes it ([`Agent::activate_held`]).
+    pub(crate) async fn hold_versions(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settings.activation.lock().await
+    }
+
+    /// [`Agent::activate`] under `_held`, without what follows a change of the active versions: the caller runs
+    /// [`Agent::activated`] once it has let go.
+    pub(crate) async fn activate_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        name: &str,
+        version: &str,
+    ) -> Result<(), AgentError> {
+        self.activate_locked(name, version).await
+    }
+
+    /// What follows a change of the active versions.
+    pub(crate) async fn activated(&self) {
         self.reapply_providers().await;
         self.skills_changed().await;
-        out
     }
 
     /// [`Agent::activate`] without the skills push.
     async fn activate_now(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
+        self.activate_locked(name, version).await
+    }
+
+    /// [`Agent::activate_now`], the caller holding the `activation` lock.
+    async fn activate_locked(&self, name: &str, version: &str) -> Result<(), AgentError> {
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
             return Err(AgentError::Terminal(reason));
         }

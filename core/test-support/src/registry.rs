@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinSet;
 
 use crate::ChanBody;
@@ -30,6 +30,11 @@ pub enum Served {
     Silent,
     /// A 302 to this location.
     Redirect(String),
+    /// `body`, once the test releases `gate` ([`tokio::sync::Notify::notify_one`]).
+    Held {
+        gate: Arc<Notify>,
+        body: Vec<u8>,
+    },
     /// The head promises `body`, its first `send` bytes follow, then nothing more.
     Stall {
         send: usize,
@@ -133,6 +138,11 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
             return Ok(with_status(resp, 302));
         }
         Some(Served::Ok(body)) => {
+            let send = body.len();
+            (body, send, CHUNK, Duration::ZERO, false)
+        }
+        Some(Served::Held { gate, body }) => {
+            gate.notified().await;
             let send = body.len();
             (body, send, CHUNK, Duration::ZERO, false)
         }

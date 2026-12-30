@@ -385,13 +385,24 @@ impl Kind for Extensions<'_> {
     }
 
     fn withdraw(&self, review: &Review, reason: &str) -> Result<(), String> {
+        self.withdraw_from(State::Waiting, review, reason)
+    }
+
+    fn discard(&self, review: &Review) {
+        self.store().refuse(&review.id);
+    }
+}
+
+impl Extensions<'_> {
+    /// [`Kind::withdraw`] of a review in state `state`.
+    fn withdraw_from(&self, state: State, review: &Review, reason: &str) -> Result<(), String> {
         let note = format!(
             "Your {} was withdrawn: {reason}",
             self.proposal_text(review, review.card_json.as_deref())
         );
         let withdrawn = self
             .store()
-            .withdraw(&review.id, Some(&note))
+            .withdraw_from(state, &review.id, Some(&note))
             .map_err(|e| e.to_string())?;
         if !withdrawn {
             return Ok(());
@@ -403,15 +414,43 @@ impl Kind for Extensions<'_> {
             .map_err(|e| e.to_string())
     }
 
-    fn discard(&self, review: &Review) {
-        self.store().refuse(&review.id);
-    }
-}
-
-impl Extensions<'_> {
-    /// [`Kind::apply`], installing `built` as the version's build: the version then runs from it.
+    /// [`Kind::apply`], installing `built` as the version's build: the version then runs from it. What is installed
+    /// may have changed since the user approved, above all while packages downloaded: then nothing is installed, and
+    /// the review is withdrawn or waits again, as [`check`] says.
     pub(crate) async fn apply_built(
         &self,
+        review: &Review,
+        built: Option<Staged>,
+    ) -> Result<(), Failure> {
+        let held = self.agent.hold_versions().await;
+        let again = |reason: String| Failure {
+            reason,
+            retry: true,
+        };
+        match check(self.store(), review).map_err(|e| again(e.to_string()))? {
+            Standing::Current => {}
+            Standing::Withdraw(why) => {
+                return self
+                    .withdraw_from(State::Applying, review, &why)
+                    .map_err(again)
+            }
+            Standing::Rebuild => {
+                return Err(again(format!(
+                    "{} changed while this was being installed. Look at it again.",
+                    review.item
+                )))
+            }
+        }
+        let applied = self.place_and_activate(&held, review, built).await;
+        drop(held);
+        self.agent.activated().await;
+        applied
+    }
+
+    /// [`Extensions::apply_built`] once the review still stands, with the versions held as they are.
+    async fn place_and_activate(
+        &self,
+        held: &tokio::sync::MutexGuard<'_, ()>,
         review: &Review,
         built: Option<Staged>,
     ) -> Result<(), Failure> {
@@ -453,7 +492,10 @@ impl Extensions<'_> {
                 });
             }
         }
-        let Err(e) = self.agent.activate(&placed.name, &placed.version).await else {
+        let activated = self
+            .agent
+            .activate_held(held, &placed.name, &placed.version);
+        let Err(e) = activated.await else {
             return finish();
         };
         let now = store
