@@ -413,16 +413,6 @@ struct ConversationRow {
 #[serde(deny_unknown_fields)]
 struct ConversationsPush {
     items: Vec<ConversationRow>,
-    /// The list has no room for another row.
-    #[serde(default)]
-    full: bool,
-}
-
-/// One parsed `ui_conversations` call.
-#[derive(Debug, Default, PartialEq)]
-pub struct ConversationList {
-    pub rows: Vec<UiConversationMeta>,
-    pub full: bool,
 }
 
 /// The `UiLive::failure` of a failed run whose row says why: the UI offers Retry and adds no line.
@@ -591,11 +581,11 @@ pub(crate) fn parse_entry_text(v: &Value, offset: i64) -> Result<UiEntryText, St
     })
 }
 
-/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}],
-/// full}`: unknown fields are refused, a malformed id is `BadHandle`, titles are cleaned
+/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
+/// unknown fields are refused, a malformed id is `BadHandle`, titles are cleaned
 /// ([`clean_title`]) and a repeated id keeps its first row. Sorted pinned first, then the most
 /// recently updated (then the newest id).
-pub(crate) fn parse_conversations(json: &str) -> Result<ConversationList, String> {
+pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>, String> {
     let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversations arguments: {e}");
     let v: Value = serde_json::from_str(json).map_err(bad)?;
     let push: ConversationsPush = host_args::parse(&v).map_err(bad)?;
@@ -627,10 +617,7 @@ pub(crate) fn parse_conversations(json: &str) -> Result<ConversationList, String
             .then(b.updated_ms.cmp(&a.updated_ms))
             .then(num(&b.id).cmp(&num(&a.id)))
     });
-    Ok(ConversationList {
-        rows: out,
-        full: push.full,
-    })
+    Ok(out)
 }
 
 /// Refuses more than [`MAX_PUSH_ENTRIES`] entries in `v["entries"]`, or more than
@@ -3099,7 +3086,7 @@ mod tests {
             row("4", "\u{200B}\r\n", 20, false),
             row("5", &"é".repeat(300), 1, false),
         ]});
-        let list = parse_conversations(&push.to_string()).unwrap().rows;
+        let list = parse_conversations(&push.to_string()).unwrap();
         let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["3", "2", "4", "1", "5"]);
         assert_eq!(list[1].title, "Hitherenext");
@@ -3115,9 +3102,7 @@ mod tests {
             .map(|i| row(&i.to_string(), "t", 1, false))
             .collect();
         let list = parse_conversations(&json!({ "items": many }).to_string()).unwrap();
-        assert_eq!((list.rows.len(), list.full), (10_000, false));
-        let full = parse_conversations(&json!({"items": [], "full": true}).to_string()).unwrap();
-        assert!(full.full);
+        assert_eq!(list.len(), 10_000);
         for bad in [
             json!({"items": [row("c1", "t", 1, false)]}),
             json!({"items": [row("1", "t", 1, false)], "x": 1}),

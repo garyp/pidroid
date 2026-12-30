@@ -100,10 +100,10 @@ use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, Sec
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::{UiConversationSearch, UiEntryText, UiTemplate};
+use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiEntryText, UiTemplate};
 use crate::ui::conversation::{
     parse_conversations, parse_entry_text, parse_search, valid_conversation_id, valid_entry_id,
-    visible_conversation_id, ConversationList, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui::inbox::scheduled_body;
 use crate::ui_runs::{AnsweredInput, CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
@@ -934,7 +934,7 @@ struct Settings {
     debug_mcp_off: bool,
     /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
     /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
-    conversations: Arc<watch::Sender<Option<Arc<ConversationList>>>>,
+    conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
     /// The conversation the runtime shows: the one each boot reported, then each
     /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
     selected: std::sync::Mutex<Option<String>>,
@@ -2270,7 +2270,7 @@ impl Agent {
     /// The conversation list as the runtime last pushed it (`ui_conversations`): cleaned,
     /// pinned rows first, then the most recently updated; `None` before the first push. It
     /// survives runtime restarts. Untrusted display data.
-    pub fn watch_conversations(&self) -> watch::Receiver<Option<Arc<ConversationList>>> {
+    pub fn watch_conversations(&self) -> watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>> {
         self.settings.conversations.subscribe()
     }
 
@@ -5149,11 +5149,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "run_failed".into(),
-        run_failed_fn(
-            settings.policy.clone(),
-            settings.conversations.clone(),
-            settings.data_dir.root().join("db").join(HARNESS_DB),
-        ),
+        run_failed_fn(settings.policy.clone(), settings.conversations.clone()),
     );
     host.insert(
         "ext_faulted".into(),
@@ -6882,15 +6878,16 @@ fn ui_conversation_fn(
     })
 }
 
-/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}], full}`
-/// -> `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
+/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}]}` ->
+/// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
 /// and sorted ([`parse_conversations`]), published to
 /// [`Agent::watch_conversations`]. A refused push changes nothing.
-fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<ConversationList>>>>) -> HostFn {
+fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>) -> HostFn {
     json_host_fn(move |json: String| {
         let list = list.clone();
         async move {
-            list.send_replace(Some(Arc::new(parse_conversations(&json)?)));
+            let rows = parse_conversations(&json)?;
+            list.send_replace(Some(Arc::new(rows)));
             Ok("{}".to_string())
         }
     })
@@ -6908,17 +6905,13 @@ const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"]
 /// with its title and text, which the runtime posts as a notification. `conversationId` must be in
 /// the conversation list last pushed (`ui_conversations`). Only these checked values are stored,
 /// and the card's text is Rust's (F5: no free runtime text reaches it, the label cleaned).
-/// A full list leaves conversations out: `conversationId` may then be one the storage at
-/// `harness_db` holds.
 fn run_failed_fn(
     policy: Arc<PolicyStore>,
-    list: Arc<watch::Sender<Option<Arc<ConversationList>>>>,
-    harness_db: PathBuf,
+    list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let policy = policy.clone();
         let list = list.clone();
-        let harness_db = harness_db.clone();
         async move {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad run_failed arguments: {e}"))?;
@@ -6926,10 +6919,11 @@ fn run_failed_fn(
                 .as_str()
                 .filter(|id| valid_conversation_id(id))
                 .ok_or("BadHandle: run_failed needs a decimal conversationId")?;
-            let (listed, full) = list.borrow().as_ref().map_or((false, false), |l| {
-                (l.rows.iter().any(|r| r.id == conversation), l.full)
-            });
-            if !(listed || full && stored_conversation(&harness_db, conversation)) {
+            let listed = list
+                .borrow()
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|r| r.id == conversation));
+            if !listed {
                 return Err("NotFound: run_failed names an unlisted conversation".to_string());
             }
             let task = v["taskId"]
@@ -6972,29 +6966,6 @@ fn run_failed_fn(
             Ok(json!({"title": title, "text": text}).to_string())
         }
     })
-}
-
-/// Whether the Durable storage at `db` holds `id` as a conversation of the user's own: not
-/// root, and owned by no other. The table is Pi Durable's (`dist/storage/sqlite/migrations.js`).
-fn stored_conversation(db: &Path, id: &str) -> bool {
-    let read = || -> rusqlite::Result<bool> {
-        let c = rusqlite::Connection::open_with_flags(
-            db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        c.execute_batch("PRAGMA trusted_schema=OFF")?;
-        c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = CAST(?1 AS INTEGER) \
-             AND owner_conversation_id IS NULL AND owner_task_id IS NULL)",
-            [id],
-            |row| row.get(0),
-        )
-    };
-    visible_conversation_id(id)
-        && read().unwrap_or_else(|e| {
-            log::warn!("looking up a conversation: {e}");
-            false
-        })
 }
 
 /// Host function `ext_faulted` `{extension, taskId}` -> `{}` (plan 2a P20; spec §7.10 step

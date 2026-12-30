@@ -11,7 +11,9 @@ tags: [limits, core, runtime-js, ui]
 ---
 # Page the conversation list
 
-The conversation list is one Pi Durable session document, held in memory and pushed to the app whole (pid-9yue). No row is dropped, and it holds up to 15 MiB of rows (runtime-js/src/core/conversation-meta/index.ts MAX_LIST_BYTES, under the store's 16 MiB value limit), so it does not fully meet owner decision 40. Page it, or keep rows in a table, when the numbers ask for it. The ceiling also shows in the software architect's review of pid-9yue.
+The conversation list is one Pi Durable session document, held in memory and pushed to the app whole (pid-9yue). No row is dropped, and it holds up to 15 MiB of rows (runtime-js/src/core/conversation-meta/index.ts MAX_LIST_BYTES), so it does not fully meet owner decision 40. At that ceiling a new chat is refused with "The chat list is full, so a new chat can't be started."
+
+Resource the ceiling protects: the store's limit on one value, 16 MiB (MAX_VALUE_LENGTH, core/pidroid-core/src/storage). A checkpoint of the list document is one value, so a list past it could not be saved at all. The 1 MiB under it is for what existing rows gain (a rename, a first title, a folder). Lifting the ceiling means the list no longer being one value. Page it, or keep rows in a table, when the numbers ask for it. The ceiling also shows in the software architect's review of pid-9yue.
 
 Measured on a desktop at 10,000 rows (2026-12-29, short titles, 1.09 MB of rows):
 - commit of a rename (a touch with the list write), in-process release build: median 77 ms, max 149 ms over 80;
@@ -29,4 +31,4 @@ The list's memory and write cost do not grow with every row, or the measured num
 
 **2026-12-29T18:00:00Z**
 
-Paging the list must keep the boot scan (runtime-js/src/core/conversation-meta/recover.ts) bringing back the conversations a full list left out: it runs today and skips them only for want of room. Add a test that fills the list to MAX_LIST_BYTES, creates a conversation that gets no row, and checks it is listed after the change to paging. The measured timings are above.
+Paging the list must keep the boot scan (runtime-js/src/core/conversation-meta/recover.ts) bringing back the conversations that have no row: it runs today and skips them only for want of room. Lifting the ceiling also removes the refusal (`ChatListFull` in conversation-meta, `AppError::ChatListFull`). The measured timings are above.

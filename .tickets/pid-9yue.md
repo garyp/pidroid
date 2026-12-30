@@ -26,4 +26,4 @@ Release notes for 2.6.0: conversations that the old 500-conversation cap dropped
 
 **2026-12-29T16:19:30Z**
 
-Done: the window moves both ways and a search jump reaches any match (closes pid-zqbb); Show all reads a cut message whole; the list keeps every row. The list part does not fully meet decision 40: it is still held and pushed whole, with a ceiling of 15 MiB of rows (the store's 16 MiB value limit, lower than the 32 MiB message the design assumed). Keep with reason, measured; paging is pid-6sst.
+Done: the window moves both ways and a search jump reaches any match (closes pid-zqbb); Show all reads a cut message whole; the list keeps every row. The list part does not fully meet decision 40: it is still held and pushed whole, with a ceiling of 15 MiB of rows (the store's 16 MiB value limit, lower than the 32 MiB message the design assumed), and a new chat is refused there. Keep with reason, measured; paging is pid-6sst.

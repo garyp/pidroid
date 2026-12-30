@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -530308920;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2133293060;
 
 // Section: executor
 
@@ -4238,42 +4238,6 @@ fn wire__crate__ui__api__watch_conversations_impl(
         },
     )
 }
-fn wire__crate__ui__api__watch_conversations_full_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "watch_conversations_full",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_sink =
-                <StreamSink<bool, flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(
-                    &mut deserializer,
-                );
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, crate::ui::api::UiError>((move || {
-                    let output_ok = crate::ui::api::watch_conversations_full(api_sink)?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
 fn wire__crate__ui__api__watch_extensions_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -4680,14 +4644,6 @@ impl SseDecode for flutter_rust_bridge::for_generated::anyhow::Error {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <String>::sse_decode(deserializer);
         return flutter_rust_bridge::for_generated::anyhow::anyhow!("{}", inner);
-    }
-}
-
-impl SseDecode for StreamSink<bool, flutter_rust_bridge::for_generated::SseCodec> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <String>::sse_decode(deserializer);
-        return StreamSink::deserialize(inner);
     }
 }
 
@@ -8212,20 +8168,17 @@ fn pde_ffi_dispatcher_primary_impl(
         113 => wire__crate__ui__api__update_skill_from_git_impl(port, ptr, rust_vec_len, data_len),
         114 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
         115 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        116 => {
-            wire__crate__ui__api__watch_conversations_full_impl(port, ptr, rust_vec_len, data_len)
-        }
-        117 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        126 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
-        127 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__ui__api__watch_run_notices_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        126 => wire__crate__ui__api__watch_ui_slots_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10958,13 +10911,6 @@ impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(format!("{:?}", self), serializer);
-    }
-}
-
-impl SseEncode for StreamSink<bool, flutter_rust_bridge::for_generated::SseCodec> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        unimplemented!("")
     }
 }
 

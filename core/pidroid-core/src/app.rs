@@ -381,6 +381,11 @@ pub enum AppError {
     /// be shown).
     #[error("{0}")]
     Failed(String),
+    /// [`App::new_conversation`] with the conversation list full: nothing is created.
+    #[error(
+        "The chat list is full, so a new chat can't be started. Your existing chats still work."
+    )]
+    ChatListFull,
     /// The model a conversation (or, with `default`, a new conversation from the stored default)
     /// would run on cannot be used, for `reason` (spec "No silent fallback"): refused by
     /// [`App::new_conversation`], and before a conversation's input is admitted. The user picks

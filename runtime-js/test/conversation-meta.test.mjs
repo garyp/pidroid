@@ -91,29 +91,51 @@ test("rows_registered_and_touched", async () => {
   await assert.rejects(setMeta(tx, "101", { title: "\u200B" }), /invalid:/);
 });
 
-test("a_full_list_drops_no_row_and_adds_none", async () => {
+test("a_full_list_drops_no_row_and_refuses_a_new_conversation", async () => {
+  const ctx = m.BACKGROUND_CONTEXT;
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m", contextWindow: 1_000_000 }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry: m.createRegistry(), conversationCreated }, ctx);
+  const open = () =>
+    harness.createConversation({ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } }, ctx);
+  const first = await open();
+  const entries = async c => (await c.entries({ order: "ascending" }, 10, undefined, ctx)).items;
   // Rows with long titles, to the storage ceiling.
-  const row = i => ({ id: String(100 + i), title: "é".repeat(100), createdMs: i, updatedMs: i, pinned: false });
-  const items = [];
-  let bytes = 2;
-  for (let i = 0; bytes < MAX_LIST_BYTES - 1000; i++) {
-    items.push(row(i));
-    bytes += Buffer.byteLength(JSON.stringify(items[i])) + 1;
-  }
-  assert.ok(!listFull(items.slice(0, 10)));
-  const doc = { items };
-  const count = items.length;
-  for (let i = 0; i < 20; i++) await conversationCreated(fakeTx(doc), { id: 1_000_000 + i });
-  await setOwnFolder(fakeTx(doc), "2000000", "/workspace/x");
-  await touch(fakeTx(doc), "2000001", "hi");
-  assert.ok(listFull(doc.items));
-  // Rows were added up to the ceiling, none was removed, and the document stays under what storage holds.
-  assert.ok(doc.items.length >= count && doc.items.length < count + 20);
-  assert.equal(doc.items[0].id, "100");
-  assert.ok(Buffer.byteLength(JSON.stringify(doc)) < 16 * 1024 * 1024);
-  // The listed ones still take titles and pins.
-  await touch(fakeTx(doc), "100", "hello", 5_000_000);
-  assert.equal(doc.items[0].updatedMs, 5_000_000);
+  const row = i => ({ id: String(1_000 + i), title: "é".repeat(100), createdMs: i, updatedMs: i, pinned: false });
+  await harness.commit(async tx => {
+    const doc = await tx.doc(m.ConversationsDoc);
+    let bytes = m.jsonBytes(doc.items);
+    const items = [];
+    for (let i = 0; bytes < MAX_LIST_BYTES - 1000; i++) {
+      items.push(row(i));
+      bytes += m.jsonBytes(items[i]) + 1;
+    }
+    for (let i = 0; i < items.length; i += 1000) doc.items.push(...items.slice(i, i + 1000));
+  }, ctx);
+  const rows = async () => (await harness.snapshot(m.ConversationsDoc, ctx)).items;
+  const before = await rows();
+  assert.ok(listFull(before));
+  assert.ok(!listFull(before.slice(0, 10)));
+
+  await assert.rejects(open(), /ChatListFull: /);
+  // A fork too, and one a tool creates for no task.
+  faux.setResponses([m.fauxAssistantMessage("ok")]);
+  await (await first.submit({ type: "input", content: "still works" }, ctx)).wait(ctx);
+  const at = (await entries(first))[0].id;
+  await assert.rejects(first.fork(at, { ownership: { kind: "ownerless" } }, ctx), /ChatListFull: /);
+  await assert.rejects(harness.commit(tx => tx.createConversation({ ownership: { kind: "ownerless" } }), ctx), /ChatListFull: /);
+  // Nothing was stored, listed or removed.
+  const after = await rows();
+  assert.equal(after.length, before.length);
+  assert.equal(after[0].id, String(first.id));
+  const stored = await harness.commit(async tx => (await tx.scanConversations({}, 10)).items.map(r => r.id), ctx);
+  assert.deepEqual(stored, [first.id]);
+  // The listed ones still take titles and times.
+  await harness.commit(tx => touch(tx, String(first.id), "hello", 5_000_000_000_000), ctx);
+  assert.equal((await rows())[0].updatedMs, 5_000_000_000_000);
+  assert.ok(m.jsonBytes(await rows()) < 16 * 1024 * 1024);
+  await harness.close(ctx);
 });
 
 test("recovery_lists_conversations_without_a_row", async () => {

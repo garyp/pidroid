@@ -648,11 +648,13 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // Every visible conversation is a created one: when no listed row resolves (a fresh data dir, rows lost), a new
     // one is created (its commit makes the list document) and shown; while the default model is unavailable, none is,
     // and nothing is shown until the user picks a model and creates one.
+    // A full list takes no new conversation: with no listed row resolving, nothing is shown.
+    const mayCreate = defaultAvailable && !listFull(before?.items ?? []);
     const selected =
       (await listed(cfg.conversationId)) ??
       (await listed(newest(before))) ??
-      (defaultAvailable ? await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT) : undefined);
-    if (!selected && defaultAvailable) throw new Error("the new conversation is gone");
+      (mayCreate ? await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT) : undefined);
+    if (!selected && mayCreate) throw new Error("the new conversation is gone");
     // The list document exists once a conversation is created; without one, made empty so the list can be watched.
     if (!selected) await h.commit(async tx => void (await tx.doc(ConversationsDoc)), BACKGROUND_CONTEXT);
     await watchConversations(h);
@@ -716,8 +718,8 @@ function conversationIdOf(id: string): ConversationId {
 }
 
 /**
- * Listed conversation `id` (default: the one the feed shows); with the list full, any conversation of one's own.
- * Throws `NotFound: …` for another (root and task-owned conversations always are), `BadHandle: …` for a malformed id.
+ * Listed conversation `id` (default: the one the feed shows). Throws `NotFound: …` for another (root and task-owned
+ * conversations are never listed), `BadHandle: …` for a malformed id.
  */
 async function conversationFor(id?: string): Promise<Conversation> {
   const { harness } = booted();
@@ -730,10 +732,7 @@ async function conversationFor(id?: string): Promise<Conversation> {
   if (cid === ROOT_CONVERSATION_ID) throw new Error(`NotFound: no conversation ${JSON.stringify(id)}`);
   const list = await harness.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
   const listed = list?.items.some(it => it.id === String(cid)) === true;
-  // A full list leaves new conversations without a row: one of one's own is reachable by its id all the same.
-  const reachable =
-    listed || (listFull(list?.items ?? []) && (await harness.commit(tx => tx.conversation(cid), BACKGROUND_CONTEXT))?.owner === undefined);
-  const conversation = reachable ? await harness.conversation(cid, BACKGROUND_CONTEXT) : undefined;
+  const conversation = listed ? await harness.conversation(cid, BACKGROUND_CONTEXT) : undefined;
   if (!conversation) throw new Error(`NotFound: no conversation ${JSON.stringify(id)}`);
   return conversation;
 }

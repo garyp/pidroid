@@ -41,8 +41,8 @@ use crate::ui::api::types::{
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
-    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, ConversationList,
-    UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
+    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, UiPush, EARLIER_PAGE,
+    MAX_TITLE_BYTES,
 };
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
@@ -539,8 +539,6 @@ pub(crate) struct ConvFeed {
     conversation: watch::Sender<Arc<UiConversation>>,
     live: watch::Sender<Arc<UiLive>>,
     conversations: watch::Sender<Arc<Vec<UiConversationMeta>>>,
-    /// The list has no room for another row: new conversations are not listed.
-    conversations_full: watch::Sender<bool>,
     /// The generation of the newest [`ConvFeed::forward`]: only its task may reset `live`.
     generation: AtomicU64,
 }
@@ -609,7 +607,6 @@ impl Default for ConvFeed {
             conversation: watch::Sender::new(Arc::new(UiConversation::default())),
             live: watch::Sender::new(Arc::new(UiLive::default())),
             conversations: watch::Sender::new(Arc::new(Vec::new())),
-            conversations_full: watch::Sender::new(false),
             generation: AtomicU64::new(0),
         }
     }
@@ -673,7 +670,7 @@ impl ConvFeed {
     /// or dropped. The list stays when the agent is gone.
     pub(crate) fn forward_list(
         self: &Arc<Self>,
-        mut rx: watch::Receiver<Option<Arc<ConversationList>>>,
+        mut rx: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
         mut run_inputs: watch::Receiver<u64>,
         policy_db: std::path::PathBuf,
     ) {
@@ -683,9 +680,7 @@ impl ConvFeed {
             let mut reported: Vec<UiConversationMeta> = feed.conversations.borrow().to_vec();
             loop {
                 if let Some(list) = rx.borrow_and_update().clone() {
-                    reported = list.rows.clone();
-                    feed.conversations_full
-                        .send_if_modified(|full| std::mem::replace(full, list.full) != list.full);
+                    reported = list.to_vec();
                 }
                 run_inputs.borrow_and_update();
                 let waiting = crate::ui_runs::read_waiting_conversations(&policy_db)
@@ -860,6 +855,17 @@ fn not_a_folder(
     }
 }
 
+/// A runtime `ChatListFull: …` as [`AppError::ChatListFull`] (Rust's text, not the runtime's);
+/// anything else as `other` has it.
+fn chat_list_full(e: AgentError, other: impl FnOnce(AgentError) -> AppError) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("ChatListFull:") => {
+            AppError::ChatListFull
+        }
+        e => other(e),
+    }
+}
+
 /// [`not_found`], and a runtime `UnknownModel: …` as `unknown model <model_id>` (the id Rust
 /// checked, not the runtime's text).
 fn unknown_model(e: AgentError, model_id: &str) -> AppError {
@@ -889,12 +895,6 @@ impl App {
         self.feed.conversations.subscribe()
     }
 
-    /// Whether the conversation list has no room for another row ([`App::watch_conversations`]
-    /// keeps every row it has; a new conversation is not listed).
-    pub fn watch_conversations_full(&self) -> watch::Receiver<bool> {
-        self.feed.conversations_full.subscribe()
-    }
-
     /// The conversation of the latest accepted push (`None` before the first).
     pub fn selected_conversation(&self) -> Option<String> {
         self.feed.lock().shown.clone()
@@ -906,6 +906,7 @@ impl App {
     /// Rust refuses (as [`App::configure_conversation`]). [`AppError::ModelUnavailable`] (spec
     /// "No silent fallback"; `default` without `agent`), creating nothing: no default stored,
     /// a provider that is gone or has no key, or a model pi-ai does not list.
+    /// [`AppError::ChatListFull`], creating nothing, when the conversation list is full.
     pub async fn new_conversation(&self, agent: Option<AgentChoice>) -> Result<String, AppError> {
         self.new_conversation_in(agent, None).await
     }
@@ -930,9 +931,12 @@ impl App {
             self.running(&slot)?
                 .create_conversation_in(agent.as_ref(), folder.as_deref())
                 .await
-                .map_err(|e| match folder.as_deref() {
-                    Some(f) => not_a_folder(e, f, |e| model_unavailable(e, agent.is_none())),
-                    None => model_unavailable(e, agent.is_none()),
+                .map_err(|e| {
+                    let other = |e| chat_list_full(e, |e| model_unavailable(e, agent.is_none()));
+                    match folder.as_deref() {
+                        Some(f) => not_a_folder(e, f, other),
+                        None => other(e),
+                    }
                 })?
         };
         self.open_conversation(&id).await?;
@@ -3700,6 +3704,21 @@ mod tests {
         }
         assert!(custom_answer(&tap(7.into())).is_err());
         assert!(custom_answer(&tap("x".repeat(MAX_UI_MESSAGE).into())).is_err());
+    }
+
+    /// The runtime's full-list refusal is told in Rust's words; anything else is left to the
+    /// other mapping.
+    #[test]
+    fn a_full_chat_list_is_said_in_plain_words() {
+        let js = |m: &str| AgentError::Runtime(RuntimeError::Js(m.into()));
+        let e = chat_list_full(js("Error: ChatListFull: no more rows"), AppError::from);
+        assert!(matches!(e, AppError::ChatListFull), "{e:?}");
+        assert_eq!(
+            e.user_message(),
+            "The chat list is full, so a new chat can't be started. Your existing chats still work."
+        );
+        let e = chat_list_full(js("Error: other"), AppError::from);
+        assert!(matches!(e, AppError::Agent(_)), "{e:?}");
     }
 
     /// A custom provider and an extension provider are badged in the picker, whatever name the

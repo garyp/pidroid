@@ -1759,7 +1759,7 @@ async fn export_restores(fixture: &str, prompts: &[&str]) {
     .clone()
     .unwrap();
     let mut firsts = vec![];
-    for c in conversations.rows.iter() {
+    for c in conversations.iter() {
         let t = agent.transcript_of(Some(&c.id)).await.unwrap();
         firsts.extend(t.into_iter().next());
     }

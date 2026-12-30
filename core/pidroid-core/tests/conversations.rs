@@ -896,27 +896,6 @@ async fn conversations_without_a_row_come_back() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// With the list full, a new conversation has no row but opens by its id, and the UI is told.
-#[tokio::test]
-async fn a_full_list_is_said_and_keeps_its_rows() {
-    let server = server(script(HELLO)).await;
-    let dir = tempfile::tempdir().unwrap();
-    let app = running(dir.path(), &server, None).await;
-    let mut full = app.watch_conversations_full();
-    assert!(!*full.borrow());
-    let push = json!({"items": [{"id": FIRST, "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false}], "full": true});
-    app.with_agent(async |a| {
-        a.debug_host_call("ui_conversations", Message::json(push.to_string()))
-            .await
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    within("full", full.wait_for(|f| *f)).await.unwrap();
-    assert_eq!(app.watch_conversations().borrow().len(), 1);
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
 /// Task 0: when no conversation is listed, boot creates one and shows it, never root.
 #[tokio::test]
 async fn last_conversation_replaced() {

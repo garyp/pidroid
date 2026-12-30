@@ -293,11 +293,6 @@ class FakeGateway implements Gateway {
     ),
   );
 
-  final fullController = StreamController<bool>.broadcast(sync: true);
-
-  @override
-  Stream<bool> conversationsFull() => fullController.stream;
-
   @override
   Future<bool> showEntry(String conversationId, String entryId) =>
       _call('showEntry($conversationId, $entryId)', nextShowEntry);

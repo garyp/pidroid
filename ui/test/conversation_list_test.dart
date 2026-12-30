@@ -64,23 +64,6 @@ Future<void> openChats(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('a_full_list_says_so', (tester) async {
-    final gateway = FakeGateway();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ConversationListPage(
-          gateway: gateway,
-          conversations: ValueNotifier(const []),
-          shownId: null,
-        ),
-      ),
-    );
-    expect(find.text(chatListFull), findsNothing);
-    gateway.fullController.add(true);
-    await tester.pumpAndSettle();
-    expect(find.text(chatListFull), findsOneWidget);
-  });
-
   testWidgets('list_shows_whole_titles_and_searches_them', (tester) async {
     final gateway = FakeGateway();
     const long =

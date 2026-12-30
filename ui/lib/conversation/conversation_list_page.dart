@@ -17,37 +17,6 @@ List<UiConversationMeta> orderedConversations(List<UiConversationMeta> rows) =>
           if (r.pinned == pinned) r,
     ];
 
-/// Said while the list has no room for another row.
-const chatListFull =
-    'The chat list is full. New chats open and keep their messages, but '
-    "aren't added to the list.";
-
-/// [chatListFull] while [gateway] says the list is full.
-class ChatListFullLine extends StatefulWidget {
-  const ChatListFullLine({super.key, required this.gateway});
-
-  final Gateway gateway;
-
-  @override
-  State<ChatListFullLine> createState() => _ChatListFullLineState();
-}
-
-class _ChatListFullLineState extends State<ChatListFullLine> {
-  late final _full = widget.gateway.conversationsFull();
-
-  @override
-  Widget build(BuildContext context) => StreamBuilder<bool>(
-    stream: _full,
-    initialData: false,
-    builder: (context, snapshot) => snapshot.data ?? false
-        ? const Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text(chatListFull),
-          )
-        : const SizedBox.shrink(),
-  );
-}
-
 /// What [ConversationListPage] pops with: the conversation to show, or a new one (`id` null),
 /// and the message to show it at, for one found by its text (`entryId`).
 typedef ConversationChoice = ({String? id, String? entryId});
@@ -114,7 +83,6 @@ class _ConversationListPageState extends State<ConversationListPage> {
                 },
               ),
             ),
-            ChatListFullLine(gateway: widget.gateway),
             Expanded(
               child: ListenableBuilder(
                 listenable: Listenable.merge([widget.conversations, _search]),

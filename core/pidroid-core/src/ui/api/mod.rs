@@ -173,6 +173,7 @@ impl From<AppError> for UiError {
             | AppError::Agent(AgentError::Templates(TemplatesError::NotFound(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
+            | AppError::ChatListFull
             | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. }))
             | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_)))
             | AppError::Agent(AgentError::CannotWait(_)) => "limit",
@@ -457,12 +458,6 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
     spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
 }
 
-/// Whether the conversation list has no room for another row, then each change.
-pub fn watch_conversations_full(sink: StreamSink<bool>) -> Result<(), UiError> {
-    let rx = attached()?.app.watch_conversations_full();
-    spawn_pump(rx, move |full| sink.add(full).is_ok())
-}
-
 /// Creates a conversation on `agent` (a pick from the required picker; not stored as the
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
@@ -470,6 +465,7 @@ pub fn watch_conversations_full(sink: StreamSink<bool>) -> Result<(), UiError> {
 /// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
 /// its working directory (`None`: one of its own, `/workspace/conversations/<date>-<id>`);
 /// `invalid` for one that is not a folder in `/workspace`, `/files` or a shared folder.
+/// `limit` (nothing created): the conversation list is full.
 pub async fn new_conversation(
     agent: Option<UiAgentChoice>,
     folder: Option<String>,

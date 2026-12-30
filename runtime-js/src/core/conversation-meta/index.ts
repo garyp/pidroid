@@ -15,8 +15,8 @@
 //   `ui-feed.ts` does for the transcript.
 //
 // The list is one document and one push, so it holds what storage can hold in one value ({@link MAX_LIST_BYTES}). No
-// row is ever dropped: at that ceiling a new conversation gets no row, stays reachable by its id, and the push says the
-// list is full. `recover.ts` lists conversations that have no row.
+// row is ever dropped: at that ceiling a new conversation of one's own is refused (`conversationCreated` fails its
+// commit), so none exists unlisted. `recover.ts` lists conversations that have no row.
 //
 // Custom: Durable's `ConversationRecord` has no title or other metadata (`dist/types.d.ts`), so the list is our own
 // document. Titles are the first line of the first user text (1d-R4); Rust strips card-unsafe characters again and
@@ -158,13 +158,16 @@ function addRow(items: ConversationMeta[], id: string, now: number): Conversatio
 
 /**
  * `HarnessOptions.conversationCreated`: lists every conversation the Harness creates or forks, except task-owned
- * (subagent) ones and root (never created by PiDroid; skipped all the same). Writes only the session document
+ * (subagent) ones and root (never created by PiDroid; skipped all the same). With the list full it throws
+ * `ChatListFull: …`, which fails the creating commit: nothing is created. Writes only the session document
  * (table reads would throw `ReadAfterWrite`).
  */
 export async function conversationCreated(tx: Tx, record: ConversationRecord): Promise<void> {
   if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) return;
   const doc = await tx.doc(ConversationsDoc);
-  addRow(doc.items as ConversationMeta[], String(record.id), Date.now());
+  if (!addRow(doc.items as ConversationMeta[], String(record.id), Date.now())) {
+    throw new Error("ChatListFull: the conversation list holds no more rows");
+  }
 }
 
 /** In the commit that creates conversation `id`: records its own `folder`. */
@@ -223,7 +226,7 @@ async function push(list: Readonly<Conversations>): Promise<void> {
       updatedMs: it.updatedMs,
       pinned: it.pinned,
     }));
-    await hostCall("ui_conversations", { items, full: listFull(list.items) });
+    await hostCall("ui_conversations", { items });
   } catch {
     // Rust refused, or the runtime is closing: the next change pushes again.
   }

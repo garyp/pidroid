@@ -27,10 +27,6 @@ abstract interface class Gateway {
   /// Titles are untrusted plain text: show them on one line, never as Markdown.
   Stream<List<UiConversationMeta>> conversations();
 
-  /// Whether [conversations] has no room for another row, then each change: a new conversation
-  /// then has none.
-  Stream<bool> conversationsFull();
-
   /// Creates a conversation on [agent] (a pick; not stored as the default), else on the
   /// stored default, in [folder] (else one of its own), and opens it; returns its id. Throws
   /// [UiError] (`model_unavailable`: no default yet, its provider removed or without a key, or

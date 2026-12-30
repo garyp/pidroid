@@ -63,10 +63,6 @@ Stream<UiRunNotice> watchRunNotices() =>
 Stream<List<UiConversationMeta>> watchConversations() =>
     RustLib.instance.api.crateUiApiWatchConversations();
 
-/// Whether the conversation list has no room for another row, then each change.
-Stream<bool> watchConversationsFull() =>
-    RustLib.instance.api.crateUiApiWatchConversationsFull();
-
 /// Creates a conversation on `agent` (a pick from the required picker; not stored as the
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
@@ -74,6 +70,7 @@ Stream<bool> watchConversationsFull() =>
 /// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
 /// its working directory (`None`: one of its own, `/workspace/conversations/<date>-<id>`);
 /// `invalid` for one that is not a folder in `/workspace`, `/files` or a shared folder.
+/// `limit` (nothing created): the conversation list is full.
 Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
     RustLib.instance.api.crateUiApiNewConversation(
       agent: agent,

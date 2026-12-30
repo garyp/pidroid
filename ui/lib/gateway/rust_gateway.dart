@@ -25,9 +25,6 @@ class RustGateway implements Gateway {
   Stream<List<UiConversationMeta>> conversations() => api.watchConversations();
 
   @override
-  Stream<bool> conversationsFull() => api.watchConversationsFull();
-
-  @override
   Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
       api.newConversation(agent: agent, folder: folder);
 
