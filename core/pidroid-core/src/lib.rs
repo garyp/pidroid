@@ -34,6 +34,7 @@ frb_hidden! {
     pub mod agent;
     pub mod anytype;
     pub mod app;
+    pub mod awake;
     mod asks;
     pub mod backup;
     pub mod broker;

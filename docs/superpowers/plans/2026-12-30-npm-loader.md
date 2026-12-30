@@ -450,9 +450,9 @@ While held, the plan is computed as if `WakeState.active`, so the service and wa
 suspended, and the awake cap still applies. The waker task applies a plan on every change of the count. `App` owns
 one and passes it to the agent; the retest pass holds one around a rebuild.
 
-- [ ] **Step 1: failing tests** in `tests/app.rs` with `RecordingPlatform`: an idle app applies `service: true` on
+- [x] **Step 1: failing tests** in `tests/app.rs` with `RecordingPlatform`: an idle app applies `service: true` on
   `hold`, `OFF` on drop; a held app with no UI is not suspended; `Stop` (paused) still wins.
-- [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Waker: core work can hold
+- [x] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Waker: core work can hold
   the service`.
 
 ### Task 11: Install: download, build, test, place

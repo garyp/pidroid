@@ -59,6 +59,7 @@ use futures::FutureExt;
 
 use crate::anytype::{trusted_certs, AnytypeHook, AnytypeLink, AnytypeServer};
 use crate::app::{provider_check, UnavailableReason};
+use crate::awake::AwakeHolds;
 use crate::broker::capability::Defaults;
 use crate::broker::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Clock, Deliver, GrantAdmin,
@@ -453,6 +454,8 @@ pub struct AgentConfig {
     /// The package store, opened by the first agent start of this configuration and its clones: a process opens a
     /// store once.
     pub packages: Arc<std::sync::OnceLock<Arc<PackageStore>>>,
+    /// The holds that keep the app awake for core work ([`crate::awake`]).
+    pub awake: AwakeHolds,
     /// Where codemode scripts run ([`crate::codemode`]): each in a fresh child process; default
     /// a `pidroid-codemode` child from next to the current executable
     /// ([`ChildSpawner::beside_current_exe`]). Android passes its isolated `CodemodeService`.
@@ -601,6 +604,7 @@ impl AgentConfig {
             shared: None,
             converter: Arc::new(ChildRunner::beside_current_exe()),
             packages: Arc::default(),
+            awake: AwakeHolds::default(),
             codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
             sandbox: Arc::new(ProcessSandbox::new(Arc::new(
                 DesktopSpawner::beside_current_exe(),
@@ -991,6 +995,7 @@ struct Settings {
     code_refused: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
+    awake: AwakeHolds,
     converter: Arc<dyn Converter>,
     /// Starts the codemode children of every runtime's `codemode_*` host functions.
     codemode_spawner: Arc<dyn CodemodeSpawner>,
@@ -2074,6 +2079,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             debug_mcp_off: false,
             shared: cfg.shared,
+            awake: cfg.awake.clone(),
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
             #[cfg(feature = "test-hooks")]
@@ -6484,6 +6490,9 @@ async fn retest(
             }
             e => NotPassed::Unavailable(format!("its files could not be read ({e})")),
         })?;
+    // Held while a version with packages is built again: an update or a restore left it without a build.
+    let _awake =
+        (v.bundled && !settings.extensions.builds().current(v)).then(|| settings.awake.hold());
     let (report, build) = if v.bundled {
         match run_built_tests(settings, v, snap).await {
             Ok((report, build)) => (report, build),

@@ -1439,3 +1439,42 @@ async fn pending_what_and_details() {
         a.abort();
     }
 }
+
+/// An app held awake by core work does not close the agent for waiting on the user; it does once the
+/// hold is dropped.
+#[tokio::test]
+async fn a_held_app_is_not_suspended() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let cfg = fetcher_config(dir.path(), &model, &pages);
+    let holds = cfg.awake.clone();
+    let hold = holds.hold();
+    let (app, _platform) = fetcher_app(cfg);
+    app_submit_parks_on_card(&app).await;
+    within("idle", async {
+        loop {
+            let wake = app
+                .with_agent(async |a| *a.wake_state().borrow())
+                .await
+                .unwrap();
+            if wake.waiting_on_user {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Time for any close to have happened.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!app.debug_suspended());
+    assert!(app.last_plan().unwrap().service);
+    drop(hold);
+    within("suspended", async {
+        while !app.debug_suspended() || app.last_plan().is_none_or(|p| p.service) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
