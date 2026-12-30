@@ -4140,7 +4140,7 @@ describe("$name", () => {
       if (filled.exitCode != 0) throw StateError('fallocate: ${filled.stderr}');
       await git('add', {'filepath': 'second.bin'});
       final said = toolOutput('git');
-      if (!said.contains("your phone's storage is full")) {
+      if (!said.contains("Your phone's storage is full.")) {
         throw StateError('storage was not full: $said');
       }
     } finally {

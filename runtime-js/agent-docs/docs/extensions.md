@@ -216,7 +216,7 @@ try {
 
 `resolvePath(path, cwd)` resolves `path` as written: a relative path is taken from `cwd`, and `.` and `..` are resolved. That is the file the `write` tool creates or replaces; `read` and `edit` also try other spellings of a name that names no file (Unicode spaces, decomposed accents, curly apostrophes), which `resolvePath` does not. It reads nothing, so computed `permissions` can use it.
 
-`envFs(env, context)` returns `{ promises }` with `open`, `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, ...). Where it differs from Node:
+`envFs(env, context)` returns `{ promises }` with `open`, `readFile(path, "utf8"?)`, `writeFile`, `unlink`, `readdir` (names), `mkdir` (one directory, not its missing parents), `rmdir` (an empty one), `stat`, `lstat`, `readlink`, `symlink` and `chmod`, named as in Node's `fs.promises`. Errors carry a POSIX `code` (`ENOENT`, `EEXIST`, `ENOTEMPTY`, `ENOTDIR`, `EISDIR`, `EACCES`, `ENOSPC`, ...). Where it differs from Node:
 
 - `writeFile` and `symlink` create missing parent folders.
 - `open(path, flags)` takes `"r"` (the default), `"r+"`, `"w"`, `"wx"` or `"a"`, and gives a `FileHandle` with `read(buffer, offset, length, position)`, `write(buffer, offset, length, position)`, `stat()` and `close()`. The rest of Node's `FileHandle` is not there. `"r+"` needs both the read and the write permission.
@@ -249,7 +249,7 @@ try {
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
-A write that finds storage full fails with code `unknown`, and the message ends with `your phone's storage is full`, from `api.env` and `envFs` alike. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. Match that ending to tell a full disk from other failures.
+A write that finds storage full fails with code `ENOSPC` from `envFs`, and with code `unknown` from `api.env`, which has no code for it. From both, the message ends with `your phone's storage is full`. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. From 2.6.0, `code === "ENOSPC"` is the test for a full disk on `envFs`; the ending of the message stays for extensions written before then. `api.env` has no code for it, so there the ending is still what tells a full disk from other failures.
 
 Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
 

@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
 import { installNativeBytes } from "./native-bytes.mjs";
+import { encode } from "../src/boundary.ts";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 import { vfsHostOver } from "./fixtures/fake-vfs-host.mjs";
 
@@ -120,6 +121,21 @@ test("isomorphic_git_init_add_commit_log", async () => {
   ]);
   // The repository is real: Node's git reads the same files.
   assert.ok(fs.existsSync(`${root}/.git/HEAD`));
+});
+
+test("a_full_disk_is_ENOSPC_with_a_plain_message", async () => {
+  const damaged = "/shared/t/a: it may be damaged, its new content is in /workspace/recovered/a. /shared/t/a: your phone's storage is full";
+  let message;
+  useHost({ vfs_write: async () => encode({ ok: false, error: { code: "unknown", message } }) });
+  const f = envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT).promises;
+  for (const [from, to] of [
+    ["/files/a: PiDroid keeps 128 MB free for its own data: your phone's storage is full", "Your phone's storage is full. Could not write /files/a: your phone's storage is full"],
+    [damaged, `Your phone's storage is full. ${damaged}`],
+  ]) {
+    message = from;
+    await assert.rejects(f.writeFile("/files/a", "b"), { code: "ENOSPC", message: to });
+  }
+  useHost({});
 });
 
 test("isomorphic_git_round_trip_over_vfs_execution_env", async () => {

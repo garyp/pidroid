@@ -252,9 +252,28 @@ function failing(dir, n, fail, names = ["writeFile", "remove"]) {
     if (p.startsWith(`${dir}/`) && !p.startsWith(`${dir}/.git/`) && left-- === 0) fail();
   }, names);
 }
-const full = () => {
-  throw new Error("your phone's storage is full");
+/** As the file system refuses a write that would take of PiDroid's reserve. */
+const full = (message = "/workspace/r/.git/tmp_file_x: PiDroid keeps 128 MB free for its own data: your phone's storage is full") => {
+  throw Object.assign(new Error(message), { code: "unknown" });
 };
+const FULL = "Your phone's storage is full. Free up some space, then run the same command again.";
+
+test("what_a_full_disk_says_is_said_once_and_only_of_a_full_disk", async () => {
+  const dir = repo({ a: "one" });
+  branch(dir, "next", { a: "two" });
+  await tick();
+  // A shared file that may be damaged, as `env` and as `envFs` say it: where its content is stays in what is said.
+  const cause = "/shared/t/a: it may be damaged, its new content is in /workspace/recovered/a. /shared/t/a: your phone's storage is full";
+  for (const [code, message] of [["unknown", cause], ["ENOSPC", `Your phone's storage is full. ${cause}`]]) {
+    const at = twin(dir);
+    const r = await run("checkout", at, { ref: "next" }, { on: failing(at, 0, () => { throw Object.assign(new Error(message), { code }); }) });
+    assert.equal(r.text, `Your phone's storage is full. ${cause}. Free up some space, then run the same command again.`);
+  }
+  // Text of a server's or a name's that only ends the same way stays as it is.
+  const at = twin(dir);
+  const theirs = "The server refused: your phone's storage is full";
+  assert.equal((await run("checkout", at, { ref: "next" }, { on: failing(at, 0, () => { throw new Error(theirs); }) })).text, theirs);
+});
 
 test("stopped_or_full_then_run_again_finishes", async () => {
   const some = (prefix, n, content) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${prefix}${i}`, content]));
@@ -267,7 +286,7 @@ test("stopped_or_full_then_run_again_finishes", async () => {
     const at = twin(dir);
     const before = state(at);
     const r = await run("checkout", at, { ref: "next" }, { on: failing(at, n, full) });
-    assert.match(r.text, /storage is full$/);
+    assert.equal(r.text, FULL);
     const { files: _, ...rest } = state(at);
     const { files: __, ...had } = before;
     assert.deepEqual(rest, had, "the index and HEAD are the old ones");
@@ -445,7 +464,7 @@ test("pull_moves_the_branch_last", async () => {
   for (const op of ["pull", "fastForward"]) {
     const at = twin(dir);
     const r = await run(op, at, { url, ref: "main" }, { on: failing(at, 1, full) });
-    assert.match(r.text, /storage is full$/);
+    assert.equal(r.text, FULL);
     assert.equal(text(at, "rev-parse", "main").trim(), first);
     assert.equal(await good(op, at, { url, ref: "main" }), null);
     assert.equal(text(at, "rev-parse", "main").trim(), oid);

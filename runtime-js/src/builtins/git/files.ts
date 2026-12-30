@@ -9,9 +9,13 @@ export function must<T>(r: Result<T, FileError>): T {
   return r.value;
 }
 
-/** Whether `e` is a write that found storage full (`extensions.md` documents the message's ending). */
+/**
+ * Whether `e` is a write that found storage full: a file error (`unknown`) or `envFs`'s (`ENOSPC`) with the message's
+ * documented ending (`extensions.md`). The code keeps out text that only ends the same way, such as a server's.
+ */
 export function isStorageFull(e: unknown): boolean {
-  return e instanceof Error && e.message.endsWith("your phone's storage is full");
+  const code = (e as { code?: unknown } | undefined)?.code;
+  return e instanceof Error && (code === "unknown" || code === "ENOSPC") && e.message.endsWith("your phone's storage is full");
 }
 
 /** `bytes` as a person reads it: `1.2 GB`. */

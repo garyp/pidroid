@@ -21,7 +21,7 @@ import { extRequest, fsFolderRequest, netRequest, type Declarations, type Reques
 import { envFs, resolvePath, type NodeFsPromises } from "pidroid:files";
 import { addKeepingSymlinks, addPaths, onlyPath, pathInTree } from "./add.ts";
 import { checkoutNew, type Skipped } from "./checkout.ts";
-import { must, Pages, TooLarge } from "./files.ts";
+import { isStorageFull, must, Pages, TooLarge } from "./files.ts";
 import { compareBytes, emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
 import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, Writes } from "./iso.ts";
@@ -647,6 +647,10 @@ const tool = defineTool({
       return success(op, result, { note, capped: note !== undefined });
     } catch (e) {
       if (signal.aborted) throw e;
+      // Several files at once fail in one error of isomorphic-git's.
+      const full = [e, ...((e as { errors?: unknown[] })?.errors ?? [])].find(isStorageFull) as Error | undefined;
+      // The file that did not fit is often a temporary one, so it is not named.
+      if (full !== undefined) return failure(storageFull(full, "Free up some space, then run the same command again."));
       const why = `${e instanceof Error ? e.message : String(e)}${e instanceof TooLargeForIso ? ` ${refusedFor(op)}` : ""}`;
       return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
     } finally {
@@ -903,8 +907,11 @@ async function commitMerged<T>(
     if (repo.changes !== undefined) repo.changes.conflicts = true;
     await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE, conflicts }, report).catch((why: unknown) => {
       if (!(why instanceof Error) || why instanceof git.Errors.CheckoutConflictError) throw why;
-      // `abortMerge` goes by the index, which still has nothing of the merge. The cause stays last (`isStorageFull`).
-      why.message = `Some files of the ${op} may be written already. To undo them, run the same ${op} again and then abortMerge. ${why.message}`;
+      // `abortMerge` goes by the index, which still has nothing of the merge.
+      const written = `Some files of the ${op} may be written already. To undo them,`;
+      why.message = isStorageFull(why)
+        ? storageFull(why, `${written} free up some space, run the same ${op} again and then abortMerge.`)
+        : `${written} run the same ${op} again and then abortMerge. ${why.message}`;
       throw why;
     });
     throw e;
@@ -948,6 +955,14 @@ const WAITING = "Waiting for another git download";
 const NEEDS_TOKEN =
   "GitHub refused the push. Save a GitHub token with Contents read and write access to this repository in Settings → Secrets " +
   "(save it again if it was saved in an earlier version of PiDroid), then try again.";
+
+/** What a call says when `e` found storage full; `next` is what there is to do. */
+function storageFull(e: Error, next: string): string {
+  // A file in /shared that may be damaged: the message says where its new content is. It goes before `next`, so that
+  // what is said does not end as the error did and is not taken for it again.
+  const damaged = e.message.includes(": it may be damaged,") ? `${e.message.replace(/^Your phone's storage is full\. /, "")}. ` : "";
+  return `Your phone's storage is full. ${damaged}${next}`;
+}
 
 /** The address `options` pushes to or fetches from: `options.url`, else the configured remote's. */
 async function remoteUrl(fs: { promises: NodeFsPromises }, dir: string, options: Record<string, any>): Promise<string | undefined> {

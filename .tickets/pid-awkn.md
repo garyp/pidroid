@@ -1,6 +1,6 @@
 ---
 id: pid-awkn
-status: in_progress
+status: closed
 deps: []
 links: [pid-ruzu, pid-pqqz]
 created: 2026-12-30T07:27:56Z
