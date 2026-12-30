@@ -21,12 +21,22 @@
 //!   (gzip tar); the output is one [`UnpackRecord::File`] per file, each followed by its bytes,
 //!   then [`UnpackRecord::Done`] or [`UnpackRecord::Refused`], then [`COMPLETE`]. It is read
 //!   as it is made, so neither side holds a package.
+//! - **Resolving packages** ([`write_resolve_record`], [`read_resolve_record`]): the input is the
+//!   [`ResolveRecord`]s, up to [`ResolveRecord::End`]; the output is one [`Resolved`] as JSON, then
+//!   [`COMPLETE`] ([`decode_resolved`]).
 
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use pidroid_bundle::{BuildOutput, ChunkReport};
+
+mod resolve;
+
+pub use resolve::{
+    decode_resolved, encode_resolved, read_resolve_record, write_resolve_header,
+    write_resolve_record, ResolveKind, ResolveRecord, Resolved, RESOLVE_MAX_OUTPUT,
+};
 
 /// The last byte of a conversion whose text is all there.
 pub const COMPLETE: u8 = 0xFE;
@@ -215,6 +225,11 @@ pub enum Op {
     },
     /// An npm tarball unpacked into [`UnpackRecord`]s, as it is read. Streamed only.
     Unpack,
+    /// An npm lock made from [`ResolveRecord`]s, or the names it still needs. Streamed only.
+    Resolve {
+        /// As [`Op::Bundle`]'s `memory`.
+        memory: u64,
+    },
 }
 
 impl Op {
@@ -223,6 +238,7 @@ impl Op {
     pub const TRANSPILE: i32 = 3;
     pub const BUNDLE: i32 = 4;
     pub const UNPACK: i32 = 5;
+    pub const RESOLVE: i32 = 6;
 
     /// The op's name as the desktop child's first argument.
     pub fn name(self) -> &'static str {
@@ -232,6 +248,7 @@ impl Op {
             Self::Transpile { .. } => "transpile",
             Self::Bundle { .. } => "bundle",
             Self::Unpack => "unpack",
+            Self::Resolve { .. } => "resolve",
         }
     }
 
@@ -243,6 +260,7 @@ impl Op {
             "transpile" => Self::TRANSPILE,
             "bundle" => Self::BUNDLE,
             "unpack" => Self::UNPACK,
+            "resolve" => Self::RESOLVE,
             _ => 0,
         }
     }
@@ -269,6 +287,7 @@ impl Op {
             Self::Transpile { max_out } => (Self::TRANSPILE, vec![n(max_out as u64)]),
             Self::Bundle { max_out, memory } => (Self::BUNDLE, vec![n(max_out as u64), n(memory)]),
             Self::Unpack => (Self::UNPACK, Vec::new()),
+            Self::Resolve { memory } => (Self::RESOLVE, vec![n(memory)]),
         }
     }
 
@@ -287,6 +306,7 @@ impl Op {
                 memory: u(1)?,
             }),
             (Self::UNPACK, 0) => Some(Self::Unpack),
+            (Self::RESOLVE, 1) => Some(Self::Resolve { memory: u(0)? }),
             (Self::IMAGE, 5) => Some(Self::Image {
                 limits: ImageLimits {
                     max_width: u32::try_from(u(0)?).ok()?,

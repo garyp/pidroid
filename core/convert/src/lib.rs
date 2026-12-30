@@ -18,6 +18,7 @@ pub mod html;
 pub mod image;
 #[cfg(unix)]
 pub mod memory;
+pub mod resolve;
 pub mod transpile;
 pub mod unpack;
 
@@ -43,7 +44,7 @@ pub fn max_input(op: Op) -> usize {
                 + pidroid_convert_wire::MAX_TRANSPILE_SOURCE
         }
         Op::Bundle { .. } => bundle::MAX_INPUT_BYTES,
-        Op::Unpack => UNCAPPED,
+        Op::Unpack | Op::Resolve { .. } => UNCAPPED,
     }
 }
 
@@ -82,6 +83,7 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
         }
         Op::Bundle { max_out, .. } => bundle::bundle(input, max_out),
         Op::Unpack => Err("unpacking is streamed".into()),
+        Op::Resolve { .. } => Err("resolving is streamed".into()),
     }
 }
 
@@ -102,6 +104,9 @@ pub fn set_up(
             &pidroid_convert_wire::UnpackRecord::Refused(why.clone()),
         )
         .and_then(|_| out.write_all(&[COMPLETE])),
+        Op::Resolve { .. } => out.write_all(&pidroid_convert_wire::encode_resolved(
+            &pidroid_convert_wire::Resolved::Refused(why.clone()),
+        )),
         _ => Ok(()),
     };
     // The reader may be gone; the message is returned all the same.
@@ -135,6 +140,10 @@ pub fn run_stream(op: Op, input: impl Read, mut output: impl Write) -> Result<()
     // Read and written piece by piece: a package is never held.
     if op == Op::Unpack {
         return unpack::unpack(input, &mut output).map_err(|e| StreamError::Io("unpacking", e));
+    }
+    // Read record by record: a registry document is parsed and dropped.
+    if matches!(op, Op::Resolve { .. }) {
+        return resolve::resolve(input, &mut output).map_err(|e| StreamError::Io("resolving", e));
     }
     // What a build under a limit is measured against.
     let measured = matches!(op, Op::Bundle { memory, .. } if memory > 0);
@@ -182,7 +191,8 @@ fn status_kb(field: &str) -> Option<u64> {
 
 /// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image
 /// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` or `pidroid-convert
-/// transpile <max_out>`, `pidroid-convert bundle <max_out> <memory>` or `pidroid-convert unpack` reads its input from stdin and
+/// transpile <max_out>`, `pidroid-convert bundle <max_out> <memory>`, `pidroid-convert unpack` or
+/// `pidroid-convert resolve <memory>` reads its input from stdin and
 /// writes the wire format to stdout ([`run_stream`]). Exits 0 on success, 2 on bad
 /// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline; a
 /// bundle that states its memory limits itself to it ([`memory::limit_op`]).
@@ -191,7 +201,7 @@ pub fn child_main() -> ExitCode {
     let code = args.first().map_or(0, |a| Op::code_of(a));
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> <memory> | unpack");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out> | bundle <max_out> <memory> | unpack | resolve <memory>");
         return ExitCode::from(2);
     };
     #[cfg(unix)]
@@ -231,6 +241,12 @@ mod tests {
         assert_eq!(
             read_record(&mut out.as_slice()).unwrap(),
             UnpackRecord::Refused(why.into())
+        );
+        let mut out = Vec::new();
+        assert!(set_up(Op::Resolve { memory: 1 }, fails, &mut out).is_err());
+        assert_eq!(
+            pidroid_convert_wire::decode_resolved(out),
+            Ok(pidroid_convert_wire::Resolved::Refused(why.into()))
         );
         let mut out = Vec::new();
         assert_eq!(set_up(op, |_| Ok(()), &mut out), Ok(()));

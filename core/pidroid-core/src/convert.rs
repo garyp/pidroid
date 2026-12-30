@@ -816,6 +816,7 @@ impl ChildRunner {
         let memory = self.memory.unwrap_or(match op {
             // An unpack holds one piece at a time, and `package.json`.
             Op::Html { .. } | Op::Unpack => CHILD_MEMORY_BYTES,
+            Op::Resolve { .. } => BUNDLE_CHILD_MEMORY_BYTES,
             Op::Image { .. } => IMAGE_CHILD_MEMORY_BYTES,
             Op::Transpile { .. } => TRANSPILE_CHILD_MEMORY_BYTES,
             Op::Bundle { .. } => BUNDLE_CHILD_MEMORY_BYTES,
