@@ -476,8 +476,7 @@ test("a_whole_clone_that_fills_storage_says_so_and_leaves_nothing", async () => 
     assert.equal(r.isError, true, `${i}: ${r.text}`);
     assert.equal(fs.existsSync(at), false);
     phases.add(phase);
-    // The first small files of the git folder and the work tree's index are told of by their path (pid-jf9e).
-    assert.match(r.text, phase === "Connecting" || phase === "Finishing" ? /your phone's storage is full$/i : /^Your phone's storage is full\. [^:]*\.$/, `${phase}`);
+    assert.match(r.text, /^Your phone's storage is full\. [^:]*\.$/, phase);
   }
   for (const phase of ["Receiving objects", "Writing the index", "Updating workdir", "Finishing"]) assert.ok(phases.has(phase), phase);
 });
