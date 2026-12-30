@@ -590,11 +590,13 @@ UiReview sourceReview({
   sections: [
     UiReviewSection(
       key: 'commit',
+      folded: const [],
       title: 'Commit 0a1b2c3d4e5f',
       lines: [reviewLine('\u2022 Greet the user by name', framed: true)],
     ),
     UiReviewSection(
       key: 'files',
+      folded: const [],
       title: 'Files: 1',
       lines: [
         reviewLine(
@@ -618,6 +620,7 @@ UiReview sourceReview({
     if (failedCheck)
       UiReviewSection(
         key: 'checks',
+        folded: const [],
         title: 'Checks',
         lines: [
           reviewLine('Build: passed'),
@@ -628,15 +631,18 @@ UiReview sourceReview({
     else
       UiReviewSection(
         key: 'checks',
+        folded: const [],
         summary: 'Checks: all 2 passed',
         lines: [reviewLine('Build: passed'), reviewLine('boot: passed')],
       ),
     UiReviewSection(
       key: 'applies',
+      folded: const [],
       lines: [reviewLine('Applies when the agent is idle')],
     ),
     UiReviewSection(
       key: 'left-out',
+      folded: const [],
       lines: [
         reviewLine(
           "This doesn't build on your installed change below.",
@@ -650,6 +656,7 @@ UiReview sourceReview({
   canRetry: false,
   blocked: false,
   applying: false,
+  canStop: false,
   attempt: 0,
   replaced: false,
 );
