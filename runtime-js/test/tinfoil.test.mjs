@@ -963,8 +963,13 @@ test("endpoint_and_name_checks", async () => {
     mock.modelsReply = { status: 200, body: { data: [{ ...decision, id: "chat-only-decision", endpoints: ["/v1/chat/completions"] }, chatEntry("empty-endpoints", { endpoints: [] }), { ...chatEntry("long-experimental", { experimental: true }), name: long }, chatEntry("ok", {})] } };
     const models = modelsWith(tinfoilFor(mock).provider);
     await models.refresh({ providers: ["ext-tinfoil"] });
-    // An empty endpoint list is trusted, and a name over the cap once " (experimental)" is added is dropped.
-    assert.deepEqual(idsOf(models), ["empty-endpoints", "ok"]);
+    // An empty endpoint list is trusted.
+    // A long name is kept, and so is every model of a long list.
+    assert.deepEqual(idsOf(models), ["empty-endpoints", "long-experimental", "ok"]);
+    assert.equal(models.getModel("ext-tinfoil", "long-experimental").name, `${long} (experimental)`);
+    mock.modelsReply = { status: 200, body: { data: Array.from({ length: 250 }, (_, i) => chatEntry(`m${i}`, {})) } };
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.equal(idsOf(models).length, 250);
     // A decision model that does not list /v1/decisions is dropped too.
     assert.deepEqual(models.getAllModels("ext-tinfoil").filter(x => x.type === "classifier"), []);
   } finally {
@@ -1213,7 +1218,7 @@ test("malformed_entries_dropped", async () => {
     const models = modelsWith(tinfoilFor(mock).provider);
     const result = await models.refresh({ providers: ["ext-tinfoil"] });
     assert.equal(result.errors.size, 0);
-    assert.deepEqual(idsOf(models), [good.id, "odd-prices"]);
+    assert.deepEqual(idsOf(models), [good.id, "long-name", "odd-prices"]);
     const odd = models.getModel("ext-tinfoil", "odd-prices");
     assert.deepEqual([odd.cost, odd.input], [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ["text"]]);
     assert.equal(models.getModel("ext-tinfoil", good.id).name, good.name);

@@ -1302,6 +1302,18 @@ export default definePiDroidExtension({
     .unwrap();
     within("republished", installed.changed()).await.unwrap();
     assert_eq!(app.commands().len(), 2);
+    // There is no cap on the number of commands: one report carries them all.
+    let many: Vec<_> = (0..600).map(|i| grown(&format!("c{i}"))).collect();
+    let args = serde_json::json!({ "commands": many });
+    app.with_agent(async |a| {
+        a.debug_host_call("ui_commands", Message::json(args.to_string()))
+            .await
+            .map(|_| ())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(app.commands().len(), 600);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

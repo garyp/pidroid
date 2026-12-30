@@ -63,3 +63,15 @@ export function renderServersSection(
   });
   return [INTRO, ...lines, ...omitted(listed.length - kept)].join("\n");
 }
+
+/** Bytes of a server's instructions kept as its namespace's instructions. They reach the model. */
+const MAX_INSTRUCTIONS_BYTES = 8 * 1024;
+
+/** A server's instructions as its namespace's: at most `MAX_INSTRUCTIONS_BYTES`, a cut marked. */
+export function namespaceInstructions(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= MAX_INSTRUCTIONS_BYTES) return text;
+  let end = MAX_INSTRUCTIONS_BYTES;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return `${new TextDecoder().decode(bytes.subarray(0, end))}\n[instructions cut at ${MAX_INSTRUCTIONS_BYTES / 1024} KiB]`;
+}

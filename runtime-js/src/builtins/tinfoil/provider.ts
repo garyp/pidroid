@@ -47,13 +47,13 @@ const MODELS_PATH = "/v1/models";
 const CHAT_ENDPOINT = "/v1/chat/completions";
 /** The endpoint decision models take. */
 const DECISIONS_ENDPOINT = "/v1/decisions";
-/** The longest id or name kept (model names are untrusted text), and the most models kept from one list. */
+/** The longest id or effort kept. A name may be any length: Rust cuts it for display. */
 const MAX_TEXT = 100;
-const MAX_MODELS = 200;
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
 const isPrice = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
-const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= MAX_TEXT;
+const isName = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+const isText = (v: unknown): v is string => isName(v) && v.length <= MAX_TEXT;
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** `entry`'s thinking, or undefined when it does not think. Untrusted fields of the wrong shape read as absent. */
@@ -86,14 +86,12 @@ function listedOf(body: unknown, type: string, endpoint: string): Listed[] {
   const seen = new Set<string>();
   const out: Listed[] = [];
   for (const entry of data) {
-    if (out.length >= MAX_MODELS) break;
     if (!isRecord(entry)) continue;
     // A model whose `endpoints` lack the endpoint cannot be reached by this provider; a missing or empty list is trusted.
     if (Array.isArray(entry.endpoints) && entry.endpoints.length > 0 && !entry.endpoints.includes(endpoint)) continue;
-    if (entry.type !== type || !isText(entry.id) || !isText(entry.name) || !isCount(entry.context_window) || seen.has(entry.id)) continue;
-    // pi-ai's models have no flag for an experimental model, so the name says it; the cap applies to the shown name.
+    if (entry.type !== type || !isText(entry.id) || !isName(entry.name) || !isCount(entry.context_window) || seen.has(entry.id)) continue;
+    // pi-ai's models have no flag for an experimental model, so the name says it.
     const name = entry.experimental === true ? `${entry.name} (experimental)` : entry.name;
-    if (name.length > MAX_TEXT) continue;
     seen.add(entry.id);
     out.push({ e: entry, id: entry.id, name, contextWindow: entry.context_window });
   }

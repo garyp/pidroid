@@ -24,10 +24,6 @@ use crate::providers::registry::Registry;
 
 /// The thinking levels Rust accepts (pi-ai `ModelThinkingLevelSchema`).
 pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-/// Most models [`parse_models`] keeps of one provider (spec decision 5).
-pub const MAX_MODELS_PER_PROVIDER: usize = 1000;
-/// Most models [`parse_models`] keeps in all (spec decision 5).
-pub const MAX_MODELS_TOTAL: usize = 3000;
 /// Longest model name, in characters.
 pub const MAX_MODEL_NAME_CHARS: usize = 128;
 /// Longest model id, in characters (all ASCII; plan 2g Decision 18).
@@ -117,16 +113,14 @@ fn shown(s: &str) -> String {
 /// The runtime's `models()` result as Rust passes it on. Entries with an invalid id, a provider
 /// that is not [valid](valid_provider_id) in `reg`, or a context window that is not a
 /// non-negative integer are dropped; names are cut and cleaned, levels filtered. Then only the
-/// [usable](Registry::usable) providers' models are kept, and only those count toward the caps
-/// (spec: "Rust filters to usable providers … and caps"): past [`MAX_MODELS_PER_PROVIDER`] of
-/// one provider or [`MAX_MODELS_TOTAL`] in all, the rest are dropped in catalog order. Every
-/// drop is logged. `None` when `v` is not an array.
+/// [usable](Registry::usable) providers' models are kept (spec: "Rust filters to usable
+/// providers"), however many: the host call's size bounds the list. Every drop is logged.
+/// `None` when `v` is not an array.
 pub(crate) fn parse_models(v: &Value, reg: &Registry) -> Option<Vec<ModelInfo>> {
     let list = v.as_array()?;
     let usable: std::collections::HashSet<String> = reg.usable().into_iter().collect();
     let mut out: Vec<ModelInfo> = Vec::new();
-    let mut per_provider = std::collections::HashMap::<String, usize>::new();
-    let (mut invalid, mut unusable, mut capped) = (0usize, 0usize, 0usize);
+    let (mut invalid, mut unusable) = (0usize, 0usize);
     for m in list {
         let Some(info) = model_info(m, reg) else {
             invalid += 1;
@@ -136,12 +130,6 @@ pub(crate) fn parse_models(v: &Value, reg: &Registry) -> Option<Vec<ModelInfo>> 
             unusable += 1;
             continue;
         }
-        let n = per_provider.entry(info.provider.clone()).or_default();
-        if *n >= MAX_MODELS_PER_PROVIDER || out.len() >= MAX_MODELS_TOTAL {
-            capped += 1;
-            continue;
-        }
-        *n += 1;
         out.push(info);
     }
     if invalid > 0 {
@@ -149,12 +137,6 @@ pub(crate) fn parse_models(v: &Value, reg: &Registry) -> Option<Vec<ModelInfo>> 
     }
     if unusable > 0 {
         log::debug!(target: "pidroid::models", "dropped {unusable} models of providers not usable now");
-    }
-    if capped > 0 {
-        log::warn!(
-            target: "pidroid::models",
-            "dropped {capped} models past the caps ({MAX_MODELS_PER_PROVIDER} per provider, {MAX_MODELS_TOTAL} in all)"
-        );
     }
     Some(out)
 }
@@ -400,32 +382,19 @@ mod tests {
     }
 
     #[test]
-    fn caps_per_provider_and_total() {
+    fn every_model_of_a_usable_provider_is_kept() {
         let reg = registry();
         let ids = keyable(4);
-        // 1001 of one provider: the first 1000 kept, in catalog order.
-        let one: Vec<Value> = (0..=MAX_MODELS_PER_PROVIDER)
-            .map(|i| model(ids[0], &format!("m-{i}")))
-            .collect();
-        let out = parse_models(&Value::Array(one), &reg).unwrap();
-        assert_eq!(out.len(), MAX_MODELS_PER_PROVIDER);
-        assert_eq!(
-            out.last().unwrap().id,
-            format!("m-{}", MAX_MODELS_PER_PROVIDER - 1)
-        );
-        // Four providers of 1000: 3000 in all, the first three in catalog order.
         let four: Vec<Value> = ids
             .iter()
-            .flat_map(|p| (0..MAX_MODELS_PER_PROVIDER).map(move |i| model(p, &format!("m-{i}"))))
+            .flat_map(|p| (0..1500).map(move |i| model(p, &format!("m-{i}"))))
             .collect();
         let out = parse_models(&Value::Array(four), &reg).unwrap();
-        assert_eq!(out.len(), MAX_MODELS_TOTAL);
-        assert!(
-            out.iter().all(|m| m.provider != ids[3]),
-            "the fourth is past the total cap"
+        assert_eq!(out.len(), 6000);
+        assert_eq!(
+            (out[5999].provider.as_str(), out[5999].id.as_str()),
+            (ids[3], "m-1499")
         );
-        assert_eq!(out[0].provider, ids[0]);
-        assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[2]);
     }
 
     /// The first `n` built-ins that take an API key, in table order.
@@ -441,23 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn unusable_providers_filtered_before_caps() {
-        // Four keyable built-ins, the first without a key: its 1000 models come first in the
-        // catalog but are dropped before the caps, so the other three's 3000 all fit.
+    fn unusable_providers_are_filtered() {
+        // Four keyable built-ins, the first without a key.
         let ids = keyable(4);
         let reg = registry_keyed(&ids[1..]);
-        let four: Vec<Value> = ids
-            .iter()
-            .flat_map(|p| (0..MAX_MODELS_PER_PROVIDER).map(move |i| model(p, &format!("m-{i}"))))
-            .collect();
+        let four: Vec<Value> = ids.iter().map(|p| model(p, "m")).collect();
         let out = parse_models(&Value::Array(four), &reg).unwrap();
-        assert_eq!(out.len(), MAX_MODELS_TOTAL);
-        assert!(
-            out.iter().all(|m| m.provider != ids[0]),
-            "the unkeyed provider is not usable"
-        );
-        assert_eq!(out[0].provider, ids[1]);
-        assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[3]);
+        let kept: Vec<&str> = out.iter().map(|m| m.provider.as_str()).collect();
+        assert_eq!(kept, ids[1..]);
         // A keyless custom provider with no models is not usable either.
         let base = registry_keyed(&[]);
         let x = base.custom("custom-x").unwrap().clone();

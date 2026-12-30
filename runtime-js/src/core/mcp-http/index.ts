@@ -25,7 +25,7 @@ import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
 import { stampTool, toolOwners } from "../install.ts";
 import { createCallNamingFetch } from "./fetch.ts";
-import { MCP_SERVERS_SECTION, renderServersSection } from "./section.ts";
+import { MCP_SERVERS_SECTION, namespaceInstructions, renderServersSection } from "./section.ts";
 import { McpConnection, type McpServerEntry, type UnauthorizedAnswer } from "./servers.ts";
 import { assignToolNames, isSupportedTool, mcpTool, vfsOutputSaver } from "./tools.ts";
 import { reconnectFailed, waitForServers, type WaitTarget } from "./wait.ts";
@@ -34,8 +34,6 @@ import pkg from "./package.json";
 /** The built-in's name: its tools' stamp and the `ext` of its host calls. */
 const MCP_EXT = "mcp-http";
 export { MCP_RETRY_GAP_MS, MCP_WAIT_MS } from "./wait.ts";
-/** Bytes of a server's instructions kept as its namespace's instructions. */
-const MAX_INSTRUCTIONS_BYTES = 8 * 1024;
 /** The tools that reach MCP tools: they wait for servers that are not connected (upstream `reachesTools`). */
 const REACHING_TOOLS = new Set(["tool_search", "codemode"]);
 
@@ -81,15 +79,6 @@ let registryChanges = 0;
 /** Configuration reads, one at a time, in order. */
 let applying: Promise<void> = Promise.resolve();
 
-/** At most the first `max` UTF-8 bytes of `text`, without splitting a character. */
-function headBytes(text: string, max: number): string {
-  const bytes = new TextEncoder().encode(text);
-  if (bytes.length <= max) return text;
-  let end = max;
-  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
-  return new TextDecoder().decode(bytes.subarray(0, end));
-}
-
 /** Starts a connect attempt (or joins the one in progress); failures are reported by the connection's `onChange`. */
 function attempt(s: Server): Promise<void> {
   if (s.connection.state !== "connecting") s.lastAttempt = Date.now();
@@ -115,7 +104,7 @@ function forgetTools(s: Server, keep: ReadonlySet<string> = new Set()): void {
  */
 function install(s: Server): void {
   const c = s.connection;
-  const instructions = c.instructions === undefined ? undefined : headBytes(c.instructions, MAX_INSTRUCTIONS_BYTES);
+  const instructions = c.instructions === undefined ? undefined : namespaceInstructions(c.instructions);
   const key = JSON.stringify({ tools: c.tools, instructions });
   if (key === s.installed) return;
   const server = s.entry.name;
@@ -132,8 +121,9 @@ function install(s: Server): void {
   forgetTools(s, kept);
   s.tools = [...kept];
   s.skipped = c.tools.filter(t => !isSupportedTool(t)).length;
+  const toolOf = new Map([...names].map(([tool, name]) => [name, tool]));
   for (const r of registrations) {
-    const tool = c.tools.find(t => names.get(t.name) === r.name)!.name;
+    const tool = toolOf.get(r.name)!;
     toolOwners.set(r.name, { ext: MCP_EXT, ver: pkg.version });
     declareCapabilities(r.name, args => [mcpRequest(server, tool, args)]);
   }

@@ -17,7 +17,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
 await bundleNode({
-  contents: `export * from "./src/core/skills/format.ts"; export * from "./src/core/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/core/skills/index.ts";`,
+  contents: `export * from "./src/core/skills/format.ts"; export * from "./src/core/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, USER_SKILLS } from "./src/core/skills/index.ts";`,
   out: bundled,
 });
 const {
@@ -25,7 +25,6 @@ const {
   MAX_DESCRIPTION_LENGTH,
   MAX_SKILL_DEPTH,
   MAX_DISCOVERED_SKILLS,
-  MAX_LISTED_SKILLS,
   USER_SKILLS,
   parseFrontmatter,
   validateName,
@@ -323,15 +322,14 @@ test("index: built-ins win, then the first user skill that is on; off and unrevi
   assert.equal(resolveIndex([a2ui, mineA2ui], s => s === a2ui).takenBy.size, 0);
 });
 
-test("index: at most MAX_LISTED_SKILLS listed, built-ins first, then by name", () => {
-  assert.equal(MAX_LISTED_SKILLS, 100);
+test("index: every skill that is on is listed, built-ins first, then by name", () => {
   const users = Array.from({ length: 150 }, (_, i) => at(`s${String(149 - i).padStart(3, "0")}`, "user", `d${i}`));
   const { listed, on } = resolveIndex([at("a2ui", "builtin", "a2ui"), ...users], () => true);
   assert.equal(on.length, 151);
-  assert.equal(listed.length, 100);
+  assert.equal(listed.length, 151);
   assert.equal(listed[0].name, "a2ui");
   assert.deepEqual(listed.slice(1, 3).map(s => s.name), ["s000", "s001"]);
-  assert.equal(listed[99].name, "s098");
+  assert.equal(listed[150].name, "s149");
 });
 
 // --- Listed text is the text Rust hashed (Task 3 review, Important 1; fix round 1b) ---

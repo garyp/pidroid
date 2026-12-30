@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use std::collections::HashSet;
 
-use super::{HeaderBinding, ObservedTool, MAX_MCP_TOOLS};
+use super::{HeaderBinding, ObservedTool};
 use crate::broker::capability::card_unsafe;
 
 /// Most bytes of one `tools/list` answer egress keeps to read; past it the page is not
@@ -27,7 +27,7 @@ pub const MAX_OBSERVED_BYTES: usize = 4 * 1024 * 1024;
 /// Longest `title` or `description` kept, in characters.
 pub const MAX_TEXT_CHARS: usize = 256;
 /// Longest `instructions` kept for display, in bytes (the runtime keeps as many,
-/// `runtime-js/src/core/mcp-http/index.ts` `MAX_INSTRUCTIONS_BYTES`).
+/// `runtime-js/src/core/mcp-http/section.ts` `MAX_INSTRUCTIONS_BYTES`).
 pub const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 /// The stateless revision; an `initialize` answered with it is not the server's handshake
 /// (pi-mcp 1.8.0 `client.js` `initialize` then asks `server/discover`).
@@ -607,7 +607,7 @@ impl SseScanner {
 }
 
 /// The tools page of `tools/list` response `response`, or `None` when it has no
-/// `result.tools` array. At most [`MAX_MCP_TOOLS`] are read; a tool whose `name` is not a
+/// `result.tools` array. A tool whose `name` is not a
 /// string comes back with an empty name, so [`super::McpState::record_page`] counts it as
 /// skipped.
 pub fn tools_page(response: &Value) -> Option<ToolsPage> {
@@ -619,7 +619,7 @@ pub fn tools_page(response: &Value) -> Option<ToolsPage> {
         Some(_) => true,
     };
     Some(ToolsPage {
-        tools: tools.iter().take(MAX_MCP_TOOLS).map(tool).collect(),
+        tools: tools.iter().map(tool).collect(),
         more,
     })
 }

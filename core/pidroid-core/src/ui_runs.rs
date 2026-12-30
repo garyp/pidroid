@@ -1208,8 +1208,6 @@ pub const NO_COMMAND: &str = "That command is not available any more";
 /// Longest text [`crate::app::App::run_command`] passes to a command, in bytes.
 pub const MAX_COMMAND_ARGS: usize = 64 * 1024;
 
-/// Most commands the runtime may report.
-pub const MAX_COMMANDS: usize = 256;
 /// Longest command description kept, in characters; longer ones are cut and end with `…`.
 pub const MAX_COMMAND_DESCRIPTION_CHARS: usize = 200;
 
@@ -1347,13 +1345,11 @@ impl ExtCommands {
     }
 
     /// Replaces the list with `commands`, the runtime's whole report, checked: every name
-    /// matches `^[a-z][a-z0-9-]{0,31}$` and every extension name `^[a-z0-9-]{1,64}$`, at most
-    /// [`MAX_COMMANDS`], an extension's name once each; descriptions are made card-safe and cut
-    /// to [`MAX_COMMAND_DESCRIPTION_CHARS`]. A bad report changes nothing (`invalid: …`).
+    /// matches `^[a-z][a-z0-9-]{0,31}$` and every extension name `^[a-z0-9-]{1,64}$`, an
+    /// extension's name once each; descriptions are made card-safe and cut to
+    /// [`MAX_COMMAND_DESCRIPTION_CHARS`]. A bad report changes nothing (`invalid: …`). The size
+    /// of the host call bounds the list.
     pub fn replace(&self, commands: Vec<ReportedCommand>) -> Result<(), String> {
-        if commands.len() > MAX_COMMANDS {
-            return Err(format!("invalid: at most {MAX_COMMANDS} commands"));
-        }
         let mut seen = std::collections::HashSet::new();
         let mut checked = Vec::with_capacity(commands.len());
         for c in commands {
@@ -1380,8 +1376,10 @@ impl ExtCommands {
             }
         }
         if list.booting {
+            let reported: std::collections::HashSet<&str> =
+                checked.iter().map(|c| c.ext.as_str()).collect();
             list.commands
-                .retain(|old| !checked.iter().any(|c| c.ext == old.ext));
+                .retain(|old| !reported.contains(old.ext.as_str()));
             list.commands.extend(checked.iter().cloned());
             list.reported = Some(checked);
         } else {
