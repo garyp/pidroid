@@ -718,7 +718,9 @@ async fn answer_after_agent_close_resumes_run() {
         app.answer_custom_input(
             &first.run_id,
             1,
-            Some(json!({"name": "select", "context": {"index": 1}})),
+            Some(
+                json!({"name": "select", "context": {"index": 1}, "sourceComponentId": "option_1"}),
+            ),
         ),
     )
     .await
@@ -731,7 +733,7 @@ async fn answer_after_agent_close_resumes_run() {
         .answer_custom_input(
             &first.run_id,
             1,
-            Some(json!({"name": "select", "context": {}})),
+            Some(json!({"name": "select", "context": {}, "sourceComponentId": "option_1"})),
         )
         .await
         .unwrap_err();
@@ -746,7 +748,7 @@ async fn answer_after_agent_close_resumes_run() {
         app.answer_custom_input(
             &second.run_id,
             2,
-            Some(json!({"name": "submit", "context": {"value": "Ann"}})),
+            Some(json!({"name": "submit", "context": {"value": "Ann"}, "sourceComponentId": "ok"})),
         ),
     )
     .await
@@ -865,13 +867,14 @@ async fn second_dialog_queues() {
     .await;
     // A tap inside the custom input answers it.
     let key = format!("custom:{b_id}:1");
+    let select = |index: u32| {
+        let mut tap = action(&key, "select", json!({"index": index}));
+        tap["action"]["sourceComponentId"] = json!(format!("option_{index}"));
+        tap
+    };
     let out = within(
         "tap",
-        app.submit_ui_message(msg(
-            &key,
-            Some(FIRST),
-            &action(&key, "select", json!({"index": 0})),
-        )),
+        app.submit_ui_message(msg(&key, Some(FIRST), &select(0))),
     )
     .await
     .unwrap();
@@ -880,11 +883,7 @@ async fn second_dialog_queues() {
     assert_eq!(next.run_id, a.run_id);
     // A stale tap is dropped.
     let out = app
-        .submit_ui_message(msg(
-            &key,
-            Some(FIRST),
-            &action(&key, "select", json!({"index": 1})),
-        ))
+        .submit_ui_message(msg(&key, Some(FIRST), &select(1)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
@@ -1674,8 +1673,15 @@ async fn told(server: &ScriptedServer) -> String {
     String::from_utf8_lossy(&server.requests()[1].body).into_owned()
 }
 
+/// A tap on option `index` of `ask_user`'s dialog.
 fn choose(index: u32) -> Option<Value> {
-    Some(json!({"name": "choose", "context": {"index": index}}))
+    let button = format!("option_{index}");
+    Some(json!({"name": "choose", "context": {"index": index}, "sourceComponentId": button}))
+}
+
+/// A tap on the button of `quiz`'s dialog.
+fn go() -> Option<Value> {
+    Some(json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "root"}))
 }
 
 /// The dialog waits across a restart of the whole app, and its answer reaches the model.
@@ -1729,7 +1735,9 @@ async fn ask_user_is_answered_after_a_restart() {
 async fn ask_user_takes_typed_text_and_a_cancel() {
     for (answer, told_text) in [
         (
-            Some(json!({"name": "send", "context": {"value": " blue "}})),
+            Some(
+                json!({"name": "send", "context": {"value": " blue "}, "sourceComponentId": "send"}),
+            ),
             "The user answered: blue",
         ),
         (None, "The user dismissed the question."),
@@ -1839,12 +1847,9 @@ async fn an_installed_extension_s_dialog_names_it() {
     let dialog = asked(dir.path(), &app).await;
     assert_eq!(dialog.ext, "quiz");
     assert_eq!(dialog.asker, "Assistant (quiz extension)");
-    within(
-        "answer",
-        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
-    )
-    .await
-    .unwrap();
+    within("answer", app.answer_custom_input(&dialog.run_id, 1, go()))
+        .await
+        .unwrap();
     assert!(told(&server).await.contains("picked 1"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -1903,7 +1908,7 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     within("the held re-test", gate.reached.notified()).await;
 
     let early = app
-        .answer_custom_input(&dialog.run_id, 1, choose(1))
+        .answer_custom_input(&dialog.run_id, 1, go())
         .await
         .unwrap_err();
     assert_eq!(
@@ -1914,7 +1919,7 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
 
     gate.release.notify_one();
     within("the re-test", async {
-        while let Err(e) = app.answer_custom_input(&dialog.run_id, 1, choose(1)).await {
+        while let Err(e) = app.answer_custom_input(&dialog.run_id, 1, go()).await {
             assert!(e.to_string().contains("loaded yet"), "{e}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1924,6 +1929,9 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The time of the answers of [`answer_stored`].
+const ANSWERED_MS: i64 = 1_798_000_000_000;
+
 /// Stores `answer` to the dialog shown as a process that died before it told the runtime leaves it (no agent
 /// running).
 fn answer_stored(dir: &Path, answer: &Value) {
@@ -1931,7 +1939,7 @@ fn answer_stored(dir: &Path, answer: &Value) {
     let n = c
         .execute(
             "UPDATE asks SET state = 'answered', answer_json = ?1 WHERE kind = 'dialog'",
-            [answer.to_string()],
+            [json!({"action": answer, "atMs": ANSWERED_MS}).to_string()],
         )
         .unwrap();
     assert_eq!(n, 1);
@@ -1959,7 +1967,7 @@ async fn no_asks(dir: &Path) {
 async fn a_stored_answer_is_delivered_at_the_next_start() {
     for (answer, told_text) in [
         (
-            json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option-1"}),
+            json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": "option_1"}),
             "The user answered: green",
         ),
         (Value::Null, "The user dismissed the question."),
@@ -1976,7 +1984,7 @@ async fn a_stored_answer_is_delivered_at_the_next_start() {
         let app = running(dir.path(), &server).await;
         let got = told(&server).await;
         assert!(got.contains(told_text), "{got}");
-        assert!(!got.contains("option-1"), "{got}");
+        assert!(!got.contains("option_1"), "{got}");
         no_asks(dir.path()).await;
         within("shutdown", app.shutdown()).await.unwrap();
         drop(app);
@@ -2007,8 +2015,13 @@ async fn an_answer_delivered_before_the_process_died_changes_nothing() {
         .unwrap()
         .execute(
             "INSERT INTO asks(id, kind, state, task_id, conversation, surface_json, answer_json) \
-             VALUES (?1 || ':1', 'dialog', 'answered', ?1, ?2, '{}', '{\"name\":\"late\",\"context\":{}}')",
-            [first.run_id.as_str(), FIRST],
+             VALUES (?1 || ':1', 'dialog', 'answered', ?1, ?2, '{}', ?3)",
+            [
+                first.run_id.as_str(),
+                FIRST,
+                &json!({"action": {"name": "late", "context": {}}, "atMs": ANSWERED_MS})
+                    .to_string(),
+            ],
         )
         .unwrap();
 
@@ -2033,7 +2046,7 @@ async fn a_stored_answer_waits_for_its_extension() {
     asked(dir.path(), &app).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    answer_stored(dir.path(), &choose(1).unwrap());
+    answer_stored(dir.path(), &go().unwrap());
     set_tests_stamp(dir.path(), "quiz", "old");
     let gate = BootGate::default();
     let mut cfg = test_config(dir.path(), &server.origin());
@@ -2062,7 +2075,7 @@ async fn a_stored_answer_to_a_turned_off_extension_is_lost() {
     asked(dir.path(), &app).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    answer_stored(dir.path(), &choose(1).unwrap());
+    answer_stored(dir.path(), &go().unwrap());
     rusqlite::Connection::open(policy_db(dir.path()))
         .unwrap()
         .execute("UPDATE extensions SET active = 0", [])
@@ -2084,9 +2097,13 @@ async fn an_answer_the_runtime_refuses_leaves_the_dialog_waiting() {
     let refused = within(
         "the refused answer",
         app.with_agent(async |a| {
-            a.answer_custom_input(&dialog.run_id, 1, Some(&json!({"context": {}})))
-                .await
-                .map_err(|e| e.to_string())
+            a.answer_custom_input(
+                &dialog.run_id,
+                1,
+                Some(&json!({"context": {}, "sourceComponentId": "send"})),
+            )
+            .await
+            .map_err(|e| e.to_string())
         }),
     )
     .await
@@ -2098,6 +2115,38 @@ async fn an_answer_the_runtime_refuses_leaves_the_dialog_waiting() {
         "{refused:?}"
     );
     assert_eq!(shown(dir.path()), Some(dialog.clone()));
+    within(
+        "answer",
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
+    )
+    .await
+    .unwrap();
+    assert!(told(&server).await.contains("The user answered: green"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// An answer says which button was tapped, and one that names none of the dialog's is not taken.
+#[tokio::test]
+async fn an_answer_from_no_button_is_refused() {
+    let server = asking_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let dialog = asked(dir.path(), &app).await;
+    for id in [Value::Null, json!("nothing"), json!("question")] {
+        let answer = json!({"name": "choose", "context": {"index": 1}, "sourceComponentId": id});
+        let refused = within(
+            "the refused answer",
+            app.answer_custom_input(&dialog.run_id, 1, Some(answer)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "That button isn't part of the question.",
+            "{id}"
+        );
+        assert_eq!(shown(dir.path()), Some(dialog.clone()), "{id}");
+    }
     within(
         "answer",
         app.answer_custom_input(&dialog.run_id, 1, choose(1)),

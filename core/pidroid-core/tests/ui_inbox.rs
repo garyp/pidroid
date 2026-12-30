@@ -250,7 +250,7 @@ async fn platform_gets_dialogs() {
     let conversation = ask.conversation_id.as_deref().unwrap();
     assert_eq!(alert.route, format!("chat:{conversation}"));
 
-    let answer = json!({"name": "send", "context": {"value": "red"}});
+    let answer = json!({"name": "send", "context": {"value": "red"}, "sourceComponentId": "send"});
     within(
         "answer",
         app.answer_custom_input(&dialog.run_id, dialog.n, Some(answer)),

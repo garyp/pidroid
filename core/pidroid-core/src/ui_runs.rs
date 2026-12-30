@@ -202,7 +202,18 @@ pub(crate) struct AnsweredInput {
     pub(crate) ext: String,
     pub(crate) version: String,
     pub(crate) kind: CallKind,
-    pub(crate) answer: Value,
+    /// The tapped button's action; `None`: dismissed.
+    pub(crate) action: Option<Value>,
+    /// When the user answered.
+    pub(crate) at_ms: i64,
+}
+
+/// An answer as its ask stores it (`asks.answer_json`).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAnswer {
+    action: Option<Value>,
+    at_ms: i64,
 }
 
 struct Pending {
@@ -487,8 +498,27 @@ impl RunRoutes {
         })
     }
 
-    /// Stores the user's `answer` (JSON, `null`: dismissed) to dialog `n` of task `task_id`'s run. Refused unless it
-    /// waits and is the one its conversation shows.
+    /// Whether `id` is a button of dialog `n` of task `task_id`'s run, as its surface is stored.
+    pub(crate) fn has_button(&self, task_id: &str, n: u32, id: &str) -> Result<bool, PolicyError> {
+        let surface: Option<String> = self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT surface_json FROM asks WHERE kind = 'dialog' AND id = ?1",
+                    [asks::dialog_id(task_id, n)],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?;
+        let Some(surface) = surface else {
+            return Ok(false);
+        };
+        let surface = stored_json(&surface)?;
+        let components = stored_json(surface["components"].as_str().unwrap_or_default())?;
+        Ok(crate::exchange::is_button(&components, id))
+    }
+
+    /// Stores the user's answer at `at_ms` to dialog `n` of task `task_id`'s run: the tapped button's `action`, or
+    /// `None` for a dismissal. Refused unless the dialog waits and is the one its conversation shows.
     ///
     /// The watchers are not told: the caller does once it knows whether the runtime took the answer, so that a
     /// refused one leaves the dialog on screen with what the user typed.
@@ -496,14 +526,16 @@ impl RunRoutes {
         &self,
         task_id: &str,
         n: u32,
-        answer: &Value,
+        action: Option<&Value>,
+        at_ms: u64,
     ) -> Result<Result<(), Refusal>, PolicyError> {
+        let answer = json!({"action": action, "atMs": at_ms}).to_string();
         self.policy.with_tx(|tx| {
             asks::answered(
                 tx,
                 asks::Kind::Dialog,
                 &asks::dialog_id(task_id, n),
-                Some(&answer.to_string()),
+                Some(&answer),
             )
         })
     }
@@ -534,7 +566,7 @@ impl RunRoutes {
     pub(crate) fn undelivered_inputs(&self) -> Result<Vec<AnsweredInput>, PolicyError> {
         let rows = self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT a.id, r.ext, r.version, r.tool, ifnull(a.answer_json, 'null') FROM asks a \
+                "SELECT a.id, r.ext, r.version, r.tool, a.answer_json FROM asks a \
                  JOIN ext_runs r ON r.task_id = a.task_id \
                  WHERE a.kind = 'dialog' AND a.state = 'answered' ORDER BY a.seq",
             )?;
@@ -553,14 +585,16 @@ impl RunRoutes {
             .map(|(id, ext, version, tool, answer)| {
                 let (task, n) = asks::parse_dialog_id(&id)
                     .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
+                let answer: StoredAnswer = serde_json::from_str(&answer)
+                    .map_err(|_| PolicyError::Corrupt("a stored answer".into()))?;
                 Ok(AnsweredInput {
                     task_id: task.to_owned(),
                     n,
                     ext,
                     version,
                     kind: CallKind::of(&tool),
-                    answer: serde_json::from_str(&answer)
-                        .map_err(|e| PolicyError::Corrupt(format!("a stored answer: {e}")))?,
+                    action: answer.action,
+                    at_ms: answer.at_ms,
                 })
             })
             .collect()
@@ -657,6 +691,11 @@ pub(crate) fn read_custom_input_answering(
         .transpose()
 }
 
+/// The JSON that `stored`, part of a dialog, holds.
+fn stored_json(stored: &str) -> Result<Value, PolicyError> {
+    serde_json::from_str(stored).map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))
+}
+
 /// The dialog with ask id `id` that `stored` holds.
 fn stored_input(
     id: &str,
@@ -666,8 +705,7 @@ fn stored_input(
 ) -> Result<UiCustomInput, PolicyError> {
     let (run_id, n) = asks::parse_dialog_id(id)
         .ok_or_else(|| PolicyError::Corrupt(format!("dialog id {id:?}")))?;
-    let v: Value = serde_json::from_str(stored)
-        .map_err(|e| PolicyError::Corrupt(format!("a stored dialog: {e}")))?;
+    let v = stored_json(stored)?;
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
     Ok(UiCustomInput {
         run_id: run_id.to_owned(),
@@ -1739,6 +1777,38 @@ mod tests {
         assert_eq!(routes.run("5").unwrap(), None);
         assert!(read_live_runs(&db, "2").unwrap().is_empty());
         assert_eq!(routes.bind("", "5", 0).unwrap(), None);
+    }
+
+    #[test]
+    fn the_answer_is_stored_with_its_time() {
+        for (action, at_ms) in [
+            (Some(json!({"name": "ok", "context": {}})), 5_u64),
+            (None, 6),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("policy.db");
+            let routes = RunRoutes::new(PolicyStore::open(&db).unwrap());
+            bound(&routes, "7", "2");
+            routes
+                .show_input("7", 1, &surface("a"), None, None, 0)
+                .unwrap();
+            routes
+                .answer_input("7", 1, action.as_ref(), at_ms)
+                .unwrap()
+                .unwrap();
+            let stored: String = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row("SELECT answer_json FROM asks", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&stored).unwrap(),
+                json!({"action": action, "atMs": at_ms})
+            );
+            let waiting = routes.undelivered_inputs().unwrap();
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(waiting[0].action, action);
+            assert_eq!(waiting[0].at_ms, i64::try_from(at_ms).unwrap());
+        }
     }
 
     #[test]
