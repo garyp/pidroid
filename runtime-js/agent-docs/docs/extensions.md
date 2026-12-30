@@ -249,7 +249,7 @@ try {
 
 Give it the call's `api.env` and `context`, so each access is the call's and can be approved on its card.
 
-A write that finds storage full fails with code `ENOSPC` from `envFs`, and with code `unknown` from `api.env`, which has no code for it. From both, the message ends with `your phone's storage is full`. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. Test `envFs` errors by their code, and match that ending to tell a full disk from other failures of `api.env`.
+A write that finds storage full fails with code `ENOSPC` from `envFs`, and with code `unknown` from `api.env`, which has no code for it. From both, the message ends with `your phone's storage is full`. PiDroid keeps 128 MB free for its own data, so this comes before the phone itself is full. From 2.6.0, `code === "ENOSPC"` is the test for a full disk on `envFs`; the ending of the message stays for extensions written before then. `api.env` has no code for it, so there the ending is still what tells a full disk from other failures.
 
 Searching files: a tool's `api.env` has three members beyond Durable's `ExecutionEnv`, which search in native code, so a pattern or glob from the model never reaches a JavaScript `RegExp`. Their type is `SearchEnv`:
 
