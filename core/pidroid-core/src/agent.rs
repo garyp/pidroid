@@ -101,10 +101,12 @@ use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, Sec
 use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::{UiConversationMeta, UiConversationSearch, UiEntryText, UiTemplate};
+use crate::ui::api::types::{
+    UiConversationMatches, UiConversationMeta, UiConversationSearch, UiEntryText, UiTemplate,
+};
 use crate::ui::conversation::{
-    parse_conversations, parse_entry_text, parse_search, valid_conversation_id, valid_entry_id,
-    visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    parse_conversations, parse_entry_text, parse_matches, parse_search, valid_conversation_id,
+    valid_entry_id, visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::ui::inbox::scheduled_body;
 use crate::ui_runs::{AnsweredInput, CallKind, RunRecord, RunRequest, RunStarted, StoredRun};
@@ -2346,6 +2348,21 @@ impl Agent {
     ) -> Result<UiConversationSearch, AgentError> {
         let v = self.call("searchConversations", json!([query])).await?;
         parse_search(&v).map_err(AgentError::BadResult)
+    }
+
+    /// The matches of `query` in conversation `conversation` older than entry `before`, a page
+    /// at a time (`conversationMatches` in the runtime).
+    pub(crate) async fn conversation_matches(
+        &self,
+        query: &str,
+        conversation: &str,
+        before: &str,
+    ) -> Result<UiConversationMatches, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self
+            .call("conversationMatches", json!([query, conversation, before]))
+            .await?;
+        parse_matches(&v).map_err(AgentError::BadResult)
     }
 
     /// The newest `limit` Durable reports, newest first.

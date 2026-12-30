@@ -226,6 +226,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiConversationHit> dco_decode_list_ui_conversation_hit(dynamic raw);
 
   @protected
+  List<UiConversationMatch> dco_decode_list_ui_conversation_match(dynamic raw);
+
+  @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
 
   @protected
@@ -482,6 +485,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversationHit dco_decode_ui_conversation_hit(dynamic raw);
+
+  @protected
+  UiConversationMatch dco_decode_ui_conversation_match(dynamic raw);
+
+  @protected
+  UiConversationMatches dco_decode_ui_conversation_matches(dynamic raw);
 
   @protected
   UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw);
@@ -1008,6 +1017,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiConversationMatch> sse_decode_list_ui_conversation_match(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
     SseDeserializer deserializer,
   );
@@ -1336,6 +1350,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversationHit sse_decode_ui_conversation_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiConversationMatch sse_decode_ui_conversation_match(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiConversationMatches sse_decode_ui_conversation_matches(
     SseDeserializer deserializer,
   );
 
@@ -1946,6 +1970,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_conversation_match(
+    List<UiConversationMatch> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_conversation_meta(
     List<UiConversationMeta> self,
     SseSerializer serializer,
@@ -2377,6 +2407,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_conversation_hit(
     UiConversationHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_conversation_match(
+    UiConversationMatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_conversation_matches(
+    UiConversationMatches self,
     SseSerializer serializer,
   );
 

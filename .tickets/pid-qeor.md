@@ -1,8 +1,8 @@
 ---
 id: pid-qeor
-status: in_progress
+status: closed
 deps: []
-links: [pid-6fcr, pid-xc34]
+links: [pid-6fcr, pid-xc34, pid-sxfi]
 created: 2026-12-30T05:08:10Z
 type: feature
 priority: 3
@@ -16,3 +16,9 @@ Searching chats returns one result per conversation, for its newest matching mes
 
 The user can reach each matching message of a conversation from search, or the results say there are more.
 
+
+## Notes
+
+**2026-12-30T15:21:37Z**
+
+Done: each message-text result has a line that opens to its other matching entries, 20 at a time, newest first. A match is one entry. Title-matched results are unchanged (pid-sxfi). Plan: docs/superpowers/plans/2026-12-30-every-match-in-a-conversation-search.md.

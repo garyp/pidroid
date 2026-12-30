@@ -228,6 +228,8 @@ void main() {
             who: 'assistant',
             excerpt: 'Reply 30.',
             entryId: '30',
+            others: 0,
+            uncounted: false,
           ),
         ],
         partial: false,

@@ -35,7 +35,7 @@
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
 import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, configure, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, SubmissionId, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryId, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, SubmissionId, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -79,7 +79,7 @@ import type { UserSideInput } from "./core/a2ui/index.ts";
 import { UserInstructions } from "./core/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
-import { bind as bindConversations } from "./pidroid/conversations.ts";
+import { matchesBefore, searchMessages } from "./pidroid/conversations.ts";
 import pastConversations from "./builtins/past-conversations/index.ts";
 import { Codemode, closeCodemode } from "./core/codemode/index.ts";
 import codemodePkg from "./core/codemode/package.json";
@@ -998,27 +998,54 @@ const MAX_SEARCH_HITS = 50;
 /** The number of the newest search; an older one stops. */
 let newestSearch = 0;
 
+/** The most matching messages one answer for a conversation holds. */
+const MATCH_PAGE = 20;
+
+const queryWords = (query: string): string[] => query.split(/\s+/).filter(word => word !== "");
+
 /**
  * The message half of the Chats list's search (the list matches titles itself): the conversations with one message
- * holding every word of `query`, and no title that does (`pidroid:conversations` `search`), each with the latest such
- * message's excerpt and entry id. The user's own search, so nothing is redacted. A newer search ends an older one.
- * `partial`: some matches or some history are left out.
+ * holding every word of `query`, and no title that does, each with the latest such message's excerpt and entry id and
+ * how many other entries match (`searchMessages`). The user's own search, so nothing is redacted. A newer search ends
+ * an older one. `partial`: some conversations or some history are left out.
  */
-export async function searchConversations(
-  query: string,
-): Promise<{ hits: { id: string; who: string; excerpt: string; entryId: string }[]; partial: boolean }> {
+export async function searchConversations(query: string): Promise<{
+  hits: { id: string; who: string; excerpt: string; entryId: string; others: number; uncounted: boolean }[];
+  partial: boolean;
+}> {
   const mine = ++newestSearch;
-  const words = query.split(/\s+/).filter(word => word !== "");
-  const { matches, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
-    // Title matches are dropped below, so they must not take a message match's place.
-    limit: Number.POSITIVE_INFINITY,
-    pick: "latest",
+  const { hits, partial } = await searchMessages(booted().harness, queryWords(query), BACKGROUND_CONTEXT, {
+    limit: MAX_SEARCH_HITS,
     superseded: () => mine !== newestSearch,
   });
-  const hits = matches.flatMap(({ conversation, said }) =>
-    said ? [{ id: conversation.id, ...said, entryId: String(said.entryId) }] : [],
+  return {
+    hits: hits.map(({ conversation, entryId, ...hit }) => ({ id: conversation.id, ...hit, entryId: String(entryId) })),
+    partial,
+  };
+}
+
+/**
+ * The matches of a search's `query` in listed conversation `id` older than entry `before`, newest first, a page at a
+ * time (`matchesBefore`). A newer search ends it.
+ */
+export async function conversationMatches(
+  query: string,
+  id: string,
+  before: string,
+): Promise<{ matches: { who: string; excerpt: string; entryId: string }[]; next?: string }> {
+  const search = newestSearch;
+  const { matches, next } = await matchesBefore(
+    booted().harness,
+    queryWords(query),
+    String(conversationIdOf(id)),
+    Number(before) as EntryId,
+    BACKGROUND_CONTEXT,
+    { limit: MATCH_PAGE, superseded: () => search !== newestSearch },
   );
-  return { hits: hits.slice(0, MAX_SEARCH_HITS), partial: hits.length > MAX_SEARCH_HITS || unsearched };
+  return {
+    matches: matches.map(match => ({ ...match, entryId: String(match.entryId) })),
+    ...(next === undefined ? {} : { next: String(next) }),
+  };
 }
 
 /**

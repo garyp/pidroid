@@ -21,6 +21,23 @@ bool titleMatches(String title, List<String> words) =>
 /// Where the search of message text stands for the current query.
 enum TextSearch { off, searching, done, failed }
 
+/// A conversation's matches older than its hit, as far as they have been read.
+class OtherMatches {
+  bool open = false;
+  bool loading = false;
+  bool failed = false;
+
+  /// Some page has been read.
+  bool read = false;
+  final matches = <UiConversationMatch>[];
+
+  /// The entry id the next page is read from, while there is one.
+  String? next;
+
+  /// Every one of them is in [matches].
+  bool get complete => read && next == null;
+}
+
 /// The search of message text behind the list's search box ([Gateway.searchConversations]):
 /// it starts once there is a query and typing has paused for [pause], and only the answer to
 /// the latest query is kept.
@@ -34,6 +51,8 @@ class ConversationSearch extends ChangeNotifier {
   int _latest = 0;
   bool _disposed = false;
   bool _running = false;
+  String _text = '';
+  final _others = <String, OtherMatches>{};
 
   TextSearch state = TextSearch.off;
 
@@ -44,10 +63,12 @@ class ConversationSearch extends ChangeNotifier {
     final text = query.trim();
     _timer?.cancel();
     final mine = ++_latest;
+    if (text.isEmpty) _stop();
     found = null;
+    _others.clear();
+    _text = text;
     if (text.isEmpty) {
       state = TextSearch.off;
-      _stop();
     } else {
       state = TextSearch.searching;
       _timer = Timer(pause, () => _search(text, mine));
@@ -68,9 +89,53 @@ class ConversationSearch extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// What has been read of conversation [id]'s other matches, once it has been asked for.
+  OtherMatches? others(String id) => _others[id];
+
+  /// Opens or closes [hit]'s other matches, reading the first page the first time.
+  void toggle(UiConversationHit hit) {
+    final others = _others.putIfAbsent(hit.id, OtherMatches.new);
+    others.open = !others.open;
+    if (others.open && !others.read) {
+      readMore(hit);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Reads the next page of [hit]'s other matches.
+  Future<void> readMore(UiConversationHit hit) async {
+    final others = _others[hit.id];
+    if (others == null || others.loading) return;
+    final mine = _latest;
+    others
+      ..loading = true
+      ..failed = false;
+    notifyListeners();
+    UiConversationMatches? page;
+    try {
+      page = await _gateway.searchConversation(
+        _text,
+        hit.id,
+        others.next ?? hit.entryId,
+      );
+    } catch (_) {}
+    if (_disposed || mine != _latest) return;
+    others.loading = false;
+    if (page == null) {
+      others.failed = true;
+    } else {
+      others
+        ..read = true
+        ..next = page.next
+        ..matches.addAll(page.matches);
+    }
+    notifyListeners();
+  }
+
   /// Ends a search nobody waits for: a newer one, here an empty one, stops it.
   void _stop() {
-    if (!_running) return;
+    if (!_running && !_others.values.any((o) => o.loading)) return;
     _running = false;
     _gateway.searchConversations('').ignore();
   }
@@ -88,9 +153,16 @@ class ConversationSearch extends ChangeNotifier {
 /// lines of it with the query's [words] in bold. The text is the conversation's (F14): plain,
 /// in an [AgentContentFrame]; the bold is this widget's own, over the words it finds there.
 class SearchExcerpt extends StatelessWidget {
-  const SearchExcerpt(this.hit, {super.key, required this.words});
+  const SearchExcerpt({
+    super.key,
+    required this.who,
+    required this.excerpt,
+    required this.words,
+  });
 
-  final UiConversationHit hit;
+  /// `user` or `assistant`.
+  final String who;
+  final String excerpt;
   final List<String> words;
 
   /// The most text kept before the first match, so that two lines reach it.
@@ -98,7 +170,7 @@ class SearchExcerpt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = hit.excerpt;
+    final text = excerpt;
     final matches = [for (final w in words) ..._pattern(w).allMatches(text)]
       ..sort((a, b) => a.start.compareTo(b.start));
     var cut = 0;
@@ -107,7 +179,7 @@ class SearchExcerpt extends StatelessWidget {
       cut = space >= 0 && space < matches.first.start ? space + 1 : 0;
     }
     final spans = <TextSpan>[
-      TextSpan(text: hit.who == 'user' ? 'You: ' : 'Assistant: '),
+      TextSpan(text: who == 'user' ? 'You: ' : 'Assistant: '),
       if (cut > 0) const TextSpan(text: '…'),
     ];
     var at = cut;
@@ -137,4 +209,62 @@ class SearchExcerpt extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What goes under [hit]'s row when it has other matches: the line that says how many and,
+/// opened, their excerpts, newest first, each handed to [onTap] by its entry id.
+List<Widget> otherMatchRows(
+  ConversationSearch search,
+  UiConversationHit hit, {
+  required List<String> words,
+  required void Function(String entryId) onTap,
+}) {
+  if (hit.others == 0 && !hit.uncounted) return const [];
+  final others = search.others(hit.id);
+  final open = others?.open ?? false;
+  final complete = others?.complete ?? false;
+  final count = complete ? others!.matches.length : hit.others;
+  final uncounted = hit.uncounted && !complete;
+  final label = count == 0
+      ? (uncounted ? 'Look for earlier matches' : 'No earlier matches')
+      : '$count${uncounted ? '+' : ''} more ${count == 1 && !uncounted ? 'match' : 'matches'}';
+  Widget button(String text, VoidCallback onPressed, {IconData? icon}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            onPressed: onPressed,
+            icon: icon == null ? null : Icon(icon),
+            label: Text(text),
+          ),
+        ),
+      );
+  Widget line(String text) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    child: Text(text),
+  );
+  return [
+    button(
+      label,
+      () => search.toggle(hit),
+      icon: open ? Icons.expand_less : Icons.expand_more,
+    ),
+    if (others != null && open) ...[
+      for (final m in others.matches)
+        ListTile(
+          key: ValueKey('${hit.id}:${m.entryId}'),
+          contentPadding: const EdgeInsets.only(left: 32, right: 16),
+          dense: true,
+          title: SearchExcerpt(who: m.who, excerpt: m.excerpt, words: words),
+          onTap: () => onTap(m.entryId),
+        ),
+      if (others.loading) line('Searching…'),
+      if (others.failed) ...[
+        line("Couldn't search this conversation."),
+        button('Try again', () => search.readMore(hit)),
+      ] else if (!others.loading && others.next != null)
+        button('Show more', () => search.readMore(hit)),
+    ],
+  ];
 }

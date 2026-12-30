@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "conversation-search-"));
 const out = path.join(tmp, "m.mjs");
 await bundleNode({
   contents: [
-    'export { bind, SEARCH_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
+    'export { bind, searchMessages, matchesBefore, SEARCH_BUDGET_CHARS } from "./src/pidroid/conversations.ts";',
     'export { conversationCreated, touch, setMeta } from "./src/core/conversation-meta/index.ts";',
     'export { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";',
     'export { createModels } from "@earendil-works/pi-ai/models";',
@@ -228,5 +228,78 @@ test("archived_conversations_are_scanned_after_the_others_and_say_so", async () 
   const listed = await list(s.harness, ctx);
   assert.deepEqual(listed.map(it => it.id), [d, c, b, a]);
   assert.deepEqual(listed.map(it => it.archived), [true, true, false, false]);
+  await s.harness.close(ctx);
+});
+
+const messages = (s, words, more) => m.searchMessages(s.harness, words, ctx, { limit: 50, ...more });
+const before = (s, words, c, id, more) => m.matchesBefore(s.harness, words, String(c.id), id, ctx, { limit: 20, ...more });
+
+test("a_hit_counts_the_other_matching_entries_and_a_title_match_is_left_out", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  for (const text of ["medlar 1", "quince", "medlar 2", "medlar 3"]) await s.user(c, text);
+  await s.exchange(c, { question: "medlar?", answer: { fields: [{ value: "medlar" }] } });
+  const single = await s.open("two");
+  await s.user(single, "medlar");
+  await s.user(await s.open("medlar titled"), "medlar");
+  const r = await messages(s, ["medlar"]);
+  assert.deepEqual(
+    r.hits.map(h => [h.conversation.id, h.who, h.others, h.uncounted]),
+    // A question and its answer are one entry, and one match.
+    [[String(single.id), "user", 0, false], [String(c.id), "user", 3, false]],
+  );
+  assert.equal(r.partial, false);
+  await s.harness.close(ctx);
+});
+
+test("the_other_matches_come_newest_first_a_page_at_a_time", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  for (let i = 0; i < 46; i++) {
+    await s.user(c, `medlar ${i}`);
+    await s.reply(c, "filler");
+  }
+  const [hit] = (await messages(s, ["medlar"])).hits;
+  assert.deepEqual([hit.excerpt, hit.others], ["medlar 45", 45]);
+  const seen = [];
+  let at = hit.entryId;
+  const sizes = [];
+  while (at !== undefined) {
+    const page = await before(s, ["medlar"], c, at);
+    sizes.push(page.matches.length);
+    seen.push(...page.matches.map(match => match.excerpt));
+    at = page.next;
+  }
+  assert.deepEqual(sizes, [20, 20, 5]);
+  assert.deepEqual(seen, Array.from({ length: 45 }, (_, i) => `medlar ${44 - i}`));
+  await s.harness.close(ctx);
+});
+
+test("a_page_of_exactly_the_last_matches_has_no_next", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  for (let i = 0; i < 21; i++) await s.user(c, `medlar ${i}`);
+  const [hit] = (await messages(s, ["medlar"])).hits;
+  const page = await before(s, ["medlar"], c, hit.entryId);
+  assert.deepEqual([page.matches.length, page.next], [20, undefined]);
+  await s.harness.close(ctx);
+});
+
+test("past_the_budget_the_count_says_so_and_paging_goes_on", async () => {
+  const s = await setup();
+  const c = await s.open("one");
+  const half = "x".repeat(m.SEARCH_BUDGET_CHARS / 2);
+  await s.user(c, "medlar first");
+  await s.user(c, half);
+  await s.user(c, half);
+  await s.user(c, "medlar last");
+  const r = await messages(s, ["medlar"]);
+  assert.deepEqual([r.hits[0].others, r.hits[0].uncounted, r.partial], [0, true, false]);
+  // Each call loads no more than a budget, then says where to go on from.
+  const page = await before(s, ["medlar"], c, r.hits[0].entryId);
+  assert.deepEqual(page.matches, []);
+  const rest = await before(s, ["medlar"], c, page.next);
+  assert.deepEqual(rest.matches.map(match => match.excerpt), ["medlar first"]);
+  assert.equal(rest.next, undefined);
   await s.harness.close(ctx);
 });

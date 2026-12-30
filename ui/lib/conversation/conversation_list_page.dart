@@ -25,7 +25,8 @@ typedef ConversationChoice = ({String? id, String? entryId});
 
 /// Every conversation, full screen, with whole titles and a search: the conversations whose
 /// title matches, at once, then under **In messages** those that match in their text only
-/// ([ConversationSearch]), each group in the list's order.
+/// ([ConversationSearch]), each group in the list's order, each with its newest matching
+/// message and, for more than one, a line that opens to the others ([otherMatchRows]).
 ///
 /// Archived conversations are left out: the **Archived (n)** chip, there while there are any,
 /// lists them in place of the others. A search covers them all and ignores the chip, those
@@ -132,6 +133,8 @@ class _ConversationListPageState extends State<ConversationListPage> {
     }
     archived.addAll(archivedInText);
     final now = DateTime.now();
+    void open(String id, String? entryId) =>
+        Navigator.pop<ConversationChoice>(context, (id: id, entryId: entryId));
     Widget tile(UiConversationMeta r, [UiConversationHit? hit]) =>
         ConversationTile(
           key: ValueKey(r.id),
@@ -139,14 +142,23 @@ class _ConversationListPageState extends State<ConversationListPage> {
           selected: r.id == widget.shownId,
           now: now,
           fullTitle: true,
-          excerpt: hit == null ? null : SearchExcerpt(hit, words: words),
+          excerpt: hit == null
+              ? null
+              : SearchExcerpt(who: hit.who, excerpt: hit.excerpt, words: words),
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          onTap: () => Navigator.pop<ConversationChoice>(context, (
-            id: r.id,
-            entryId: hit?.entryId,
-          )),
+          onTap: () => open(r.id, hit?.entryId),
           onLongPress: () => conversationActions(context, widget.gateway, r),
         );
+    List<Widget> found(UiConversationMeta r, UiConversationHit? hit) => [
+      tile(r, hit),
+      if (hit != null)
+        ...otherMatchRows(
+          _search,
+          hit,
+          words: words,
+          onTap: (entryId) => open(r.id, entryId),
+        ),
+    ];
     final theme = Theme.of(context);
     Widget heading(String text) => Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -162,10 +174,10 @@ class _ConversationListPageState extends State<ConversationListPage> {
       if (inText.isNotEmpty && titled.isNotEmpty) heading('In titles'),
       for (final r in titled) tile(r),
       if (inText.isNotEmpty) heading('In messages'),
-      for (final r in inText) tile(r, hits[r.id]),
+      for (final r in inText) ...found(r, hits[r.id]),
       if (archived.isNotEmpty) heading('Archived'),
       for (final r in archived)
-        tile(r, titleMatches(r.title, words) ? null : hits[r.id]),
+        ...found(r, titleMatches(r.title, words) ? null : hits[r.id]),
       if (state == TextSearch.searching) line('Searching messages…'),
       if (state == TextSearch.failed) line("Couldn't search message text."),
       if (_search.found?.partial ?? false)

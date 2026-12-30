@@ -23,9 +23,10 @@ use crate::vfs::path::check_folder;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiChatAgent, UiConversation, UiConversationHit, UiConversationMeta, UiConversationSearch,
-    UiEntryText, UiExchange, UiExchangeAnswer, UiExchangeField, UiItem, UiItemKind, UiLive,
-    UiRunOutcome, UiRunRow, UiSlot, UiToolCall, UiWaiting, UiWaitingState,
+    UiChatAgent, UiConversation, UiConversationHit, UiConversationMatch, UiConversationMatches,
+    UiConversationMeta, UiConversationSearch, UiEntryText, UiExchange, UiExchangeAnswer,
+    UiExchangeField, UiItem, UiItemKind, UiLive, UiRunOutcome, UiRunRow, UiSlot, UiToolCall,
+    UiWaiting, UiWaitingState,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -564,52 +565,86 @@ pub(crate) fn clean_title(raw: &str) -> String {
     }
 }
 
-/// The most hits of one search, and bytes of one excerpt.
+/// The most hits of one search, matches of one page, and bytes of one excerpt.
 const MAX_SEARCH_HITS: usize = 50;
+const MAX_MATCH_PAGE: usize = 20;
 const MAX_EXCERPT_BYTES: usize = 1000;
 
-/// Parses `searchConversations`'s `{hits: [{id, who, excerpt, entryId}], partial}`: hits past
-/// [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), a malformed id, entry id or
-/// speaker is an error, and excerpts lose card-unsafe characters and are cut to [`MAX_EXCERPT_BYTES`].
+/// The `{who, excerpt, entryId}` of a matching message: `None` for a malformed speaker or entry
+/// id. The excerpt loses card-unsafe characters and is cut to [`MAX_EXCERPT_BYTES`].
+fn parse_match(v: &Value) -> Option<UiConversationMatch> {
+    let who = v["who"]
+        .as_str()
+        .filter(|w| matches!(*w, "user" | "assistant"))?;
+    let mut excerpt = String::new();
+    for c in v["excerpt"].as_str()?.chars().filter(|c| !card_unsafe(*c)) {
+        if excerpt.len() + c.len_utf8() > MAX_EXCERPT_BYTES {
+            break;
+        }
+        excerpt.push(c);
+    }
+    let entry_id = v["entryId"].as_str().filter(|e| valid_entry_id(e))?;
+    Some(UiConversationMatch {
+        who: who.to_owned(),
+        excerpt,
+        entry_id: entry_id.to_owned(),
+    })
+}
+
+/// Parses `searchConversations`'s `{hits: [{id, who, excerpt, entryId, others, uncounted}],
+/// partial}`: hits past [`MAX_SEARCH_HITS`] are dropped (and reported as `partial`), and a
+/// malformed one is an error ([`parse_match`]).
 pub(crate) fn parse_search(v: &Value) -> Result<UiConversationSearch, String> {
     let bad = || format!("searchConversations: {}", cut_for_error(&v.to_string()));
     let all = v["hits"].as_array().ok_or_else(bad)?;
     let mut hits = Vec::new();
     for hit in all.iter().take(MAX_SEARCH_HITS) {
-        let id = hit["id"].as_str().ok_or_else(bad)?;
-        if !valid_conversation_id(id) {
-            return Err(bad());
-        }
-        let who = match hit["who"].as_str() {
-            Some(w @ ("user" | "assistant")) => w.to_owned(),
-            _ => return Err(bad()),
-        };
-        let mut excerpt = String::new();
-        for c in hit["excerpt"]
+        let id = hit["id"]
             .as_str()
-            .ok_or_else(bad)?
-            .chars()
-            .filter(|c| !card_unsafe(*c))
-        {
-            if excerpt.len() + c.len_utf8() > MAX_EXCERPT_BYTES {
-                break;
-            }
-            excerpt.push(c);
-        }
-        let entry_id = hit["entryId"]
-            .as_str()
-            .filter(|e| valid_entry_id(e))
+            .filter(|id| valid_conversation_id(id))
             .ok_or_else(bad)?;
+        let UiConversationMatch {
+            who,
+            excerpt,
+            entry_id,
+        } = parse_match(hit).ok_or_else(bad)?;
         hits.push(UiConversationHit {
             id: id.to_owned(),
             who,
             excerpt,
-            entry_id: entry_id.to_owned(),
+            entry_id,
+            others: hit["others"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(bad)?,
+            uncounted: hit["uncounted"].as_bool().ok_or_else(bad)?,
         });
     }
     Ok(UiConversationSearch {
         hits,
         partial: v["partial"].as_bool().ok_or_else(bad)? || all.len() > MAX_SEARCH_HITS,
+    })
+}
+
+/// Parses `conversationMatches`'s `{matches: [{who, excerpt, entryId}], next?}`: more than
+/// [`MAX_MATCH_PAGE`] matches, or a malformed one or `next`, is an error.
+pub(crate) fn parse_matches(v: &Value) -> Result<UiConversationMatches, String> {
+    let bad = || format!("conversationMatches: {}", cut_for_error(&v.to_string()));
+    let all = v["matches"]
+        .as_array()
+        .filter(|all| all.len() <= MAX_MATCH_PAGE)
+        .ok_or_else(bad)?;
+    let matches = all
+        .iter()
+        .map(|m| parse_match(m).ok_or_else(bad))
+        .collect::<Result<_, _>>()?;
+    let next = match &v["next"] {
+        Value::Null => None,
+        n => Some(n.as_str().filter(|e| valid_entry_id(e)).ok_or_else(bad)?),
+    };
+    Ok(UiConversationMatches {
+        matches,
+        next: next.map(str::to_owned),
     })
 }
 

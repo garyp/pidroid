@@ -450,6 +450,27 @@ pub struct UiConversationHit {
     pub excerpt: String,
     /// The decimal Durable entry id of the message: its item's key, for [`crate::app::App::show_entry`].
     pub entry_id: String,
+    /// How many other entries of the conversation match, for [`crate::app::App::search_conversation`].
+    pub others: u32,
+    /// The search's budget ran out before all of them were counted: `others` is a lower bound.
+    pub uncounted: bool,
+}
+
+/// One of a conversation's other matches: [`UiConversationHit`]'s fields, untrusted like them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiConversationMatch {
+    /// `user` or `assistant`, whoever said `excerpt`.
+    pub who: String,
+    pub excerpt: String,
+    pub entry_id: String,
+}
+
+/// A page of [`crate::app::App::search_conversation`], newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiConversationMatches {
+    pub matches: Vec<UiConversationMatch>,
+    /// The entry id the next page is asked for before; `None` when there are no older matches.
+    pub next: Option<String>,
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

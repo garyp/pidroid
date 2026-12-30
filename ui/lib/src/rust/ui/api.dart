@@ -162,6 +162,18 @@ Future<void> setConversationMeta({
 Future<UiConversationSearch> searchConversations({required String query}) =>
     RustLib.instance.api.crateUiApiSearchConversations(query: query);
 
+/// The other matches of a search's `query` in one conversation: those older than entry
+/// `before`, newest first, a page at a time.
+Future<UiConversationMatches> searchConversation({
+  required String query,
+  required String conversationId,
+  required String before,
+}) => RustLib.instance.api.crateUiApiSearchConversation(
+  query: query,
+  conversationId: conversationId,
+  before: before,
+);
+
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
