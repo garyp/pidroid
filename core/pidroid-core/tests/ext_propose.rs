@@ -2436,7 +2436,8 @@ async fn a_blocked_update_says_it_is_one() {
 }
 
 const ASKS: &str = "PiDroid asks for your review";
-const FAILED: &str = "An extension wasn't installed";
+/// The title of a failed install that cannot be tried again.
+const BLOCKED: &str = "greeter can't be installed";
 
 /// The platform is told of a review when its card shows, and when the user dismissed it or it was withdrawn.
 #[tokio::test]
@@ -2481,7 +2482,7 @@ async fn a_failed_install_alerts_again() {
     let card = propose(&app).await;
     until_told(&platform, &[(format!("{}:0", card.id), ASKS)]).await;
     answer(&app, card.id.clone(), true).await.unwrap_err();
-    until_told(&platform, &[(format!("{}:1", card.id), FAILED)]).await;
+    until_told(&platform, &[(format!("{}:1", card.id), BLOCKED)]).await;
     answer(&app, card.id, false).await.unwrap();
     until_told(&platform, &[]).await;
 }
