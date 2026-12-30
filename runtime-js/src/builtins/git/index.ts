@@ -471,10 +471,11 @@ const tool = defineTool({
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
     "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
-    "commits unless `depth` asks for more, up to 10,000. `clone` needs `url`, " +
+    "commits unless `depth` asks for more, up to 10,000. `statusMatrix` lists only the files that changed, not every file: one it leaves out is " +
+    "unchanged. `clone` needs `url`, " +
     "refuses a folder that already has files, and defaults to one branch and depth 1. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
     "branch moves, and one that was stopped can be run again; with `abortOnConflict: false` `merge` and `cherryPick` write conflicts out, " +
-    "and `abortMerge` undoes that. `stash` works up to 10,000 files. Commits are by " +
+    "and `abortMerge` undoes that. When such a call was stopped, `abortMerge` leaves files the merge had already written: run the same call again first, then `abortMerge`. `stash` works up to 10,000 files. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
     "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +
@@ -560,7 +561,7 @@ const tool = defineTool({
           });
           if (head === undefined) return null;
           const { commit } = await git.readCommit({ fs, dir, oid: head });
-          return leftOut(await largeJob(signal, () => checkoutNew(env, context, objects, dir, commit.tree, pace, tell), waiting)) ?? null;
+          return leftOut(await largeJob(signal, () => checkoutNew(env, context, objects, dir, gitdir, commit.tree, pace, tell), waiting)) ?? null;
         };
         const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
         return success(op, result, { capped: isCapped(result) });
@@ -750,14 +751,14 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     const { dir } = repo;
     const current = (await git.currentBranch({ fs, dir, fullname: true })) || undefined;
     const ours = options.ours === undefined ? current : await git.expandRef({ fs, dir, ref: options.ours });
-    const { made, left } = await commitMerged(repo, base, options, ours === current ? ours : undefined, given => git.merge(given as any), r => (r.alreadyMerged ? undefined : r.oid), report);
+    const { made, left } = await commitMerged("merge", repo, base, options, ours === current ? ours : undefined, given => git.merge(given as any), r => (r.alreadyMerged ? undefined : r.oid), report);
     return left === undefined ? made : { ...made, ...left };
   }],
   ["cherryPick", async (repo, base, options, report) => {
     const { fs } = base;
     const { dir } = repo;
     const ref = (await git.currentBranch({ fs, dir, fullname: true })) || "HEAD";
-    const { made, left } = await commitMerged(repo, base, options, ref, given => git.cherryPick(given as any), oid => oid, report);
+    const { made, left } = await commitMerged("cherryPick", repo, base, options, ref, given => git.cherryPick(given as any), oid => oid, report);
     return left === undefined ? made : { oid: made, ...left };
   }],
   ["abortMerge", async (repo, { fs }, options, report) => {
@@ -792,10 +793,10 @@ async function hasFiles({ env, context, dir, gitdir }: Repo): Promise<boolean> {
  * files whose names storage does not take, if there are any. With `dryRun` it only looks.
  */
 async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options: SwitchOptions, report: Progress, dryRun = false): Promise<ReturnType<typeof leftOut>> {
-  const { env, context, dir, store, pace } = repo;
+  const { env, context, dir, gitdir, store, pace } = repo;
   let left: Skipped;
   if (options.filepaths === undefined && options.conflicts === undefined && !dryRun && !(await hasFiles(repo))) {
-    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, tree, pace, report), () => report("Waiting for another git download", 0));
+    left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report("Waiting for another git download", 0));
   } else {
     const planned = await plan(repo, tree, options, report);
     if (planned.blockingCount > 0) throw blockedError(planned);
@@ -877,7 +878,7 @@ function merging(repo: Repo, writes = false): { hook(fs: IsoBase["fs"]): object;
 
 /** What `make` commits becomes the last commit, and its files those of the work tree; one with conflicts is written out. */
 async function commitMerged<T>(
-  repo: Repo, base: IsoBase, options: Record<string, any>, ref: string | undefined, make: (given: Record<string, unknown>) => Promise<T>, oidOf: (made: T) => string | undefined, report: Progress,
+  op: "merge" | "cherryPick", repo: Repo, base: IsoBase, options: Record<string, any>, ref: string | undefined, make: (given: Record<string, unknown>) => Promise<T>, oidOf: (made: T) => string | undefined, report: Progress,
 ): Promise<{ made: T; left?: ReturnType<typeof leftOut> }> {
   const { fs } = base;
   const { dir, gitdir } = repo;
@@ -894,7 +895,12 @@ async function commitMerged<T>(
   } catch (e) {
     if (of.conflicted === undefined) throw e;
     const { tree, conflicts } = of.conflicted;
-    await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE, conflicts }, report);
+    await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE, conflicts }, report).catch((why: unknown) => {
+      if (!(why instanceof Error) || why instanceof git.Errors.CheckoutConflictError) throw why;
+      // `abortMerge` goes by the index, which still has nothing of the merge. The cause stays last (`isStorageFull`).
+      why.message = `Some files of the ${op} may be written already. To undo them, run the same ${op} again and then abortMerge. ${why.message}`;
+      throw why;
+    });
     throw e;
   }
   const oid = oidOf(made);

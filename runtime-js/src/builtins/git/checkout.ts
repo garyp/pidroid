@@ -3,7 +3,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv, FileInfo } from "@earendil-works/pi-durable/env";
 import { PackError } from "./entries.ts";
-import { isShared, isStorageFull, must, Output, sizeText, TooLarge } from "./files.ts";
+import { isShared, isStorageFull, must, Output, removeStale, sizeText, temporaryFile, TooLarge } from "./files.ts";
 import { NewIndex } from "./git-index.ts";
 import type { ObjectStore } from "./objects.ts";
 import { CHECK_ITEMS, type Pace } from "./pace.ts";
@@ -95,6 +95,9 @@ class Files {
   oid = new Uint8Array(0);
   /** 1 for a file that is not written: its name cannot be stored. */
   skip = new Uint8Array(0);
+  /** For the index, once the files are written: the size of each, and when its writing ended. */
+  size = new Float64Array(0);
+  time = new Float64Array(0);
 
   get count(): number {
     return this.names.count;
@@ -231,9 +234,11 @@ async function packOrder(store: ObjectStore, files: Files, pace: Pace, report: P
 }
 
 /** Writes the files. One whose name the file layer does not take is marked to be skipped. */
-async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStore, dir: string, files: Files, pace: Pace, report: Progress): Promise<void> {
+async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStore, dir: string, gitdir: string, files: Files, pace: Pace, report: Progress): Promise<void> {
   const n = files.count;
   const { order, place } = await packOrder(store, files, pace, report);
+  files.size = new Float64Array(n);
+  files.time = new Float64Array(n);
   /** The paths of folders used lately. */
   const folders = new Map<number, string>();
   let kept = 0;
@@ -283,6 +288,7 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
         let refused = false;
         const streamed = store.stream(files.oidOf(i), (type, size) => {
           if (type !== "blob") throw new PackError("a file is not one");
+          files.size[i] = size;
           if (size <= SMALL) {
             const whole = (small = new Uint8Array(size));
             return b => {
@@ -291,7 +297,8 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
               return undefined;
             };
           }
-          const file = (large = new Output(env, path, context));
+          // It gets its name when it is whole: half of one would count as the user's change.
+          const file = (large = new Output(env, isShared(dir) ? path : temporaryFile(gitdir), context));
           return b => {
             const wait = refused ? undefined : file.add(b);
             return wait && settle(i, () => wait).then(() => void (refused = failed !== undefined || files.skip[i] === 1));
@@ -304,12 +311,21 @@ async function writeFiles(env: ExecutionEnv, context: Context, store: ObjectStor
           throw e;
         }
         const file = large as Output | undefined;
-        if (file !== undefined && !refused) await settle(i, () => file.place(path));
+        if (file !== undefined && !refused) {
+          await settle(i, async () => {
+            if (!isShared(dir)) must(await env.createDir(path.slice(0, path.lastIndexOf("/")), { recursive: true }, context));
+            await file.place(path);
+            files.time[i] = Date.now();
+          });
+        }
         if (file !== undefined && (failed !== undefined || files.skip[i] === 1)) await file.discard();
         const content = small as Uint8Array | undefined;
         if (content !== undefined) {
           bytes += content.length;
-          const write: Promise<void> = settle(i, async () => must(await env.writeFile(path, content, context))).then(() => {
+          const write: Promise<void> = settle(i, async () => {
+            must(await env.writeFile(path, content, context));
+            files.time[i] = Date.now();
+          }).then(() => {
             writing.delete(write);
             bytes -= content.length;
           });
@@ -343,12 +359,13 @@ async function sizeOfAll(store: ObjectStore, files: Files, order: Uint32Array, p
   return sizeText(size);
 }
 
-/** Writes the index, with the size and time of each file, so that a status need not read it. */
-async function writeIndex(env: ExecutionEnv, context: Context, dir: string, files: Files, pace: Pace, report: Progress): Promise<Skipped> {
+/**
+ * Writes the index, with the size and time of each file, so that a status need not read it. A file that something else
+ * may have changed since it was written is given no time: that has it read, and the change found.
+ */
+async function writeIndex(env: ExecutionEnv, context: Context, dir: string, gitdir: string, files: Files, pace: Pace, report: Progress): Promise<Skipped> {
   const n = files.count;
-  const { names, skip, mode } = files;
-  const sizes = new Float64Array(n);
-  const times = new Float64Array(n);
+  const { names, skip, mode, size, time } = files;
   /** The first file of each folder, the top being the last, and the next file of the same folder. 0 is none. */
   const first = new Uint32Array(files.folders.count + 1);
   const next = new Uint32Array(n);
@@ -366,10 +383,8 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
   }
   let seen = 0;
   const note = async (i: number, info: FileInfo | undefined): Promise<void> => {
-    if (info !== undefined) {
-      sizes[i] = info.size;
-      times[i] = info.mtimeMs;
-    }
+    // A time has parts of a millisecond where the file system gives them, and the clock here has none.
+    time[i] = info !== undefined && info.size === size[i] && Math.floor(info.mtimeMs) <= time[i] ? info.mtimeMs : 0;
     seen++;
     if (pace.due()) {
       report("Finishing", seen, 2 * n);
@@ -392,7 +407,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
   }
 
   const skipped: string[] = [];
-  const index = new NewIndex(env, context, `${dir}/.git`, n, skips > 0);
+  const index = new NewIndex(env, context, gitdir, n, skips > 0);
   try {
     let folder = TOP;
     let prefix = 0;
@@ -408,7 +423,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
       const name = names.of(i);
       path = grown(path, prefix + name.length);
       path.set(name, prefix);
-      const wait = index.entry(path.subarray(0, prefix + name.length), { mode: mode[i], size: sizes[i], mtimeMs: times[i], skip: skip[i] === 1 }, files.oid, i * 20);
+      const wait = index.entry(path.subarray(0, prefix + name.length), { mode: mode[i], size: size[i], mtimeMs: time[i], skip: skip[i] === 1 }, files.oid, i * 20);
       if (wait) await wait;
       if (skip[i] === 1 && skipped.length < MAX_LISTED) skipped.push(files.path(i));
       if (pace.due()) {
@@ -426,7 +441,7 @@ async function writeIndex(env: ExecutionEnv, context: Context, dir: string, file
 }
 
 /**
- * Writes the files of the tree `root` into `dir`, which has only `.git`, and the index of them. A file whose name cannot
+ * Writes the files of the tree `root` into `dir`, which has only `.git`, and the index of them into `gitdir`. A file whose name cannot
  * be stored is not written; the index says that it is not in the work tree, so that a commit keeps it. A symbolic link
  * becomes a file holding its target, a submodule an empty folder. Only one may run at a time (`largeJob` in `pace.ts`).
  */
@@ -435,12 +450,14 @@ export async function checkoutNew(
   context: Context,
   store: ObjectStore,
   dir: string,
+  gitdir: string,
   root: string,
   pace: Pace,
   report: Progress,
 ): Promise<Skipped> {
   report("Finding files", 0);
   const files = await listFiles(store, root, isShared(dir), pace, report);
-  await writeFiles(env, context, store, dir, files, pace, report);
-  return writeIndex(env, context, dir, files, pace, report);
+  await removeStale(env, context, gitdir);
+  await writeFiles(env, context, store, dir, gitdir, files, pace, report);
+  return writeIndex(env, context, dir, gitdir, files, pace, report);
 }

@@ -5,7 +5,7 @@
 import git from "isomorphic-git";
 import { envFs } from "pidroid:files";
 import { PackError } from "./entries.ts";
-import { isShared, must, Output, removeStale, TEMPORARY } from "./files.ts";
+import { isShared, must, Output, removeStale, temporaryFile } from "./files.ts";
 import { NewIndex } from "./git-index.ts";
 import type { Repo } from "./loose.ts";
 import { hex, type Progress } from "./receive.ts";
@@ -317,6 +317,8 @@ export async function plan(repo: Repo, to: string | undefined, options: SwitchOp
 export function blockedError({ blocking, blockingCount }: Pick<Plan, "blocking" | "blockingCount">): Error {
   const e = new git.Errors.CheckoutConflictError(blocking);
   if (blockingCount > blocking.length) e.message += ` and ${blockingCount - blocking.length} more`;
+  // A small file is written in place, under its own name.
+  e.message += ". If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.";
   return e;
 }
 
@@ -353,7 +355,7 @@ async function writeFile(repo: Repo, path: string, oid: string, fresh: boolean, 
         };
       }
       // It gets its name when it is whole: half of one would count as the user's change.
-      const file = (large = new Output(env, isShared(dir) ? full : `${gitdir}/${TEMPORARY}file_${Math.random().toString(36).slice(2, 12)}`, context));
+      const file = (large = new Output(env, isShared(dir) ? full : temporaryFile(gitdir), context));
       return b => {
         size += b.length;
         return file.add(b);

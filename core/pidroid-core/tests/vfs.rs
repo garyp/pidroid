@@ -2406,6 +2406,55 @@ async fn a_failed_shared_replacement_keeps_the_new_content() {
     drop(agent);
 }
 
+/// Each kept document gets a name of its own, also where the longest name storage takes has no room for a number, and
+/// what is in the folder stays as it is, at a start too.
+#[tokio::test]
+async fn recovered_names_never_collide() {
+    let s = Shared::new().await;
+    s.grant(Verb::Write, "/shared", Mode::Allow);
+    s.provider.break_fill.store(true, Ordering::SeqCst);
+    let recovered = s.f.vfs_dir().join("workspace/recovered");
+    std::fs::create_dir_all(&recovered).unwrap();
+    std::fs::write(recovered.join("a.txt"), b"the user's").unwrap();
+    let long = format!("{}.txt", "é".repeat(125));
+    let longer = "x".repeat(255);
+    let dotted = format!("a.{}", "y".repeat(253));
+    for name in ["a.txt", &long, &longer, &dotted] {
+        std::fs::write(s.docs.join(name), b"old").unwrap();
+        for n in 0..3 {
+            let text = format!("{name} {n}");
+            let e =
+                s.f.write(&format!("/shared/docs/{name}"), text.as_bytes())
+                    .await
+                    .unwrap_err();
+            let (_, at) = e.1.split_once("its new content is in ").expect(&e.1);
+            let at = at.split_once(". /shared/docs/").expect(at).0;
+            assert_eq!(s.f.read(at).await.unwrap(), text.as_bytes());
+        }
+    }
+    assert_eq!(names_in(&recovered).len(), 1 + 4 * 3);
+    assert_eq!(staged(&s.f), Vec::<String>::new());
+    let kept = names_in(&recovered);
+    let Shared { f, .. } = s;
+    let Fixture { agent, dir, .. } = f;
+    drop(agent);
+    let copy = tempfile::tempdir().unwrap();
+    let to = copy.path().join("vfs/workspace/recovered");
+    std::fs::create_dir_all(&to).unwrap();
+    for name in &kept {
+        std::fs::copy(
+            dir.path().join("vfs/workspace/recovered").join(name),
+            to.join(name),
+        )
+        .unwrap();
+    }
+    let _agent = Agent::start(test_config(copy.path(), NO_SERVER))
+        .await
+        .unwrap();
+    assert_eq!(names_in(&to), kept);
+    assert_eq!(std::fs::read(to.join("a.txt")).unwrap(), b"the user's");
+}
+
 /// The lookup of a `/shared` path that is refused does not reach its provider.
 #[tokio::test]
 async fn a_refused_shared_writer_never_reaches_the_provider() {

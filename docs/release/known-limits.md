@@ -73,6 +73,7 @@ surprise you.
   stash changes, and in a repository set to rewrite line endings (`core.autocrlf`) it also cannot check what changed,
   switch branches, pull or merge. When both sides changed a very long text, a merge leaves it for you to settle.
 - **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
-  `/workspace/recovered`. Ask the AI to copy it back.
+  `/workspace/recovered`, where the AI can read it without asking, until you or the AI delete it. Ask the AI to copy it
+  back.
 - **A crash or power cut can repeat an action.** If it comes just after the AI did something, such as calling a
   server, the AI may do it again.

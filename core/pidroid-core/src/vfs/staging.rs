@@ -6,6 +6,11 @@
 //! step, so once its old content is being overwritten the staged file is the only whole copy. It is marked for that
 //! time ([`Staged::mark`]), and a marked file that was not finished is moved to [`RECOVERED`] instead.
 //!
+//! `/workspace/recovered` is an ordinary folder of the workspace, made when it is first needed. Every file in it has a
+//! name of its own and replaces none, and PiDroid never removes one: that is for the user or the AI. What is in it was
+//! bound for a folder the user shared and now lies under `/workspace`, so the workspace's permissions hold for it, not
+//! those of `/shared`: the AI reads it without asking.
+//!
 //! A staged file is locked (`flock`) while it is held, so a VFS made while one before it still finishes a call leaves
 //! that call's file alone.
 
@@ -27,6 +32,9 @@ const STAGING_DIR: &str = ".staging";
 const MARK: &str = ".overwriting";
 /// Where the content of a document that could not be replaced is kept, below `/workspace`.
 const RECOVERED: &str = "recovered";
+/// The longest file name storage takes, in bytes, and the longest ending of one that counts as an extension.
+const MAX_NAME: usize = 255;
+const MAX_EXT: usize = 32;
 /// Bytes copied at a time.
 const PIECE: usize = 1 << 20;
 
@@ -182,14 +190,18 @@ impl Vfs {
         std::fs::create_dir_all(&dir)?;
         let name = vfs_name(vfs);
         let (stem, ext) = match name.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+            Some((stem, ext)) if !stem.is_empty() && ext.len() < MAX_EXT => {
+                (stem, format!(".{ext}"))
+            }
             _ => (name, String::new()),
         };
         for n in 1.. {
             let name = if n == 1 {
                 name.to_owned()
             } else {
-                format!("{stem} ({n}){ext}")
+                let end = format!(" ({n}){ext}");
+                let stem = &stem[..stem.floor_char_boundary(MAX_NAME - end.len())];
+                format!("{stem}{end}")
             };
             match rename_no_replace(from, &dir.join(&name)) {
                 Ok(()) => return Ok(format!("{}/{RECOVERED}/{name}", Mount::Workspace.as_str())),
@@ -220,17 +232,25 @@ impl Vfs {
                 continue;
             }
             let mark = mark_of(&path);
-            if let Ok(vfs) = std::fs::read_to_string(&mark) {
-                match self.recover(&path, &vfs) {
-                    Ok(at) => log::warn!(
+            let kept = match std::fs::read_to_string(&mark) {
+                Ok(vfs) => self.recover(&path, &vfs).map(|at| Some((vfs, at))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            };
+            match kept {
+                Ok(None) => {}
+                Ok(Some((vfs, at))) => log::warn!(
+                    target: "pidroid::vfs",
+                    "replacing {vfs} was cut off; its new content is in {at}"
+                ),
+                Err(e) => {
+                    // Tried again at the next start.
+                    log::error!(
                         target: "pidroid::vfs",
-                        "replacing {vfs} was cut off; its new content is in {at}"
-                    ),
-                    Err(e) => {
-                        // Tried again at the next start.
-                        log::error!(target: "pidroid::vfs", "cannot keep the new content of {vfs}: {e}");
-                        continue;
-                    }
+                        "cannot keep the content that {} names: {e}",
+                        mark.display()
+                    );
+                    continue;
                 }
             }
             let _ = std::fs::remove_file(&path);

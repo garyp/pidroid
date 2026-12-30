@@ -115,6 +115,9 @@ const SHARED_TEMPORARY = "git-tmp_";
 /** How old a temporary file is when nothing can still be writing it. */
 const STALE_MS = 3_600_000;
 
+/** A path for a file that gets its place in the work tree when it is whole. */
+export const temporaryFile = (gitdir: string): string => `${gitdir}/${TEMPORARY}file_${Math.random().toString(36).slice(2, 12)}`;
+
 /** Removes the temporary files that a killed command left in `dir`, whose names start with `prefix`. */
 export async function removeStale(env: ExecutionEnv, context: Context, dir: string, prefix = TEMPORARY): Promise<void> {
   for (const e of must(await env.listDir(dir, context))) {

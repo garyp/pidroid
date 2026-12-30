@@ -188,7 +188,7 @@ test("a_changed_file_stops_a_merge", async () => {
     write(at, { [name]: "mine" });
     if (stage) git(at, ["add", name]);
     const index = stages(at);
-    assert.match((await run("merge", at, { theirs: "other" })).text, new RegExp(`: ${name}$`));
+    assert.match((await run("merge", at, { theirs: "other" })).text, new RegExp(`: ${name}\\. If`));
     assert.equal(text(at, "rev-parse", "main"), main);
     assert.equal(stages(at), index);
     assert.equal(fs.readFileSync(path.join(at, name), "utf8"), "mine");
@@ -239,6 +239,25 @@ test("a_merge_that_stopped_can_be_run_again", async () => {
   await good("merge", dir, { theirs: "other" });
   assert.equal(text(dir, "status", "--porcelain"), "");
   assert.equal(text(dir, "log", "--merges", "--format=%s").trim(), "Merge branch 'other' into main");
+});
+
+test("a_merge_that_failed_while_its_conflicts_were_written_can_be_undone", async () => {
+  const many = to => Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}`, to]));
+  const dir = diverged({ ...many("a\n"), k: "k\n" }, { ...many("a\n"), k: "1\n" }, { ...many("b\n"), k: "2\n" });
+  await tick();
+  for (const [op, args] of [["merge", { theirs: "other" }], ["cherryPick", { oid: text(dir, "rev-parse", "other").trim() }]]) {
+    const at = twin(dir);
+    let left = 10;
+    const on = watched((_, p) => {
+      if (p.startsWith(`${at}/f`) && left-- === 0) throw new Error("your phone's storage is full");
+    }, ["writeFile"]);
+    const r = await run(op, at, { ...args, abortOnConflict: false }, { on });
+    assert.equal(r.text, `Some files of the ${op} may be written already. To undo them, run the same ${op} again and then abortMerge. your phone's storage is full`);
+    assert.notEqual(text(at, "status", "--porcelain"), "");
+    assert.match((await run(op, at, { ...args, abortOnConflict: false })).text, /conflict/i);
+    await good("abortMerge", at);
+    assert.equal(text(at, "status", "--porcelain"), "");
+  }
 });
 
 test("abort_after_a_conflict", async () => {

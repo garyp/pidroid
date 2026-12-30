@@ -6,12 +6,15 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.system.Os
+import android.system.OsConstants
 import android.webkit.MimeTypeMap
 import app.pidroid.core.SafResult
 import app.pidroid.core.SafResult.Companion.NO_FD
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 
 /** The arguments of one [SafFs.call]: [rel] the path's segments below the tree. */
 data class SafArgs(val rel: List<String>, val recursive: Boolean) {
@@ -182,7 +185,8 @@ object SafFs {
 
         /**
          * Replaces the document's content with that of descriptor [fd], from its position on. Not atomic: SAF has no
-         * rename-over, so a failure partway leaves the document cut short. Rust keeps the content for that case.
+         * rename-over, so a failure partway leaves the document cut short. Rust keeps the content for that case until
+         * this returns, so what is written is on storage by then, unless the provider gives a pipe.
          */
         fun fill(rel: List<String>, fd: Int): Any {
             val out = r.openOutputStream(uri(walk(rel)), "wt") ?: throw SafError("unknown", "$shown: no output stream")
@@ -190,6 +194,9 @@ object SafFs {
                 ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.fromFd(fd)).use { from ->
                     from.copyTo(it, 1 shl 16)
                 }
+                it.flush()
+                val file = (it as? FileOutputStream)?.fd
+                if (file != null && OsConstants.S_ISREG(Os.fstat(file).st_mode)) Os.fsync(file)
             }
             return JSONObject.NULL
         }

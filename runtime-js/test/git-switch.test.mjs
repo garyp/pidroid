@@ -101,7 +101,7 @@ test("every_case_of_analyze_matches", async () => {
           else {
             conflicts++;
             assert.equal(e.code, "CheckoutConflictError", what);
-            assert.match(r.text, /: file$/);
+            assert.match(r.text, /: file\. If PiDroid/);
             assert.deepEqual(state(mine), before, what);
           }
           assert.deepEqual(leftovers(mine), []);
@@ -150,14 +150,14 @@ test("a_folder_becomes_a_file_and_back", async () => {
   await good("checkout", dir, { ref: "main" });
   write(dir, { "x/deep/mine": "m" });
   const before = state(dir);
-  assert.match((await run("checkout", dir, { ref: "file" })).text, /: x$/);
+  assert.match((await run("checkout", dir, { ref: "file" })).text, /: x\. If/);
   assert.deepEqual(state(dir), before);
   await good("checkout", dir, { ref: "file", force: true });
   assert.equal(files(dir).x, "file");
   // The reverse: a file that git does not know of where a folder is to be.
   git(dir, ["rm", "-q", "--cached", "x"]);
   write(dir, { x: "mine" });
-  assert.match((await run("checkout", dir, { ref: "main" })).text, /: x$/);
+  assert.match((await run("checkout", dir, { ref: "main" })).text, /: x\. If/);
   assert.equal(files(dir).x, "mine");
 });
 
@@ -167,7 +167,7 @@ test("force_replaces_it", async () => {
   await tick();
   write(dir, { a: "mine", b: "mine", c: "mine", d: "mine" });
   const r = await run("checkout", dir, { ref: "next" });
-  assert.match(r.text, /a, c, d$/);
+  assert.match(r.text, /a, c, d\. If/);
   await good("checkout", dir, { ref: "next", force: true });
   assert.deepEqual(files(dir), { a: "A", b: "b", d: "d" });
   assert.equal(text(dir, "status", "--porcelain"), "");
@@ -179,7 +179,7 @@ test("many_files_in_the_way_are_counted", async () => {
   branch(dir, "next", Object.fromEntries(names.map(n => [n, "theirs"])));
   write(dir, Object.fromEntries(names.map(n => [n, "mine"])));
   const r = await run("checkout", dir, { ref: "next" });
-  assert.match(r.text, /f098, f099 and 50 more$/);
+  assert.match(r.text, /f098, f099 and 50 more\. If/);
 });
 
 test("files_can_be_put_back", async () => {
@@ -207,7 +207,7 @@ test("dry_run_changes_nothing", async () => {
   await good("checkout", dir, { ref: "next", dryRun: true });
   assert.deepEqual(state(dir), before);
   write(dir, { a: "mine" });
-  assert.match((await run("checkout", dir, { ref: "next", dryRun: true })).text, /: a$/);
+  assert.match((await run("checkout", dir, { ref: "next", dryRun: true })).text, /: a\. If/);
 });
 
 test("a_40_mb_file_is_checked_out", async () => {
@@ -235,7 +235,7 @@ test("a_submodule_becomes_a_folder_and_goes", async () => {
   assert.equal(text(dir, "ls-files", "-s", "sub").slice(0, 48), `160000 ${"1".repeat(40)} `);
   // What is in it is another repository's.
   write(dir, { "sub/x": "theirs" });
-  assert.match((await run("checkout", dir, { ref: "folder" })).text, /: sub\/x$/);
+  assert.match((await run("checkout", dir, { ref: "folder" })).text, /: sub\/x\. If/);
   remove(dir, "sub/x");
   await good("checkout", dir, { ref: "folder" });
   assert.deepEqual(files(dir), { a: "a", sub: null, "sub/x": "x" });
@@ -306,7 +306,7 @@ test("a_file_edited_during_the_first_pass_stops_it", async () => {
     assert.equal(files(at)[name], "edited meanwhile");
     assert.equal(state(at).head, before.head);
     assert.equal(state(at).index, before.index);
-    assert.match((await run("checkout", at, { ref: "next" })).text, new RegExp(`: ${name}$`));
+    assert.match((await run("checkout", at, { ref: "next" })).text, new RegExp(`: ${name}\\. If`));
   }
 });
 
@@ -328,7 +328,7 @@ test("a_checkout_in_shared", async () => {
   remove(dir, "readme");
   git(dir, ["checkout", "-qf", "main"]);
   git(dir, ["rm", "-q", "--cached", "README"]);
-  assert.match((await run("checkout", "/shared/r", { ref: "next" }, { on })).text, /: readme$/);
+  assert.match((await run("checkout", "/shared/r", { ref: "next" }, { on })).text, /: readme\. If/);
 });
 
 test("line_endings_that_git_rewrites_still_check_out", async () => {
@@ -370,7 +370,7 @@ test("pull_moves_the_branch_last", async () => {
   for (const op of ["pull", "fastForward"]) {
     const before = state(dir);
     const r = await run(op, dir, { url, ref: "main" });
-    assert.match(r.text, /README\.md$/, op);
+    assert.match(r.text, /README\.md\. If/, op);
     const after = state(dir);
     assert.deepEqual([after.files, after.index, after.head], [before.files, before.index, before.head], op);
     assert.equal(text(dir, "rev-parse", "main").trim(), first, op);
@@ -401,7 +401,7 @@ test("pull_does_not_lose_a_staged_change", async () => {
   await upstream({ "README.md": "pulled again\n" });
   write(dir, { "README.md": "staged\n" });
   git(dir, ["add", "README.md"]);
-  assert.match((await run("pull", dir, { url, ref: "main" })).text, /README\.md$/);
+  assert.match((await run("pull", dir, { url, ref: "main" })).text, /README\.md\. If/);
   assert.equal(files(dir)["README.md"], "staged\n");
 });
 
@@ -430,11 +430,83 @@ test("a_new_branch_from_a_remote_one", async () => {
   const dir = fresh();
   await good("clone", dir, { url, singleBranch: false });
   write(dir, { topic: "mine" });
-  assert.match((await run("checkout", dir, { ref: "topic" })).text, /: topic$/);
+  assert.match((await run("checkout", dir, { ref: "topic" })).text, /: topic\. If/);
   assert.equal(text(dir, "branch", "--list", "topic"), "", "no branch was made");
   remove(dir, "topic");
   await good("checkout", dir, { ref: "topic" });
   assert.equal(text(dir, "rev-parse", "--abbrev-ref", "topic@{upstream}").trim(), "origin/topic");
   assert.equal(text(dir, "status", "--porcelain"), "");
   assert.match((await run("checkout", dir, { ref: "missing" })).text, /missing/);
+});
+
+/** A repository without an index and files, whose `main` has `a` and `z`, and `next` other content of `a`. */
+function unchecked(files, next) {
+  const from = repo(files);
+  branch(from, "next", next);
+  const dir = fresh();
+  git(path.dirname(dir), ["clone", "-q", "--no-checkout", from, dir]);
+  git(dir, ["branch", "next", "origin/next"]);
+  fs.rmSync(path.join(dir, ".git/index"), { force: true });
+  return dir;
+}
+
+test("an_edit_during_a_first_checkout_counts_as_one", async () => {
+  // Of another size and of the same one, both later than the write.
+  for (const mine of ["my edit, longer", "ONE"]) {
+    const dir = unchecked({ a: "one", z: "z" }, { a: "two", z: "z" });
+    let edited = false;
+    const on = watched(async (_, p) => {
+      if (edited || p !== dir || !fs.existsSync(path.join(dir, "a"))) return;
+      edited = true;
+      await tick();
+      write(dir, { a: mine });
+    }, ["listDir"]);
+    await good("checkout", dir, { ref: "main" }, { on });
+    assert.ok(edited);
+    assert.deepEqual(await good("statusMatrix", dir), [["a", 1, 2, 1]]);
+    assert.equal(text(dir, "--no-optional-locks", "status", "--porcelain"), " M a\n");
+    assert.match((await run("checkout", dir, { ref: "next" })).text, /overwritten by checkout: a\b/);
+    assert.equal(files(dir).a, mine);
+    // The file nobody touched need not be read again.
+    const read = [];
+    await good("statusMatrix", dir, {}, { on: watched((_, p) => read.push(p), ["readBinaryFile", "openBinaryReader"]) });
+    assert.ok(!read.includes(path.join(dir, "z")), read.join());
+  }
+});
+
+test("a_large_file_of_a_first_checkout_gets_its_name_when_it_is_whole", async () => {
+  const big = randomBytes(3e6);
+  const dir = unchecked({ "in/big": big }, { a: "a" });
+  // The app is killed before the file has its name, and an hour later the same command is run again.
+  const killed = fresh();
+  const on = watched((_, to) => {
+    if (to !== path.join(dir, "in/big")) return;
+    assert.ok(!fs.existsSync(to));
+    fs.cpSync(dir, killed, { recursive: true });
+  }, ["renameFile"]);
+  await good("checkout", dir, { ref: "main" }, { on });
+  assert.ok(fs.readFileSync(path.join(dir, "in/big")).equals(big));
+  assert.deepEqual(leftovers(dir), []);
+  const [left] = leftovers(killed);
+  assert.match(left, /^tmp_file_/);
+  const old = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(path.join(killed, ".git", left), old, old);
+  await good("checkout", killed, { ref: "main" });
+  assert.equal(text(killed, "status", "--porcelain"), "");
+  assert.deepEqual(leftovers(killed), []);
+});
+
+test("a_small_file_cut_short_by_a_kill_says_what_to_do", async () => {
+  const dir = repo({ a: "one", b: "one" });
+  branch(dir, "next", { a: "two", b: "two", n: "two" });
+  await tick();
+  for (const name of ["b", "n"]) {
+    const at = twin(dir);
+    write(at, { a: "two", [name]: "" });
+    const r = await run("checkout", at, { ref: "next" });
+    assert.ok(r.text.endsWith(`: ${name}. If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.`), r.text);
+    remove(at, name);
+    await good("checkout", at, { ref: "next" });
+    assert.equal(text(at, "status", "--porcelain"), "");
+  }
 });
