@@ -29,6 +29,11 @@ pidroid-convert-wire = { path = "../convert-wire" }
 # Rolldown, here and nowhere else: the `build` feature is on for this crate only,
 # so a build of pidroid-core alone, which links pidroid-bundle without it, holds none. See bundle.rs.
 pidroid-bundle = { path = "../bundle", features = ["build"] }
+# Resolving an extension's packages (resolve/), over documents the core gives.
+deno_npm = { workspace = true }
+deno_semver = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
 # A package's tarball, streamed (unpack.rs), and its package.json.
 tar = { workspace = true }
 flate2 = { workspace = true }
