@@ -124,7 +124,9 @@ To bring the folder up to date, ask the user first unless they asked you to, and
 
 PiDroid also replays the commits that were installed onto the new version's code at first start. When they apply cleanly,
 they are installed again without asking, and the working copy gets the result as `refs/pidroid/rebased/...`. When they
-conflict, the new code runs without them and the Inbox asks the user to have you rebase them.
+conflict, do not work with the new version or cannot be checked, the new code runs without them and the Inbox asks the
+user to have you carry them over: bring the folder up to date as above and propose them again. The Inbox does not say why a change
+does not work with the new version: proposing it again is refused with the error.
 
 ## Limits
 

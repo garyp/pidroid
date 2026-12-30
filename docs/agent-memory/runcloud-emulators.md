@@ -1,7 +1,7 @@
 ---
 name: run.cloud emulator cleanup
 description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant, airplane mode and the cooldown notice that hides notification actions
-last-checked: 2026-12-29
+last-checked: 2026-12-30
 ---
 
 The runcloud CLI is installed in `~/.cache/pidroid-runcloud` (setup in `AGENTS.md` › "run.cloud"). Emulators are
@@ -49,3 +49,8 @@ answers in airplane mode, so a run that must fail offline needs an extension's p
 A fresh emulator can show Android's one-time notice "Notification cooldown is now on" above PiDroid's notification, which
 Android then draws collapsed, without its actions: a drive's `press Allow once` fails with "no node", and the next
 notification journeys fail after it. It is not the app; rerun (ticket pid-zsnn, 2026-12-29).
+
+To get an extension proposal blocked by an update, give its test a deadline (`expect(Date.now() < <ms>).toBe(true)`; the
+sandbox's `expect` has no `toBeLessThan`) and update to a second APK after it whose `Extensions::outdated`
+(`ext/review.rs`) is patched to return true, not committed. A changed API stamp format in Rust does not force the
+re-test: the stamp comes from the APK's prefilled base cache (2026-12-30).

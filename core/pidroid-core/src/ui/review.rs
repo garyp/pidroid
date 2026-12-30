@@ -68,6 +68,21 @@ fn entries<'a>(groups: impl Iterator<Item = &'a [String]>) -> Vec<UiReviewLine> 
     out
 }
 
+/// What the user can do about a review that cannot be applied.
+const BLOCKED_NEXT: &str =
+    "This can't be installed as it is. Ask the assistant to fix it and propose it again. The new \
+                            proposal replaces this one.";
+
+/// Why the last try failed, as the card says it; a blocked review says first what to do.
+fn reason(review: &Review) -> Option<String> {
+    let why = review.reason.as_ref()?;
+    Some(if review.blocked {
+        format!("{BLOCKED_NEXT}\n\n{why}")
+    } else {
+        why.clone()
+    })
+}
+
 /// The card of extension review `review`, whose stored card is `card`; `secrets` gives its secret entries' lines.
 pub(crate) fn extension_card(
     review: &Review,
@@ -181,7 +196,7 @@ pub(crate) fn extension_card(
         notes,
         warning: Some(TRUST_WARNING.into()),
         accept_label: "Install".into(),
-        reason: review.reason.clone(),
+        reason: reason(review),
         can_retry: review.retry,
         blocked: review.blocked,
         applying: review.state == State::Applying,
