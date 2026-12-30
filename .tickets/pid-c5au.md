@@ -22,3 +22,7 @@ The own-code journeys pass unchanged on the shared review, and an update keeps o
 **2026-12-29T21:37:47Z**
 
 2026-12-29: the reviewed-change design's limits amendment is revised after a fresh review (docs/superpowers/references/2026-12-29-reviewed-change-limits-amendment-review.md), item 7: own code keeps its snapshot in js/git and today's size caps until those paths stream (pid-8jj4); own-code review rows follow the Extensions part of a restore; a kind decides its own resume; waiting own-code rows from 2.5.0 are withdrawn with the 'base changed' notice; leftover storage is pid-im2s. The amendment no longer waits for a reviewer.
+
+**2026-12-30T03:57:11Z**
+
+The own-code approval card still cuts diffs at 3,000 lines; when it moves to the shared review card it uses the paged diff (review/diff.rs) so nothing is cut (product manager, 2026-12-30).
