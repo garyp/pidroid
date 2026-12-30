@@ -252,7 +252,7 @@ void main() {
     expect(find.text('12 bytes not shown'), findsOneWidget);
   });
 
-  testWidgets('an answered question stays in view, and a tap shows it whole', (
+  testWidgets('a question and its answer stay in view and their call folds', (
     tester,
   ) async {
     final gateway = FakeGateway()
@@ -272,27 +272,26 @@ void main() {
       gateway,
       conv: conversation([
         tool('c1'),
-        tool('c2'),
         toolItem(
           'q',
           name: 'ask_user',
           argsJson: '{"question":"Which colour?"}',
           text: 'The user answered: green',
-          detailsJson: '{"said":"green · ","_keepVisible":true}',
+          detailsJson: '{"said":"green · "}',
         ),
+        exchangeItem('x', 'Which colour?', button: 'green'),
+        tool('c2'),
         tool('c3'),
-        tool('c4'),
       ]),
     );
     expect(find.text('2 steps'), findsNWidgets(2));
-    expect(find.byType(ToolRow), findsOneWidget);
-    expect(find.text('green · Which colour?'), findsOneWidget);
-    await tester.tap(find.text('green · Which colour?'));
+    expect(find.byType(ToolRow), findsNothing);
+    expect(find.text('Which colour?', findRichText: true), findsOneWidget);
+    expect(find.text('green'), findsOneWidget);
+    // The call is one tap away, with the answer in its line.
+    await tester.tap(find.byTooltip('Show steps').last);
     await tester.pumpAndSettle();
-    expect(find.text('question: Which colour?'), findsOneWidget);
-    expect(find.text('The user answered: green'), findsOneWidget);
-    // The keys that start with `_` are not listed as facts.
-    expect(find.textContaining('keep visible'), findsNothing);
+    expect(find.text('green · Which colour?'), findsOneWidget);
   });
 
   testWidgets('a script whose call waits for approval shows with its card', (
@@ -392,22 +391,16 @@ void main() {
 
   testWidgets('rows stay expanded when their run splits', (tester) async {
     final gateway = FakeGateway();
-    UiItem question({bool answered = false}) => toolItem(
-      'q',
-      name: 'ask_user',
-      text: 'The user answered: yes',
-      detailsJson: answered ? '{"_keepVisible":true}' : null,
-    );
     List<UiItem> items({bool answered = false}) => [
       tool('c1'),
       tool('c2'),
-      question(answered: answered),
+      if (answered) exchangeItem('x', 'Which?', button: 'yes'),
       tool('c3'),
       tool('c4'),
     ];
     await pumpChat(tester, gateway, conv: conversation(items()));
     await openSteps(tester);
-    for (final call in ['/files/c1', '/files/c4', 'ask_user']) {
+    for (final call in ['/files/c1', '/files/c4']) {
       await tester.tap(find.textContaining(call));
       await tester.pumpAndSettle();
     }
@@ -416,8 +409,6 @@ void main() {
     expect(find.byTooltip('Hide steps'), findsNWidgets(2));
     expect(find.text('out c1'), findsOneWidget);
     expect(find.text('out c4'), findsOneWidget);
-    // The row that became content keeps its state too.
-    expect(find.byTooltip('Hide output'), findsNWidgets(3));
   });
 
   testWidgets('a long open run builds only the rows near the screen', (

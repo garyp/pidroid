@@ -1,16 +1,15 @@
 /// Which of the conversation's rows are steps, and how consecutive steps fold into one run.
 ///
 /// A step is what the assistant does between two pieces of content: thinking, or a tool call
-/// with nothing for the user in it. Content is never folded: prompts, replies, extension run
-/// rows, `render_ui` surfaces (a script's included), a call whose details say
-/// `_keepVisible: true` and a call with an extension proposal card.
+/// with nothing for the user in it. Content is never folded: prompts, replies, a tool's question
+/// with the user's answer, extension run rows, `render_ui` surfaces (a script's included) and a
+/// call with an extension proposal card.
 library;
 
 import '../src/rust/ui/api/types.dart';
 import 'inline_surface.dart';
 import 'nested_calls.dart';
 import 'overlay.dart';
-import 'tool_view.dart' show decodeOrNull;
 
 /// A part of the feed, in order.
 sealed class FeedPart {
@@ -96,18 +95,6 @@ List<String> _stepKeys(ChatRow row) => [
   if (row.item?.tool case final tool?) 'slot:${tool.callId}',
 ];
 
-/// Whether the call's details ask for its row to stay in view, as any tool's may
-/// (runtime-js/agent-docs/docs/extension-ui.md "Keeping a call in view").
-bool _keepVisible(ChatRow row) {
-  final json = row.slot != null
-      ? row.slot!.detailsJson
-      : row.item?.tool?.detailsJson;
-  // Details can be large: only those that name the flag are decoded.
-  if (json == null || !json.contains('_keepVisible')) return false;
-  final details = decodeOrNull(json);
-  return details is Map && details['_keepVisible'] == true;
-}
-
 /// A step's status, as [callStatus] has it; thinking runs while it streams.
 String stepStatus(ChatRow row) {
   if (row.streaming != null) return 'running';
@@ -128,7 +115,7 @@ bool _isStep(ChatRow row) {
   final item = row.item;
   if (item != null && item.kind == UiItemKind.thinking) return true;
   if (item != null && item.kind != UiItemKind.tool) return false;
-  if (row.reviews.isNotEmpty || _keepVisible(row)) return false;
+  if (row.reviews.isNotEmpty) return false;
   return item == null || row.slot != null || renderUiCall(item) == null;
 }
 

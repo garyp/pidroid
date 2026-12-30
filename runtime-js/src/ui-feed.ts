@@ -794,12 +794,10 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     // surfaces its script drew (`renders`, core/a2ui), which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     const renders = (codemode as { renders?: unknown } | undefined)?.renders;
-    const keep = keepVisible(own);
     if (details === undefined && typeof summary === "string") {
-      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders, ...keep }) : undefined;
-      details = rows ?? { callSummary: summary, ...keep };
+      const rows = Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined;
+      details = rows ?? { callSummary: summary };
     }
-    details ??= keep;
     return {
       id: String(e.id),
       role: "toolResult",
@@ -826,11 +824,6 @@ function listable(details: unknown, cut: Cut): unknown {
   if (probe.json({ ...rest, renders, calls: [], _omittedCalls: calls.length }) !== undefined) return details;
   cut.bytes += utf8Length(JSON.stringify(renders) ?? "");
   return { ...rest, calls };
-}
-
-/** What is left of details too large for the feed, so that a call that stays in view in the chat still does. */
-function keepVisible(details: unknown): { _keepVisible: true } | undefined {
-  return (details as { _keepVisible?: unknown } | undefined)?._keepVisible === true ? { _keepVisible: true } : undefined;
 }
 
 /**
@@ -961,7 +954,7 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
     const own = s.details === undefined && s.name === CODEMODE;
     const children = own && s.taskId !== undefined ? nestedTools.filter(n => n.parentTaskId === s.taskId) : [];
     const shown = own ? codemodeDetails(children) : withoutStamp(s.details);
-    const details = cut.json(shown) ?? keepVisible(shown);
+    const details = cut.json(shown);
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });
   }

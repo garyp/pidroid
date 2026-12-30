@@ -25,10 +25,9 @@ async function answered(stored) {
   return AskUser.tools[0].execute({ question: "Which colour?", options: ["red", "green"] }, api, {});
 }
 
-// An answered question stays in view in the chat (`_keepVisible`); a dismissed one folds with the steps around it.
-test("only_an_answered_question_stays_in_view", async () => {
+test("the_row_s_line_starts_with_what_the_user_said", async () => {
   const chosen = await answered({ cancelled: false, value: { name: "choose", context: { index: 1 } } });
-  assert.deepEqual(chosen.details, { said: "green · ", _keepVisible: true });
+  assert.deepEqual(chosen.details, { said: "green · " });
   const dismissed = await answered({ cancelled: true });
   assert.deepEqual(dismissed.details, { said: "Dismissed · " });
 });

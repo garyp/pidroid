@@ -10,9 +10,6 @@ const _render =
     '{"messages":[{"version":"1.0","createSurface":{"surfaceId":"s",'
     '"catalogId":"c","components":[]}}],"surfaceIds":["s"],"updatedIds":[]}';
 
-/// The details of an answered question.
-const _answered = '{"said":"green · ","_keepVisible":true}';
-
 /// The entries of [conv] as short strings: a row's key, `[step, step]` for a group, `drawn:`
 /// for a script's surfaces.
 List<String> shape(
@@ -200,20 +197,13 @@ void main() {
     expect([for (final s in group.visibleFolded) rowKey(s)], ['tool:c2']);
   });
 
-  test('a result marked to keep visible is content, whatever the tool', () {
+  test('no call can keep itself out of the fold', () {
     final conv = conversation([
       toolItem('c1'),
-      toolItem('c2', name: 'anything', detailsJson: _answered),
-      toolItem('c3', name: 'ask_user', detailsJson: _answered),
-      toolItem('c4', name: 'ask_user', detailsJson: '{"said":"Dismissed · "}'),
-      toolItem('c5', detailsJson: '{"_keepVisible":"yes"}'),
+      toolItem('c2', name: 'ask_user', detailsJson: '{"_keepVisible":true}'),
+      toolItem('c3'),
     ]);
-    expect(shape(conv), [
-      '[tool:c1]',
-      'tool:c2',
-      'tool:c3',
-      '[tool:c4 tool:c5]',
-    ]);
+    expect(shape(conv), ['[tool:c1 tool:c2 tool:c3]']);
   });
 
   test(
