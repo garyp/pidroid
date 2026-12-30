@@ -544,7 +544,7 @@ const tool = defineTool({
       const identity = IDENTITY[op] ?? [];
       const author = options.author ?? AGENT;
       for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
-      const waiting = () => tell("Waiting for another git download", 0);
+      const waiting = () => tell(WAITING, 0);
       if (op === "clone") {
         if (typeof options.url !== "string") return failure("clone needs args.url.");
         options.singleBranch ??= true;
@@ -622,9 +622,9 @@ const tool = defineTool({
             },
           };
         }
-        const command = () => (git as any)[op]({ ...base, ...options, fs: given });
-        const run = () => (FETCHES.has(op) ? fetchTurns.run(gitdir, signal, command, waiting) : command());
-        result = await (LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : run()).catch(async (e: any) => {
+        const run = () => (git as any)[op]({ ...base, ...options, fs: given });
+        const inTurn = LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : op === "fetch" ? fetchTurns.run(gitdir, signal, run, waiting) : run();
+        result = await inTurn.catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
           const large = [e, ...(e?.errors ?? [])].find((x: unknown) => x instanceof ObjectTooLarge);
           throw large !== undefined && WRITES_FILES.has(op) ? await named(large, fs, dir, options, pace) : e;
@@ -845,7 +845,8 @@ async function pull(repo: Repo, base: IsoBase, options: Record<string, any>, rep
   const ref: string | void = options.ref || (await git.currentBranch({ fs, dir }));
   if (!ref) throw new git.Errors.MissingParameterError("ref");
   const { url, remote, remoteRef, singleBranch, headers, prune, pruneTags, fastForward, fastForwardOnly, author, committer, signingKey } = options;
-  const { fetchHead, fetchHeadDescription } = await git.fetch({ ...base, ref, url, remote, remoteRef, singleBranch, headers, prune, pruneTags } as any);
+  const fetch = () => git.fetch({ ...base, ref, url, remote, remoteRef, singleBranch, headers, prune, pruneTags } as any);
+  const { fetchHead, fetchHeadDescription } = await fetchTurns.run(gitdir, repo.pace.signal, fetch, () => report(WAITING, 0));
   const { hook } = merging(repo);
   const merged = await git.merge({
     ...base,
@@ -928,8 +929,8 @@ const refusedFor = (op: string): string =>
     ? `That is too large for git ${op} in PiDroid. Other git commands still work.`
     : `That is too large for git ${op} in a repository whose git settings have core.autocrlf. Without that setting it works.`;
 
-/** isomorphic-git's commands that fetch into a repository that is there. */
-const FETCHES = new Set(["fetch", "pull", "fastForward"]);
+/** The phase of a call that waits for its turn to download. */
+const WAITING = "Waiting for another git download";
 
 /** What a refused push to github.com needs. */
 const NEEDS_TOKEN =
