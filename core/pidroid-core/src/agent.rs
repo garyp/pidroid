@@ -5502,12 +5502,12 @@ async fn abort_stopped(parts: &Parts, stopped: &[String]) {
 /// delivered.
 async fn finish_parts(settings: &Settings, parts: &Parts) {
     // Answers recorded while no runtime ran (or whose delivery failed), to approvals and to dialogs, and
-    // questions no answer can come for, delivered below.
+    // dialogs no answer can come for, delivered below.
     let answers = settings.broker.undelivered().unwrap_or_else(|e| {
         log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}");
         Vec::new()
     });
-    let lost_questions = sweep_tool_dialogs(settings, parts).await;
+    let lost_dialogs = sweep_tool_dialogs(settings, parts).await;
     let dialogs = deliverable_dialogs(settings);
     // Before the answers and the first `resume`, which start work: a run whose model pi-ai does
     // not list yet would end at once. One wait covers all of it, however many answers there are.
@@ -5515,7 +5515,7 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         .iter()
         .map(|a| a.task_id.as_str())
         .chain(dialogs.iter().map(|d| d.task_id.as_str()))
-        .chain(lost_questions.iter().map(String::as_str))
+        .chain(lost_dialogs.iter().map(String::as_str))
         .collect();
     let args = Message::json(json!([answered]).to_string());
     if let Err(e) = parts.rt.call(MODULE, "awaitPendingModels", args).await {
@@ -5534,8 +5534,8 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         deliver_answer(&parts.rt, &settings.broker, a, true).await;
     }
     deliver_dialogs(settings, parts, &dialogs, true).await;
-    for task_id in &lost_questions {
-        // A tool call asks one question, its first.
+    for task_id in &lost_dialogs {
+        // A tool call asks one dialog, its first.
         tell_dialog(settings, parts, task_id, 1, &DialogEnd::Lost, true).await;
     }
     sweep_runs(settings, parts).await;

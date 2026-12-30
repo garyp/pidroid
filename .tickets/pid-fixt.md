@@ -26,3 +26,7 @@ Reviews (pid-qabj) post no notification yet. Phone notification for a waiting re
 **2026-12-29T13:12:05Z**
 
 2026-12-29: pid-jrvy (a question and its answer in the chat, replacing details._keepVisible; owner's feedback) builds on this mechanism's end: an answered or dismissed question leaves a transcript entry. Design: docs/superpowers/specs/2026-12-29-question-and-answer-in-the-chat.md.
+
+**2026-12-30T02:29:35Z**
+
+Part 4 (one Inbox list and the names, design 5.1 and 5.6) is on claude/project-thread-sykkya; plan docs/superpowers/plans/2026-12-30-one-inbox-list.md. Stays open. Still to do from design section 12: the by-hand update check from 2.5.0 before the release (leave an approval, a question and an extension proposal waiting, change the Approvals channel's sound, update; all three are notified and answerable, and the sound is kept).

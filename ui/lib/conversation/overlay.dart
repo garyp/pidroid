@@ -97,13 +97,10 @@ bool _proposed(UiToolCall tool, UiReview p) => switch (tool.name) {
 /// ([UiItemKind.run]) of their task when they were filed under its run's pseudo-tool
 /// (`run:<ext>/...`); a waiting review proposed in this conversation attaches to
 /// the newest item with its call id; the streamed answer is the last row. Approvals and
-/// proposals that attach nowhere are left to the Inbox.
-List<ChatRow> overlay(
-  UiConversation conv,
-  UiLive live,
-  List<UiApproval> approvals, [
-  List<UiReview> reviews = const [],
-]) {
+/// proposals among [asks] that attach nowhere are left to the Inbox.
+List<ChatRow> overlay(UiConversation conv, UiLive live, List<UiAsk> asks) {
+  final approvals = [for (final ask in asks) ?ask.approval];
+  final reviews = [for (final ask in asks) ?ask.review];
   final slots = {for (final s in live.slots) s.callId: s};
   final byTask = <String, List<UiApproval>>{};
   for (final a in approvals) {

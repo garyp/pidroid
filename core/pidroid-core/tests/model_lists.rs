@@ -5,6 +5,7 @@
 //! available".
 
 use crate::common;
+use crate::common::ByKind;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -458,11 +459,11 @@ async fn an_answer_waits_for_the_model_list() {
     let (dir, model) = interrupted_acme_run(chat, StoppedWhile::Parked).await;
     let (app, _next) = start_with_no_list(dir.path(), &model).await;
     let mut inbox = app.watch_inbox();
-    let shown = within("card", inbox.wait_for(|i| !i.approvals.is_empty()))
+    let shown = within("card", inbox.wait_for(|i| !i.approvals().is_empty()))
         .await
         .unwrap()
         .clone();
-    let id = &shown.approvals[0].id;
+    let id = &shown.approvals()[0].id;
     within(
         "answer",
         app.answer_approval(id, ApprovalAnswer::Allow(GrantScope::Once)),
@@ -474,19 +475,20 @@ async fn an_answer_waits_for_the_model_list() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// The same for the answer to a question of `ask_user`, which wakes its call by another way.
+/// The same for the answer to a dialog of `ask_user`, which wakes its call by another way.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answered_question_waits_for_the_model_list() {
+async fn an_answered_dialog_waits_for_the_model_list() {
     let ask = json!({"question": "Which colour?", "options": ["red", "green"]});
     let chat = calling(&[("ask_user", ask)]);
     let (dir, model) = interrupted_acme_run(chat, StoppedWhile::Parked).await;
     let (app, _next) = start_with_no_list(dir.path(), &model).await;
     let mut inbox = app.watch_inbox();
-    let shown = within("question", inbox.wait_for(|i| !i.questions.is_empty()))
+    let shown = within("dialog", inbox.wait_for(|i| !i.dialogs().is_empty()))
         .await
         .unwrap()
         .clone();
-    let id = &shown.questions[0].input.run_id;
+    let dialogs = shown.dialogs();
+    let id = &dialogs[0].dialog.as_ref().unwrap().run_id;
     let choice = json!({"name": "choose", "context": {"index": 1}});
     within("answer", app.answer_custom_input(id, 1, Some(choice)))
         .await
@@ -508,7 +510,7 @@ async fn a_start_waits_once_for_all_its_answers() {
     let mut inbox = app.watch_inbox();
     let shown = within(
         "cards",
-        inbox.wait_for(|i| i.approvals.len() == paths.len()),
+        inbox.wait_for(|i| i.approvals().len() == paths.len()),
     )
     .await
     .unwrap()
@@ -516,7 +518,7 @@ async fn a_start_waits_once_for_all_its_answers() {
     let channel = app.with_agent(async |a| a.approvals()).await.unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    for card in &shown.approvals {
+    for card in &shown.approvals() {
         let id = ApprovalId(card.id.clone());
         let answer = ApprovalAnswer::Allow(GrantScope::Once);
         channel.answer(&id, answer).await.unwrap();

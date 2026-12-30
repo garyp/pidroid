@@ -446,7 +446,7 @@ fn name_permissions(c: &Connection) -> Result<(), PolicyError> {
     drop_unsettled(c, is_renamed)
 }
 
-/// Drops the answers that no call has used yet and the questions that wait, among the requests
+/// Drops the answers that no call has used yet and the approvals that wait, among the requests
 /// `stale` picks by their stored path and arguments: an unused Once grant is deleted, and a
 /// waiting approval is cancelled but left undelivered, which wakes its parked call to ask again.
 fn drop_unsettled(c: &Connection, stale: fn(&str, &str) -> bool) -> Result<(), PolicyError> {

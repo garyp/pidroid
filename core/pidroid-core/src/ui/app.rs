@@ -31,12 +31,13 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation, UiConversationMeta,
-    UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft, UiDraftAttachment, UiExportFile,
-    UiExtension, UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia,
-    UiModel, UiOpenLink, UiProviderCard, UiRendererMessage, UiReturnedSend, UiReview, UiRunNotice,
-    UiSecret, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile,
-    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiApproval, UiAsk, UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation,
+    UiConversationMeta, UiConversationSearch, UiDeclaredSecret, UiDiffLine, UiDraft,
+    UiDraftAttachment, UiExportFile, UiExtension, UiExtensionVersion, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink, UiProviderCard,
+    UiRendererMessage, UiReturnedSend, UiReview, UiRunNotice, UiSecret, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSmokeStep, UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -3397,21 +3398,31 @@ impl App {
             }
         };
         let policy_db = self.cfg.agent.data_dir.join("policy").join("policy.db");
-        let questions = crate::ui_runs::read_questions_answering(&policy_db, &self.answering())
-            .unwrap_or_else(|e| {
-                log::error!(target: LOG, "reading the waiting questions: {e}");
-                Vec::new()
-            });
+        let dialogs = match crate::ui_runs::read_dialogs_answering(&policy_db, &self.answering()) {
+            Ok(dialogs) => dialogs,
+            Err(e) => {
+                log::error!(target: LOG, "reading the waiting dialogs: {e}");
+                return;
+            }
+        };
         let bindings = agent.secret_bindings();
         let secrets = SavedSecrets {
             bindings: bindings.clone(),
             offered: crate::ext::secrets::current_secrets(agent.extensions()),
         };
-        let (reviews, review_alerts) = self.extension_views(agent, &secrets);
-        let mut waiting = alerts(&pending, &questions);
+        let Some((reviews, review_alerts)) = self.extension_views(agent, &secrets) else {
+            return;
+        };
+        let mut waiting = alerts(&pending, &dialogs);
         waiting.extend(review_alerts);
+        let asks = pending
+            .iter()
+            .map(|p| approval_ask(approval_view(p)))
+            .chain(dialogs)
+            .chain(reviews.into_iter().map(review_ask))
+            .collect();
         let inbox = UiInbox {
-            approvals: pending.iter().map(approval_view).collect(),
+            asks,
             notices: notices
                 .iter()
                 .map(|n| {
@@ -3423,8 +3434,6 @@ impl App {
                     view
                 })
                 .collect(),
-            questions,
-            reviews,
             skills: agent.skills().proposals(),
             source: agent
                 .source_proposals()
@@ -3439,12 +3448,13 @@ impl App {
     /// the store changed since the last read (an approval or notice change reuses them, since
     /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
     /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
-    /// boot (they got the built-ins' alone while the agent was down).
+    /// boot (they got the built-ins' alone while the agent was down). `None` when the reviews
+    /// cannot be read.
     fn extension_views(
         &self,
         agent: &Agent,
         secrets: &SavedSecrets,
-    ) -> (Vec<UiReview>, Vec<Alert>) {
+    ) -> Option<(Vec<UiReview>, Vec<Alert>)> {
         self.deliver_review_notes_if_any(agent);
         let store = agent.extensions();
         let address = Arc::as_ptr(store) as usize;
@@ -3454,7 +3464,7 @@ impl App {
             if (c.store, c.generation) == (address, store.generation())
                 && c.bindings == secrets.bindings
             {
-                return (c.cards.clone(), c.alerts.clone());
+                return Some((c.cards.clone(), c.alerts.clone()));
             }
         }
         // After a store change, cards are brought up to date with what is installed before they are read.
@@ -3470,7 +3480,7 @@ impl App {
             }
             Err(e) => {
                 log::error!(target: LOG, "reading the reviews: {e}");
-                return (Vec::new(), Vec::new());
+                return None;
             }
         };
         match store.all_versions() {
@@ -3489,7 +3499,7 @@ impl App {
             cards: cards.clone(),
             alerts: alerts.clone(),
         });
-        (cards, alerts)
+        Some((cards, alerts))
     }
 
     fn deliver_review_notes_if_any(&self, agent: &Agent) {
@@ -3517,18 +3527,35 @@ impl App {
         *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.send_if_modified(|cur| {
-            let empty = cur.approvals.is_empty()
-                && cur.notices.is_empty()
-                && cur.questions.is_empty()
-                && cur.reviews.is_empty()
-                && cur.skills.is_empty()
-                && cur.source.is_none();
+            let empty = **cur == UiInbox::default();
             if !empty {
                 *cur = Arc::new(UiInbox::default());
             }
             !empty
         });
         self.notify(&mut last, Vec::new());
+    }
+}
+
+fn approval_ask(approval: UiApproval) -> UiAsk {
+    UiAsk {
+        id: approval.id.clone(),
+        conversation_id: approval.conversation_id.clone(),
+        at_ms: Some(approval.created_ms),
+        approval: Some(approval),
+        dialog: None,
+        review: None,
+    }
+}
+
+fn review_ask(review: UiReview) -> UiAsk {
+    UiAsk {
+        id: review.id.clone(),
+        conversation_id: review.conversation_id.clone(),
+        at_ms: review.created_ms,
+        approval: None,
+        dialog: None,
+        review: Some(review),
     }
 }
 

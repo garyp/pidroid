@@ -440,7 +440,7 @@ fn write_archive(
             crate::ui::drafts::leave_out(&dst)
                 .map_err(|e| ExportError::Io(format!("leaving out drafts: {e}")))?;
             crate::asks::leave_out(&dst)
-                .map_err(|e| ExportError::Io(format!("leaving out questions and answers: {e}")))?;
+                .map_err(|e| ExportError::Io(format!("leaving out dialogs and answers: {e}")))?;
         }
     }
 

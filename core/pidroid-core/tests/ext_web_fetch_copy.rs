@@ -5,6 +5,7 @@
 //! redirect hop's, the local-network one) and the same results, on the same servers.
 
 use crate::common;
+use crate::common::ByKind;
 
 use common::{framed, script, tool_call_sse, within};
 
@@ -395,17 +396,17 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
         .await
         .unwrap();
     let mut rx = app.watch_inbox();
-    let inbox = within("the card", rx.wait_for(|i| i.reviews.len() == 1))
+    let inbox = within("the card", rx.wait_for(|i| i.reviews().len() == 1))
         .await
         .unwrap()
         .clone();
-    let card = inbox.reviews[0].clone();
+    let card = inbox.reviews()[0].clone();
     drop(rx);
     within("install", common::review::answer(&app, card.id, true))
         .await
         .unwrap();
     let mut rx = app.watch_inbox();
-    within("installed", rx.wait_for(|i| i.reviews.is_empty()))
+    within("installed", rx.wait_for(|i| i.reviews().is_empty()))
         .await
         .unwrap();
     drop(rx);

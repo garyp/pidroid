@@ -174,6 +174,11 @@ final _lifecycle = _Lifecycle();
 UiConversation? _conv;
 UiInbox? _inbox;
 
+/// The approvals the last Inbox listed.
+List<UiApproval> _approvals() => [
+  for (final ask in _inbox?.asks ?? const <UiAsk>[]) ?ask.approval,
+];
+
 /// The shown conversation's answers (assistant text), oldest first.
 List<String> _answers() => [
   for (final i in _conv?.items ?? const <UiItem>[])
@@ -497,9 +502,7 @@ Future<List<String>> allowUntilAnswered(
   final end = DateTime.now().add(timeout);
   while (_answers().length <= before) {
     if (DateTime.now().isAfter(end)) {
-      final pending = [
-        for (final a in _inbox?.approvals ?? const <UiApproval>[]) a.what,
-      ];
+      final pending = [for (final a in _approvals()) a.what];
       throw TimeoutException(
         'no answer; cards answered: $said; pending: $pending; '
         'cards built: ${find.byType(ApprovalCard).evaluate().length}',
@@ -510,7 +513,7 @@ Future<List<String>> allowUntilAnswered(
     if (cards.evaluate().isEmpty) {
       // The chat builds only what is near the screen: a card filed below it shows after a scroll to the end (the
       // list runs upwards, so its end is offset 0).
-      if ((_inbox?.approvals ?? const []).isNotEmpty) {
+      if (_approvals().isNotEmpty) {
         for (final state in tester.stateList<ScrollableState>(
           find.byType(Scrollable),
         )) {
@@ -3625,8 +3628,8 @@ describe("$name", () => {
     );
     await awayAndBack(tester, away);
     await waitFor(tester, anyText('Successfully wrote to $allowed'));
-    if ((_inbox?.approvals ?? const []).isNotEmpty) {
-      throw StateError('still pending: ${_inbox!.approvals.map((a) => a.id)}');
+    if (_approvals().isNotEmpty) {
+      throw StateError('still pending: ${_approvals().map((a) => a.id)}');
     }
 
     const opened = '/files/journey/from-inbox.md';
@@ -3711,7 +3714,9 @@ describe("$name", () => {
     await waitAnswer(tester, before, 'The user answered: green');
     await waitUntil(
       tester,
-      () => dialog.evaluate().isEmpty && (_inbox?.questions ?? []).isEmpty,
+      () =>
+          dialog.evaluate().isEmpty &&
+          (_inbox?.asks ?? []).every((a) => a.dialog == null),
       'the question gone from the chat and the Inbox',
     );
   });
@@ -3737,7 +3742,7 @@ describe("$name", () => {
     await answerWithoutCard(tester, before, 'Proposed plan-notes 1.0.0');
     await waitUntil(
       tester,
-      () => (_inbox?.reviews ?? const []).length == 1,
+      () => (_inbox?.asks ?? []).where((a) => a.review != null).length == 1,
       'the review waiting',
       timeout: const Duration(seconds: 30),
     );

@@ -73,6 +73,7 @@ mod device_lists;
 mod device_sources;
 #[cfg(feature = "test-hooks")]
 mod diag;
+mod dialog_asker;
 #[cfg(feature = "test-hooks")]
 mod drafts;
 #[cfg(feature = "test-hooks")]
@@ -179,7 +180,6 @@ mod providers_fetch;
 mod providers_runtime;
 #[cfg(feature = "test-hooks")]
 mod providers_table;
-mod question_asker;
 #[cfg(feature = "test-hooks")]
 mod render_ui;
 #[cfg(feature = "test-hooks")]

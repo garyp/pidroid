@@ -9,6 +9,7 @@ import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
+import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 
 /// A pinned surface with one Button whose action is `openUrl` of [url].
@@ -102,8 +103,7 @@ void main() {
     expect(gateway.calls, ['openLink(https://a.example/docs)']);
     // The dialog waits for Rust's pending approval.
     gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [
           _approval('apr_1', [
             ('scheme', 'https'),
@@ -139,13 +139,7 @@ void main() {
     );
     // Answered: it leaves the pending list, and the dialog closes.
     gateway.inboxController.add(
-      const UiInbox(
-        questions: [],
-        approvals: [],
-        notices: [],
-        reviews: [],
-        skills: [],
-      ),
+      inboxOf(approvals: [], notices: [], reviews: [], skills: []),
     );
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
@@ -161,8 +155,7 @@ void main() {
       ('url', 'https://rust.example/stored'),
     ];
     gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [_approval('apr_2', fields)],
         notices: const [],
         reviews: const [],

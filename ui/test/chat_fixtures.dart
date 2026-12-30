@@ -578,3 +578,50 @@ UiSourceProposal sourceProposal({
   leftOut: leftOut,
   leftOutWaiting: leftOutWaiting,
 );
+
+UiAsk approvalAsk(UiApproval a) => UiAsk(
+  id: a.id,
+  conversationId: a.conversationId,
+  atMs: a.createdMs,
+  approval: a,
+);
+
+UiAsk dialogAsk(String conversationId, UiCustomInput dialog, {int? atMs}) =>
+    UiAsk(
+      id: '${dialog.runId}:${dialog.n}',
+      conversationId: conversationId,
+      atMs: atMs,
+      dialog: dialog,
+    );
+
+UiAsk reviewAsk(UiReview r) => UiAsk(
+  id: r.id,
+  conversationId: r.conversationId,
+  atMs: r.createdMs,
+  review: r,
+);
+
+/// Asks in Rust's order: approvals, dialogs, reviews.
+List<UiAsk> asksOf({
+  List<UiApproval> approvals = const [],
+  List<UiAsk> dialogs = const [],
+  List<UiReview> reviews = const [],
+}) => [
+  for (final a in approvals) approvalAsk(a),
+  ...dialogs,
+  for (final r in reviews) reviewAsk(r),
+];
+
+UiInbox inboxOf({
+  List<UiApproval> approvals = const [],
+  List<UiAsk> dialogs = const [],
+  List<UiReview> reviews = const [],
+  List<UiNotice> notices = const [],
+  List<UiSkillProposal> skills = const [],
+  UiSourceProposal? source,
+}) => UiInbox(
+  asks: asksOf(approvals: approvals, dialogs: dialogs, reviews: reviews),
+  notices: notices,
+  skills: skills,
+  source: source,
+);

@@ -64,8 +64,7 @@ Future<void> pumpRuns(
   gateway.conversationController.add(conversation(items));
   gateway.liveController.add(live());
   gateway.inboxController.add(
-    UiInbox(
-      questions: const [],
+    inboxOf(
       approvals: approvals,
       notices: [],
       reviews: const [],
@@ -82,7 +81,7 @@ void main() {
     final rows = overlay(
       conversation([userItem('u1', 'hi'), runItem('5', '9')]),
       live(),
-      [mine, other],
+      asksOf(approvals: [mine, other]),
     );
     expect(rows, hasLength(2));
     expect([for (final a in rows[1].approvals) a.id], [mine.id]);
@@ -185,16 +184,21 @@ void main() {
     final mine = runCard('9');
     final toolCall = fsApproval(id: 'apr_2', taskId: '9');
     final otherExt = runCard('9', id: 'apr_3', tool: 'run:evil/review');
-    final rows = overlay(conversation([runItem('5', '9')]), live(), [
-      mine,
-      toolCall,
-      otherExt,
-    ]);
+    final rows = overlay(
+      conversation([runItem('5', '9')]),
+      live(),
+      asksOf(approvals: [mine, toolCall, otherExt]),
+    );
     expect([for (final a in rows.single.approvals) a.id], [mine.id]);
     final tap = overlay(
       conversation([runItem('6', '9', action: 'go')]),
       live(),
-      [runCard('9', tool: 'run:acme/action'), mine],
+      asksOf(
+        approvals: [
+          runCard('9', tool: 'run:acme/action'),
+          mine,
+        ],
+      ),
     );
     expect([for (final a in tap.single.approvals) a.tool], ['run:acme/action']);
   });

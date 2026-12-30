@@ -22,6 +22,7 @@ use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::{Message, QuickJsFactory, RuntimeFactory};
 use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
+use pidroid_core::ui::api::types::{UiApproval, UiAsk, UiInbox, UiReview};
 use pidroid_core::ui::Answer;
 use serde_json::{json, Value};
 
@@ -99,6 +100,31 @@ impl Answers for App {
     ) -> Result<(), AppError> {
         self.answer_ask(&format!("{run_id}:{n}"), Answer::Dialog(action))
             .await
+    }
+}
+
+/// The Inbox's asks by kind, each in the Inbox's order.
+pub trait ByKind {
+    fn approvals(&self) -> Vec<UiApproval>;
+    fn dialogs(&self) -> Vec<UiAsk>;
+    fn reviews(&self) -> Vec<UiReview>;
+}
+
+impl ByKind for UiInbox {
+    fn approvals(&self) -> Vec<UiApproval> {
+        self.asks
+            .iter()
+            .filter_map(|a| a.approval.clone())
+            .collect()
+    }
+
+    fn dialogs(&self) -> Vec<UiAsk> {
+        let dialogs = self.asks.iter().filter(|a| a.dialog.is_some());
+        dialogs.cloned().collect()
+    }
+
+    fn reviews(&self) -> Vec<UiReview> {
+        self.asks.iter().filter_map(|a| a.review.clone()).collect()
     }
 }
 

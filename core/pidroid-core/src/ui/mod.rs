@@ -20,7 +20,7 @@ frb_hidden! {
 pub use app::Answer;
 pub(crate) use app::ConvFeed;
 
-/// Test-only: the trusted card the UI gets for pending approval `p` (`UiInbox::approvals`).
+/// Test-only: the trusted card the UI gets for pending approval `p` ([`api::types::UiAsk::approval`]).
 #[cfg(feature = "test-hooks")]
 pub fn debug_approval_view(p: &crate::broker::PendingApproval) -> api::types::UiApproval {
     inbox::approval_view(p)

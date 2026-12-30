@@ -42,8 +42,7 @@ final reply = 'A long reply.\n\n${'more\n\n' * 40}';
 
 void push(FakeGateway gateway, List<UiReview> reviews) =>
     gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [],
         reviews: reviews,

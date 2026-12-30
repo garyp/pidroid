@@ -6,6 +6,7 @@
 
 use crate::common;
 use crate::common::review::answer;
+use crate::common::ByKind;
 
 use common::{install, script, test_config, tool_calls_sse, within};
 
@@ -252,9 +253,9 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
     within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, |i| i.reviews.len() == 1).await;
+    let inbox = inbox_until(&app, |i| i.reviews().len() == 1).await;
     // The card shows what changes from the version that is off.
-    let digest = inbox.reviews[0].diff_digest.clone();
+    let digest = inbox.reviews()[0].diff_digest.clone();
     let diff = &app
         .with_agent(async |a| a.extensions().debug_card_diff(&digest))
         .await
@@ -268,7 +269,7 @@ async fn an_old_style_extension_is_rewritten_and_turned_on_again() {
             .any(|l| l.starts_with("-") && l.contains("registerCommand")),
         "{diff}"
     );
-    within("approve", answer(&app, inbox.reviews[0].id.clone(), true))
+    within("approve", answer(&app, inbox.reviews()[0].id.clone(), true))
         .await
         .unwrap();
     let versions = versions(&app).await;
@@ -350,7 +351,7 @@ async fn a_proposal_in_the_old_style_fails_its_tests_naming_the_field() {
     for result in &results {
         assert!(result.contains("so nothing was proposed"), "{result}");
     }
-    assert!(app.watch_inbox().borrow().reviews.is_empty());
+    assert!(app.watch_inbox().borrow().reviews().is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -373,7 +374,7 @@ async fn a_manifest_in_the_old_style_is_refused_and_can_be_edited() {
             result.contains(&format!("old-style extension: {field}")),
             "{result}"
         );
-        assert!(app.watch_inbox().borrow().reviews.is_empty());
+        assert!(app.watch_inbox().borrow().reviews().is_empty());
         within("shutdown", app.shutdown()).await.unwrap();
     }
 }
@@ -422,8 +423,8 @@ async fn a_named_permission_rewritten_from_the_guide_is_turned_on() {
     within("propose", app.submit_text("update it", vec![]))
         .await
         .unwrap();
-    let inbox = inbox_until(&app, |i| i.reviews.len() == 1).await;
-    within("approve", answer(&app, inbox.reviews[0].id.clone(), true))
+    let inbox = inbox_until(&app, |i| i.reviews().len() == 1).await;
+    within("approve", answer(&app, inbox.reviews()[0].id.clone(), true))
         .await
         .unwrap();
     let versions = versions(&app).await;

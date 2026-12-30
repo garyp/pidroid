@@ -3,6 +3,7 @@
 //! grants, activity, budget and secrets screens.
 
 use crate::common;
+use crate::common::ByKind;
 
 use common::{script, within, Answers};
 
@@ -78,7 +79,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn one_approval(app: &App) -> Arc<UiInbox> {
     let mut inbox = app.watch_inbox();
     until("one approval", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 1
+        i.approvals().len() == 1
     })
     .await
 }
@@ -89,7 +90,7 @@ async fn park(app: &App) -> String {
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
-    one_approval(app).await.approvals[0].id.clone()
+    one_approval(app).await.approvals()[0].id.clone()
 }
 
 async fn tool_results(app: &App) -> Vec<String> {
@@ -114,7 +115,7 @@ async fn inbox_shows_pending_then_clears() {
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     let inbox = one_approval(&app).await;
-    let a = &inbox.approvals[0];
+    let a = &inbox.approvals()[0];
     assert_eq!(a.tool, "write");
     // One line says it all: no detail fields for a file write.
     assert_eq!(
@@ -133,7 +134,7 @@ async fn inbox_shows_pending_then_clears() {
     .unwrap();
     let mut rx = app.watch_inbox();
     until("empty inbox", &mut rx, |i: &Arc<UiInbox>| {
-        i.approvals.is_empty()
+        i.approvals().is_empty()
     })
     .await;
     let notes = dir.path().join("vfs/files/notes.md");
@@ -217,7 +218,7 @@ async fn platform_gets_approvals() {
     eventually("[[id2]]", || last() == Some(vec![id2.clone()])).await;
     within("shutdown", app.shutdown()).await.unwrap();
     assert_eq!(last(), Some(vec![]));
-    assert!(app.watch_inbox().borrow().approvals.is_empty());
+    assert!(app.watch_inbox().borrow().approvals().is_empty());
 }
 
 /// A dialog reaches the platform by the same call: told when it shows, and when it is answered.
@@ -233,27 +234,74 @@ async fn platform_gets_dialogs() {
     assert_eq!(outcome, SubmitOutcome::Parked);
     let mut inbox = app.watch_inbox();
     let shown = until("the dialog", &mut inbox, |i: &Arc<UiInbox>| {
-        i.questions.len() == 1
+        i.dialogs().len() == 1
     })
     .await;
-    let q = &shown.questions[0];
-    let tag = format!("{}:{}", q.input.run_id, q.input.n);
+    let ask = &shown.dialogs()[0];
+    let dialog = ask.dialog.as_ref().unwrap();
+    let tag = format!("{}:{}", dialog.run_id, dialog.n);
+    assert_eq!(ask.id, tag);
     eventually("the dialog's alert", || {
         told(&platform) == Some(vec![tag.clone()])
     })
     .await;
     let alert = platform.asks.lock().unwrap().last().unwrap()[0].clone();
     assert_eq!(alert.title, "Assistant has a question");
-    assert_eq!(alert.route, format!("chat:{}", q.conversation_id));
+    let conversation = ask.conversation_id.as_deref().unwrap();
+    assert_eq!(alert.route, format!("chat:{conversation}"));
 
     let answer = json!({"name": "send", "context": {"value": "red"}});
     within(
         "answer",
-        app.answer_custom_input(&q.input.run_id, q.input.n, Some(answer)),
+        app.answer_custom_input(&dialog.run_id, dialog.n, Some(answer)),
     )
     .await
     .unwrap();
     eventually("[] after the answer", || told(&platform) == Some(vec![])).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A read that fails keeps the last Inbox and tells the platform nothing: what waits is not reported gone.
+#[tokio::test]
+async fn an_unreadable_dialog_keeps_the_last_inbox() {
+    let call = common::tool_call_sse("ask_user", &json!({"question": "Which colour?"}));
+    let server = server(&call).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform) = running(dir.path(), &server).await;
+    within("submit", app.submit_text("pick a colour", vec![]))
+        .await
+        .unwrap();
+    let mut inbox = app.watch_inbox();
+    let shown = until("the dialog", &mut inbox, |i: &Arc<UiInbox>| {
+        i.dialogs().len() == 1
+    })
+    .await;
+    eventually("the dialog's alert", || {
+        told(&platform).is_some_and(|t| t.len() == 1)
+    })
+    .await;
+    let alerts = told(&platform);
+    let c = rusqlite::Connection::open(dir.path().join("policy").join("policy.db")).unwrap();
+    c.execute(
+        "UPDATE asks SET surface_json = 'not JSON' WHERE kind = 'dialog'",
+        [],
+    )
+    .unwrap();
+    // Something else to publish: an approval.
+    let msg = Message {
+        json: json!({
+            "taskId": "t1", "tool": "write",
+            "requests": [{"verb": "write", "path": "/fs/files/a.md"}],
+        })
+        .to_string(),
+        bufs: vec![],
+    };
+    app.with_agent(async |a| a.debug_host_call("broker_check", msg).await.unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(*app.watch_inbox().borrow(), shown);
+    assert_eq!(told(&platform), alerts);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -506,7 +554,7 @@ async fn shared_listing_asks() {
         .unwrap();
     assert_eq!(verdict["verdict"], "ask", "{verdict}");
     let inbox = one_approval(&app).await;
-    let a = &inbox.approvals[0];
+    let a = &inbox.approvals()[0];
     assert_eq!(a.task_id, "t1");
     assert_eq!(a.what, format!("{} wants to read /shared", a.tool));
     assert!(a.fields.is_empty());
@@ -1081,7 +1129,7 @@ async fn approval_view_has_picker() {
     })
     .await
     .unwrap();
-    let card = one_approval(&app).await.approvals[0].clone();
+    let card = one_approval(&app).await.approvals()[0].clone();
     assert_eq!(card.choices_title.as_deref(), Some("Items it may read"));
     let choices: Vec<(&str, &str, bool)> = card
         .choices
@@ -1167,12 +1215,12 @@ async fn lasting_note_on_net_call_and_folder_cards() {
     .unwrap();
     let mut inbox = app.watch_inbox();
     let inbox = until("six approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 6
+        i.approvals().len() == 6
     })
     .await;
     let note = |task: &str| {
         inbox
-            .approvals
+            .approvals()
             .iter()
             .find(|c| c.task_id == task)
             .unwrap_or_else(|| panic!("{task}: no card"))
@@ -1230,12 +1278,12 @@ async fn an_own_permissions_card_keeps_the_extensions_words_apart() {
     .unwrap();
     let mut inbox = app.watch_inbox();
     let inbox = until("two approvals", &mut inbox, |i: &Arc<UiInbox>| {
-        i.approvals.len() == 2
+        i.approvals().len() == 2
     })
     .await;
     let card = |task: &str| {
         inbox
-            .approvals
+            .approvals()
             .iter()
             .find(|c| c.task_id == task)
             .unwrap()
@@ -1333,7 +1381,7 @@ async fn a_wider_scope_reaches_the_card_and_settings() {
     })
     .await
     .unwrap();
-    let card = one_approval(&app).await.approvals[0].clone();
+    let card = one_approval(&app).await.approvals()[0].clone();
     let wider = card.tool_says.clone().unwrap().wider.unwrap();
     assert_eq!(wider.name, "all items");
     assert_eq!(

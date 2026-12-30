@@ -7,6 +7,7 @@
 //! is denied, so no request is sent).
 
 use crate::common;
+use crate::common::ByKind;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,11 +93,11 @@ async fn fetch_open(agent: &Agent, url: &str, call: &str) -> Result<Value, Strin
 /// The Inbox's first card, once there is one.
 async fn inbox_card(app: &App) -> UiApproval {
     let mut rx = app.watch_inbox();
-    let inbox = within("a card", rx.wait_for(|i| !i.approvals.is_empty()))
+    let inbox = within("a card", rx.wait_for(|i| !i.approvals().is_empty()))
         .await
         .unwrap()
         .clone();
-    inbox.approvals[0].clone()
+    inbox.approvals()[0].clone()
 }
 
 /// Files the `net:` card of a fetch of `GET url` by a new live tool call (a task's denied

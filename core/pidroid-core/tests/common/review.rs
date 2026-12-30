@@ -1,5 +1,6 @@
 //! The extension reviews of a running app, as tests read and answer them.
 
+use crate::common::ByKind;
 use std::ops::Deref;
 use std::time::Duration;
 
@@ -58,14 +59,14 @@ pub async fn proposals(app: &App, n: usize) -> Vec<Proposal> {
     let mut inbox = app.watch_inbox();
     let seen = tokio::time::timeout(
         Duration::from_secs(30),
-        inbox.wait_for(|i| i.reviews.len() == n),
+        inbox.wait_for(|i| i.reviews().len() == n),
     )
     .await
     .unwrap_or_else(|_| panic!("{n} reviews within 30 s: {:?}", app.watch_inbox().borrow()))
     .expect("the app is alive")
     .clone();
     let mut out = vec![];
-    for review in &seen.reviews {
+    for review in &seen.reviews() {
         out.push(proposal(app, review).await);
     }
     out
@@ -78,13 +79,13 @@ pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<()
     // Just after a start the Inbox may not hold the card yet.
     let before = tokio::time::timeout(
         Duration::from_secs(10),
-        inbox.wait_for(|i| i.reviews.iter().any(|r| r.id == id)),
+        inbox.wait_for(|i| i.reviews().iter().any(|r| r.id == id)),
     )
     .await
     .ok()
     .and_then(|i| {
         let i = i.expect("the app is alive");
-        i.reviews
+        i.reviews()
             .iter()
             .find(|r| r.id == id)
             .and_then(|r| r.reason.clone())
@@ -92,7 +93,7 @@ pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<()
     let card_digest = app
         .watch_inbox()
         .borrow()
-        .reviews
+        .reviews()
         .iter()
         .find(|r| r.id == id)
         .map(|r| r.card_digest.clone())
@@ -112,7 +113,7 @@ pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<()
     let settled = tokio::time::timeout(
         Duration::from_secs(30),
         inbox.wait_for(|i| {
-            i.reviews
+            i.reviews()
                 .iter()
                 .find(|r| r.id == id)
                 // A second attempt is only seen to end when the review goes or fails otherwise.
@@ -123,7 +124,7 @@ pub async fn answer(app: &App, id: impl Into<String>, accept: bool) -> Result<()
     .expect("applied within 30 s")
     .expect("the app is alive")
     .clone();
-    match settled.reviews.iter().find(|r| r.id == id) {
+    match settled.reviews().iter().find(|r| r.id == id) {
         Some(r) => Err(r.reason.clone().unwrap_or_default()),
         None => Ok(()),
     }

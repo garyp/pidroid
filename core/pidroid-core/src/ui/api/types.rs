@@ -75,7 +75,7 @@ pub struct UiSlots {
     /// The task ids of the conversation's extension runs that have not ended, oldest first: a
     /// run row ([`UiRunRow`]) whose task is among them is still running.
     pub live_runs: Vec<String>,
-    /// The task ids of the conversation's tool calls with a question waiting, the one shown
+    /// The task ids of the conversation's tool calls with a dialog waiting, the one shown
     /// ([`UiSlots::custom_input`]) and those queued behind it, oldest first.
     pub asking_tasks: Vec<String>,
 }
@@ -91,11 +91,10 @@ pub struct UiCustomInput {
     /// The extension the run or tool call belongs to, as Rust attributes it.
     pub ext: String,
     /// Who the header says asks: `<ext> extension` for a command's or tap's dialog; for a
-    /// tool's question `Assistant` (a built-in's) or `Assistant (<ext> extension)` (an installed
+    /// tool's dialog `Assistant` (a built-in's) or `Assistant (<ext> extension)` (an installed
     /// extension's).
     pub asker: String,
-    /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a
-    /// question waiting.
+    /// Whether a tool call asks and not an extension run: Back leaves a tool's dialog waiting.
     pub from_tool: bool,
     /// The dialog's number in the run (1 for its first).
     pub n: u32,
@@ -692,27 +691,30 @@ pub struct UiNotice {
     pub js_version: Option<i64>,
 }
 
-/// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
-/// conversation shows now.
+/// Something that waits for the user. Exactly one of the last three is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiQuestion {
-    pub conversation_id: String,
-    /// When it was first shown, in milliseconds since the Unix epoch.
-    pub at_ms: u64,
-    pub input: UiCustomInput,
+pub struct UiAsk {
+    /// The ask's id, which [`crate::ui::api::answer_ask`] takes.
+    pub id: String,
+    /// The conversation it belongs to; `None` when there is none the user can open.
+    pub conversation_id: Option<String>,
+    /// When it was first asked, in milliseconds since the Unix epoch; `None` for a dialog stored
+    /// by a release that kept no time.
+    pub at_ms: Option<i64>,
+    pub approval: Option<UiApproval>,
+    /// The dialog its conversation shows now.
+    pub dialog: Option<UiCustomInput>,
+    pub review: Option<UiReview>,
 }
 
-/// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first), reviews (oldest first) and
-/// skill proposals (oldest first).
+/// The Inbox: what waits for an answer, notices (every kind but `CapabilityRequired` first, then
+/// newest first) and skill proposals (oldest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
-    pub approvals: Vec<UiApproval>,
+    /// Pending approvals (oldest first), then the dialog each conversation shows (at most one
+    /// each, newest first), then the reviews waiting or being applied (oldest first).
+    pub asks: Vec<UiAsk>,
     pub notices: Vec<UiNotice>,
-    /// At most one per conversation, newest first.
-    pub questions: Vec<UiQuestion>,
-    /// The proposals waiting for the user (or being applied), oldest first.
-    pub reviews: Vec<UiReview>,
     pub skills: Vec<UiSkillProposal>,
     /// The source change the user is asked to approve: at most one, a newer proposal
     /// replaces it.
