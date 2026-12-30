@@ -217,10 +217,10 @@ pub(crate) fn source_card(
     let mut messages: Vec<UiReviewLine> = match card.unlisted_commits {
         0 => vec![],
         1 => vec![line(
-            "1 earlier commit isn't listed here. Its changes are in the diff below.",
+            "1 earlier commit isn't listed here. The diff below compares this with the code running now.",
         )],
         n => vec![line(format!(
-            "{n} earlier commits aren't listed here. Their changes are in the diff below."
+            "{n} earlier commits aren't listed here. The diff below compares this with the code running now."
         ))],
     };
     messages.extend(
@@ -970,7 +970,7 @@ mod tests {
         let commit = ui.sections.iter().find(|s| s.key == "commit").unwrap();
         assert_eq!(
             commit.lines[0].text,
-            "5 earlier commits aren't listed here. Their changes are in the diff below."
+            "5 earlier commits aren't listed here. The diff below compares this with the code running now."
         );
         assert!(!commit.lines[0].framed);
         card.unlisted_commits = 1;
@@ -978,7 +978,7 @@ mod tests {
         let commit = ui.sections.iter().find(|s| s.key == "commit").unwrap();
         assert_eq!(
             commit.lines[0].text,
-            "1 earlier commit isn't listed here. Its changes are in the diff below."
+            "1 earlier commit isn't listed here. The diff below compares this with the code running now."
         );
     }
 
