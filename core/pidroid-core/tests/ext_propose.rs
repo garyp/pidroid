@@ -6,14 +6,14 @@
 //! and the card shows the passed run.
 
 use crate::common;
-use crate::common::review::{answer, proposals, Proposal};
 use crate::common::ByKind;
+use crate::common::review::{Proposal, answer, proposals};
 
 use common::{as_2_5_0, script, within};
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use common::{gate, test_config};
@@ -23,13 +23,13 @@ use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::PREVIOUS_CHANGED;
-use pidroid_core::ext::{api_stamp, read_draft, Snapshot, TestReport};
+use pidroid_core::ext::{Snapshot, TestReport, api_stamp, read_draft};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiDiffLine, UiDiffOf, UiInbox, UiItemKind};
 use pidroid_core::ui::Answer;
+use pidroid_core::ui::api::types::{UiDiffLine, UiDiffOf, UiInbox, UiItemKind};
 use pidroid_core::waker::RecordingPlatform;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -49,8 +49,7 @@ const NOTIFIER: [(&str, &str); 4] = [
     ),
     ("test.ts", include_str!("fixtures/ext/notifier/test.ts")),
 ];
-const PROPOSED: &str =
-    "Proposed greeter 1.0.0. The user reviews it in this conversation or the Inbox; it is not installed until they approve.";
+const PROPOSED: &str = "Proposed greeter 1.0.0. The user reviews it in this conversation or the Inbox; it is not installed until they approve.";
 const NET: &str = r#"{"verb":"read","url":"https://api.example.com/"}"#;
 
 /// One Anthropic SSE answer that calls each of `calls` (a tool name and its input).
@@ -900,9 +899,10 @@ async fn a_long_diff_is_previewed_on_the_card_and_read_whole_in_chunks() {
 
     let rows = all_rows(&app, &card.id).await;
     assert_eq!(rows[..40], card.ui.preview[..]);
-    assert!(rows
-        .iter()
-        .any(|r| r.kind == "added" && r.text == "+// line 4999"));
+    assert!(
+        rows.iter()
+            .any(|r| r.kind == "added" && r.text == "+// line 4999")
+    );
     let of = diff_of_review(&card.id);
     let digest = card.ui.diff_digest.clone();
     let files = app.diff_files(of.clone(), digest.clone(), 0).await.unwrap();
@@ -976,6 +976,18 @@ async fn a_file_the_app_died_comparing_is_compared_again_when_asked() {
     assert!(inbox.reviews()[0].diff_rows > 290_000);
     let rows = all_rows(&app, &card.id).await;
     assert!(rows.iter().all(|r| r.kind != "closed"));
+    // An answer to the card as it was before the retry is not taken: it showed other rows.
+    let e = app
+        .answer_ask(
+            &card.id,
+            Answer::Review {
+                accept: true,
+                card_digest: card.ui.card_digest.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("changed since you saw it"), "{e}");
     assert_eq!(
         std::fs::read_dir(dir.path().join("diff-guard"))
             .unwrap()
@@ -1047,11 +1059,12 @@ async fn a_diff_that_is_not_the_cards_is_refused() {
         ..of.clone()
     };
     assert!(app.diff_summary(other).await.is_err());
-    assert!(app
-        .diff_chunk(of, card.ui.diff_digest.clone(), -1)
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        app.diff_chunk(of, card.ui.diff_digest.clone(), -1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The next comparisons of the app's cards wait until the sender sends or is dropped; `true` comes on the receiver as
@@ -1816,8 +1829,7 @@ async fn dismissing_an_update_says_so() {
     within("submit", app.submit_text("go on", vec![]))
         .await
         .unwrap();
-    let told =
-        "The user dismissed your proposal to update extension greeter to 1.0.1. It was not installed.";
+    let told = "The user dismissed your proposal to update extension greeter to 1.0.1. It was not installed.";
     assert_eq!(said(&server, before, told), 1);
 }
 
@@ -2040,9 +2052,11 @@ async fn turning_the_extension_off_keeps_the_card() {
     assert_eq!(after.ui, rebuilt.ui);
     assert_eq!(rebuilt.tests, update.tests);
     assert_eq!(rebuilt.call_id, update.call_id);
-    assert!(notices_of(&app, NoticeKind::ReviewWithdrawn)
-        .await
-        .is_empty());
+    assert!(
+        notices_of(&app, NoticeKind::ReviewWithdrawn)
+            .await
+            .is_empty()
+    );
     answer(&app, rebuilt.id, true).await.unwrap();
     assert_eq!(
         app.extensions().await.unwrap()[0].active.as_deref(),
@@ -2346,9 +2360,11 @@ async fn a_2_5_0_update_of_a_version_that_fails_its_retest_stays() {
         "{}",
         card.diff
     );
-    assert!(notices_of(&app, NoticeKind::ReviewWithdrawn)
-        .await
-        .is_empty());
+    assert!(
+        notices_of(&app, NoticeKind::ReviewWithdrawn)
+            .await
+            .is_empty()
+    );
     answer(&app, card.id, true).await.unwrap();
     assert_eq!(
         app.extensions().await.unwrap()[0].active.as_deref(),

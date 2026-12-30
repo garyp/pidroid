@@ -26,7 +26,8 @@ use crate::ext::proposal::clean;
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The version of the rows, their cleaning and the spool's layout. It is part of the digest, so another build's spool is
-/// never read.
+/// never read. The same digest gives the same rows, except for a file guarded because the app died comparing it (see
+/// `write_file`): its rows change when it is compared again, so rows must not be cached by digest alone.
 const FORMAT: u32 = 2;
 
 const MAGIC: &[u8; 8] = b"pidiff\r\n";
@@ -523,6 +524,15 @@ fn write_rows(
     Ok(index)
 }
 
+/// A file's size as a person reads it, in decimal units as Android shows sizes.
+fn readable(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..999_950 => format!("{:.1} KB", bytes as f64 / 1e3),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
 /// The rows and the index entry of one file that differs.
 fn write_file<W: Write>(
     w: &mut Writer<W>,
@@ -562,7 +572,7 @@ fn write_file<W: Write>(
         return Ok(());
     };
     let needed = need(a).saturating_add(need(b));
-    let sizes = format!("{path}, {} → {} bytes", size(old), size(new));
+    let sizes = format!("{path}, {} → {}", readable(size(old)), readable(size(new)));
     if needed > bounds.memory {
         let row = format!("Too large to compare on this phone: {sizes}");
         return w.left_out(entry, "context", &row);
@@ -874,6 +884,15 @@ mod tests {
     }
 
     #[test]
+    fn a_size_reads_in_the_largest_unit_it_fills() {
+        let read = [0, 999, 1_000, 999_949, 999_950, 1_843_201].map(readable);
+        assert_eq!(
+            read,
+            ["0 B", "999 B", "1.0 KB", "999.9 KB", "1.0 MB", "1.8 MB"]
+        );
+    }
+
+    #[test]
     fn a_change_reads_as_a_unified_diff() {
         let dir = tempfile::tempdir().unwrap();
         let old = files(&[("a.js", "one\ntwo\nthree"), ("same", "x\n")]);
@@ -1112,7 +1131,7 @@ mod tests {
             rows(&spool),
             [row(
                 "context",
-                "Too large to compare on this phone: a, 8 → 4 bytes"
+                "Too large to compare on this phone: a, 8 B → 4 B"
             )]
         );
     }
@@ -1438,7 +1457,7 @@ mod tests {
             rows(&spool),
             [row(
                 "closed",
-                "PiDroid closed while comparing this file: big, 0 → 290000 bytes"
+                "PiDroid closed while comparing this file: big, 0 B → 290.0 KB"
             )]
         );
         assert_eq!(spool.summary().unreadable, 1);
