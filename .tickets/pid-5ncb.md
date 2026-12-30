@@ -1,6 +1,6 @@
 ---
 id: pid-5ncb
-status: open
+status: in_progress
 deps: []
 links: [pid-j4j6]
 created: 2026-12-29T13:45:27Z
