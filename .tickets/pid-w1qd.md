@@ -17,3 +17,9 @@ When both sides changed a text file, isomorphic-git's diff3 holds three versions
 
 Merging the files of that measurement gives git's result within 128 MiB, and Stop works in it.
 
+
+## Notes
+
+**2026-12-29T23:41:24Z**
+
+2026-12-29, measured in QuickJS with a 500 ms slice (merge.ts): 5.5 MB, 60,000 lines and 195,000 diff points in three versions together pass; 8 MB, 90,000 lines and as many points do not. The CPU slice ends first, not the heap. The limit is 6 MiB, 60,000 lines and 150,000 points.

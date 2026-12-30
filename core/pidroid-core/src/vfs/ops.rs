@@ -101,8 +101,22 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             Err(e) => return Err(FsError::io(&path, &e)),
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
+    listing(&r.vfs, out)
+}
+
+/// The most files and folders one listing gives. The runtime reads it whole: 200,000 pass and
+/// 300,000 exhaust its 256 MiB heap, which would restart it.
+const MAX_LISTED: usize = 200_000;
+
+/// The answer for the folder `at`: its entries, given with their names, in the order of these.
+pub(super) fn listing(at: &str, mut entries: Vec<(String, Value)>) -> Result<Value, FsError> {
+    if entries.len() > MAX_LISTED {
+        return Err(FsError::invalid(format!(
+            "The folder {at} has more than 200,000 files, more than PiDroid can list at once"
+        )));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Array(entries.into_iter().map(|(_, v)| v).collect()))
 }
 
 #[derive(Deserialize)]
@@ -501,4 +515,29 @@ pub(super) fn temp(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         )?;
     }
     Ok(json!(r.vfs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_is_in_order_and_not_too_long() {
+        let entries = |n: usize| -> Vec<_> {
+            (0..n)
+                .rev()
+                .map(|i| (format!("{i:06}"), json!(i)))
+                .collect()
+        };
+        assert_eq!(
+            listing("/files/a", entries(3)).unwrap(),
+            json!([0, 1, 2])
+        );
+        assert!(listing("/files/a", entries(MAX_LISTED)).is_ok());
+        let e = listing("/files/a", entries(MAX_LISTED + 1)).unwrap_err();
+        assert_eq!(
+            e.message,
+            "The folder /files/a has more than 200,000 files, more than PiDroid can list at once"
+        );
+    }
 }

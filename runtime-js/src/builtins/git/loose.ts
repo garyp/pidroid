@@ -42,8 +42,9 @@ async function store({ env, context, gitdir, pace }: Repo, oid: string, source: 
 
 const header = (type: string, size: number): Uint8Array => new TextEncoder().encode(`${type} ${size}\0`);
 
+/** `parts` in pieces of up to `PIECE`: a large one by itself takes longer to deflate than a slow phone's CPU slice. */
 async function* pieces(...parts: Uint8Array[]): AsyncGenerator<Uint8Array> {
-  yield* parts;
+  for (const part of parts) for (let at = 0; at < part.length; at += PIECE) yield part.subarray(at, at + PIECE);
 }
 
 /** Stores an object held in memory, if the repository lacks it, and gives its id. */

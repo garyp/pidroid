@@ -65,13 +65,21 @@ What stands where a limit below was removed or changed, copied here from section
 | `writeFile` over 32 MiB, and any file in `/shared` | storage, twice the file for a moment | The price of leaving the old file whole | pid-7ej0 | files row 3, app row 22 |
 | 16 open handles an extension, 64 in all | the 256 handles all file work shares | With 64 reads for extensions and 64 for the core: 192 | pid-7ej0 | files row 37 |
 | 32 MiB for a file that `edit` changes | the 256 MiB heap | As before 2.6.0, when `readTextFile` had it. The tool holds the text whole several times and once in lines; not measured yet | pid-it8j | files row 3 |
-| 32 MiB for a file that isomorphic-git is given | the 256 MiB heap | As before 2.6.0, when `readFile` had it. It holds a file at least twice, to hash it, and reads many at once. The message says "this git command". C takes `status`, `checkout`, `pull` and `merge` off it | pid-pqqz | git rows 11, 13 and 31 |
+| 32 MiB for a file that isomorphic-git is given | the 256 MiB heap | As before 2.6.0, when `readFile` had it. It holds a file at least twice, to hash it, and reads many at once. The message says "this git command". Only `stash`, `updateIndex` and repositories with `core.autocrlf` still meet it | pid-ncm5, pid-9szg | git rows 11, 13 and 31 |
 | 60 s of silence from a server | time without progress | A guard. It counts from the last bytes the server took or sent, so a slow upload goes on. git servers send a keepalive every 5 s | pid-neg4 | git row 9, app row 4 |
 | 500,000 objects in one push | the 256 MiB heap | About 100 MiB of ids (section 1 of the plan). The message names objects. Past 50,000 a push waits for a clone or fetch to end, and they for it | pid-chcu | git row 8 and the push planning note |
 | 32 MiB for a pack that `packObjects` gives as its result | the 256 MiB heap | A result is held whole. With `write: true` the pack goes to a file of any size | pid-neg4 | git row 8 |
+| 200,000 files directly in one folder (`vfs_list`) | the 256 MiB heap | Measured on 2026-12-30 (desktop): git status and checkout pass at 200,000, and at 300,000 the listing exhausted the heap and restarted the runtime. A listing is read in one step: 0.37 s of CPU for 100,000 files, so on a phone much slower than that the CPU slice of 2 s can end first | pid-qaov | git row 6 |
+| `stash`: 10,000 files, 3,000 in a folder, 2.5 MB of index | heap, CPU slice | 2.5.0's measurements. The message names the command | pid-ncm5 | git rows 5 to 7 |
+| `updateIndex`, and whole-tree commands in repositories with `core.autocrlf`: the same | heap, CPU slice | The same | pid-9szg | git rows 5 to 7 |
+| Merging a text both sides changed: 6 MiB, 60,000 lines and 150,000 points that diff3 tries, in three versions together | CPU slice (diff3 works in one go) | Measured in QuickJS with a slice of 500 ms: 5.5 MB, 60,000 lines and 195,000 points at once pass; 8 MB, 90,000 lines and as many points do not. Past it the file is a conflict, not a refusal | pid-w1qd | git row 11 |
+| 100,000 files in conflict that a merge writes out | the 256 MiB heap | An estimate: about 300 bytes a file until they are written. Without `abortOnConflict: false` they are counted, and the first 100 named | pid-w5m2 | new |
+| 10,000,000 files and folders in one commit | storage, against a commit that repeats one small folder | 40 GB at one block of 4 KiB each. An extension cannot ask how much storage is free, so it is a fixed number; Stop works in it | pid-a58j | new |
+| 64 MiB of trees of the folders that are open at once | the 256 MiB heap | A quarter of it. A folder of 200,000 files has about 7 MB | pid-qaov | new |
 
 Git's 32 MiB for a file, pack or index in `/shared` (git row 32) and for `status` of one changed file (row 13) are gone,
-and so is its 32 MB for one push (row 8).
+and so is its 32 MB for one push (row 8). Its 10,000 files, 3,000 in one folder and 2.5 MB of index (rows 5 to 7) and
+32 MB for a file that is checked out (row 11) stand only where the table says so.
 
 ## Area details
 

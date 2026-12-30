@@ -5,7 +5,7 @@ import git from "isomorphic-git";
 import { Hasher } from "pidroid:bytes";
 import { TooLarge } from "./files.ts";
 import { storeBytes, type Repo } from "./loose.ts";
-import { CHECK_ITEMS, type Pace } from "./pace.ts";
+import type { Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
 import { MAX_LISTED, type Conflicts } from "./switch.ts";
 import { addEntry, checkName, compareNames, entry, FOLDER, LINK, MAX_PATH, MODULE, ordered, readEntry, treeAt, type Making } from "./trees.ts";
@@ -21,6 +21,8 @@ import { MAX_ENTRIES, MAX_OPEN_TREES, PATH_TOO_LONG, sameId, TOO_MANY_ENTRIES, t
 const MAX_BYTES = 6 << 20;
 const MAX_LINES = 60_000;
 const MAX_POINTS = 150_000;
+/** How many entries are merged between two looks at the clock. `CHECK_ITEMS` of them take longer than a slow phone's CPU slice. */
+const CHECK_ENTRIES = 256;
 /** The most conflicts that are written to the work tree and the index, which are held in memory until then. */
 const MAX_CONFLICTS = 100_000;
 
@@ -204,7 +206,7 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
     /** Names that some side does not have, or has as the other of a file and a folder. */
     const partial = new Set<string>();
     for (;;) {
-      if ((++entries & (CHECK_ITEMS - 1)) === 0 && pace.due()) await pace.pause();
+      if ((++entries & (CHECK_ENTRIES - 1)) === 0 && pace.due()) await pace.pause();
       let first: Cursor | undefined;
       for (const c of cursors) {
         if (c !== undefined && (first === undefined || compareNames(c.t, c.from, c.to, c.mode === FOLDER, first.t, first.from, first.to, first.mode === FOLDER) < 0)) first = c;

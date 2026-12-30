@@ -16,8 +16,11 @@ last-checked: 2026-12-29
 - `_push` and `_pack` ask the same hook for `newObjects` and `pack` (`src/builtins/git/trees.ts`, `pack-write.ts`), which
   only `push` gets: `pack` gives a function that makes the pack's bytes, and `http.ts` calls it for each try. The tool runs
   `packObjects` itself. `test/git-push.test.mjs` counts what a push sends.
-- `mergeTree` tells the hook's `merging` which three commits it is about to walk, so that trees that are too large are
-  refused first. Only `merge`, `pull`, `fastForward` and `cherryPick` get it.
+- `mergeTree` gives its work to the hook's `mergeTree` (`src/builtins/git/merge.ts`), with `mergeFile` to merge one text,
+  and `_merge` and `_cherryPick` then do not load the index. The tool moves the files, the index and the branch itself
+  (`commitMerged` and `moveTo` in `src/builtins/git/index.ts`).
+- `git.*` calls that share a `cache` share the index they loaded, also one that `withIndex` made up: give the next call
+  its own `cache` when it has to read the real one.
 - isomorphic-git's memory and CPU on an index grow with the length of the paths and the files in one folder, not only
   with the number of files: measure a new limit with paths of 150 bytes too.
 - isomorphic-git holds a lock on a ref while it writes it, so an `fs.writeFile` of ours that resolves that ref waits for

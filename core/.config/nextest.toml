@@ -82,8 +82,15 @@ filter = '''
   | test(=git_tool::a_few_files_in_a_huge_repository) | test(=git_tool::a_few_files_among_500_000)
   | test(=git_tool::a_clone_and_a_large_push_at_once) | test(=git_tool::status_of_100_000_files)
   | test(=git_tool::switch_and_pull_100_000_files) | test(=git_tool::merge_and_abort_100_000_files)
+  | test(=git_tool::whole_tree_commands_on_the_widest_folders)
 '''
 slow-timeout = { period = "120s", terminate-after = 15 }
+threads-required = "num-cpus"
+
+# The same commands on five times as many files, by hand for a release.
+[[profile.default.overrides]]
+filter = 'test(=git_tool::whole_tree_commands_on_500_000_files)'
+slow-timeout = { period = "120s", terminate-after = 90 }
 threads-required = "num-cpus"
 
 # The quick tier (`scripts/test.sh --quick`, which PR CI runs): every package's unit tests, the

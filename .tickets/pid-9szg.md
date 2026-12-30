@@ -17,3 +17,9 @@ Two things stay isomorphic-git's in 2.6.0 with its refusal above 10,000 files, 3
 
 Both work on 100,000 files, or the ticket records why nobody meets them; text files with CRLF match real git.
 
+
+## Notes
+
+**2026-12-29T23:41:24Z**
+
+2026-12-29, from pid-pqqz: with core.autocrlf, add is isomorphic-git's too. With 9,999 files in the index and a CPU slice of 500 ms, an add of one file stopped the runtime (CpuBudgetExceeded, desktop); checkout, pull and statusMatrix passed. abortMerge on 3,000 files in one folder took 62 s in a debug build.

@@ -17,3 +17,9 @@ One folder's listing crosses in one message of at most 32 MiB, at about 128 byte
 
 openDirReader over a folder of 1,000,000 files gives them all with bounded memory; git status works there.
 
+
+## Notes
+
+**2026-12-30T00:52:26Z**
+
+2026-12-30, measured with pid-pqqz: 200,000 files in one folder pass (git status 15 s, checkout 36 s in a debug build), and 300,000 exhausted the heap and restarted the runtime, so vfs_list now refuses more than 200,000 with a message. Reading a listing is one step of the CPU slice: 0.37 s for 100,000 files on a desktop. On a phone four times slower, about 135,000 files would end the 2 s slice and restart the runtime. Pages solve both.

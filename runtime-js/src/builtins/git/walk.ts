@@ -27,8 +27,8 @@ export const MAX_ENTRIES = 10_000_000;
 export const TOO_MANY_ENTRIES = "This repository has more than 10,000,000 files and folders, more than PiDroid can look through.";
 export const PATH_TOO_LONG = "This repository has a file with a path longer than 4,096 bytes, more than storage takes.";
 /**
- * The most bytes of the trees of all folders that are open at once, about a quarter of the heap. A folder of 250,000
- * files, as many as one listing holds, has about 10 MB.
+ * The most bytes of the trees of all folders that are open at once, about a quarter of the heap. A folder of 200,000
+ * files, as many as one listing holds, has about 7 MB.
  */
 export const MAX_OPEN_TREES = 64 << 20;
 const TOO_DEEP = "The folders of this repository have too many files for PiDroid's memory.";

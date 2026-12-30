@@ -195,7 +195,7 @@ pub(super) fn canonical(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
 /// `vfs_list` (already authorized): the trees at `/shared`, sorted by name.
 pub(super) fn list(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
     let (p, at) = parts(vfs, r)?;
-    let mut out: Vec<(String, Value)> = match at {
+    let out: Vec<(String, Value)> = match at {
         SharedAt::Root => p
             .trees()
             .into_iter()
@@ -216,8 +216,7 @@ pub(super) fn list(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
             })
             .collect(),
     };
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
+    super::ops::listing(&r.vfs, out)
 }
 
 fn is_directory(r: &Resolved) -> FsError {

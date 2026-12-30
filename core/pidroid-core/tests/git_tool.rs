@@ -999,11 +999,11 @@ async fn merges_the_largest_text_it_takes() {
     let repo = dir.path().join("vfs/files/repos/r");
     std::fs::create_dir_all(&repo).unwrap();
     real_git(&repo, &["init", "-q", "--initial-branch=main"]);
-    // 19,900 lines of 100 bytes, of which each side changes 270 others.
+    // 19,900 lines of 100 bytes, of which each side changes 249 others.
     let text = |changed: usize| -> String {
         (0..19_900)
             .map(|i| {
-                let side = if i % 73 == changed { "changed" } else { "line" };
+                let side = if i % 80 == changed { "changed" } else { "line" };
                 format!("{:x<99}\n", format!("{side} {i} "))
             })
             .collect()
@@ -1018,11 +1018,13 @@ async fn merges_the_largest_text_it_takes() {
     put(1, "theirs");
     real_git(&repo, &["checkout", "-q", "main"]);
     put(40, "ours");
-    rig.ok("merge of a text of 2 MB").await;
+    let (text, took) = rig.next().await;
+    println!("merge of 2 MB: {took:.1?}, peak {} MiB", rig.peak() >> 20);
+    assert!(text.contains("mergeCommit"), "{text}");
     let merged = std::fs::read_to_string(repo.join("text")).unwrap();
     assert_eq!(
         merged.lines().filter(|l| l.starts_with("changed")).count(),
-        546
+        498
     );
     assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
     rig.close().await;
@@ -1092,6 +1094,54 @@ async fn merge_and_abort_many(files: usize, per: usize) {
 async fn merge_and_abort_100_000_files() {
     merge_and_abort_many(100_000, 100_000).await;
     merge_and_abort_many(100_000, 20).await;
+}
+
+/// Takes an hour in a debug build: for a release.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn whole_tree_commands_on_500_000_files() {
+    status_of_many(500_000, 50).await;
+    switch_and_pull_many(500_000, 50, true).await;
+    merge_and_abort_many(500_000, 50).await;
+}
+
+/// A folder as wide as one listing holds, and one that is wider, which is refused and does not stop the runtime. A
+/// listing is read in one step, which takes 0.7 s of the CPU slice for 200,000 files.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn whole_tree_commands_on_the_widest_folders() {
+    for (files, fits) in [(200_000, true), (300_000, false)] {
+        let server = GitServer::with_args(&[]);
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = |to: &str| json!({"op": "checkout", "args": {"ref": to}});
+        let calls = [
+            json!({"op": "statusMatrix"}),
+            checkout("next"),
+            checkout("main"),
+        ];
+        let mut rig = Rig::start(dir.path(), &server, &calls, SLICE).await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        make_repo(&repo, files, files);
+        real_git(&repo, &["reset", "-q", "--hard"]);
+        real_git(&repo, &["checkout", "-q", "-b", "next"]);
+        std::fs::write(repo.join(made_path(5, files)), "next").unwrap();
+        real_git(&repo, &["add", "-A"]);
+        commit(&repo, "next");
+        real_git(&repo, &["checkout", "-q", "main"]);
+        whole_times(&repo, files, files);
+        for call in &calls {
+            let what = format!("{call} on a folder of {files} files");
+            if fits {
+                rig.ok(&what).await;
+                continue;
+            }
+            let (text, took) = rig.next().await;
+            println!("{what}: {took:.1?}, peak {} MiB: {text}", rig.peak() >> 20);
+            assert!(text.contains("more than 200,000 files"), "{text}");
+        }
+        assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+        rig.close().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
