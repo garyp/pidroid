@@ -20,8 +20,8 @@ use super::store::{hex, ExtensionVersion};
 use super::{ExtTests, Manifest, Snapshot, TestError, TestReport};
 use crate::convert::Converter;
 use crate::jsbuild::packages::{
-    add_incoming, build, package_of, CheckedEntry, Consumer, Declared, Lock, PackageStore, PackagesBuildError,
-    StopOnDrop, LOCK_FILE,
+    add_incoming, build, package_of, CheckedEntry, Consumer, Declared, Lock, PackageStore,
+    PackagesBuildError, StopOnDrop, LOCK_FILE,
 };
 use crate::jsbuild::BaseTree;
 
