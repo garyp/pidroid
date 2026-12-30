@@ -12,7 +12,7 @@
 // extension's own permission `/ext/git/force-push/<the repository's address>`: no other grant covers it, so the user
 // is asked, unless they chose on that card to allow such pushes to the repository. Only this tool's declaration asks:
 // code that makes its own requests needs no more than a permission to push.
-import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, hook, ToolTask } from "@earendil-works/pi-durable";
 import { withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { bool, num, obj, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
@@ -33,6 +33,7 @@ import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
 import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
 import { apply, blockedError, plan, type SwitchOptions } from "./switch.ts";
+import { Changes, MOVES_LAST } from "./stopped.ts";
 import { listPaths, Page, resetPaths, statusRows, type Row } from "./status.ts";
 import { definePiDroidExtension } from "pidroid:extension";
 
@@ -503,12 +504,14 @@ const tool = defineTool({
     for (const key of RESERVED) {
       if (Object.hasOwn(raw, key)) return failure(`args.${key} is supplied by the tool and cannot be given.`);
     }
-    const env = api.env;
-    if (env === undefined) return failure("No execution environment is configured.");
+    const given = api.env;
+    if (given === undefined) return failure("No execution environment is configured.");
+    let env = given;
     const signal = context.abortSignal ?? new AbortController().signal;
     let pushesToGitHub = false;
     let store: ObjectStore | undefined;
     let ended = (): void => {};
+    const changes = MOVES_LAST.has(op) ? new Changes() : undefined;
     try {
       // The same folder the approval declaration names.
       const abs = await env.absolutePath(input.dir, context);
@@ -528,6 +531,7 @@ const tool = defineTool({
       }
       const { tell, onProgress } = progressTo(v => api.details(v, context));
       const gitdir = await gitFolder(env, context, dir);
+      if (changes !== undefined) env = changes.watch(env, dir, gitdir);
       const pace = new Pace(signal);
       const writes = new Writes();
       const objects = (store = await ObjectStore.open(env, context, gitdir, pace, () => writes.room()));
@@ -573,7 +577,7 @@ const tool = defineTool({
       }
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       const own = LEAVES_LINE_ENDINGS.has(op) && (await convertsLines(fs, dir)) ? undefined : OWN.get(op);
-      const repo: Repo = { env, context, dir, gitdir, store: objects, pace };
+      const repo: Repo = { env, context, dir, gitdir, store: objects, pace, changes };
       if (own !== undefined) {
         const result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
         return result instanceof Listed ? listed(op, result) : success(op, result, { capped: isCapped(result) });
@@ -601,7 +605,7 @@ const tool = defineTool({
         }
         result = commits.slice(0, most);
       } else {
-        let given: unknown = fs;
+        let files: unknown = fs;
         const reads = {
           read: (oid: string) => objects.read(oid),
           has: (oid: string) => objects.has(oid),
@@ -613,7 +617,7 @@ const tool = defineTool({
             const end = new Promise<void>(resolve => (ended = resolve));
             largeJob(signal, () => (go(), end), waiting).catch(fail);
           });
-          given = {
+          files = {
             ...fs,
             objects: {
               ...reads,
@@ -623,7 +627,7 @@ const tool = defineTool({
             },
           };
         }
-        const run = () => (git as any)[op]({ ...base, ...options, fs: given });
+        const run = () => (git as any)[op]({ ...base, ...options, fs: files });
         const inTurn = LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : op === "fetch" ? fetchTurns.run(gitdir, signal, run, waiting) : run();
         result = await inTurn.catch(async (e: any) => {
           // Several files at once fail in one error of isomorphic-git's.
@@ -647,6 +651,7 @@ const tool = defineTool({
       return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
     } finally {
       ended();
+      if (changes !== undefined && signal.aborted) stopped.set(String(api.taskId), changes.said);
       await store?.close().catch(() => {});
     }
   },
@@ -895,6 +900,7 @@ async function commitMerged<T>(
   } catch (e) {
     if (of.conflicted === undefined) throw e;
     const { tree, conflicts } = of.conflicted;
+    if (repo.changes !== undefined) repo.changes.conflicts = true;
     await switchFiles(repo, fs, tree, { head: (await headTree(fs, dir)) ?? EMPTY_TREE, conflicts }, report).catch((why: unknown) => {
       if (!(why instanceof Error) || why instanceof git.Errors.CheckoutConflictError) throw why;
       // `abortMerge` goes by the index, which still has nothing of the merge. The cause stays last (`isStorageFull`).
@@ -970,6 +976,28 @@ async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promi
   return { ok: true, value: undefined } as Result<void, FileError>;
 }
 
-export const Git = defineExtension({ name: "git", tools: [tool] });
+/** What the results of stopped calls have to say, by the call's task. */
+const stopped = new Map<string, string>();
+
+/**
+ * Adds it to the result, which Durable writes. The result of a script ends up saying it for the calls it made: of those the
+ * model sees nothing else.
+ */
+const tellStopped = hook(ToolTask, {
+  afterTool: (call, result, api) => {
+    const task = String(api.taskId);
+    const said = stopped.get(task);
+    if (said === undefined) return undefined;
+    stopped.delete(task);
+    if (call.parent !== undefined) {
+      const parent = String(call.parent.taskId);
+      const others = stopped.get(parent);
+      stopped.set(parent, others === undefined ? said : `${others}\n${said}`);
+    }
+    return { ...result, output: [...(result.output ?? []), { type: "text", text: said }] };
+  },
+});
+
+export const Git = defineExtension({ name: "git", tools: [tool], hooks: [tellStopped] });
 
 export default definePiDroidExtension({ ...Git, permissions });

@@ -2,7 +2,7 @@
 id: pid-dtdj
 status: closed
 deps: []
-links: [pid-k9ex, pid-wqqs]
+links: [pid-k9ex, pid-wqqs, pid-vugn]
 created: 2026-12-27T11:22:18Z
 type: bug
 priority: 1

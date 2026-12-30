@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { env, fresh, good, m, run, tick, watched } from "./git-harness.mjs";
+import { env, fresh, good, m, run, stoppedText, tick, watched } from "./git-harness.mjs";
 import { commitAll, git, repository, withShared } from "./packs.mjs";
 import { startGitServer } from "./fixtures/git-server.mjs";
 
@@ -286,6 +286,71 @@ test("stopped_or_full_then_run_again_finishes", async () => {
   }
 });
 
+/** Stops a call at the first of its calls of `names` for which `when` holds of the path; gives the text of its result. */
+async function stopAt(op, dir, args, names, when, { parent } = {}) {
+  const stop = new AbortController();
+  const on = watched((_, p) => {
+    if (!when(p)) return;
+    stop.abort(new Error("stopped"));
+    throw new Error("stopped");
+  }, names);
+  return stoppedText(op, dir, args, { on, signal: stop.signal, parent });
+}
+const inTree = dir => p => p.startsWith(`${dir}/`) && !p.startsWith(`${dir}/.git/`);
+/** `when` from the `n`th on. */
+const nth = (n, when) => p => when(p) && --n <= 0;
+const SOME = "Stopped. The branch has not moved, but some files were already changed. Run it again to finish, or check status.";
+const NONE = "Stopped. The branch has not moved, and no files were changed.";
+const MAYBE = "Stopped. The branch has not moved, but some files may already have been changed. Run it again to finish, or check status.";
+const MOVED = "Stopped. The branch may have moved already, and files were changed. Check log and status before running it again.";
+
+test("a_stopped_command_says_what_it_did", async () => {
+  const some = content => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, content]));
+  const base = repo({ ...some("one"), k: "k" });
+  git(base, ["checkout", "-q", "-b", "next"]);
+  write(base, some("two"));
+  commitAll(base);
+  git(base, ["checkout", "-q", "main"]);
+  const next = text(base, "rev-parse", "next").trim();
+  const ahead = twin(base);
+  write(ahead, { k: "K" });
+  commitAll(ahead);
+  await tick();
+  const commands = [["checkout", { ref: "next" }, base], ["merge", { theirs: "next" }, base], ["merge", { theirs: "next" }, ahead], ["cherryPick", { oid: next }, ahead]];
+  for (const [op, args, from] of commands) {
+    for (const parent of [undefined, "script"]) {
+      const at = twin(from);
+      const head = text(at, "rev-parse", "main");
+      assert.equal(await stopAt(op, at, args, ["openBinaryReader", "readBinaryFile"], p => p.startsWith(`${at}/.git/`), { parent }), NONE, op);
+      assert.equal(text(at, "status", "--porcelain"), "");
+      assert.equal(await stopAt(op, at, args, ["writeFile"], nth(1, inTree(at)), { parent }), MAYBE, op);
+      assert.equal(await stopAt(op, at, args, ["writeFile"], nth(40, inTree(at)), { parent }), SOME, op);
+      assert.notEqual(text(at, "status", "--porcelain"), "");
+      assert.equal(text(at, "rev-parse", "main"), head);
+      const moves = p => p === `${at}/.git/HEAD` || p.startsWith(`${at}/.git/refs/heads/`);
+      assert.equal(await stopAt(op, at, args, ["writeFile"], moves, { parent }), MOVED, op);
+    }
+  }
+});
+
+test("a_stop_while_conflicts_are_written_says_how_to_undo_it", async () => {
+  const some = content => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, content]));
+  const dir = repo({ ...some("one"), k: "k" });
+  git(dir, ["checkout", "-q", "-b", "next"]);
+  write(dir, { ...some("two"), k: "2" });
+  commitAll(dir);
+  git(dir, ["checkout", "-q", "main"]);
+  write(dir, { k: "1" });
+  commitAll(dir);
+  await tick();
+  const args = { theirs: "next", abortOnConflict: false };
+  assert.equal(await stopAt("merge", dir, args, ["writeFile"], nth(40, inTree(dir))), `${SOME} To undo it instead, run it again and then abortMerge.`);
+  assert.match((await run("merge", dir, args)).text, /conflict/i);
+  assert.equal(await stopAt("abortMerge", dir, {}, ["writeFile"], nth(40, inTree(dir))), SOME);
+  await good("abortMerge", dir);
+  assert.equal(text(dir, "status", "--porcelain"), "");
+});
+
 test("a_file_edited_during_the_first_pass_stops_it", async () => {
   const dir = repo({ a: "a", b: "b", removed: "r" });
   branch(dir, "next", { a: "A", b: "B" });
@@ -507,6 +572,24 @@ test("a_small_file_cut_short_by_a_kill_says_what_to_do", async () => {
     assert.ok(r.text.endsWith(`: ${name}. If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.`), r.text);
     remove(at, name);
     await good("checkout", at, { ref: "next" });
+    assert.equal(text(at, "status", "--porcelain"), "");
+  }
+});
+
+test("a_stopped_pull_says_what_it_did", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  const first = text(dir, "rev-parse", "main");
+  const oid = await upstream(Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`stopped/f${i}`, "s"])));
+  await tick();
+  const args = { url, ref: "main" };
+  for (const op of ["pull", "fastForward"]) {
+    const at = twin(dir);
+    assert.equal(await stopAt(op, at, args, ["writeFile", "appendFile", "renameFile"], p => p.startsWith(`${at}/.git/`)), NONE);
+    assert.equal(await stopAt(op, at, args, ["writeFile"], nth(40, inTree(at))), SOME);
+    assert.equal(text(at, "rev-parse", "main"), first);
+    await good(op, at, args);
+    assert.equal(text(at, "rev-parse", "main").trim(), oid);
     assert.equal(text(at, "status", "--porcelain"), "");
   }
 });

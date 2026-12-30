@@ -49,6 +49,21 @@ export async function run(op, dir, args = {}, { on = env, signal, details = asyn
   return { text, value: value ?? result, isError: res.isError === true, ...rest };
 }
 
+/** The text of the result of a call that `signal` stops: what Durable writes, and what the tool's hook makes of it. */
+export async function stoppedText(op, dir, args, { on = env, signal, parent }) {
+  const taskId = `t${n++}`;
+  const context = m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
+  await assert.rejects(tool.execute({ op, dir, args }, { env: on, details: async () => {}, taskId }, context), /stopped|aborted/);
+  const { afterTool } = m.Git.hooks[0].handlers;
+  const after = (call, id) => {
+    const result = { output: [], isError: true, diagnostics: [{ severity: "error", code: "aborted", message: "aborted" }] };
+    return ((afterTool(call, result, { taskId: id }, context)) ?? result).output.map(o => o.text).join("");
+  };
+  const text = after({ name: "git", id: "c", ...(parent === undefined ? {} : { parent: { taskId: parent, callId: "p" } }) }, taskId);
+  if (parent !== undefined) assert.equal(after({ name: "script", id: "p" }, parent), text);
+  return text;
+}
+
 /** `run` of a call that has to succeed; gives its value. */
 export async function good(...args) {
   const r = await run(...args);

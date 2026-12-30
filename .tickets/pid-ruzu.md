@@ -1,6 +1,6 @@
 ---
 id: pid-ruzu
-status: in_progress
+status: closed
 deps: []
 links: [pid-neg4, pid-ddfq, pid-qaov, pid-awkn]
 created: 2026-12-29T13:55:12Z
@@ -30,3 +30,7 @@ Part A (files in pieces) is built on branch claude/project-thread-ho193m, not me
 **2026-12-30T05:12:54Z**
 
 grep reads a /shared file of any size from its descriptor, so skipped: "large" and "busy" are gone from GrepFileResult, NotSearched and grep's structured output.
+
+**2026-12-30T09:36:00Z**
+
+Done in PR #448.

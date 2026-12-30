@@ -505,6 +505,26 @@ fn assert_good(what: &str, text: &str) {
 
 impl Rig {
     async fn start(data: &Path, server: &GitServer, calls: &[Value], slice: Duration) -> Rig {
+        Self::with(data, server, calls, slice, false).await
+    }
+
+    /// [`Rig::start`] where a script makes each call.
+    async fn with_scripts(
+        data: &Path,
+        server: &GitServer,
+        calls: &[Value],
+        slice: Duration,
+    ) -> Rig {
+        Self::with(data, server, calls, slice, true).await
+    }
+
+    async fn with(
+        data: &Path,
+        server: &GitServer,
+        calls: &[Value],
+        slice: Duration,
+        by_script: bool,
+    ) -> Rig {
         let mut scripts = vec![
             script(&tool_call_sse(
                 "tool_search",
@@ -523,7 +543,12 @@ impl Rig {
                 if call.get("dir").is_none() {
                     call["dir"] = REPO.into();
                 }
-                ("git", call)
+                if by_script {
+                    let code = format!("text(JSON.stringify(await tools.git({call})));");
+                    ("codemode", json!({ "code": code }))
+                } else {
+                    ("git", call)
+                }
             })
             .collect();
             scripts.push(script(&tool_calls_sse(&at_once)));
@@ -1459,6 +1484,50 @@ async fn stop_ends_a_clone_in_each_phase() {
         );
         rig.assert_not_restarted();
         assert!(!repo.exists(), "{started}");
+        rig.close().await;
+    }
+}
+
+/// A checkout stopped midway says what it did, in its own result and in that of a script that made it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_checkout_says_that_files_were_changed() {
+    let server = GitServer::with_args(&["files=20000"]);
+    let mut clone = clone_of("many");
+    clone["args"]["noCheckout"] = true.into();
+    for by_script in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = json!({"op": "checkout", "args": {"ref": "many"}});
+        let mut rig = if by_script {
+            Rig::with_scripts(dir.path(), &server, &[clone.clone(), checkout], SLICE).await
+        } else {
+            Rig::start(dir.path(), &server, &[clone.clone(), checkout], SLICE).await
+        };
+        rig.ok("clone").await;
+        let repo = dir.path().join("vfs/files/repos/r");
+        let turn = {
+            let (agent, id) = (rig.agent.clone(), rig.conversation.clone());
+            tokio::spawn(async move { agent.submit("go", "stopped", Some(&id)).await })
+        };
+        within("the first files", async {
+            while !repo.join("src/d1").exists() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        within("stop", rig.agent.stop_turn(&rig.conversation))
+            .await
+            .unwrap();
+        let _ = within("the turn", turn).await.unwrap();
+        let results = tool_results(&rig.agent).await;
+        let text = results.last().unwrap();
+        assert!(
+            text.contains(
+                "Stopped. The branch has not moved, but some files were already changed. \
+                 Run it again to finish, or check status."
+            ),
+            "script {by_script}: {text}"
+        );
+        rig.assert_not_restarted();
         rig.close().await;
     }
 }

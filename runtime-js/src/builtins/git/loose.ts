@@ -7,6 +7,7 @@ import { must, Output, Pages, TEMPORARY } from "./files.ts";
 import type { ObjectStore } from "./objects.ts";
 import type { Pace } from "./pace.ts";
 import { hex } from "./receive.ts";
+import type { Changes } from "./stopped.ts";
 
 /** A repository at work: what most of the git tool's own commands need. */
 export interface Repo {
@@ -17,6 +18,8 @@ export interface Repo {
   gitdir: string;
   store: ObjectStore;
   pace: Pace;
+  /** What a command that moves the branch last has changed so far. */
+  changes?: Changes | undefined;
 }
 
 const PIECE = 256 << 10;
