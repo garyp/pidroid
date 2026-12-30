@@ -8,6 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use rustix::fs::{flock, FlockOperation};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -128,7 +129,7 @@ struct WriteArgs {
 }
 
 /// Up to `MAX_CALL_BYTES` (what one host call carries), written under one authorization. The buffer is read, not taken: a write that asks runs
-/// again once answered ([`Vfs::host_fns`]).
+/// again once answered ([`Vfs::host_fns`]). A write that fails leaves the file as it was ([`write_file`]).
 pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let data = args
         .get("data")
@@ -145,25 +146,87 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
     let _room = vfs.claim(&r.vfs, data.len() as u64)?;
     vfs.make_parents(disk, &r.vfs, call)
         .map_err(|e| FsError::io(&r.vfs, &e))?;
-    let mut opts = OpenOptions::new();
-    if append {
-        opts.append(true);
-    } else {
-        opts.write(true).truncate(true);
-    }
-    // Only a file this write itself creates is the call's own.
-    let mut file = match open_nofollow(opts.clone().write(true).create_new(true), disk, &r.vfs) {
-        Ok(file) => {
-            vfs.note_made(call, &r.vfs);
-            file
+    write_file(vfs, &r, data, append, call)?;
+    Ok(json!({}))
+}
+
+/// Writes `data` as the content of the file of `r`, or after its end with `append`. New content is written to the
+/// staging folder and then takes the file's place, so a failure (a full disk) leaves the old file, or none.
+fn write_file(
+    vfs: &Vfs,
+    r: &Resolved,
+    data: &[u8],
+    append: bool,
+    call: Option<&str>,
+) -> Result<(), FsError> {
+    let disk = r.disk()?;
+    let io = |e: std::io::Error| FsError::io(&r.vfs, &e);
+    let staged = || {
+        let staged = vfs.stage(&r.vfs, false)?;
+        (&*staged.file).write_all(data).map_err(io)?;
+        Ok::<_, FsError>(staged)
+    };
+    loop {
+        // Replacing a file does not open it, so this is what refuses a folder, a symlink, or a file that may not be
+        // written.
+        let mut opts = OpenOptions::new();
+        match open_nofollow(opts.write(true).append(append), disk, &r.vfs) {
+            Ok(file) => {
+                vfs.disown(call, &r.vfs);
+                if append {
+                    return append_to(&file, &r.vfs, data);
+                }
+                return staged()?.place(disk).map_err(io);
+            }
+            Err(e) if e.code == "not_found" => {}
+            Err(e) => return Err(e),
         }
-        Err(_) => {
-            vfs.disown(call, &r.vfs);
-            open_nofollow(opts.create(true), disk, &r.vfs)?
+        match staged()?.place_new(disk) {
+            Ok(()) => {
+                // Only a file this write itself creates is the call's own.
+                vfs.note_made(call, &r.vfs);
+                return Ok(());
+            }
+            // Made meanwhile: it is written as a file that is there.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(e)),
+        }
+    }
+}
+
+/// Appends `data` to `file`, open for appending at `what`. When that fails part way, what it added is cut off again.
+fn append_to(mut file: &File, what: &str, data: &[u8]) -> Result<(), FsError> {
+    use std::io::ErrorKind;
+    let io = |e: std::io::Error| FsError::io(what, &e);
+    // Held by each append made here until its file is closed, so that cutting back takes off no other one's bytes.
+    flock(file, FlockOperation::LockExclusive).map_err(|e| io(e.into()))?;
+    let before = file.metadata().map_err(io)?.len();
+    let mut added = 0;
+    let failed = loop {
+        if added == data.len() {
+            return Ok(());
+        }
+        match file.write(&data[added..]) {
+            Ok(0) => break ErrorKind::WriteZero.into(),
+            Ok(n) => added += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => break e,
         }
     };
-    file.write_all(data).map_err(|e| FsError::io(&r.vfs, &e))?;
-    Ok(json!({}))
+    let failed = io(failed);
+    // A writer handle takes no lock: where one has added since, the file is left as it is.
+    let ours = |m: std::fs::Metadata| m.len() == before + added as u64;
+    if added == 0 || (file.metadata().is_ok_and(ours) && file.set_len(before).is_ok()) {
+        return Err(failed);
+    }
+    // The cause stays last: full storage is recognised by the message's ending.
+    Err(FsError::new(
+        failed.code,
+        format!(
+            "{what}: it may hold part of what was being added. {}",
+            failed.message
+        ),
+    ))
 }
 
 #[derive(Deserialize)]

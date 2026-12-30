@@ -85,15 +85,33 @@ impl Staged {
         mark.sync_all()
     }
 
-    /// Puts the file at `to`, replacing a file there. It is written to storage first: otherwise a power cut can leave
-    /// an empty file under the new name.
+    /// Puts the file at `to`, replacing a file there, whose permissions it takes. It is written to storage first:
+    /// otherwise a power cut can leave an empty file under the new name.
     pub fn place(self, to: &Path) -> io::Result<()> {
+        match std::fs::symlink_metadata(to) {
+            Ok(old) if old.is_file() => self.file.set_permissions(old.permissions())?,
+            _ => {}
+        }
         self.file.sync_all()?;
         std::fs::rename(&self.path, to)?;
         if let Some(dir) = to.parent().and_then(|p| File::open(p).ok()) {
             let _ = dir.sync_all();
         }
         Ok(())
+    }
+
+    /// Puts the file at `to` only where nothing is, else `AlreadyExists`. It is not synced: there is no old content
+    /// that a power cut could take.
+    pub fn place_new(&self, to: &Path) -> io::Result<()> {
+        match rename_no_replace(&self.path, to) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                if std::fs::symlink_metadata(to).is_ok() {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                std::fs::rename(&self.path, to)
+            }
+            res => res,
+        }
     }
 }
 

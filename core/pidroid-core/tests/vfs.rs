@@ -3,7 +3,7 @@
 use crate::common;
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2870,4 +2870,132 @@ async fn what_another_call_changed_or_a_deny_covers_is_not_taken_back() {
         "CapabilityDenied",
     );
     assert!(f.vfs_dir().join("files/proj/d/b").is_file());
+}
+
+// ---- A write that fails part way ----
+
+/// The largest file this process may write while it lives: a write past it stops part way and the next fails
+/// (`EFBIG`), a real failure of the kind a full disk gives. The limit is far above anything else the test writes.
+struct FileSizeLimit(rustix::process::Rlimit);
+
+const FILE_SIZE_LIMIT: u64 = 16 << 20;
+
+impl FileSizeLimit {
+    fn new() -> Self {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        // The signal that comes with it would end the process.
+        // SAFETY: ignoring a signal installs no handler.
+        unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+        let before = getrlimit(Resource::Fsize);
+        let limit = Rlimit {
+            current: Some(FILE_SIZE_LIMIT),
+            maximum: before.maximum,
+        };
+        setrlimit(Resource::Fsize, limit).unwrap();
+        Self(before)
+    }
+}
+
+impl Drop for FileSizeLimit {
+    fn drop(&mut self) {
+        let _ = rustix::process::setrlimit(rustix::process::Resource::Fsize, self.0.clone());
+    }
+}
+
+/// A write or an append that fails part way leaves what was there: the old content, or no file.
+#[tokio::test]
+async fn a_write_that_fails_part_way_changes_nothing() {
+    let f = Fixture::new().await;
+    f.write("/workspace/a", b"old content").await.unwrap();
+    let big = vec![b'x'; FILE_SIZE_LIMIT as usize + (1 << 20)];
+    let _limit = FileSizeLimit::new();
+    for append in [false, true] {
+        let (code, message) = f
+            .write_with("/workspace/a", &big, append)
+            .await
+            .unwrap_err();
+        assert_eq!(code, "unknown", "append {append}: {message}");
+        assert!(message.starts_with("/workspace/a: "), "{message}");
+        let now = f.read("/workspace/a").await.unwrap();
+        assert!(
+            now == b"old content",
+            "append {append}: {} bytes",
+            now.len()
+        );
+        f.write_with("/workspace/new", &big, append)
+            .await
+            .unwrap_err();
+        assert!(!f.vfs_dir().join("workspace/new").exists());
+        assert_eq!(staged(&f), Vec::<String>::new());
+    }
+}
+
+/// A write that replaces a file keeps its permissions, and appends still go to the end.
+#[tokio::test]
+async fn a_replaced_file_keeps_its_mode() {
+    let f = Fixture::new().await;
+    let disk = f.vfs_dir().join("workspace/run.sh");
+    let mode = || std::fs::metadata(&disk).unwrap().permissions().mode() & 0o7777;
+    f.write_with("/workspace/run.sh", b"one", true)
+        .await
+        .unwrap();
+    std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o750)).unwrap();
+    f.write("/workspace/run.sh", b"two").await.unwrap();
+    assert_eq!(mode(), 0o750);
+    f.write_with("/workspace/run.sh", b"three", true)
+        .await
+        .unwrap();
+    assert_eq!(mode(), 0o750);
+    let id = f.open_writer("/workspace/run.sh", "replace").await.unwrap();
+    f.writer_write(&id, 0, b"four").await.unwrap();
+    f.writer_close(&id, true).await.unwrap();
+    assert_eq!(mode(), 0o750);
+    assert_eq!(f.read("/workspace/run.sh").await.unwrap(), b"four");
+    assert_eq!(staged(&f), Vec::<String>::new());
+}
+
+/// The file system really out of room, as when other apps take PiDroid's reserve between the check and the write. Needs
+/// root, to mount a small tmpfs: `cargo nextest run -p pidroid-core --features test-hooks --run-ignored only
+/// -E 'test(a_full_file_system_keeps_the_old_content)'`.
+#[tokio::test]
+#[ignore = "needs root to mount a tmpfs"]
+async fn a_full_file_system_keeps_the_old_content() {
+    struct Mounted(PathBuf);
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("umount")
+                .arg("-l")
+                .arg(&self.0)
+                .status();
+        }
+    }
+    // The free space the core is told of: what it was before others took it.
+    let free = Free::new(u64::MAX);
+    let disk = free.disk();
+    let f = Fixture::with_config(move |cfg| cfg.disk = disk).await;
+    let status = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=256k", "tmpfs"])
+        .arg(f.vfs_dir())
+        .status()
+        .unwrap();
+    assert!(status.success(), "cannot mount a tmpfs");
+    let _mounted = Mounted(f.vfs_dir());
+    std::fs::create_dir(f.vfs_dir().join("workspace")).unwrap();
+    let old = vec![b'o'; 100 << 10];
+    f.write("/workspace/a", &old).await.unwrap();
+    let big = vec![b'x'; 300 << 10];
+    for append in [false, true] {
+        let (_, message) = f
+            .write_with("/workspace/a", &big, append)
+            .await
+            .unwrap_err();
+        assert_eq!(message, format!("/workspace/a: {STORAGE_FULL}"));
+        let now = f.read("/workspace/a").await.unwrap();
+        assert!(now == old, "append {append}: {} bytes", now.len());
+        f.write_with("/workspace/new", &big, append)
+            .await
+            .unwrap_err();
+        assert!(!f.vfs_dir().join("workspace/new").exists());
+        assert_eq!(staged(&f), Vec::<String>::new());
+    }
 }

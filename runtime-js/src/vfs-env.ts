@@ -624,7 +624,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return this.run("vfs_write", { path, data, append }, context, path);
   }
 
-  /** With one `vfs_write`, or past `MAX_CALL_BYTES` in pieces: the file at `path` is then the old one until the end. */
+  /** With one `vfs_write`, or past `MAX_CALL_BYTES` in pieces. Either way the file at `path` is the old one until the end. */
   async writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
     const p = this.resolve(path);
     const data = whole(content);
@@ -644,7 +644,10 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return file.close(true, context);
   }
 
-  /** Each piece is written at once, so a failure leaves those before it, as Node's `appendFile` does. */
+  /**
+   * A failure of one `vfs_write` adds nothing. Past `MAX_CALL_BYTES` each piece is one and is written at once, so a
+   * failure leaves those before it, as Node's `appendFile` does.
+   */
   async appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
     const p = this.resolve(path);
     const data = whole(content);
