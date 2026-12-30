@@ -1,6 +1,6 @@
 ---
 id: pid-vdfw
-status: open
+status: in_progress
 deps: [pid-u2z3, pid-1l8y]
 links: []
 created: 2026-12-28T12:56:21Z
