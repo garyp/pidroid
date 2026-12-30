@@ -24,8 +24,9 @@ both amendments at its end. The architect's limits amendment (registry documents
 Base: `main` at 037cd703 (PR 466). A change of the install failure wording is in progress on
 `claude/npm-card-retry` (pid-gci3): rebase over it if it merges first.
 
-**Before building:** this adds core surface (`CLAUDE.md`, "Architecture"). The architect reads the whole of this plan
-and the "Open questions" and answers first.
+**Reviewed:** the architect answered yes with changes (project files,
+`architecture/review-2.6.0/npm-resolver-plan-architect-review.md`), and the product manager answered the product
+questions. Both are folded in; see "Answers" at the end.
 
 ## Global constraints
 
@@ -35,7 +36,8 @@ and the "Open questions" and answers first.
 - Every package name is checked (`name_ok`) before it is part of an address.
 - Only `https://registry.npmjs.org`. No redirects followed. Install scripts never run.
 - A shared package (`ext::bundle::shared_packages`) is never looked up, locked by entry or downloaded.
-- The verb is `read` on `/net/…`. No new verb, grant kind, host function or `pidroid:*` export.
+- The verb is `read` on `/net/…`. No new verb, grant kind, host function, permission behaviour or `pidroid:*` export.
+- A lasting Allow of the look-up lets later look-ups run unasked. It lets nothing else read a package's document.
 - At most two answers per install: the look-up card, then the install card. None of either when the grant or the
   packages are already there.
 - Offline (owner decision 34): with every package stored, propose and install use no network and raise no card but the
@@ -64,7 +66,7 @@ and the "Open questions" and answers first.
 
 | # | Question | Decision |
 |---|---|---|
-| R1 | An Allow of a request on a whole origin mints an exact grant today (Once and lasting), so it covers no document. | An Allow of a request with no method and URL mints a prefix grant on the origin path (Task 1). |
+| R1 | What does the look-up's card grant? An Allow of a request on a whole origin mints an exact grant on the origin path, which covers no document. | Kept as it is, which narrows the grant to the look-up: only `ext::lookup` takes that Allow as permission to look up packages, and it fetches under user jobs over exactly the addresses it asks for. Anything else gains the registry's front page and nothing more (Task 1). |
 | R2 | Where does the look-up card say what it looks up? | A list of Rust-written lines on the approval, `note`, a new column of `approvals` (Task 2). |
 | R3 | How is the converter given documents? | `Op::Resolve`, streamed records in, one JSON answer out. Each round sends all documents again; the converter parses one at a time and keeps only the parsed fields, so nothing is re-sent to the core or held raw. |
 | R4 | When is a draft's lock used as it is? | When its root entry asks for what `package.json` asks. Otherwise it is resolved again, starting from that lock. |
@@ -72,7 +74,7 @@ and the "Open questions" and answers first.
 | R6 | Which packages get a size and date? | Those not stored: one `Range: bytes=0-0` request each. A failed one fails the look-up, so a card never guesses a size. |
 | R7 | "Published in the last few days" | 7 days (`RECENT_DAYS`), from `Last-Modified`, said with "about". |
 | R8 | Progress of the look-up | The tool shows one line before the call. A host function cannot report during it. |
-| R9 | A lock over 512 KiB (the cap on an extension's file) | Refused with both numbers. |
+| R9 | A lock over 512 KiB (the cap on an extension's file) | `package-lock.json` is free of that cap (it is never transpiled) and stays under the 2 MiB of a whole extension, refused with both numbers. |
 | R10 | Requests in flight | 8 (`FETCHES`), unmeasured; it bounds sockets and documents being written. |
 | R11 | The user's `overrides`, `devDependencies` | Not read. |
 
@@ -81,14 +83,15 @@ and the "Open questions" and answers first.
 For the PR description ("New surface" heading) and the project chat; the architect answers yes or no before the
 merge.
 
-- **Permission behaviour:** an Allow of a whole-origin `read` or `call` request grants the origin by prefix. Its card
-  line reads "read any page on <host>".
+- **Meaning of a grant:** an exact `read` on `/net/https/org.npmjs.registry/` also lets the package look-up run
+  unasked. Settings lists it as "Look up packages on npm".
+- **Extension files:** `package-lock.json` at an extension's root may be over 512 KiB.
 - **Stored formats:** `approvals.note` (JSON list of strings), `policy.db` schema version 23 (the next free number if
   another branch takes it); `registry` in the stored `ProposalCard`'s `packages`; registry documents as files under
   `packages/staging/`.
 - **Converter:** op 6, `Resolve`; its records and `Resolved` answer in `pidroid-convert-wire`.
-- **Network:** `GET /net/https/org.npmjs.registry/<name>` and ranged `GET` of tarballs under the proposing call's
-  grant; audit `ext: "package-store"`.
+- **Network:** `GET /net/https/org.npmjs.registry/<name>` and ranged `GET` of tarballs under user jobs, after the
+  permission; audit `ext: "package-store"`. A saved deny of the registry still refuses them.
 - **Assistant tool:** `propose_extension` takes `latestPackages`.
 - **Extension files:** PiDroid writes `package-lock.json` into a proposal.
 - **Trusted screens:** note lines on an approval card; download size, recent, left out and install-script lines in the
@@ -104,7 +107,7 @@ headers; `Op::Bundle` carries a tar with caps and returns built files, so resolv
 
 | File (under `core/`) | Responsibility |
 |---|---|
-| `pidroid-core/src/broker/approvals.rs`, `card.rs` | R1, the note |
+| `pidroid-core/src/broker/approvals.rs`, `card.rs` | the note, the Settings line of R1 |
 | `convert-wire/src/resolve.rs` (new) | records and answer of `Op::Resolve` |
 | `convert/src/resolve/{mod,registry,lock}.rs` (new) | run `deno_npm`; its registry over the records; write the lock with its layout |
 | `pidroid-core/src/jsbuild/packages/resolve.rs` (new) | rounds: stored documents, fetched documents, the converter |
@@ -113,26 +116,22 @@ headers; `Op::Bundle` carries a tar with caps and returns built files, so resolv
 
 ---
 
-### Task 1: An Allow of a whole origin covers the origin
+### Task 1: What an Allow of the look-up grants
 
-**Files:** modify `pidroid-core/src/broker/approvals.rs` (`Broker::answer`, the `(path, matching)` choice),
-`broker/card.rs` (`line`, the `Root::Net` arm); tests in `tests/approvals.rs`.
+**Files:** modify `pidroid-core/src/broker/card.rs` (`grant_line`, the `Root::Net` arm); tests in `tests/approvals.rs`.
 
 - [ ] **Step 1: failing tests**
-  - `an_allowed_origin_request_covers_its_pages`: file `Request::net_origin(Verb::Read, "https://registry.npmjs.org")`
-    on a live call; for each of `Once`, `Conversation`, `Always`, `Allow` then
-    `authorize(Request::net("GET", "https://registry.npmjs.org/yaml"))` under that call is `Ok`;
-    `https://other.org/yaml` is not; a `POST` is not.
-  - `an_allowed_page_request_stays_exact`: the same with `Request::net("GET", ".../a")`; `.../a/b` is not allowed.
-  - `a_whole_origin_card_says_any_page`: `card_what("propose_extension", &origin, None).text` is
-    `propose_extension wants to read any page on registry.npmjs.org`.
+  - `an_allowed_look_up_covers_no_package`: file `Request::net_origin(Verb::Read, "https://registry.npmjs.org")` on a
+    live call; for each of `Once`, `Conversation`, `Always`, `Allow`; then `Request::net("GET", ".../yaml")` and a
+    tarball address are not allowed under that call or a later one, and the look-up's request is (by the lasting
+    scopes, in a later call).
+  - `settings_says_what_an_allowed_look_up_is`: the lasting grant's line is `Look up packages on npm`; a grant on a
+    page of the registry or on another site's root reads as it does today.
 - [ ] **Step 2:** `cargo nextest run -p pidroid-core --features test-hooks approvals` fails.
-- [ ] **Step 3:** before the `scope == Once` branch: a `net` request without a `url` (and not a subdomains or site
-  answer) takes `(target, Match::Prefix)`. `lasting_grant` is then not reached for it. The card line for a `net`
-  request without a URL is "read any page on " / "send requests that can change things anywhere on ".
-- [ ] **Step 4:** passes, with `broker`, `capabilities`, `egress` and `adversarial_approvals`; update any pinned
-  line that named an origin request.
-- [ ] **Step 5:** commit `Permissions: allowing a whole origin covers its pages`.
+- [ ] **Step 3:** in the `Root::Net` arm: an exact `read` on the registry's origin path is "Look up packages on npm"
+  (with `Deny` and `Ask` as the other lines have them).
+- [ ] **Step 4:** passes.
+- [ ] **Step 5:** commit `Permissions: name the grant that allows package look-ups`.
 
 ### Task 2: An approval can carry Rust's own note
 
@@ -151,6 +150,8 @@ headers; `Op::Bundle` carries a tar with caps and returns built files, so resolv
   `agent_says` quote). Regenerate the bridge.
 - [ ] **Step 4:** `cargo nextest run -p pidroid-core --features test-hooks schema approvals`, `flutter test`.
 - [ ] **Step 5:** commit `Approvals: a note Rust writes on a card`.
+
+Only Rust writes the note. The bug report leaves it out, as it does the rest of a card's text.
 
 ### Task 3: The converter's resolve op
 
@@ -320,7 +321,7 @@ pub(super) async fn document(fetch: &PrivateFetch, lease: &str, name: &str, to: 
     -> Result<bool, Reason>;
 // resolve.rs
 pub const FETCHES: usize = 8;
-pub async fn resolve_registry(store: &Arc<PackageStore>, env: &FetchEnv, lease: &str, wanted: &Wanted<'_>)
+pub async fn resolve_registry(store: &Arc<PackageStore>, env: &FetchEnv, wanted: &Wanted<'_>)
     -> Result<String, ResolveError>;
 ```
 
@@ -329,10 +330,12 @@ pub async fn resolve_registry(store: &Arc<PackageStore>, env: &FetchEnv, lease: 
 in one `store.staging()` folder, one file each; a round asks the converter, then fetches the `Missing` names,
 `FETCHES` at a time, until the answer is not `Missing`. A name that fails `name_ok`, or is asked for again after it
 was fetched, is `Refused`. Dropping the future ends the requests and the converter (`StopOnDrop`) and removes the
-folder. `Reason::Offline`, `Stalled` map to `Offline`, `Blocked` to `Blocked`.
+folder. `Reason::Offline`, `Stalled` map to `Offline`, `Blocked` to `Blocked`. Each round's requests run under a
+`Broker::user_job` over exactly that round's addresses, so no lease outlasts its round and a saved deny refuses it.
+`FETCHES` goes into the table of `docs/superpowers/specs/2026-12-29-limits-from-the-environment.md`: it bounds sockets
+and documents being written, and is unmeasured.
 
-- [ ] **Step 1: failing tests** (lease from `Broker::user_job` over the addresses, as `fetch.rs` tests do): two
-  rounds give a lock; a scoped name is asked at `/@s/n`; 404 is `Refused("x is not on npm.")`; a document naming
+- [ ] **Step 1: failing tests**: a saved deny of the registry is `Blocked` with no request; two rounds give a lock; a scoped name is asked at `/@s/n`; 404 is `Refused("x is not on npm.")`; a document naming
   `../../x` as a dependency is refused and no such path is requested; a stalled document with a short stall is
   `Offline`; no storage is `StorageFull`; a dropped future leaves `staging/` empty.
 - [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes. **Step 5:** commit
@@ -349,7 +352,7 @@ folder. `Reason::Offline`, `Stalled` map to `Offline`, `Blocked` to `Blocked`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct RegistryFact { pub bytes: u64, pub modified_ms: Option<u64> }
 pub type Facts = BTreeMap<String /* name@version */, RegistryFact>;
-pub async fn registry_facts(env: &FetchEnv, lease: &str, entries: &[CheckedEntry]) -> Result<Facts, ResolveError>;
+pub async fn registry_facts(env: &FetchEnv, entries: &[CheckedEntry]) -> Result<Facts, ResolveError>;
 pub const RECENT_DAYS: u64 = 7;
 // PackagesSummary gains, all `#[serde(default)]`:
 pub registry: Facts, pub download_bytes: u64, pub unsized_count: usize
@@ -361,7 +364,9 @@ pub registry: Facts, pub download_bytes: u64, pub unsized_count: usize
 ```
 
 One `GET` with `Range: bytes=0-0` per entry, `FETCHES` at a time, the body dropped: 206 gives the size after `/` in
-`Content-Range`, 200 gives `Content-Length`; `Last-Modified` through `httpdate`. Any other outcome is an error.
+`Content-Range`, 200 gives `Content-Length`; `Last-Modified` through `httpdate`. Any other outcome is an error. The
+requests run under one user job over exactly the tarballs' addresses. A stored package gets no size and no date.
+`RECENT_DAYS` goes into the limits table as a product number, not a limit.
 `build_card` on a card built again passes the old card's `registry`.
 
 Warning lines added to `PackagesSummary.warnings` (never folded):
@@ -407,18 +412,22 @@ Order in `look_up`:
 2. The draft's lock is used when `!latest && made_from`. Else `resolve_stored` with the draft's lock as `previous`
    (both skipped for `latest`), else step 3.
 3. Network is needed when there is no lock yet or an entry is not stored. Then `broker.ask_watching` for
-   `Request::net_origin(Verb::Read, REGISTRY)`, ext `package-store`, note below, once. Then `resolve_registry` if
-   there is no lock, then `registry_facts` for the unstored entries. All of it in one `select!` with the call's
-   abort (`broker.watch_abort`, registered again after the ask); an abort drops the work.
-4. A lock over `MAX_FILE_BYTES` is refused:
-   `The list of these packages is N KB, and a file of an extension is at most 512 KB. Use fewer packages.`
+   `Request::net_origin(Verb::Read, REGISTRY)`, ext `package-store`, note below, once; the card's line is
+   "propose_extension wants to open a page on registry.npmjs.org". Then `resolve_registry` if there is no lock, then
+   `registry_facts` for the unstored entries, each under its own user jobs, so a long look-up raises no second card.
+   All of it in one `select!` with the call's abort (`broker.watch_abort`, registered again after the ask); an abort
+   drops the work.
+4. A lock that takes the extension over `MAX_TOTAL_BYTES` is refused:
+   `The list of these packages is N KB, which takes the extension to M KB, and an extension is at most 2048 KB. Use
+   fewer packages.` `ext::snapshot` holds `package-lock.json` at the root to the total alone, not to
+   `MAX_FILE_BYTES`, for drafts and installed versions both.
 5. `snap.files[LOCK_FILE] = lock`.
 
-Note lines (names and ranges through `proposal::clean`):
+Note lines, made by one function (names and ranges through `proposal::clean`):
 ```
 To list what <extension> needs, PiDroid looks up packages on npm: <name> <range>, <name> <range>.
 Their names, and the names of the packages they need, go to npm. Nothing is installed yet.
-Allowing this for longer lets anything in that scope read the npm registry without asking.
+If you allow this for the conversation or always, later look-ups on npm will not ask again.
 ```
 
 Tool errors:
@@ -432,7 +441,7 @@ Tool errors:
 `<names>` are the declared names with no stored package. Tool side: `parameters` gains
 `latestPackages: opt(bool({ description: "Take the newest versions the ranges allow from npm, to update packages." }))`;
 when `package.json` has `dependencies`, the tool calls `api.details({ progress: "Checking the packages" }, context)`
-first, and calls `hostCallUntil("ext_propose", …, context.signal)` (the signal as other host calls take it).
+first (one static line, with Stop working), and calls `hostCallUntil("ext_propose", …, context.signal)` (the signal as other host calls take it).
 
 - [ ] **Step 1: failing tests** in `tests/ext_packages.rs` (App with `ScriptedServer`, `MockRegistry` serving
   documents and `Served::Ranged` tarballs):
@@ -459,7 +468,8 @@ in `extension-install/index.ts`.
 
 - [ ] **Step 1:** rewrite the first paragraph of "npm packages": list packages in `dependencies`, do not write
   `package-lock.json`, `propose_extension` makes it; the user is asked before npm is contacted (once), then installs
-  (once); packages already on the phone need no connection; to update, raise the range or pass `latestPackages: true`;
+  (once); packages already on the phone need no connection; `latestPackages: true` is how to update packages (the
+  lock and the stored packages keep their versions otherwise), in both this document and the tool's description;
   after changing `dependencies` leave the old lock in place, it is redone; offline, a package not on the phone cannot
   be added, the draft stays. Keep the other bullets; add that a package with its own bundled copies, a `git:`,
   `file:` or URL dependency, or a native add-on is refused. Delete "You have no shell to run npm…".
@@ -481,32 +491,37 @@ in `extension-install/index.ts`.
   Confirm no emulator is left running.
 - [ ] **Step 2:** `scripts/pr-checks.sh`.
 - [ ] **Step 3:** fresh review against the spec, both amendments, `docs/architecture.md` and Review Focus.
-- [ ] **Step 4:** PR with "New surface" above. Close pid-vdfw and pid-o3g1 with the merge; note on pid-g9js that the
+- [ ] **Step 4:** PR with "New surface" above, `cargo deny check` and the size `deno_npm` adds. Tell the project chat
+  the new surface; the release notes say what allowing look-ups covers. If the large set's look-up comes near ten
+  minutes, note it. Close pid-vdfw and pid-o3g1 with the merge; note on pid-g9js that the
   store list tool and space in Settings are still to do (requirement 8's "the assistant can find out which those
   are").
 
-## Open questions
+## Answers
 
-For the architect:
-1. R1: is a prefix grant for an allowed whole-origin request right, or should the look-up have its own answer shape?
-2. R2: a `note` column on approvals, or another way to say what is looked up?
-3. R3: rounds that re-send every document (memory flat in the app, CPU repeated) or one long interactive converter
-   call? The second holds the converter for the whole look-up.
-4. R9: should `package-lock.json` be free of the 512 KiB and 2 MiB caps? It is never transpiled.
-5. A Once answer's lease lasts 10 minutes. A longer look-up raises a second card. Acceptable?
+Architect:
+1. A grant must cover what its card says, and should be usable by the look-up alone if the model allows it. It does:
+   the exact grant the card already mints covers no package, and only the look-up reads it as permission (R1). No
+   prefix grant, so no change to what any Allow grants.
+2. The `note` column: yes. Only Rust writes it, names cleaned, in the card's content key, left out of the bug report.
+3. Rounds that send every document again: yes. Task 12 records rounds and time.
+4. `package-lock.json`: free of the 512 KiB cap on a file, under the 2 MiB total (R9).
+5. A second card after ten minutes: acceptable, and it does not arise, since the look-up asks once and fetches under
+   user jobs.
 
-For the product manager:
-1. R5: `latestPackages` as the way to update packages.
-2. R7: 7 days for "published recently". A package already stored gets no date.
-3. R8: one static progress line.
-4. Requirement 8 says the proposal is kept offline. Without a lock there is no card to keep: the draft is kept and
-   the assistant proposes again.
-5. The note's wording, and "read any page on registry.npmjs.org".
+Product manager:
+1. `latestPackages` is how to update packages, and the tool description and the documentation say so.
+2. "About 7 days"; a stored package gets no date.
+3. One static progress line, with Stop working.
+4. With no connection and a package not stored there is no card to keep: the draft is kept and the assistant proposes
+   again. The design records this as how requirement 8 is met.
+5. The note's third line is "If you allow this for the conversation or always, later look-ups on npm will not ask
+   again."
 
 ## Where the design does not hold
 
 - **5.1 and R3, "the broker already grants as one answer":** an Allow of an origin request mints an exact grant, which
-  covers no document (R1).
+  covers no document, so the look-up fetches under user jobs once it is allowed (R1).
 - **5.1, stored-first:** it can never pick a newer version, so requirement 11 has no path (R5).
 - **5.1 and 4.3:** a lock that no longer matches `package.json` is normal for an edited draft, and the built loader
   refuses it (R4).

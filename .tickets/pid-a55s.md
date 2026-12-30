@@ -30,3 +30,7 @@ Owner observation, 2026-12-29: "Is there a actual security benefit to keeping sk
 **2026-12-29T23:17:56Z**
 
 2026-12-29, software architect: the snapshot-storage part of pid-7zx0 is done with the skills move (pid-1m5w and pid-a55s), not pid-c5au, so skills are migrated once. Extension and skill snapshot size caps stay until those paths stop reading snapshots whole; own code needs no new storage.
+
+**2026-12-30T21:41:28Z**
+
+Same as pid-1m5w's note: the 2 MiB total also bounds package-lock.json, which the core parses whole; when it goes, parse the lock where a memory limit applies.
