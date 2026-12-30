@@ -2,7 +2,7 @@
 id: pid-ruzu
 status: in_progress
 deps: []
-links: [pid-neg4, pid-ddfq, pid-qaov]
+links: [pid-neg4, pid-ddfq, pid-qaov, pid-awkn]
 created: 2026-12-29T13:55:12Z
 type: feature
 priority: 2
