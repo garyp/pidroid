@@ -32,3 +32,7 @@ The list's memory and write cost do not grow with every row, or the measured num
 **2026-12-29T18:00:00Z**
 
 Paging the list must keep the boot scan (runtime-js/src/core/conversation-meta/recover.ts) bringing back the conversations that have no row: it runs today and skips them only for want of room. Lifting the ceiling also removes the refusal (`ChatListFull` in conversation-meta, `AppError::ChatListFull`). The measured timings are above.
+
+**2026-12-30T03:14:37Z**
+
+The refusal at the ceiling does not cover boot recovery: recover.ts adds rows only while they fit, so if it finds more conversations without a row (dropped by an earlier build) than there is room for, the rest exist unlisted. Paging the list must list them all.

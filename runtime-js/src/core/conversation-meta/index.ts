@@ -16,7 +16,8 @@
 //
 // The list is one document and one push, so it holds what storage can hold in one value ({@link MAX_LIST_BYTES}). No
 // row is ever dropped: at that ceiling a new conversation of one's own is refused (`conversationCreated` fails its
-// commit), so none exists unlisted. `recover.ts` lists conversations that have no row.
+// commit), so none is created unlisted. `recover.ts` lists conversations that have no row while there is room; where
+// storage holds more of them than fit, the rest stay unlisted.
 //
 // Custom: Durable's `ConversationRecord` has no title or other metadata (`dist/types.d.ts`), so the list is our own
 // document. Titles are the first line of the first user text (1d-R4); Rust strips card-unsafe characters again and
