@@ -2342,12 +2342,6 @@ impl Agent {
         &self,
         query: &str,
     ) -> Result<UiConversationSearch, AgentError> {
-        // The runtime searches nothing longer; a longer one is not carried to it.
-        let query = if query.encode_utf16().count() > MAX_SEARCH_CHARS {
-            ""
-        } else {
-            query
-        };
         let v = self.call("searchConversations", json!([query])).await?;
         parse_search(&v).map_err(AgentError::BadResult)
     }
@@ -2577,8 +2571,12 @@ impl Agent {
     }
 
     /// The newest `limit` audit rows, newest first.
-    pub(crate) fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
-        self.settings.policy.audit_tail(limit)
+    pub(crate) fn audit_page(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<AuditRecord>, PolicyError> {
+        self.settings.policy.audit_page(before, limit)
     }
 
     /// The awake cap's pause (`App` module doc): while `paused`, the runtime arms no wake
@@ -2896,7 +2894,7 @@ impl Agent {
     /// while the agent runs (its data directory is locked).
     #[cfg(feature = "test-hooks")]
     pub fn debug_audit_tail(&self, limit: usize) -> Vec<AuditRecord> {
-        self.audit_tail(limit).unwrap_or_default()
+        self.settings.policy.audit_tail(limit).unwrap_or_default()
     }
 
     /// Test-only: the providers `model:` is allowed for now.
@@ -6840,9 +6838,6 @@ fn applied(export: &str, v: Value) -> Result<AgentChoice, AgentError> {
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
 /// the runtime.
-/// The longest search query, in UTF-16 units (`searchConversations` in the runtime).
-const MAX_SEARCH_CHARS: usize = 200;
-
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
         Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(

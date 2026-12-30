@@ -1374,7 +1374,8 @@ class _LinkApprovalState extends State<_LinkApproval> {
   void _close() {
     if (_closed || !mounted) return;
     _closed = true;
-    Navigator.of(context).pop();
+    // This dialog's own route: a page opened from the card may be above it.
+    Navigator.of(context).removeRoute(ModalRoute.of(context)!);
   }
 
   Future<void> _answer(bool allow, UiScope scope, UiReach reach) async {
@@ -1418,6 +1419,8 @@ class _LinkApprovalState extends State<_LinkApproval> {
                 host: widget.host,
                 onAnswer: _answer,
                 onPick: _pick,
+                onText: (field, offset) =>
+                    widget.gateway.approvalText(widget.id, field, offset),
               ),
       ),
     );

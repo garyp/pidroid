@@ -7,9 +7,12 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'settings_page.dart';
 
-/// Settings → Activity: the newest 200 audit rows (time, kind, a one-line detail). The detail
-/// carries runtime-influenced values (tool names, paths): plain text only. Tapping a row
-/// shows its whole detail.
+/// The rows [ActivityPage] reads at a time.
+const activityPageRows = 200;
+
+/// Settings → Activity: the audit rows (time, kind, a one-line detail), newest first, read a
+/// page at a time as the list is scrolled to its end. The detail carries runtime-influenced
+/// values (tool names, paths): plain text only. Tapping a row shows its whole detail.
 class ActivityPage extends StatefulWidget {
   const ActivityPage({super.key, required this.gateway});
 
@@ -24,29 +27,60 @@ class _ActivityPageState extends State<ActivityPage> {
   String? _error;
   final _expanded = <int>{};
 
+  /// Whether rows older than the last one may be left.
+  bool _more = false;
+  bool _loading = false;
+
+  /// Counts reloads from the newest row, so a page read before one is dropped.
+  int _generation = 0;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
-  Future<void> _load() async {
+  /// Reads the newest page, or with [older] the page after the rows shown.
+  Future<void> _load({bool older = false}) async {
+    if (older && _loading) return;
+    final generation = older ? _generation : ++_generation;
+    _loading = true;
     try {
-      final rows = await widget.gateway.activity(limit: 200);
-      if (mounted) {
+      final page = await widget.gateway.activity(
+        before: older ? _rows!.last.id : null,
+        limit: activityPageRows,
+      );
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _rows = [if (older) ...?_rows, ...page];
+        _more = page.length == activityPageRows;
+        _error = null;
+      });
+    } on UiError catch (e) {
+      if (mounted && generation == _generation) {
+        // No further page is asked for until Refresh.
         setState(() {
-          _rows = rows;
-          _error = null;
+          _error = e.message;
+          _more = false;
         });
       }
-    } on UiError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (generation == _generation) _loading = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final rows = _rows;
+    final rows = _rows ?? const <UiAudit>[];
+    final head = <Widget>[
+      if (_error case final error?)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: ErrorLine(error),
+        ),
+      if (_rows != null && rows.isEmpty)
+        const ListTile(title: Text('No activity yet.')),
+    ];
     return SectionScaffold(
       title: 'Activity',
       actions: [
@@ -56,34 +90,37 @@ class _ActivityPageState extends State<ActivityPage> {
           onPressed: _load,
         ),
       ],
-      body: ListView(
-        children: [
-          if (_error case final error?)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: ErrorLine(error),
-            ),
-          if (rows != null && rows.isEmpty)
-            const ListTile(title: Text('No activity yet.')),
-          for (final r in rows ?? const <UiAudit>[])
-            ListTile(
-              key: ValueKey(r.id),
-              title: Text(r.kind),
-              subtitle: Text(
-                '${formatTime(r.atMs)}\n${detailLine(r.detailJson)}',
-                maxLines: _expanded.contains(r.id) ? null : 2,
-                overflow: _expanded.contains(r.id)
-                    ? TextOverflow.visible
-                    : TextOverflow.ellipsis,
-              ),
-              onTap: () => setState(() {
-                if (!_expanded.remove(r.id)) _expanded.add(r.id);
-              }),
-            ),
-        ],
+      body: ListView.builder(
+        itemCount: head.length + rows.length + (_more ? 1 : 0),
+        itemBuilder: (context, i) {
+          if (i < head.length) return head[i];
+          final at = i - head.length;
+          if (at < rows.length) return _row(rows[at]);
+          // The end of what is read is built: the next page.
+          _load(older: true);
+          return const Padding(
+            padding: EdgeInsets.all(16),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        },
       ),
     );
   }
+
+  Widget _row(UiAudit r) => ListTile(
+    key: ValueKey(r.id),
+    title: Text(r.kind),
+    subtitle: Text(
+      '${formatTime(r.atMs)}\n${detailLine(r.detailJson)}',
+      maxLines: _expanded.contains(r.id) ? null : 2,
+      overflow: _expanded.contains(r.id)
+          ? TextOverflow.visible
+          : TextOverflow.ellipsis,
+    ),
+    onTap: () => setState(() {
+      if (!_expanded.remove(r.id)) _expanded.add(r.id);
+    }),
+  );
 }
 
 /// An audit detail object as one line: `key: value, …` (non-string values as JSON). Text

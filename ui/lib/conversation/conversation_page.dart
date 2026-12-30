@@ -738,6 +738,8 @@ class _ConversationPageState extends State<ConversationPage> {
           host: widget.host,
           onAnswer: (allow, scope, reach) =>
               _answer(approval.id, allow, scope, reach),
+          onText: (field, offset) =>
+              _gateway.approvalText(approval.id, field, offset),
           onPick: (scope, ids) => _gateway.answerPickedApproval(
             approval.id,
             scope: scope,

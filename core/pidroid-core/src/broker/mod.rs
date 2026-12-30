@@ -43,6 +43,7 @@ pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, REQUEST_GRANT,
 };
+pub(crate) use approvals::CARD_AGENT_SAYS_CHARS;
 use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;

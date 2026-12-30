@@ -1206,7 +1206,7 @@ async fn reject_removes_the_card() {
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
     assert!(app.extensions().await.unwrap().is_empty());
     let rejected: Vec<_> = app
-        .activity(100)
+        .activity(None, 100)
         .await
         .unwrap()
         .into_iter()

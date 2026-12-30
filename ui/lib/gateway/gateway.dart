@@ -126,6 +126,11 @@ abstract interface class Gateway {
   /// [offset] (0, or the piece's [UiEntryText.next]). Throws [UiError].
   Future<UiEntryText> entryText(String key, int offset);
 
+  /// A piece of the whole text behind a cut value of waiting approval [id]'s card, from
+  /// [offset] (0, or the piece's [UiEntryText.next]). [field] is `agent_says` or one of the
+  /// card's field names. Throws [UiError].
+  Future<UiEntryText> approvalText(String id, String field, int offset);
+
   /// Makes entry [entryId] of conversation [conversationId] (a [UiConversationHit.entryId])
   /// part of the conversation shown, loading the pages around it; false when it cannot be
   /// reached.
@@ -398,7 +403,9 @@ abstract interface class Gateway {
   /// `conversation`, its root id): Settings' "Revoke all". Throws [UiError] (`invalid`) for an
   /// id that is not a conversation id.
   Future<void> revokeThreadGrants(String thread);
-  Future<List<UiAudit>> activity({int limit = 200});
+
+  /// The newest [limit] audit rows older than row [before] (all if null), newest first.
+  Future<List<UiAudit>> activity({int? before, int limit = 200});
   Future<UiBudget> budget();
   Future<void> setBudgetLimits({int? requests, int? bytes});
   Future<List<UiSecret>> secrets();

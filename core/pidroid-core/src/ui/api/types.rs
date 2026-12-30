@@ -1,5 +1,6 @@
 //! The UI's value types.
 
+use flutter_rust_bridge::frb;
 use crate::broker::GrantScope;
 use crate::surfaces::{StoredSurface, SurfaceInput};
 use crate::ui_slots::{SlotEntry, SlotName};
@@ -567,14 +568,20 @@ pub struct UiChatAgent {
 
 /// One named field of an approval card, in card order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[frb]
 pub struct UiField {
     pub name: String,
     pub value: String,
+    /// `value` is a cut view of a longer text, which [`crate::app::App::approval_text`] reads
+    /// (only on [`UiApproval::fields`]).
+    #[frb(default = false)]
+    pub cut: bool,
 }
 
 /// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending
 /// approvals (never from what the runtime reports); every text is Rust's.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[frb]
 pub struct UiApproval {
     pub id: String,
     pub task_id: String,
@@ -599,6 +606,10 @@ pub struct UiApproval {
     pub fields: Vec<UiField>,
     /// The agent's explanation, shown apart under "The agent says".
     pub agent_says: Option<String>,
+    /// `agent_says` is a cut view of a longer text, which
+    /// [`crate::app::App::approval_text`] reads.
+    #[frb(default = false)]
+    pub agent_says_cut: bool,
     pub created_ms: i64,
     /// The conversation the request belongs to (a decimal Durable conversation id), which the
     /// card names outside it; `None` when there is none the user can open.
@@ -1648,9 +1659,13 @@ pub struct UiSkillOrigin {
 /// What fetching a skill from a git URL found: a review, or the folders that hold a skill
 /// when the one asked for does not, or nothing new.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[frb]
 pub struct UiSkillFetch {
     pub review: Option<UiSkillReview>,
     pub folders: Vec<String>,
+    /// How many more folders hold a skill but are not listed: PiDroid can't use their names.
+    #[frb(default = 0)]
+    pub skipped_folders: i64,
     pub up_to_date: bool,
 }
 

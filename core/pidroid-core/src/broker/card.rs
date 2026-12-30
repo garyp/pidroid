@@ -10,12 +10,12 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
-use super::capability::{card_arguments, card_unsafe, Mode};
+use super::capability::{card_arguments, card_unsafe, Mode, CARD_ARGUMENTS_CHARS};
 use super::grants::{Grant, GrantScope};
 use super::path::{Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use crate::device::decl;
-use crate::device::kinds::{card_text, card_text_whole};
+use crate::device::kinds::{card_text_whole, cut_for_card, CARD_TEXT_CHARS};
 use crate::ext::manifest::{Template, TemplateTarget};
 
 /// The card's one line ([`card_what`]) and where its parts are.
@@ -252,12 +252,47 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
     )
 }
 
-/// A device argument's value as the card shows it: a text cut for the card, anything else its
-/// compact JSON.
+/// A device argument's value as the card shows it, whole: a text, or anything else's compact
+/// JSON, with line breaks and unsafe characters replaced.
 fn shown(v: &Value) -> String {
     match v {
-        Value::String(s) => card_text(s),
-        v => card_text(&v.to_string()),
+        Value::String(s) => card_text_whole(s),
+        v => card_text_whole(&v.to_string()),
+    }
+}
+
+/// One detail field of a card: its whole text as the card would show it, and where the card
+/// cuts it.
+pub(crate) struct CardField {
+    pub(crate) name: String,
+    pub(crate) whole: String,
+    cut_at: Option<usize>,
+}
+
+impl CardField {
+    fn whole(name: impl Into<String>, text: String) -> CardField {
+        CardField {
+            name: name.into(),
+            whole: text,
+            cut_at: None,
+        }
+    }
+
+    fn cut(name: impl Into<String>, text: String, max: usize) -> CardField {
+        CardField {
+            name: name.into(),
+            whole: text,
+            cut_at: Some(max),
+        }
+    }
+
+    /// The value the card shows, and whether it is less than [`CardField::whole`].
+    pub(crate) fn view(self) -> (String, String, bool) {
+        let (value, cut) = match self.cut_at {
+            Some(max) => cut_for_card(self.whole, max),
+            None => (self.whole, false),
+        };
+        (self.name, value, cut)
     }
 }
 
@@ -265,8 +300,19 @@ fn shown(v: &Value) -> String {
 /// its `url` (`<url> (<pinned IP>)` on a pinned hop), and for `call` its `method` first; an
 /// extension's own permission its address as `Permission`, if it has one (its rows are the
 /// extension's words, shown apart, never among these); an `mcp` request its `arguments`; a device op the arguments its declaration's `card.fields`
-/// names, when given; every other request none (the line says it all).
+/// names, when given; every other request none (the line says it all). Long values are cut.
 pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, String)> {
+    card_fields(req, pinned)
+        .into_iter()
+        .map(|f| {
+            let (name, value, _) = f.view();
+            (name, value)
+        })
+        .collect()
+}
+
+/// [`card_details`], each with its whole text.
+pub(crate) fn card_fields(req: &Request, pinned: Option<IpAddr>) -> Vec<CardField> {
     match req.path().root() {
         Root::Net => {
             let Some(url) = req.url() else {
@@ -278,22 +324,37 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
             };
             let mut out = Vec::new();
             if req.verb() == Verb::Call {
-                out.push(("method".into(), req.method().unwrap_or_default().to_owned()));
+                out.push(CardField::whole(
+                    "method",
+                    req.method().unwrap_or_default().to_owned(),
+                ));
             }
-            out.push(("url".into(), url));
+            out.push(CardField::whole("url", url));
             out
         }
         Root::Ext => req
             .lets_run()
-            .and_then(|plain| Some(vec![("Permission".into(), plain.url()?.to_owned())]))
+            .and_then(|plain| {
+                Some(vec![CardField::whole(
+                    "Permission",
+                    plain.url()?.to_owned(),
+                )])
+            })
             .unwrap_or_default(),
-        Root::Mcp => vec![("arguments".into(), card_arguments(req.args_text()))],
-        Root::Schedules => schedule_details(req.args()),
+        Root::Mcp => vec![CardField::cut(
+            "arguments",
+            card_arguments(req.args_text()),
+            CARD_ARGUMENTS_CHARS,
+        )],
+        Root::Schedules => schedule_details(req.args())
+            .into_iter()
+            .map(|(name, value)| CardField::whole(name, value))
+            .collect(),
         Root::Fs => req
             .args()
             .get("op")
             .and_then(Value::as_str)
-            .map(|op| vec![("operation".into(), op.to_owned())])
+            .map(|op| vec![CardField::whole("operation", op.to_owned())])
             .unwrap_or_default(),
         Root::Device => {
             let args = req.args();
@@ -306,7 +367,7 @@ pub fn card_details(req: &Request, pinned: Option<IpAddr>) -> Vec<(String, Strin
                 .into_iter()
                 .filter_map(|f| {
                     let v = shown(args.get(&f)?);
-                    Some((f, v))
+                    Some(CardField::cut(f, v, CARD_TEXT_CHARS))
                 })
                 .collect()
         }

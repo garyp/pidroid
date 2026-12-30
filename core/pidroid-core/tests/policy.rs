@@ -446,3 +446,25 @@ fn blocked_notice_comes_back_only_for_more_tasks() {
     let id = s.sync_blocked_notice(1).unwrap().expect("a new block");
     assert_eq!(open(&s), [(id, json!({"count": 1}))]);
 }
+
+#[test]
+fn audit_pages_back_by_row_id_to_the_first_row() {
+    let (_dir, store) = store();
+    for _ in 0..450 {
+        store.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::Export,
+        });
+    }
+    let (mut before, mut ids) = (None, Vec::new());
+    loop {
+        let page = store.audit_page(before, 200).unwrap();
+        ids.extend(page.iter().map(|r| r.id));
+        if page.len() < 200 {
+            break;
+        }
+        before = ids.last().copied();
+    }
+    assert_eq!(ids.len(), 450);
+    assert!(ids.windows(2).all(|w| w[0] == w[1] + 1));
+}

@@ -101,11 +101,13 @@ class ChartTable {
 }
 
 /// A chart, as far as the agent described it and within PiDroid's limits. Nothing here throws on
-/// agent data: what cannot be used becomes a gap, and what exceeds a limit is cut and noted.
+/// agent data: what cannot be used becomes a gap, and what exceeds a limit is noted: a series of
+/// more than [maxSamples] points is thinned to that many, evenly spaced and keeping its ends, and
+/// a pie's slices past [maxSlices] are added up in a last one.
 ///
 /// Points by [kind] (the cell at 0 is a number unless noted):
 /// line, area, scatter: `[x, y]`; bar: `[category (text or number), y]`; pie: `[label, value]`
-/// (first series only, at most [maxSlices] slices, values <= 0 skipped); radar: `[axis label, value]`
+/// (first series only, values <= 0 skipped); radar: `[axis label, value]`
 /// (axes from the first series); candlestick: `[x, open, high, low, close]` (first series);
 /// gauge: `[value]` (first series), on the scale [yMin]..[yMax] (default 0..100).
 class ChartSpec {
@@ -190,28 +192,28 @@ class ChartSpec {
       final label = m['label'] is String && (m['label']! as String).isNotEmpty
           ? m['label']! as String
           : 'series ${i + 1}';
-      final rawPoints = m['points'] is List ? m['points']! as List : const [];
-      if (rawPoints.length > maxSamples) cut = math.max(cut, rawPoints.length);
-      final cap = kind == ChartKind.pie ? maxSlices : maxSamples;
+      var rawPoints = m['points'] is List ? m['points']! as List : const [];
+      // A gauge draws its first value and a radar its first axes; a pie adds up what is left.
+      final thinned = !const {
+        ChartKind.pie,
+        ChartKind.radar,
+        ChartKind.gauge,
+      }.contains(kind);
+      if (thinned && rawPoints.length > maxSamples) {
+        cut = math.max(cut, rawPoints.length);
+        rawPoints = _evenly(rawPoints, maxSamples);
+      }
       var points = [
-        for (final p in rawPoints.take(
-          kind == ChartKind.pie ? rawPoints.length : cap,
-        ))
+        for (final p
+            in kind == ChartKind.pie ? rawPoints : rawPoints.take(maxSamples))
           _point(kind, p),
       ];
-      if (kind == ChartKind.pie) {
-        points = [
-          for (final p in points)
-            if (p[1] is double && (p[1]! as double) > 0) p,
-        ];
-        if (points.length > maxSlices) {
-          notes.add('Showing $maxSlices of ${points.length} slices.');
-          points = points.sublist(0, maxSlices);
-        }
-      }
+      if (kind == ChartKind.pie) points = _slices(points);
       series.add(ChartSeries(label, points));
     }
-    if (cut > 0) notes.add('Showing $maxSamples of $cut points.');
+    if (cut > 0) {
+      notes.add('Showing $maxSamples of $cut points, evenly spaced.');
+    }
     var drawable = series.any((s) => s.points.isNotEmpty);
     if (kind == ChartKind.radar && drawable) {
       var axes = series.first.points.length;
@@ -242,6 +244,29 @@ class ChartSpec {
       notes: notes,
       drawable: drawable,
     );
+  }
+
+  /// [count] of [all], evenly spaced, the first and last included.
+  static List<Object?> _evenly(List<Object?> all, int count) => [
+    for (var i = 0; i < count; i++) all[i * (all.length - 1) ~/ (count - 1)],
+  ];
+
+  /// The slices of a pie that have a positive value, at most [maxSlices]: past that, the last
+  /// is the sum of those left, so that every share is of the whole.
+  static List<List<Object?>> _slices(List<List<Object?>> points) {
+    final positive = [
+      for (final p in points)
+        if (p[1] is double && (p[1]! as double) > 0) p,
+    ];
+    if (positive.length <= maxSlices) return positive;
+    final rest = positive.sublist(maxSlices - 1);
+    return [
+      ...positive.take(maxSlices - 1),
+      [
+        'Other (${rest.length} slices)',
+        rest.fold<double>(0, (a, p) => a + (p[1]! as double)),
+      ],
+    ];
   }
 
   static double? _num(Object? v) =>

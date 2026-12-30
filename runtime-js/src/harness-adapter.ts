@@ -993,9 +993,8 @@ export async function setConversationMeta(id: string, patch: MetaPatch): Promise
   );
 }
 
-/** The most conversations a search of the Chats list returns, and the longest query it takes. */
+/** The most conversations a search of the Chats list returns. */
 const MAX_SEARCH_HITS = 50;
-const MAX_SEARCH_CHARS = 200;
 /** The number of the newest search; an older one stops. */
 let newestSearch = 0;
 
@@ -1009,7 +1008,7 @@ export async function searchConversations(
   query: string,
 ): Promise<{ hits: { id: string; who: string; excerpt: string; entryId: string }[]; partial: boolean }> {
   const mine = ++newestSearch;
-  const words = query.length > MAX_SEARCH_CHARS ? [] : query.split(/\s+/).filter(word => word !== "");
+  const words = query.split(/\s+/).filter(word => word !== "");
   const { matches, unsearched } = await bindConversations("core").search(booted().harness, words, BACKGROUND_CONTEXT, {
     // Title matches are dropped below, so they must not take a message match's place.
     limit: Number.POSITIVE_INFINITY,

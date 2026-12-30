@@ -425,7 +425,7 @@ async fn keys_never_reach_js() {
         format!("{:?}", app.providers().await.unwrap()),
         format!("{:?}", app.models().await.unwrap()),
         format!("{:?}", app.secrets().await.unwrap()),
-        format!("{:?}", app.activity(1000).await.unwrap()),
+        format!("{:?}", app.activity(None, 1000).await.unwrap()),
         format!("{:?}", app.grants().await.unwrap()),
         format!("{:?}", app.default_agent().await.unwrap()),
         format!("{:?}", app.watch_live().borrow()),

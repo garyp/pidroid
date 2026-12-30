@@ -615,6 +615,13 @@ pub async fn entry_text(key: String, offset: i64) -> Result<UiEntryText, UiError
     run(|app| async move { app.entry_text(&key, offset).await }).await
 }
 
+/// A piece of the whole text behind a cut value of the waiting approval `id`'s card
+/// ([`crate::app::App::approval_text`]), from `offset` (0, or the piece's `next`). `field` is
+/// `"agent_says"` or one of the card's field names.
+pub async fn approval_text(id: String, field: String, offset: i64) -> Result<UiEntryText, UiError> {
+    run(|app| async move { app.approval_text(&id, &field, offset).await }).await
+}
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
 /// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
@@ -1127,10 +1134,11 @@ pub async fn revoke_thread_grants(thread: String) -> Result<(), UiError> {
     run(|app| async move { app.revoke_thread_grants(&thread).await }).await
 }
 
-/// The newest `limit` audit rows (clamped to 1..=1,000), newest first.
-pub async fn activity(limit: i32) -> Result<Vec<UiAudit>, UiError> {
+/// The newest `limit` audit rows (clamped to 1..=1,000) older than row `before` (all if `None`),
+/// newest first.
+pub async fn activity(before: Option<i64>, limit: i32) -> Result<Vec<UiAudit>, UiError> {
     let limit = usize::try_from(limit.clamp(1, MAX_ACTIVITY)).unwrap_or(1);
-    run(move |app| async move { app.activity(limit).await }).await
+    run(move |app| async move { app.activity(before, limit).await }).await
 }
 
 /// Today's model budget.

@@ -31,8 +31,8 @@ export interface SkillFetch {
 export type SkillFetched =
   /** `skill/` holds the folder's files at `commit`. */
   | { commit: string; kind: "branch" | "tag" | "commit" }
-  /** The folder asked for has no `SKILL.md`: the folders that do. */
-  | { folders: string[] };
+  /** The folder asked for has no `SKILL.md`: the folders that do, and how many more are left out for their names. */
+  | { folders: string[]; skipped?: number };
 
 /** A refusal with the screen's text, returned as `{ error }`. */
 class Refused extends Error {}
@@ -44,9 +44,6 @@ const MAX_FILES = 256;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const MAX_DEPTH = 8;
-/** The most skill folders listed, and tree entries looked at for them. */
-const MAX_FOLDERS = 32;
-const MAX_TREE_ENTRIES = 20_000;
 const TIMEOUT_MS = 120_000;
 /** Characters of a failed fetch's error the screen shows. */
 const MAX_ERROR_CHARS = 200;
@@ -195,21 +192,38 @@ async function fetchCommit(
   throw new Refused("That ref is not a commit.");
 }
 
-/** The folders of `commit` that hold a `SKILL.md`, the top as "". */
-async function skillFolders(fs: ReturnType<typeof envFs>, gitdir: string, commit: string): Promise<string[]> {
-  const found: string[] = [];
-  const queue = [""];
-  let seen = 0;
-  while (queue.length > 0 && found.length < MAX_FOLDERS && seen < MAX_TREE_ENTRIES) {
-    const folder = queue.shift() as string;
+/**
+ * The folders of `commit` that hold a `SKILL.md`, the top as "". `skipped` counts those whose path has a name PiDroid
+ * cannot take, which are not listed.
+ */
+async function skillFolders(
+  fs: ReturnType<typeof envFs>,
+  gitdir: string,
+  commit: string,
+  signal: AbortSignal,
+): Promise<{ folders: string[]; skipped: number }> {
+  const folders: string[] = [];
+  let skipped = 0;
+  const queue = [{ folder: "", usable: true }];
+  // A repository's trees are any size: the walk stops when the fetch is aborted and returns to the runtime often.
+  const pause = pausing(signal);
+  for (let next = 0; next < queue.length; next++) {
+    await pause();
+    const { folder, usable } = queue[next]!;
     const { tree } = await git.readTree({ fs, gitdir, oid: commit, filepath: folder });
-    seen += tree.length;
-    if (tree.some(e => e.path === "SKILL.md" && e.type === "blob")) found.push(folder);
+    if (tree.some(e => e.path === "SKILL.md" && e.type === "blob")) {
+      if (usable) folders.push(folder);
+      else skipped++;
+    }
     for (const e of tree) {
-      if (e.type === "tree" && SEGMENT.test(e.path)) queue.push(folder === "" ? e.path : `${folder}/${e.path}`);
+      if (e.type !== "tree") continue;
+      queue.push({
+        folder: folder === "" ? e.path : `${folder}/${e.path}`,
+        usable: usable && SEGMENT.test(e.path) && e.path !== "." && e.path !== "..",
+      });
     }
   }
-  return found.sort();
+  return { folders: folders.sort(), skipped };
 }
 
 /** Writes the regular files of `folder` at `commit` under `out`. */
@@ -277,9 +291,15 @@ export async function fetchSkillInto(
     const commit = await fetchCommit(fs, client, gitdir, url, target, signal);
     const top = await git.readTree({ fs, gitdir, oid: commit, filepath: folder }).catch(() => undefined);
     if (!top?.tree.some(e => e.path === "SKILL.md" && e.type === "blob")) {
-      const folders = await skillFolders(fs, gitdir, commit);
-      if (folders.length === 0) throw new Refused("The repository has no SKILL.md: it holds no skill.");
-      return { folders };
+      const { folders, skipped } = await skillFolders(fs, gitdir, commit, signal);
+      if (folders.length === 0) {
+        throw new Refused(
+          skipped > 0
+            ? 'The skills in this repository are in folders whose names PiDroid can\'t use (letters, digits, ".", "_" and "-", up to 64).'
+            : "The repository has no SKILL.md: it holds no skill.",
+        );
+      }
+      return { folders, ...(skipped > 0 ? { skipped } : {}) };
     }
     await writeFolder(env, fs, gitdir, commit, folder, `${staging}/skill`, context);
     return { commit, kind: target.kind };

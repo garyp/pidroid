@@ -3,20 +3,21 @@ import 'package:material_ui/material_ui.dart';
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
 import 'joined_blocks.dart';
 
 /// Said when a piece of a message's text cannot be read.
 const fullTextFailed = "Couldn't load the text.";
 
-/// The whole text of the item keyed [itemKey], whose text the feed cut: full screen, read a
+/// The whole text behind a cut view, whose pieces [read] gives: full screen, read a
 /// piece at a time as it is scrolled to and drawn a block at a time ([JoinedText]), so that its
 /// size costs only what is looked at. Plain, not Markdown, which would take too long to lay out
-/// at this size. The text is the conversation's (F14), so it sits in an agent content frame.
+/// at this size. The text is not the app's (F14), so it sits in an agent content frame.
 class FullTextPage extends StatefulWidget {
-  const FullTextPage({super.key, required this.gateway, required this.itemKey});
+  const FullTextPage({super.key, required this.read});
 
-  final Gateway gateway;
-  final String itemKey;
+  /// The piece of the text from an offset (0, or the last piece's [UiEntryText.next]).
+  final Future<UiEntryText> Function(int offset) read;
 
   @override
   State<FullTextPage> createState() => _FullTextPageState();
@@ -35,7 +36,7 @@ class _FullTextPageState extends State<FullTextPage> {
     if (offset == null || _loading) return;
     _loading = true;
     try {
-      final piece = await widget.gateway.entryText(widget.itemKey, offset);
+      final piece = await widget.read(offset);
       if (!mounted) return;
       setState(() {
         _text.add(piece.text);
@@ -79,7 +80,7 @@ class _FullTextPageState extends State<FullTextPage> {
       child: SelectionArea(
         child: CustomScrollView(
           slivers: [
-            // No frame until there is something of the conversation's to put in it.
+            // No frame until there is something to put in it.
             if (_next != 0)
               SliverPadding(
                 padding: const EdgeInsets.all(12),
@@ -145,7 +146,9 @@ class ShowAllButton extends StatelessWidget {
     child: TextButton(
       onPressed: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => FullTextPage(gateway: gateway, itemKey: itemKey),
+          builder: (_) => FullTextPage(
+            read: (offset) => gateway.entryText(itemKey, offset),
+          ),
         ),
       ),
       child: const Text('Show all'),

@@ -43,4 +43,14 @@ class DeviceLimitsTest {
         assertFalse(DeviceLimits.notifyTitleOk(" "))
         assertTrue(DeviceLimits.notifyTitleOk("PiDroi"))
     }
+
+    @Test
+    fun aLinkShowsWholeUpToAnExpandedNotificationAndThenSaysItsLength() {
+        val whole = "https://example.com/" + "a".repeat(DeviceProvider.MAX_LINK_TEXT_CHARS - 20)
+        assertEquals(whole, DeviceProvider.linkText(whole))
+        assertEquals("$whole… (4001 characters)", DeviceProvider.linkText(whole + "b"))
+        // Never half of a surrogate pair.
+        val split = whole.dropLast(1) + emoji
+        assertEquals("${whole.dropLast(1)}… (4000 characters)", DeviceProvider.linkText(split))
+    }
 }

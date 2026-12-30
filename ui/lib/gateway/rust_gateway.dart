@@ -126,6 +126,10 @@ class RustGateway implements Gateway {
       api.entryText(key: key, offset: offset);
 
   @override
+  Future<UiEntryText> approvalText(String id, String field, int offset) =>
+      api.approvalText(id: id, field: field, offset: offset);
+
+  @override
   Future<bool> showEntry(String conversationId, String entryId) =>
       api.showEntry(conversationId: conversationId, entryId: entryId);
 
@@ -368,8 +372,8 @@ class RustGateway implements Gateway {
       api.revokeThreadGrants(thread: thread);
 
   @override
-  Future<List<UiAudit>> activity({int limit = 200}) =>
-      api.activity(limit: limit);
+  Future<List<UiAudit>> activity({int? before, int limit = 200}) =>
+      api.activity(before: before, limit: limit);
 
   @override
   Future<UiBudget> budget() => api.budget();

@@ -303,6 +303,19 @@ class FakeGateway implements Gateway {
     ),
   );
 
+  /// The pieces [approvalText] answers, in order.
+  List<String> nextApprovalText = const ['the whole of it'];
+
+  @override
+  Future<UiEntryText> approvalText(String id, String field, int offset) =>
+      _call(
+        'approvalText($id, $field, $offset)',
+        UiEntryText(
+          text: nextApprovalText[offset],
+          next: offset + 1 < nextApprovalText.length ? offset + 1 : null,
+        ),
+      );
+
   @override
   Future<bool> showEntry(String conversationId, String entryId) =>
       _call('showEntry($conversationId, $entryId)', nextShowEntry);
@@ -835,8 +848,13 @@ class FakeGateway implements Gateway {
       _call('revokeThreadGrants($thread)', null);
 
   @override
-  Future<List<UiAudit>> activity({int limit = 200}) =>
-      _call('activity($limit)', nextActivity);
+  Future<List<UiAudit>> activity({int? before, int limit = 200}) => _call(
+    'activity(${before == null ? '' : 'before: $before, '}$limit)',
+    [
+      for (final r in nextActivity)
+        if (before == null || r.id < before) r,
+    ].take(limit).toList(),
+  );
 
   @override
   Future<UiBudget> budget() => _call(

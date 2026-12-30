@@ -179,6 +179,19 @@ Future<UiEntryText> entryText({
   required PlatformInt64 offset,
 }) => RustLib.instance.api.crateUiApiEntryText(key: key, offset: offset);
 
+/// A piece of the whole text behind a cut value of the waiting approval `id`'s card
+/// ([`crate::app::App::approval_text`]), from `offset` (0, or the piece's `next`). `field` is
+/// `"agent_says"` or one of the card's field names.
+Future<UiEntryText> approvalText({
+  required String id,
+  required String field,
+  required PlatformInt64 offset,
+}) => RustLib.instance.api.crateUiApiApprovalText(
+  id: id,
+  field: field,
+  offset: offset,
+);
+
 /// Makes conversation `conversation_id`'s entry `entry_id` (`UiConversationHit.entry_id`)
 /// part of the conversation shown, loading the pages around it; `false` when it cannot be
 /// reached.
@@ -633,9 +646,10 @@ Future<void> revokeGrant({required PlatformInt64 id}) =>
 Future<void> revokeThreadGrants({required String thread}) =>
     RustLib.instance.api.crateUiApiRevokeThreadGrants(thread: thread);
 
-/// The newest `limit` audit rows (clamped to 1..=1,000), newest first.
-Future<List<UiAudit>> activity({required int limit}) =>
-    RustLib.instance.api.crateUiApiActivity(limit: limit);
+/// The newest `limit` audit rows (clamped to 1..=1,000) older than row `before` (all if `None`),
+/// newest first.
+Future<List<UiAudit>> activity({PlatformInt64? before, required int limit}) =>
+    RustLib.instance.api.crateUiApiActivity(before: before, limit: limit);
 
 /// Today's model budget.
 Future<UiBudget> budget() => RustLib.instance.api.crateUiApiBudget();

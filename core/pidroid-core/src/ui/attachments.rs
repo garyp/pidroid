@@ -24,6 +24,8 @@ use crate::ui::conversation::visible_conversation_id;
 
 /// Longest imported name, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 120;
+/// The longest extension, without its dot, that a cut name keeps.
+const MAX_KEPT_EXTENSION_BYTES: usize = 20;
 /// The staging directory's name inside the app's `noBackupFilesDir`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub const STAGING_DIR: &str = "attachments-staging";
@@ -55,8 +57,9 @@ impl ImportKind {
 
 /// `name`'s last path segment, made safe for the inbox: NUL, control, format (`Cf`: bidi
 /// overrides, zero-width characters) and line/paragraph separators dropped; leading dots
-/// dropped (no hidden files, no `.` or `..`); cut to [`MAX_NAME_BYTES`] at a character
-/// boundary; `"file"` when nothing is left.
+/// dropped (no hidden files, no `.` or `..`); `"file"` when nothing is left. A name over
+/// [`MAX_NAME_BYTES`] has its stem cut at a character boundary and marked `…`, keeping an
+/// extension of up to [`MAX_KEPT_EXTENSION_BYTES`].
 pub(crate) fn safe_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let kept: String = last
@@ -73,16 +76,23 @@ pub(crate) fn safe_name(name: &str) -> String {
         })
         .collect();
     let kept = kept.trim_start_matches('.');
-    let mut end = kept.len().min(MAX_NAME_BYTES);
+    if kept.is_empty() {
+        return "file".to_string();
+    }
+    if kept.len() <= MAX_NAME_BYTES {
+        return kept.to_string();
+    }
+    // With the dot.
+    let extension = kept
+        .rfind('.')
+        .map(|at| &kept[at..])
+        .filter(|e| e.len() > 1 && e.len() <= MAX_KEPT_EXTENSION_BYTES + 1)
+        .unwrap_or("");
+    let mut end = MAX_NAME_BYTES - extension.len() - '…'.len_utf8();
     while !kept.is_char_boundary(end) {
         end -= 1;
     }
-    let cut = &kept[..end];
-    if cut.is_empty() {
-        "file".to_string()
-    } else {
-        cut.to_string()
-    }
+    format!("{}…{extension}", &kept[..end])
 }
 
 /// `yyyymmdd-hhmmss-<4 random hex>`, in local time.
@@ -304,11 +314,21 @@ mod tests {
         assert_eq!(safe_name(".."), "file");
         assert_eq!(safe_name("dir\\x.txt"), "x.txt");
         assert_eq!(safe_name("a\0b\nc\u{2028}d"), "abcd");
+        // A long name keeps its extension, and says it was cut.
         let emoji = "😀".repeat(75); // 300 bytes
-        let cut = safe_name(&emoji);
-        assert_eq!(cut.len(), 120);
-        assert!(cut.chars().all(|c| c == '😀'));
-        assert_eq!(safe_name(&format!("é{}", "x".repeat(200))).len(), 120);
+        assert_eq!(safe_name(&emoji), format!("{}…", "😀".repeat(29)));
+        let long = "é".repeat(100);
+        assert_eq!(
+            safe_name(&format!("{long}.pdf")),
+            format!("{}….pdf", "é".repeat(56))
+        );
+        assert_eq!(safe_name(&format!("{long}.pdf")).len(), 119);
+        let twenty = "y".repeat(20);
+        assert!(safe_name(&format!("{long}.{twenty}")).ends_with(&format!("….{twenty}")));
+        // A longer "extension" is part of the name.
+        let cut = safe_name(&format!("{long}.{twenty}z"));
+        assert!(cut.ends_with('…') && cut.len() <= 120, "{cut}");
+        assert_eq!(safe_name(&"x".repeat(120)), "x".repeat(120));
     }
 
     #[test]

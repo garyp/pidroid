@@ -19,12 +19,14 @@ typedef Answer = Future<void> Function(
 );
 
 typedef Pick = Future<void> Function(UiScope scope, List<String> ids);
+typedef ReadText = Future<UiEntryText> Function(String field, int offset);
 
 Future<void> pumpCard(
   WidgetTester tester,
   UiApproval approval, {
   Answer? onAnswer,
   Pick? onPick,
+  ReadText? onText,
   Size size = const Size(400, 700),
   FakeHost? host,
   bool arm = true,
@@ -43,6 +45,7 @@ Future<void> pumpCard(
             host: host ?? FakeHost(),
             onAnswer: onAnswer ?? (_, _, _) async {},
             onPick: onPick ?? (_, _) async {},
+            onText: onText ?? noText,
           ),
         ),
       ),
@@ -369,6 +372,7 @@ void main() {
                 host: FakeHost(),
                 onAnswer: (_, _, _) async {},
                 onPick: (_, _) async {},
+                onText: noText,
               ),
             ),
           ),
@@ -1604,5 +1608,81 @@ void main() {
     await tester.tap(find.text('Allow all'));
     await tester.pump();
     expect(allowButton(tester).onPressed, isNotNull);
+  });
+
+  /// [postApproval] with its arguments and the agent's explanation cut by Rust.
+  UiApproval cutApproval() {
+    final a = postApproval();
+    return UiApproval(
+      id: a.id,
+      taskId: a.taskId,
+      tool: a.tool,
+      what: a.what,
+      whatTool: a.whatTool,
+      whatToolAt: a.whatToolAt,
+      whatHost: a.whatHost,
+      whatHostAt: a.whatHostAt,
+      fields: const [
+        UiField(name: 'method', value: 'POST'),
+        UiField(
+          name: 'arguments',
+          value: '{"q":"aaa… (3000 characters)',
+          cut: true,
+        ),
+      ],
+      agentSays: 'because… (600 characters)',
+      agentSaysCut: true,
+      createdMs: a.createdMs,
+      onceAllowed: true,
+      conversationAllowed: true,
+      alwaysAllowed: true,
+      siteAllowed: false,
+      localNetwork: false,
+      usesKeys: const [],
+      choices: const [],
+      covered: const [],
+      maxPick: 0,
+    );
+  }
+
+  testWidgets('show_all_reads_the_field_under_each_cut_value', (tester) async {
+    final asked = <(String, int)>[];
+    Future<UiEntryText> read(String field, int offset) async {
+      asked.add((field, offset));
+      return UiEntryText(text: 'the whole $field');
+    }
+
+    await pumpCard(tester, cutApproval(), onText: read);
+    expect(inCard(find.text('Show all')), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('show-all-method')), findsNothing);
+
+    for (final field in ['arguments', 'agent_says']) {
+      final button = find.byKey(ValueKey('show-all-$field'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('Full text'), findsOneWidget);
+      expect(find.text('the whole $field'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+    expect(asked, [('arguments', 0), ('agent_says', 0)]);
+  });
+
+  testWidgets('a_card_arms_again_after_show_all', (tester) async {
+    await pumpCard(tester, cutApproval());
+    expect(denyButton(tester).onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('show-all-arguments')));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(denyButton(tester).onPressed, isNull);
+    await armed(tester);
+    expect(denyButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets('a_card_with_nothing_cut_has_no_show_all', (tester) async {
+    await pumpCard(tester, postApproval());
+    expect(find.text('Show all'), findsNothing);
   });
 }

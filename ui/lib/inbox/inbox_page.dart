@@ -102,6 +102,7 @@ class _InboxPageState extends State<InboxPage> {
           ),
           onPick: (scope, ids) =>
               gateway.answerPickedApproval(a.id, scope: scope, ids: ids),
+          onText: (field, offset) => gateway.approvalText(a.id, field, offset),
         ),
       ),
       UiAsk(dialog: final d?, conversationId: final conversationId?) => (
