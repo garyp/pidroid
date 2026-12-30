@@ -131,13 +131,16 @@ class CompactStatusLabel extends StatelessWidget {
 }
 
 /// A call's one-line header: its view's icon, if any, its name and its argument summary.
-/// Expanded, both wrap instead of being cut.
+/// [summary] is cut to make room for [tail], which shows whole: beside it, or on lines of
+/// its own under them where it is wider than that room, as at a large font size.
+/// Expanded, all of it wraps instead of being cut.
 class CompactCallHeader extends StatelessWidget {
   const CompactCallHeader({
     super.key,
     this.icon,
     required this.name,
     required this.summary,
+    this.tail = '',
     required this.expanded,
     this.nameShare = 0.6,
   });
@@ -148,6 +151,7 @@ class CompactCallHeader extends StatelessWidget {
   final IconData? icon;
   final String name;
   final String summary;
+  final String tail;
   final bool expanded;
 
   @override
@@ -156,41 +160,89 @@ class CompactCallHeader extends StatelessWidget {
     final scheme = theme.colorScheme;
     final lines = expanded ? null : 1;
     final overflow = expanded ? null : TextOverflow.ellipsis;
+    final nameStyle = theme.textTheme.labelLarge;
+    final muted = theme.textTheme.bodySmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final whole = [summary, tail].where((s) => s.isNotEmpty).join(' ');
+    Widget words(String data) =>
+        Text(data, maxLines: lines, overflow: overflow, style: muted);
+    // The width [data] takes on one line.
+    double width(String data, TextStyle? style) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: data,
+          style: DefaultTextStyle.of(context).style.merge(style),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    final iconWidth = icon == null ? 0.0 : 22.0;
+    final gap = summary.isEmpty ? 0.0 : 4.0;
     return LayoutBuilder(
-      builder: (context, constraints) => Row(
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-            const SizedBox(width: 6),
-          ],
-          // The name takes what it needs, up to [nameShare] of the room left when there is
-          // a summary, which gets the rest.
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth:
-                  math.max(0, constraints.maxWidth - (icon == null ? 8 : 30)) *
-                  (summary.isEmpty ? 1 : nameShare),
-            ),
-            child: Text(
-              name,
-              maxLines: lines,
-              overflow: overflow,
-              style: theme.textTheme.labelLarge,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              summary,
-              maxLines: lines,
-              overflow: overflow,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+      builder: (context, constraints) {
+        // The name takes what it needs, up to [nameShare] of the room left when there is
+        // a summary, which gets the rest.
+        final nameMax =
+            math.max(0, constraints.maxWidth - iconWidth - 8) *
+            (whole.isEmpty ? 1 : nameShare);
+        final split = !expanded && tail.isNotEmpty;
+        final below =
+            split &&
+            width(tail, muted) + gap >
+                constraints.maxWidth -
+                    iconWidth -
+                    math.min(width(name, nameStyle), nameMax) -
+                    8;
+        final line = Row(
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+            ],
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: nameMax.toDouble()),
+              child: Text(
+                name,
+                maxLines: lines,
+                overflow: overflow,
+                style: nameStyle,
               ),
             ),
-          ),
-        ],
-      ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: !split
+                  ? words(whole)
+                  : below
+                  ? words(summary)
+                  : Row(
+                      children: [
+                        Flexible(child: words(summary)),
+                        SizedBox(width: gap),
+                        Text(tail, maxLines: 1, style: muted),
+                      ],
+                    ),
+            ),
+          ],
+        );
+        if (!below) return line;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            line,
+            Padding(
+              padding: EdgeInsets.only(left: iconWidth),
+              child: Text(tail, style: muted),
+            ),
+          ],
+        );
+      },
     );
   }
 }

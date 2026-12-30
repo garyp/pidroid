@@ -1,6 +1,6 @@
 ---
 id: pid-vugn
-status: in_progress
+status: closed
 deps: []
 links: [pid-dtdj]
 created: 2026-12-30T09:35:59Z
@@ -16,3 +16,9 @@ Seen by the product manager in the acceptance of PR #448, 2026-12-30: while a sc
 
 On a phone-wide screen the progress of a git call in a script's row reads whole, or the folder is cut before it.
 
+
+## Notes
+
+**2026-12-30T17:22:15Z**
+
+Fixed: a view summary's {details.*} values that follow its {args.*} (git's progress) show whole and the args are cut first; where they don't fit beside the name they go under the line. Widget tests at 360 dp, text scale 1 and 2 (ui/test/codemode_view_test.dart).

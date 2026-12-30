@@ -75,6 +75,26 @@ String renderSummary(String pattern, Object? args, Object? details) {
   return oneLine(text);
 }
 
+/// The `{details.<key>}` placeholders that end a pattern which also takes arguments.
+final _trailingDetails = RegExp(
+  r'^(.*\{args\.[^{}]*\}.*?)((?:\s*\{details\.[^{}]*\})+)$',
+);
+
+/// [renderSummary] in two parts, for a line with no room for all of it. `tail` is what the
+/// details at the end of [pattern] render, after its arguments: what the call reports, so
+/// it shows whole and `head` is cut first. It is empty for any other pattern.
+({String head, String tail}) summaryParts(
+  String pattern,
+  Object? args,
+  Object? details,
+) {
+  final split = _trailingDetails.firstMatch(pattern);
+  return (
+    head: renderSummary(split?[1] ?? pattern, args, details),
+    tail: renderSummary(split?[2] ?? '', args, details),
+  );
+}
+
 /// JSON [text] decoded, or null when absent or not JSON.
 Object? decodeOrNull(String? text) {
   if (text == null) return null;

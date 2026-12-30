@@ -62,7 +62,7 @@ class ToolRow extends StatefulWidget {
 
 /// What a call's line says: its view's icon, if it has a view, the name and the one-line
 /// summary. All of it is what the runtime reported.
-({IconData? icon, String name, String summary}) callHeading(
+({IconData? icon, String name, String summary, String tail}) callHeading(
   ChatRow row,
   List<UiToolView> views,
 ) {
@@ -71,16 +71,23 @@ class ToolRow extends StatefulWidget {
   final name = tool?.name ?? slot?.name ?? '';
   final view = rowView(row, views);
   if (view == null) {
-    return (icon: null, name: name, summary: argsSummary(tool?.argsJson));
+    return (
+      icon: null,
+      name: name,
+      summary: argsSummary(tool?.argsJson),
+      tail: '',
+    );
   }
+  final parts = summaryParts(
+    view.summary,
+    decodeOrNull(tool?.argsJson),
+    decodeOrNull(slot != null ? slot.detailsJson : tool?.detailsJson),
+  );
   return (
     icon: toolViewIcon(view.icon),
     name: view.displayName,
-    summary: renderSummary(
-      view.summary,
-      decodeOrNull(tool?.argsJson),
-      decodeOrNull(slot != null ? slot.detailsJson : tool?.detailsJson),
-    ),
+    summary: parts.head,
+    tail: parts.tail,
   );
 }
 
@@ -155,7 +162,6 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
     final details = slot != null ? slot.detailsJson : tool?.detailsJson;
     final view = rowView(row, widget.views);
     final heading = callHeading(row, widget.views);
-    final summary = heading.summary;
     final hasComponents = view?.componentsJson != null;
     final args = argsLines(tool?.argsJson);
     // The facts line leaves out what the header's summary already shows (codemode's
@@ -220,7 +226,8 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
       child: CompactCallHeader(
         icon: heading.icon,
         name: heading.name,
-        summary: summary,
+        summary: heading.summary,
+        tail: heading.tail,
         expanded: _expanded,
       ),
     );
