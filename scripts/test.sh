@@ -370,6 +370,7 @@ elif section ui; then
       fi
     done
     echo "== ui: format, analyze, test =="
+    "$ROOT/scripts/emulator-selftest.sh" --check-shards
     cd "$ROOT/ui"
     flutter pub get
     # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).

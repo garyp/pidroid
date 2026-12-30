@@ -1,6 +1,6 @@
 ---
 id: pid-vjg8
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T01:45:46Z
@@ -23,3 +23,7 @@ scripts/emulator-selftest.sh ui starts its shards; a PR check fails on a malform
 **2026-12-29T01:46:36Z**
 
 shards.txt line 67 is fixed (240 edit_builtin,set_aside_retry). The PR check that fails on a malformed shards.txt line is still to do, so the ticket stays open.
+
+**2026-12-30T07:50:17Z**
+
+scripts/emulator-selftest.sh --check-shards runs the sharded run's parser; the flutter-checks PR check and scripts/test.sh's ui section call it.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests of scripts/release-retest.sh and of the journey rerun list of scripts/emulator-selftest.sh.
+# Tests of scripts/release-retest.sh, and of the journey rerun list and shards.txt check of
+# scripts/emulator-selftest.sh.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
@@ -98,5 +99,25 @@ rerun three,four three,four 'PASS three (1 ms)' 'PASS four (1 ms)'
 # numbers start over in each shard's log.
 rerun four,five three,four,five 'DRIVE 1 back' 'PASS three (1 ms)' 'DRIVE 1 back' 'PASS four (1 ms)' \
   'DRIVE-FAIL 1: no node' 'FAIL five: boom'
+
+# The check of shards.txt that the PR checks run.
+printf "  pidroidTest('%s', (tester) async {\n" one two export_restore >ui/integration_test/app_test.dart
+shards() { # $1 the message it fails with, empty to pass; the rest shards.txt's lines
+  local want="$1" out status=0
+  shift
+  printf '%s\n' "$@" >ui/integration_test/shards.txt
+  out="$(scripts/emulator-selftest.sh --check-shards 2>&1)" || status=$?
+  if [ -z "$want" ]; then
+    [ "$status" = 0 ] || fail "shards '$*' failed: $out"
+  else
+    [ "$status" != 0 ] || fail "shards '$*' passed"
+    grep -qF -- "$want" <<<"$out" || fail "shards '$*': no '$want' in: $out"
+  fi
+}
+shards '' '# a comment' '' '10 one,two # a chain' '5 export_restore'
+shards 'not "<seconds> <test>[,<test>...]": 10 one two' '10 one two' '5 export_restore'
+shards 'unknown test three' '10 one,two,three' '5 export_restore'
+shards 'tests not listed: two' '10 one' '5 export_restore'
+shards 'one is listed twice' '10 one,two' '5 one' '5 export_restore'
 
 echo "release-retest: all checks passed"
