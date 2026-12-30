@@ -342,6 +342,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
     String? title,
     bool? pinned,
+    bool? archived,
   });
 
   Future<void> crateUiApiSetDeclaredSecret({
@@ -2933,6 +2934,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String id,
     String? title,
     bool? pinned,
+    bool? archived,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2941,6 +2943,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(id, serializer);
           sse_encode_opt_String(title, serializer);
           sse_encode_opt_box_autoadd_bool(pinned, serializer);
+          sse_encode_opt_box_autoadd_bool(archived, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2953,7 +2956,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSetConversationMetaConstMeta,
-        argValues: [id, title, pinned],
+        argValues: [id, title, pinned, archived],
         apiImpl: this,
       ),
     );
@@ -2962,7 +2965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateUiApiSetConversationMetaConstMeta =>
       const TaskConstMeta(
         debugName: "set_conversation_meta",
-        argNames: ["id", "title", "pinned"],
+        argNames: ["id", "title", "pinned", "archived"],
       );
 
   @override
@@ -5453,15 +5456,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiConversationMeta(
       id: dco_decode_String(arr[0]),
       title: dco_decode_String(arr[1]),
       createdMs: dco_decode_i_64(arr[2]),
       updatedMs: dco_decode_i_64(arr[3]),
       pinned: dco_decode_bool(arr[4]),
-      waiting: dco_decode_bool(arr[5]),
+      archived: dco_decode_bool(arr[5]),
+      waiting: dco_decode_bool(arr[6]),
     );
   }
 
@@ -8603,6 +8607,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_createdMs = sse_decode_i_64(deserializer);
     var var_updatedMs = sse_decode_i_64(deserializer);
     var var_pinned = sse_decode_bool(deserializer);
+    var var_archived = sse_decode_bool(deserializer);
     var var_waiting = sse_decode_bool(deserializer);
     return UiConversationMeta(
       id: var_id,
@@ -8610,6 +8615,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       createdMs: var_createdMs,
       updatedMs: var_updatedMs,
       pinned: var_pinned,
+      archived: var_archived,
       waiting: var_waiting,
     );
   }
@@ -11982,6 +11988,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.createdMs, serializer);
     sse_encode_i_64(self.updatedMs, serializer);
     sse_encode_bool(self.pinned, serializer);
+    sse_encode_bool(self.archived, serializer);
     sse_encode_bool(self.waiting, serializer);
   }
 

@@ -457,6 +457,9 @@ struct ConversationRow {
     created_ms: i64,
     updated_ms: i64,
     pinned: bool,
+    /// Sent for an archived row only.
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -631,7 +634,8 @@ pub(crate) fn parse_entry_text(v: &Value, offset: i64) -> Result<UiEntryText, St
     })
 }
 
-/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
+/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned,
+/// archived?}]}`:
 /// unknown fields are refused, a malformed id is `BadHandle`, titles are cleaned
 /// ([`clean_title`]) and a repeated id keeps its first row. Sorted pinned first, then the most
 /// recently updated (then the newest id).
@@ -657,6 +661,7 @@ pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>,
             created_ms: row.created_ms,
             updated_ms: row.updated_ms,
             pinned: row.pinned,
+            archived: row.archived,
             waiting: false,
         });
     }

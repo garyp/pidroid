@@ -19,6 +19,7 @@ UiConversationMeta meta(
   String id,
   String title, {
   bool pinned = false,
+  bool archived = false,
   int updatedMs = 0,
 }) => UiConversationMeta(
   id: id,
@@ -26,6 +27,7 @@ UiConversationMeta meta(
   createdMs: 0,
   updatedMs: updatedMs,
   pinned: pinned,
+  archived: archived,
   waiting: false,
 );
 

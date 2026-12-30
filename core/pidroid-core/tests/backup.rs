@@ -661,6 +661,65 @@ async fn a_question_and_its_answer_come_back_with_the_conversations() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// An archived conversation is archived after a restore.
+#[tokio::test]
+async fn an_archived_conversation_comes_back_archived() {
+    export::debug_set_work_factor(Some(10));
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let app = app_on(&from, &server.origin());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within("submit", app.submit_text("Trip", vec![]))
+        .await
+        .unwrap();
+    let id = app.selected_conversation().unwrap();
+    within(
+        "archive",
+        app.set_conversation_meta(&id, None, None, Some(true)),
+    )
+    .await
+    .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let archive = tmp.path().join("out.age");
+    export::export_dir(&from, &archive, "pass").unwrap();
+    let summary = export::inspect_archive(&archive, "pass").unwrap();
+    export::restore_with_keys(
+        &to,
+        &archive,
+        "pass",
+        RestoreConfirm::Digest(summary.digest),
+        &export::Parts::from([export::Part::Conversations]),
+        &|| unreachable!("the archive holds no keys"),
+    )
+    .unwrap();
+    let app = app_on(&to, &server.origin());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let mut list = app.watch_conversations();
+    let rows = within("list", list.wait_for(|l| !l.is_empty()))
+        .await
+        .unwrap()
+        .clone();
+    assert!(rows.iter().any(|r| r.id == id && r.archived), "{rows:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// 2.5.0 stored no archived state: every conversation opens unarchived.
+#[tokio::test]
+async fn release_2_5_0_fixture_opens_with_nothing_archived() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy(FIXTURE_2_5_0);
+    let app = open_release(FIXTURE_2_5_0, tmp.path(), &server.origin()).await;
+    let mut list = app.watch_conversations();
+    let rows = within("list", list.wait_for(|l| !l.is_empty()))
+        .await
+        .unwrap()
+        .clone();
+    assert!(rows.iter().all(|r| !r.archived), "{rows:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// The member names of an export.
 fn archive_names(archive: &Path, pass: &str) -> Vec<String> {
     let mut a = tar::Archive::new(decrypt(archive, pass));

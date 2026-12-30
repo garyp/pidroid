@@ -36,3 +36,7 @@ Paging the list must keep the boot scan (runtime-js/src/core/conversation-meta/r
 **2026-12-30T03:14:37Z**
 
 The refusal at the ceiling does not cover boot recovery: recover.ts adds rows only while they fit, so if it finds more conversations without a row (dropped by an earlier build) than there is room for, the rest exist unlisted. Paging the list must list them all.
+
+**2026-12-30T07:52:11Z**
+
+From pid-5ncb (archive conversations): the UI hides archived rows and counts them for the Chats page's "Archived (N)" chip from the whole pushed list. Once the list is paged, the archived filter and the chip count must come from the source, and so must the drawer's filter and the search's archived-last order.

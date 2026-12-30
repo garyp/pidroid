@@ -25,7 +25,7 @@ await bundleNode({
   out,
 });
 const m = await import(pathToFileURL(out).href);
-const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, listFull, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_LIST_BYTES } = m;
+const { titleFromText, cleanTitle, conversationCreated, setOwnFolder, touch, setMeta, unarchive, newest, listFull, DEFAULT_TITLE, TITLE_CHARS, MAX_TITLE_BYTES, MAX_LIST_BYTES } = m;
 
 /** A transaction whose session document is `doc` (plain objects stand in for Durable's draft). */
 function fakeTx(doc) {
@@ -89,6 +89,36 @@ test("rows_registered_and_touched", async () => {
   assert.equal(row.updatedMs, now + 1);
   await assert.rejects(setMeta(tx, "9999", { title: "x" }), /NotFound:/);
   await assert.rejects(setMeta(tx, "101", { title: "\u200B" }), /invalid:/);
+});
+
+test("archive_sets_and_deletes_the_field_and_changes_nothing_else", async () => {
+  const doc = { items: [] };
+  const tx = fakeTx(doc);
+  await touch(tx, "2", "Plan the trip", 5_000_000_000_000);
+  await setMeta(tx, "2", { pinned: true });
+  const before = { ...doc.items[0] };
+  await setMeta(tx, "2", { archived: true });
+  assert.deepEqual(doc.items[0], { ...before, archived: true });
+  await setMeta(tx, "2", { archived: false });
+  assert.deepEqual(doc.items[0], before);
+  assert.ok(!("archived" in doc.items[0]));
+  await setMeta(tx, "2", { archived: true });
+  await unarchive(tx, "2");
+  assert.deepEqual(doc.items[0], before);
+  // `touch` alone keeps it: a tap on a screen and a scheduled run do not unarchive.
+  await setMeta(tx, "2", { archived: true });
+  await touch(tx, "2", "tapped");
+  assert.equal(doc.items[0].archived, true);
+  // Not listed: nothing to do.
+  await unarchive(tx, "99");
+  assert.equal(doc.items.length, 1);
+});
+
+test("the_newest_conversation_is_one_not_archived_unless_all_are", () => {
+  const row = (id, updatedMs, archived) => ({ id, updatedMs, ...(archived ? { archived } : {}) });
+  assert.equal(newest({ items: [row("2", 1), row("3", 3, true), row("4", 2)] }), "4");
+  assert.equal(newest({ items: [row("2", 1, true), row("3", 3, true)] }), "3");
+  assert.equal(newest({ items: [] }), undefined);
 });
 
 test("a_full_list_drops_no_row_and_refuses_a_new_conversation", async () => {

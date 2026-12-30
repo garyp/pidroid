@@ -568,14 +568,19 @@ pub async fn open_conversation(id: String) -> Result<(), UiError> {
     run(|app| async move { app.open_conversation(&id).await }).await
 }
 
-/// Renames and/or pins conversation `id`. `invalid`: not listed, or a title that is empty,
+/// Renames, pins and/or archives conversation `id`. `invalid`: not listed, or a title that is empty,
 /// over 200 bytes or not one plain line.
 pub async fn set_conversation_meta(
     id: String,
     title: Option<String>,
     pinned: Option<bool>,
+    archived: Option<bool>,
 ) -> Result<(), UiError> {
-    run(|app| async move { app.set_conversation_meta(&id, title, pinned).await }).await
+    run(|app| async move {
+        app.set_conversation_meta(&id, title, pinned, archived)
+            .await
+    })
+    .await
 }
 
 /// The listed conversations with a message (and no title) holding every word of `query`, each

@@ -109,6 +109,12 @@ function boundary(text: string, index: number): number {
 
 const date = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
+/** When `conversation` was last active, and that it is archived if it is: what follows its id. */
+const dated = ({ updatedMs, archived }: ListedConversation): string =>
+  `(${date(updatedMs)}${archived ? ", archived" : ""})`;
+
+const isArchived = () => bool({ description: "The user archived it." });
+
 const who = () => oneOf(["user", "assistant"]);
 
 /** What a script gets from `search_conversations`. */
@@ -118,6 +124,7 @@ const searchOutput = obj({
       id: str(),
       title: str(),
       updated: str({ description: "ISO 8601." }),
+      archived: isArchived(),
       match: opt(obj({ who: who(), excerpt: str() }, { description: "Absent when only the title matched." })),
     }),
   ),
@@ -130,6 +137,7 @@ const readOutput = obj({
   id: str(),
   title: str(),
   updated: str({ description: "ISO 8601." }),
+  archived: isArchived(),
   page: int(),
   more: bool({ description: "A further page can be read." }),
   messages: arr(
@@ -156,7 +164,7 @@ async function find(api: ToolExecutionApi, query: string, context: Context) {
   });
   const found = matches.map(({ conversation, title, said }) => {
     const match = said ? `${SPEAKER[said.who]}: ${said.excerpt}` : "(the title matches)";
-    return `- id ${conversation.id} (${date(conversation.updatedMs)}): ${title}\n  ${match}`;
+    return `- id ${conversation.id} ${dated(conversation)}: ${title}\n  ${match}`;
   });
   const notes = [
     ...(more ? ["More conversations match. A longer phrase narrows the search."] : []),
@@ -168,6 +176,7 @@ async function find(api: ToolExecutionApi, query: string, context: Context) {
       id: conversation.id,
       title,
       updated: new Date(conversation.updatedMs).toISOString(),
+      archived: conversation.archived,
       ...(said ? { match: { who: said.who, excerpt: said.excerpt } } : {}),
     })),
     truncated: more,
@@ -211,9 +220,9 @@ async function read(api: ToolExecutionApi, conversation: ListedConversation, pag
   const body = text.slice(boundary(text, from - before), more ? boundary(text, to - before) : text.length);
   const note = more ? `[more follows: read page ${page + 1}]` : "[end of the conversation]";
   const title = await scrubTitle(conversation.title);
-  const head = `Conversation ${conversation.id} (${date(conversation.updatedMs)}): ${title}`;
+  const head = `Conversation ${conversation.id} ${dated(conversation)}: ${title}`;
   const updated = new Date(conversation.updatedMs).toISOString();
-  const value: Static<typeof readOutput> = { id: conversation.id, title, updated, page, more, messages };
+  const value: Static<typeof readOutput> = { id: conversation.id, title, updated, archived: conversation.archived, page, more, messages };
   return result(`${head}\n\n${body === "" ? "(nothing on this page)" : body}\n\n${note}`, value);
 }
 
@@ -276,8 +285,8 @@ const searchTool = defineTool({
   name: "search_conversations",
   description:
     "Search the user's past conversations for a phrase, in titles and in what the user and the assistant wrote " +
-    `(case does not matter). Returns at most ${MAX_MATCHES} conversations, the latest first, each with its id, date, ` +
-    "title and an excerpt.",
+    `(case does not matter). Returns at most ${MAX_MATCHES} conversations, the latest first, archived ones after the ` +
+    "rest, each with its id, date, title and an excerpt.",
   parameters: obj({ query: str({ description: `The exact phrase to find, at most ${MAX_QUERY_CHARS} characters.` }) }),
   structuredOutputSchema: searchOutput,
   // A rerun would skip the gate.

@@ -12,7 +12,8 @@ import 'conversation/conversation_list_page.dart'
         ConversationListPage,
         ConversationTitle,
         renameConversation,
-        requestConversation;
+        requestConversation,
+        setArchived;
 import 'conversation/conversation_page.dart';
 import 'conversation/feed_scroll.dart';
 import 'conversation/ui_slots.dart';
@@ -916,28 +917,55 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
   Future<void> _rename(String id) =>
       renameConversation(context, _gateway, id: id, title: _titleOf(id));
 
-  /// The app bar's conversation menu while Chat shows a conversation: Rename, Share and Save as
-  /// Markdown, or a disabled `Starting…` while the runtime is not running.
+  bool _isArchived(String id) =>
+      _conversations.any((m) => m.id == id && m.archived);
+
+  /// Archives conversation [id] from the menu. Archiving puts a chat away, so the composer
+  /// does not get its focus, and with it the keyboard, back: the shell takes the focus instead.
+  void _archive(String id) {
+    FocusScope.of(context).requestScopeFocus();
+    unawaited(setArchived(context, _gateway, id, archived: true));
+  }
+
+  /// The app bar's conversation menu while Chat shows a conversation: Rename, Archive or
+  /// Unarchive, Share and Save as Markdown, or a disabled `Starting…` while the runtime is not running.
   List<Widget>? _actions() {
     final current = _current;
     if (_tab != ShellTab.chat || current == null) return null;
     final running = _status.status == 'running';
+    final archived = _isArchived(current);
     return [
       PopupMenuButton<String>(
         tooltip: 'Conversation options',
         onSelected: (item) => switch (item) {
           'rename' => _rename(current),
+          'archive' => _archive(current),
+          'unarchive' => unawaited(
+            setArchived(context, _gateway, current, archived: false),
+          ),
           'share' => _shareMarkdown(current),
           'save' => _saveMarkdown(current),
           'bug' => _shareBugReport(current),
           _ => null,
         },
         itemBuilder: (_) => running
-            ? const [
-                PopupMenuItem(value: 'rename', child: Text('Rename')),
-                PopupMenuItem(value: 'share', child: Text('Share as Markdown')),
-                PopupMenuItem(value: 'save', child: Text('Save as Markdown…')),
+            ? [
+                const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                // The value holds what the label says: the list may change under the
+                // open menu.
                 PopupMenuItem(
+                  value: archived ? 'unarchive' : 'archive',
+                  child: Text(archived ? 'Unarchive' : 'Archive'),
+                ),
+                const PopupMenuItem(
+                  value: 'share',
+                  child: Text('Share as Markdown'),
+                ),
+                const PopupMenuItem(
+                  value: 'save',
+                  child: Text('Save as Markdown…'),
+                ),
+                const PopupMenuItem(
                   value: 'bug',
                   child: Text('Export for a bug report'),
                 ),
@@ -1119,6 +1147,22 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
                 ),
               ),
               _slotStack(above: true),
+              if (_current case final current?
+                  when _tab == ShellTab.chat &&
+                      _customInput == null &&
+                      _isArchived(current))
+                _ArchivedLine(
+                  onUnarchive: _status.status == 'running' && _pending == null
+                      ? () => unawaited(
+                          setArchived(
+                            context,
+                            _gateway,
+                            current,
+                            archived: false,
+                          ),
+                        )
+                      : null,
+                ),
               // A run's dialog takes the composer's place on Chat until it is answered.
               if (_customInput case final custom?)
                 _slotUi(
@@ -1160,6 +1204,27 @@ class _PidroidShellState extends State<PidroidShell> with RouteAware {
       ),
     );
   }
+}
+
+/// The line above the composer of an archived conversation; [onUnarchive] is `null` while it
+/// cannot be unarchived.
+class _ArchivedLine extends StatelessWidget {
+  const _ArchivedLine({required this.onUnarchive});
+
+  final VoidCallback? onUnarchive;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+    child: Row(
+      children: [
+        const Icon(Icons.archive_outlined, size: 20),
+        const SizedBox(width: 12),
+        const Expanded(child: Text('This conversation is archived.')),
+        TextButton(onPressed: onUnarchive, child: const Text('Unarchive')),
+      ],
+    ),
+  );
 }
 
 /// Chat with no conversation and no usable provider: what is missing, and where to add it.

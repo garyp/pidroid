@@ -790,6 +790,10 @@ class UiConversationMeta {
   final PlatformInt64 updatedMs;
   final bool pinned;
 
+  /// The user archived it: the lists show it only on asking. Runtime-reported like `pinned`;
+  /// it decides display only.
+  final bool archived;
+
   /// An extension run's dialog (custom input) for this conversation is showing or queued,
   /// so it waits for the user. Read from the policy database, not reported by the runtime.
   final bool waiting;
@@ -800,6 +804,7 @@ class UiConversationMeta {
     required this.createdMs,
     required this.updatedMs,
     required this.pinned,
+    required this.archived,
     required this.waiting,
   });
 
@@ -810,6 +815,7 @@ class UiConversationMeta {
       createdMs.hashCode ^
       updatedMs.hashCode ^
       pinned.hashCode ^
+      archived.hashCode ^
       waiting.hashCode;
 
   @override
@@ -822,6 +828,7 @@ class UiConversationMeta {
           createdMs == other.createdMs &&
           updatedMs == other.updatedMs &&
           pinned == other.pinned &&
+          archived == other.archived &&
           waiting == other.waiting;
 }
 

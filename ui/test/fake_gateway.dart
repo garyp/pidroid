@@ -186,8 +186,18 @@ class FakeGateway implements Gateway {
       const UiConversationSearch(hits: [], partial: false);
 
   @override
-  Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
-      _call('setConversationMeta($id, title: $title, pinned: $pinned)', null);
+  Future<void> setConversationMeta(
+    String id, {
+    String? title,
+    bool? pinned,
+    bool? archived,
+  }) {
+    final more = archived == null ? '' : ', archived: $archived';
+    return _call(
+      'setConversationMeta($id, title: $title, pinned: $pinned$more)',
+      null,
+    );
+  }
 
   @override
   Stream<UiLive> live() => liveController.stream;
