@@ -23,3 +23,7 @@ On an emulator the blocked review's card says why and what to do next.
 **2026-12-30T08:56:01Z**
 
 A blocked review's card says first what to do (ui/review.rs) and its notification reads 'An extension can't be installed/updated'. Checked on a run.cloud emulator across an update.
+
+**2026-12-30T09:31:45Z**
+
+The blocked review's notification names the item ('<name> can't be installed/updated', 'Open PiDroid to see why.').

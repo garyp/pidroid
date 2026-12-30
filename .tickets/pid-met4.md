@@ -18,3 +18,7 @@ The update notices for an unchecked or failed carry-over of own-code changes sti
 **2026-12-30T08:56:01Z**
 
 Unchecked and failed notices are worded like the conflict one, under its title; no 'rebase' or tag. The assistant gets the tag from the source folder's note.
+
+**2026-12-30T09:31:45Z**
+
+Edited files read 'The edited file is X.' or name at most three and a count; the failed notice leaves out the reason, which can name internals.

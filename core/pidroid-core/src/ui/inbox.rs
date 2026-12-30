@@ -355,15 +355,19 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
         .as_u64()
         .map_or(files.len(), |c| c as usize)
         .max(files.len());
-    let more = count - files.len();
-    let mut list = files.join(", ");
-    if more > 0 {
-        list.push_str(&format!(" and {more} more"));
-    }
-    let edited = if list.is_empty() {
-        String::new()
-    } else {
-        format!(" The edited files are {list}.")
+    // At most three names, then a count.
+    let named = &files[..files.len().min(3)];
+    let list = match named {
+        _ if count > named.len() => {
+            format!("{} and {} more", named.join(", "), count - named.len())
+        }
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => named.join(", "),
+    };
+    let edited = match count {
+        _ if named.is_empty() => String::new(),
+        1 => format!(" The edited file is {list}."),
+        _ => format!(" The edited files are {list}."),
     };
     // For changes that are not running. The assistant learns how from the source folder's own note; the user needs no
     // git terms.
@@ -417,10 +421,11 @@ fn source_update_text(detail: &serde_json::Value) -> (String, String) {
                 format!(" in {list}")
             }
         )),
+        // `reason` can name PiDroid's internals (a check's step, a git error), so the notice leaves it out. Settings
+        // shows it with the set-aside version, and the assistant gets the error when it proposes the changes again.
         _ => not_carried(format!(
-            "PiDroid was updated, and your changes to its own code do not work with the new version ({}). PiDroid \
-             is running without your changes for now.{edited}",
-            clean(detail["reason"].as_str().unwrap_or("they could not be checked"))
+            "PiDroid was updated, and your changes to its own code do not work with the new version. PiDroid \
+             is running without your changes for now.{edited}"
         )),
     }
 }
@@ -910,25 +915,29 @@ fn own_code_alert(r: &Review) -> Alert {
 /// The words of an extension review. They name the item alone: the rest of a review is the proposer's words, or a
 /// reason that can quote them.
 fn extension_alert(r: &Review) -> Alert {
-    let failed = r.attempts > 0 && r.reason.is_some();
-    let (title, text) = if failed || r.blocked {
-        let update = r.card_json.as_deref().and_then(card_updates) == Some(true);
+    let update = || r.card_json.as_deref().and_then(card_updates) == Some(true);
+    let (title, text) = if r.blocked {
+        let done = if update() { "updated" } else { "installed" };
         (
-            match (failed, update) {
-                (true, true) => "An extension wasn't updated",
-                (true, false) => "An extension wasn't installed",
-                (false, true) => "An extension can't be updated",
-                (false, false) => "An extension can't be installed",
+            format!("{} can't be {done}", r.item),
+            "Open PiDroid to see why.".into(),
+        )
+    } else if r.attempts > 0 && r.reason.is_some() {
+        (
+            if update() {
+                "An extension wasn't updated".into()
+            } else {
+                "An extension wasn't installed".into()
             },
             format!("Open PiDroid to see why: {}", r.item),
         )
     } else {
         (
-            "PiDroid asks for your review",
+            "PiDroid asks for your review".into(),
             format!("Extension {}", r.item),
         )
     };
-    alert_of_review(r, title, text)
+    alert_of_review(r, &title, text)
 }
 
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
@@ -1416,10 +1425,10 @@ mod tests {
     #[test]
     fn a_blocked_review_says_it_cannot_be_installed() {
         for (card, title) in [
-            (r#"{}"#, "An extension can't be installed"),
+            (r#"{}"#, "plan-notes can't be installed"),
             (
                 r#"{"previous":{"version":"1.0.0"}}"#,
-                "An extension can't be updated",
+                "plan-notes can't be updated",
             ),
         ] {
             let r = Review {
@@ -1431,7 +1440,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(alert.title, title);
-            assert_eq!(alert.text, "Open PiDroid to see why: plan-notes");
+            assert_eq!(alert.text, "Open PiDroid to see why.");
         }
     }
 
@@ -1722,7 +1731,7 @@ mod tests {
         assert_eq!(title, "Your code changes could not be carried over");
         assert_eq!(
             body,
-            "PiDroid was updated and could not check your changes to its own code against the new version after several tries. PiDroid is running without your changes for now. The edited files are runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
+            "PiDroid was updated and could not check your changes to its own code against the new version after several tries. PiDroid is running without your changes for now. The edited file is runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
         );
     }
 
@@ -1780,8 +1789,34 @@ mod tests {
         assert_eq!(title, "Your code changes could not be carried over");
         assert_eq!(
             body,
-            "PiDroid was updated, and your changes to its own code do not work with the new version (smoke step turn: it\u{FFFD}failed). PiDroid is running without your changes for now. The edited files are runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
+            "PiDroid was updated, and your changes to its own code do not work with the new version. PiDroid is running without your changes for now. The edited file is runtime-js/src/a.ts. Ask the assistant to carry them over to the new version."
         );
+    }
+
+    /// One edited file is named in the singular; at most three are named, then a count.
+    #[test]
+    fn an_update_notice_names_at_most_three_edited_files() {
+        for (files, count, says) in [
+            (&["a"][..], 1, "The edited file is a."),
+            (&["a", "b"], 2, "The edited files are a and b."),
+            (&["a", "b", "c"], 3, "The edited files are a, b and c."),
+            (
+                &["a", "b", "c", "d"],
+                4,
+                "The edited files are a, b, c and 1 more.",
+            ),
+            (
+                &["a", "b", "c", "d"],
+                25,
+                "The edited files are a, b, c and 22 more.",
+            ),
+        ] {
+            let (_, body) = notice_text(&notice(
+                NoticeKind::SourceUpdate,
+                json!({"result": "unchecked", "files": files, "count": count}),
+            ));
+            assert!(body.contains(&format!("for now. {says} Ask")), "{body}");
+        }
     }
 
     #[test]
