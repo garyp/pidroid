@@ -14,9 +14,11 @@ import 'shield.dart';
 /// The label over the file list of a diff of more than one file.
 const jumpToFileLabel = 'Jump to file';
 
-/// A whole diff, however long, as a list of the chunks Rust spools it in. A chunk is fetched
-/// when it comes near the screen and dropped when far from it. It only shows: the card stays
-/// the one place to answer.
+/// In place of a diff that has no row to show.
+const noLinesDifferLine = 'No lines differ.';
+
+/// A review's whole diff on a screen of its own. It only shows: the card stays the one place to
+/// answer.
 ///
 /// [digest] is the diff the card was built from. Rust refuses any other, so a change replaced
 /// while the screen is open is never shown under this [title]: the screen says so instead.
@@ -43,6 +45,57 @@ class DiffScreen extends StatefulWidget {
 }
 
 class _DiffScreenState extends State<DiffScreen> {
+  @override
+  void initState() {
+    super.initState();
+    CardShield.acquire(widget.host);
+  }
+
+  @override
+  void dispose() {
+    CardShield.release(widget.host);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(widget.title)),
+    body: SafeArea(
+      child: DiffList(
+        of: widget.of,
+        digest: widget.digest,
+        gateway: widget.gateway,
+      ),
+    ),
+  );
+}
+
+/// A whole diff, however long, as a list of the chunks Rust spools it in. A chunk is fetched
+/// when it comes near the screen and dropped when far from it. It fills the space it is given.
+///
+/// With no [digest], the diff is the one [of] names now. A new [of] needs a new key: nothing of
+/// the other one may stay.
+class DiffList extends StatefulWidget {
+  const DiffList({
+    super.key,
+    required this.of,
+    required this.gateway,
+    this.digest,
+    this.fileHeaders = true,
+  });
+
+  final UiDiffOf of;
+  final String? digest;
+  final Gateway gateway;
+
+  /// Show the lines that name each file (a caller that names it already does not).
+  final bool fileHeaders;
+
+  @override
+  State<DiffList> createState() => _DiffListState();
+}
+
+class _DiffListState extends State<DiffList> {
   /// The height of each chunk that has been laid out: a chunk fetched again takes its place at
   /// once, so the lines on screen do not move.
   final _heights = <int, double>{};
@@ -53,6 +106,7 @@ class _DiffScreenState extends State<DiffScreen> {
   bool _readingFiles = false;
   bool _listOpen = false;
 
+  late String? _digest = widget.digest;
   int? _chunks;
   String? _error;
 
@@ -65,22 +119,27 @@ class _DiffScreenState extends State<DiffScreen> {
   @override
   void initState() {
     super.initState();
-    CardShield.acquire(widget.host);
     _load();
   }
 
   @override
   void dispose() {
-    CardShield.release(widget.host);
     _scroll.dispose();
     super.dispose();
   }
 
+  /// The files are read before the summary when the digest is known, so that a diff that was
+  /// replaced is refused; else the summary gives the digest they are read with.
   Future<void> _load() async {
-    await _readFiles();
+    if (_digest != null) await _readFiles();
     if (!mounted || _error != null) return;
     try {
       final summary = await widget.gateway.diffSummary(widget.of);
+      if (!mounted) return;
+      if (_digest == null) {
+        _digest = summary.digest;
+        await _readFiles();
+      }
       if (mounted) setState(() => _chunks = summary.chunks.toInt());
     } on UiError catch (e) {
       _fail(e);
@@ -93,7 +152,7 @@ class _DiffScreenState extends State<DiffScreen> {
     try {
       final page = await widget.gateway.diffFiles(
         widget.of,
-        widget.digest,
+        _digest!,
         _files.length,
       );
       if (!mounted) return;
@@ -122,30 +181,29 @@ class _DiffScreenState extends State<DiffScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final chunks = _chunks;
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: SafeArea(
-        child: switch ((_error, chunks)) {
-          (final String error, _) => Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              error,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.error,
-              ),
-            ),
+    return switch ((_error, chunks)) {
+      (final String error, _) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          error,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.error,
           ),
-          (_, null) => const Center(child: CircularProgressIndicator()),
-          (_, final int chunks) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_files.length > 1) ..._fileList(context),
-              Expanded(child: _list(chunks)),
-            ],
-          ),
-        },
+        ),
       ),
-    );
+      (_, null) => const Center(child: CircularProgressIndicator()),
+      (_, 0) => const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(noLinesDifferLine),
+      ),
+      (_, final int chunks) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_files.length > 1) ..._fileList(context),
+          Expanded(child: _list(chunks)),
+        ],
+      ),
+    };
   }
 
   List<Widget> _fileList(BuildContext context) => [
@@ -197,7 +255,17 @@ class _DiffScreenState extends State<DiffScreen> {
       last: n == chunks - 1,
       heights: _heights,
       index: n,
-      fetch: () => widget.gateway.diffChunk(widget.of, widget.digest, n),
+      // The only chunk may hold nothing but the lines left out.
+      emptyLine: chunks == 1 ? noLinesDifferLine : null,
+      fetch: () async {
+        final rows = await widget.gateway.diffChunk(widget.of, _digest!, n);
+        return widget.fileHeaders
+            ? rows
+            : [
+                for (final row in rows)
+                  if (row.kind != 'header') row,
+              ];
+      },
       onError: _fail,
     );
     // Left to right whatever the app's direction: a right-to-left character in the source
@@ -234,8 +302,10 @@ class _Chunk extends StatefulWidget {
     required this.heights,
     required this.fetch,
     required this.onError,
+    this.emptyLine,
   });
 
+  final String? emptyLine;
   final int index;
   final bool last;
   final Map<int, double> heights;
@@ -289,10 +359,12 @@ class _ChunkState extends State<_Chunk> {
     _selection.last = widget.last;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: SelectionContainer(
-        delegate: _selection,
-        child: DiffText.rows(rows),
-      ),
+      child: rows.isEmpty && widget.emptyLine != null
+          ? Text(widget.emptyLine!)
+          : SelectionContainer(
+              delegate: _selection,
+              child: DiffText.rows(rows),
+            ),
     );
   }
 }

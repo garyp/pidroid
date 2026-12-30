@@ -4,6 +4,7 @@ import 'package:pidroid/settings/source_page.dart';
 import 'package:pidroid/settings/version_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/diff_screen.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 
 import '../fake_gateway.dart';
@@ -95,7 +96,7 @@ void main() {
     expect(find.textContaining(notRunLabel), findsOneWidget);
     await tester.tap(find.text('runtime-js/src/a.ts'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('jsFileDiff(3, c1, runtime-js/src/a.ts)'));
+    expect(gateway.calls, contains('diffSummary(3, c1, runtime-js/src/a.ts)'));
     expect(find.textContaining('+now'), findsOneWidget);
     expect(find.text(asApprovedLabel), findsNothing);
   });
@@ -196,14 +197,59 @@ void main() {
     expect(find.textContaining('--- kept'), findsOneWidget);
   });
 
-  testWidgets('a_file_diff_says_how_many_lines_are_left_out', (tester) async {
-    final gateway = _gateway([_change('Shout', 'none')])..nextDiffLeftOut = 2;
+  Future<void> openFile(WidgetTester tester, FakeGateway gateway) async {
     await _pump(tester, gateway);
     await tester.tap(find.text('Shout'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('runtime-js/src/a.ts'));
     await tester.pumpAndSettle();
-    expect(find.text('2 lines of this diff not shown.'), findsOneWidget);
+  }
+
+  testWidgets('a_long_file_diff_is_read_in_chunks_to_its_last_line', (
+    tester,
+  ) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..nextDiffChunks = [
+        for (var c = 0; c < 30; c++)
+          [
+            for (var l = 0; l < 40; l++)
+              UiDiffLine(kind: 'added', text: '+c$c l$l', continued: false),
+          ],
+      ];
+    await openFile(tester, gateway);
+    expect(
+      gateway.calls.where((c) => c.startsWith('diffChunk')).length,
+      lessThan(4),
+    );
+    await tester.scrollUntilVisible(
+      find.textContaining('c29 l39', findRichText: true),
+      600,
+      scrollable: find.byType(Scrollable).last,
+      maxScrolls: 200,
+    );
+    expect(find.textContaining('c29 l39', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('a_file_diff_with_nothing_but_its_header_says_so', (
+    tester,
+  ) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..nextDiffLines = const [
+        UiDiffLine(kind: 'header', text: '--- a/a.ts', continued: false),
+        UiDiffLine(kind: 'header', text: '+++ b/a.ts', continued: false),
+      ];
+    await openFile(tester, gateway);
+    expect(find.text(noLinesDifferLine), findsOneWidget);
+  });
+
+  testWidgets('a_file_diff_that_cannot_be_read_says_why', (tester) async {
+    final gateway = _gateway([_change('Shout', 'none')])
+      ..failOn['diffSummary'] = const UiError(
+        code: 'invalid',
+        message: 'PiDroid could not read this version.',
+      );
+    await openFile(tester, gateway);
+    expect(find.text('PiDroid could not read this version.'), findsOneWidget);
   });
 
   testWidgets('a_set_aside_version_says_why_and_what_can_be_done', (
@@ -238,7 +284,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('runtime-js/src/a.ts'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('jsFileDiff(3, a1, runtime-js/src/a.ts)'));
+    expect(gateway.calls, contains('diffSummary(3, a1, runtime-js/src/a.ts)'));
   });
 
   testWidgets('the_whole_version_lists_its_files_then_their_diffs', (
@@ -250,7 +296,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('runtime-js/src/a.ts'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('jsFileDiff(3, null, runtime-js/src/a.ts)'));
+    expect(
+      gateway.calls,
+      contains('diffSummary(3, null, runtime-js/src/a.ts)'),
+    );
     expect(find.textContaining('+whole'), findsOneWidget);
   });
 

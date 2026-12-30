@@ -847,6 +847,7 @@ fn diff_of_review(id: &str) -> UiDiffOf {
         kind: "review".into(),
         id: id.into(),
         commit: None,
+        path: None,
     }
 }
 

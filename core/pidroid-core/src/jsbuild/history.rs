@@ -2,19 +2,18 @@
 //! the version's record alone. Design: `docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-design.md`
 //! sections 3 and 4.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
 use gix::objs::tree::EntryKind;
 use gix::ObjectId;
 
-use super::card::{diff_lines, DiffKind, DiffLine};
 use super::generations::{Change, GenMeta};
 use super::git::{self, GitError};
 use super::reconcile::MAX_COMMITS;
 use super::{list_generations, repo, InstallError};
-use crate::ext::proposal::diff_detail;
+use crate::review::diff::Files;
 
 mod patch;
 pub use patch::patch_file;
@@ -113,12 +112,14 @@ pub struct VersionDetail {
     pub files: Vec<FileStat>,
 }
 
-/// One file's diff.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileDiff {
-    pub lines: Vec<DiffLine>,
-    /// Lines left out past the card's caps; a line of `lines` stands where they were, unless they were at the end.
-    pub left_out: u64,
+/// The two sides of one file's diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffSides {
+    /// What a change of kind made the file, which the lines do not show.
+    pub note: Option<&'static str>,
+    /// The file alone, or nothing on the side that does not have it.
+    pub old: Files,
+    pub new: Files,
 }
 
 fn read_error(e: GitError) -> String {
@@ -399,14 +400,14 @@ pub fn detail(root: &Path, id: u64) -> Result<VersionDetail, String> {
     })
 }
 
-/// The diff of the file `path` in version `id`: of `commit`, one of the version's changes' commits (held or approved),
-/// or with `None` of the whole version against the shipped commit.
-pub fn file_diff(
+/// The sides of the diff of the file `path` in version `id`: of `commit`, one of the version's changes' commits (held or
+/// approved), or with `None` of the whole version against the shipped commit.
+pub(crate) fn diff_sides(
     root: &Path,
     id: u64,
     commit: Option<&str>,
     path: &str,
-) -> Result<FileDiff, String> {
+) -> Result<DiffSides, String> {
     let meta = meta_of(root, id)?;
     let source = Source::open(root)?;
     let (from, to) = match commit {
@@ -428,28 +429,16 @@ pub fn file_diff(
         return Err("This change does not touch that file.".into());
     }
     let sides = source.sides(from, to, path)?;
-    let file = |entry: Option<(ObjectId, EntryKind)>| -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let file = |entry: Option<(ObjectId, EntryKind)>| -> Result<Files, String> {
         Ok(match entry {
-            None => BTreeMap::new(),
-            some => BTreeMap::from([(path.to_string(), source.content(some)?)]),
+            None => Files::new(),
+            some => Files::from([(path.to_string(), source.content(some)?)]),
         })
     };
-    let note = sides.change().note().map(|text| DiffLine {
-        kind: DiffKind::Header,
-        text: text.into(),
-    });
-    let shown = diff_detail(&file(sides.old)?, &file(sides.new)?);
-    let mut lines: Vec<&str> = shown.text.lines().collect();
-    // `diff_detail`'s `… N more lines` ends its text when the last lines are left out; `left_out` says it.
-    if lines
-        .last()
-        .is_some_and(|l| l.starts_with("… ") && l.ends_with(" more lines"))
-    {
-        lines.pop();
-    }
-    Ok(FileDiff {
-        lines: note.into_iter().chain(diff_lines(&lines)).collect(),
-        left_out: shown.more,
+    Ok(DiffSides {
+        note: sides.change().note(),
+        old: file(sides.old)?,
+        new: file(sides.new)?,
     })
 }
 
@@ -491,10 +480,10 @@ pub fn changed_in_update(root: &Path, tip: &str) -> Option<ToCheck> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ext::proposal::MAX_DIFF_BYTES;
     use crate::jsbuild::overlay::Overlay;
     use crate::jsbuild::reconcile::test_git;
     use crate::jsbuild::GenerationStore;
+    use crate::review::diff::Spool;
 
     const GRADLE: &str = "android {\n    versionName = \"2.4.0\"\n}\n";
     const A: &str = "one\ntwo\nthree\nfour\nfive\n";
@@ -556,6 +545,28 @@ mod tests {
             changed,
             unreadable,
         }
+    }
+
+    /// The rows of the paged diff of one file, each long line put together again.
+    fn diff_of(
+        root: &Path,
+        id: u64,
+        commit: Option<&str>,
+        path: &str,
+    ) -> Result<Vec<String>, String> {
+        let sides = diff_sides(root, id, commit, path)?;
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path(), sides.note, &sides.old, &sides.new, u64::MAX).unwrap();
+        let mut lines: Vec<String> = Vec::new();
+        for n in 0..spool.summary().chunks {
+            for row in spool.chunk(n).unwrap() {
+                match lines.last_mut() {
+                    Some(line) if row.continued => line.push_str(&row.text),
+                    _ => lines.push(row.text),
+                }
+            }
+        }
+        Ok(lines)
     }
 
     #[test]
@@ -629,14 +640,7 @@ mod tests {
                 changed_in_update(f.dir.path(), &held),
                 Some(found(id, 1, 0))
             );
-            let text = |c: &str| {
-                file_diff(f.dir.path(), id, Some(c), SRC)
-                    .unwrap()
-                    .lines
-                    .into_iter()
-                    .map(|l| l.text)
-                    .collect::<Vec<_>>()
-            };
+            let text = |c: &str| diff_of(f.dir.path(), id, Some(c), SRC).unwrap();
             assert!(text(&approved).contains(&"+THREE".to_string()));
             assert!(!text(&held).contains(&"+THREE".to_string()));
         }
@@ -679,39 +683,44 @@ mod tests {
         let one = f.commit(Some(&base), &[(SRC, A_EDIT)], "Shout and drop b");
         let id = f.install(&base, &one, &[]);
         let root = f.dir.path();
-        let whole = file_diff(root, id, None, "b").unwrap();
-        assert!(whole.lines.iter().any(|l| l.text == "-b"));
-        assert_eq!(whole.left_out, 0);
-        assert!(file_diff(root, id, None, "c").is_err());
-        assert!(file_diff(root, id, Some(&base), "b").is_err());
-        assert!(file_diff(root, id + 1, None, "b").is_err());
+        let whole = diff_of(root, id, None, "b").unwrap();
+        assert!(whole.contains(&"-b".to_string()));
+        assert!(diff_of(root, id, None, "c").is_err());
+        assert!(diff_of(root, id, Some(&base), "b").is_err());
+        assert!(diff_of(root, id + 1, None, "b").is_err());
     }
 
     #[test]
-    fn a_binary_file_and_an_oversized_line_say_what_is_not_shown() {
+    fn a_diff_holds_one_file_and_every_line_of_it() {
         let f = Fixture::new();
-        let base = f.commit(None, &[("x", "")], "PiDroid");
-        let long = format!("{}\nafter\n", "y".repeat(MAX_DIFF_BYTES));
+        let base = f.commit(None, &[("x", ""), ("other", "a\n")], "PiDroid");
+        let long = "y".repeat(1 << 20);
+        let many: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        let text = format!("{long}\n{many}after\n");
         let repo_dir = repo::store_dir(f.dir.path());
         let one = test_git::commit(
             &repo_dir,
             &[&base],
-            [("x", long.as_bytes()), ("bin", &[0xff, 0x00][..])],
-            "both",
+            [
+                ("x", text.as_bytes()),
+                ("other", b"b\n"),
+                ("bin", &[0xff, 0x00][..]),
+            ],
+            "all",
         );
         let id = f.install(&base, &one, &[]);
-        let d = f.detail(id);
-        assert!(d.files[0].binary);
-        let x = file_diff(f.dir.path(), id, None, "x").unwrap();
-        assert_eq!(x.left_out, 1);
-        // The lines after the gap stay, the last one too.
-        assert_eq!(x.lines.last().unwrap().text, "+after");
+        assert!(f.detail(id).files.iter().any(|f| f.binary));
+        let got = diff_of(f.dir.path(), id, None, "x").unwrap();
+        let added: Vec<&str> = got
+            .iter()
+            .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+            .map(|l| &l[1..])
+            .collect();
+        assert_eq!(added, text.lines().collect::<Vec<_>>());
+        assert!(!got.iter().any(|l| l == "+b"), "another file's line");
         assert_eq!(
-            file_diff(f.dir.path(), id, None, "bin")
-                .unwrap()
-                .lines
-                .len(),
-            1
+            diff_of(f.dir.path(), id, None, "bin").unwrap(),
+            ["Binary file bin, 2 bytes"]
         );
     }
 
@@ -771,9 +780,7 @@ mod tests {
         ] {
             let id = f.install(from, to, &[]);
             assert_eq!(f.detail(id).files[0].change, change);
-            let diff = file_diff(f.dir.path(), id, None, SRC).unwrap();
-            assert_eq!(diff.lines.len(), 1, "{line}");
-            assert_eq!(diff.lines[0].text, line);
+            assert_eq!(diff_of(f.dir.path(), id, None, SRC).unwrap(), [line]);
         }
     }
 

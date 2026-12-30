@@ -69,6 +69,8 @@ struct UiDiffOf {
     id: String,
     // For `js_version`: one change, or the whole version when absent.
     commit: Option<String>,
+    // For `js_version`: the one file both sides are restricted to.
+    path: Option<String>,
 }
 
 async fn diff_summary(of) -> UiDiffSummary   // digest, chunk count, row count, unreadable

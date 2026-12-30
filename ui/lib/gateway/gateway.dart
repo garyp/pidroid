@@ -436,10 +436,6 @@ abstract interface class Gateway {
   /// (`invalid`, with the text to show).
   Future<UiJsVersion> jsVersion(int id);
 
-  /// The diff of the file [path] in version [id]: of [commit], or with `null` of the whole
-  /// version. Throws [UiError] (`invalid`).
-  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path);
-
   /// Version [id]'s commits as a `git format-patch` file, staged like [exportMarkdown]'s for
   /// `Host.shareFile`. Throws [UiError] (`invalid`: it cannot be shared this way).
   Future<UiExportFile> exportJsPatch(int id);

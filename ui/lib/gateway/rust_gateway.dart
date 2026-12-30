@@ -406,10 +406,6 @@ class RustGateway implements Gateway {
   Future<UiJsVersion> jsVersion(int id) => api.jsVersion(id: id);
 
   @override
-  Future<UiJsFileDiff> jsFileDiff(int id, String? commit, String path) =>
-      api.jsFileDiff(id: id, commit: commit, path: path);
-
-  @override
   Future<UiExportFile> exportJsPatch(int id) => api.exportJsPatch(id: id);
 
   @override
