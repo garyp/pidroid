@@ -2,7 +2,7 @@
 id: pid-1l8y
 status: in_progress
 deps: [pid-u2z3]
-links: []
+links: [pid-ntft]
 created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2
