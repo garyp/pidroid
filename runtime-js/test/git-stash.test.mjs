@@ -1,0 +1,262 @@
+// The `git` built-in's `stash` on stashes made by real git and by the tool.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { bundleNode } from "../build-plugin.mjs";
+import { installNativeBytes } from "./native-bytes.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+
+installFakeHost();
+installNativeBytes();
+useHost({});
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-stash-"));
+// Built as the agent is, so isomorphic-git has its patches.
+await bundleNode({
+  agent: true,
+  nodeExternal: true,
+  contents: [
+    'export { Git } from "./src/builtins/git/index.ts";',
+    'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
+  ].join("\n"),
+  out: path.join(tmp, "git.mjs"),
+});
+const m = await import(pathToFileURL(path.join(tmp, "git.mjs")).href);
+const tool = m.Git.tools.find(t => t.name === "git");
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const env = new m.NodeExecutionEnv({ cwd: tmp });
+let n = 0;
+
+async function run(dir, args) {
+  const res = await tool.execute({ op: "stash", dir, args }, { env, details: async () => {} }, {});
+  return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
+}
+
+const git = (dir, ...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+const write = (dir, file, text) => fs.writeFileSync(path.join(dir, file), text);
+const read = (dir, file) => (fs.existsSync(path.join(dir, file)) ? fs.readFileSync(path.join(dir, file), "utf8") : undefined);
+/** By the reflog: real git does not list the entries isomorphic-git writes. */
+const stashes = dir => (read(dir, ".git/logs/refs/stash") ?? "").split("\n").filter(Boolean).length;
+/** The work tree and the index. */
+const state = dir => [git(dir, "status", "--porcelain", "--untracked-files=all", "--ignored"), git(dir, "diff"), git(dir, "diff", "--cached")];
+
+function repo() {
+  const dir = path.join(tmp, `d${n++}`);
+  fs.mkdirSync(dir);
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "config", "user.name", "T");
+  git(dir, "config", "user.email", "t@e");
+  write(dir, "a.txt", "a\n");
+  write(dir, "b.txt", "b\n");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "one");
+  return dir;
+}
+
+/** Changes that real git stashes in a form isomorphic-git does not apply in full. */
+const UNAPPLIABLE = {
+  an_unstaged_change: dir => write(dir, "a.txt", "changed\n"),
+  // With `-u`, the commit of the untracked files is there also when there are none.
+  an_unstaged_change_with_u: dir => write(dir, "a.txt", "changed\n"),
+  a_staged_change_with_u: dir => {
+    write(dir, "a.txt", "staged\n");
+    git(dir, "add", "a.txt");
+  },
+  staged_and_unstaged_changes: dir => {
+    write(dir, "a.txt", "staged\n");
+    git(dir, "add", "a.txt");
+    write(dir, "b.txt", "unstaged\n");
+  },
+  a_staged_change_undone_in_the_work_tree: dir => {
+    write(dir, "a.txt", "staged\n");
+    git(dir, "add", "a.txt");
+    write(dir, "a.txt", "a\n");
+  },
+  untracked_files: dir => write(dir, "new.txt", "new\n"),
+  changes_and_untracked_files: dir => {
+    write(dir, "a.txt", "changed\n");
+    write(dir, "new.txt", "new\n");
+  },
+  a_mode_change: dir => {
+    fs.chmodSync(path.join(dir, "a.txt"), 0o755);
+    git(dir, "add", "a.txt");
+  },
+  a_mode_and_content_change: dir => {
+    write(dir, "a.txt", "changed\n");
+    fs.chmodSync(path.join(dir, "a.txt"), 0o755);
+    git(dir, "add", "a.txt");
+  },
+  a_new_executable: dir => {
+    write(dir, "run.sh", "true\n");
+    fs.chmodSync(path.join(dir, "run.sh"), 0o755);
+    git(dir, "add", "run.sh");
+  },
+  a_new_symlink: dir => {
+    fs.symlinkSync("a.txt", path.join(dir, "link"));
+    git(dir, "add", "link");
+  },
+  the_removal_of_an_ignored_file: dir => {
+    write(dir, ".git/info/exclude", "a.txt\n");
+    git(dir, "rm", "-q", "a.txt");
+  },
+  the_removal_of_a_folder_with_an_ignored_file: dir => {
+    fs.mkdirSync(path.join(dir, "d"));
+    write(dir, "d/kept.log", "kept\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "two");
+    write(dir, ".git/info/exclude", "*.log\n");
+    git(dir, "rm", "-q", "-r", "d");
+  },
+  a_staged_file_that_is_ignored: dir => {
+    write(dir, ".git/info/exclude", "kept.log\n");
+    write(dir, "kept.log", "kept\n");
+    git(dir, "add", "-f", "kept.log");
+  },
+};
+
+for (const [name, change] of Object.entries(UNAPPLIABLE)) {
+  test(`a_real_git_stash_of_${name}_is_refused_and_kept`, async () => {
+    const dir = repo();
+    change(dir);
+    git(dir, "stash", "push", "-q", ...(/untracked|_with_u$/.test(name) ? ["-u"] : []));
+    const oid = git(dir, "rev-parse", "refs/stash").trim();
+    const before = state(dir);
+    for (const op of ["pop", "apply"]) {
+      const r = await run(dir, { op });
+      assert.equal(r.isError, true, `${op}: ${r.text}`);
+      assert.ok(r.text.includes(`Nothing was changed and the stash is kept`), r.text);
+      assert.ok(r.text.includes(oid), r.text);
+      assert.deepEqual(state(dir), before);
+      assert.equal(stashes(dir), 1);
+    }
+    // Real git still has all of it.
+    git(dir, "stash", "pop", "-q");
+  });
+}
+
+test("a_real_git_stash_of_staged_changes_only_is_applied", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "staged\n");
+  write(dir, "new.txt", "new\n");
+  git(dir, "add", "-A");
+  git(dir, "stash", "push", "-q");
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(read(dir, "a.txt"), "staged\n");
+  assert.equal(read(dir, "new.txt"), "new\n");
+  assert.equal(stashes(dir), 0);
+});
+
+test("a_stash_whose_ref_is_packed_is_refused_and_kept", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "staged\n");
+  git(dir, "add", "-A");
+  git(dir, "stash", "push", "-q");
+  git(dir, "pack-refs", "--all");
+  assert.equal(fs.existsSync(path.join(dir, ".git/refs/stash")), false);
+  for (const op of ["pop", "apply"]) {
+    const r = await run(dir, { op });
+    assert.equal(r.isError, true, `${op}: ${r.text}`);
+    assert.ok(r.text.includes("Nothing was changed and the stash is kept"), r.text);
+    assert.equal(stashes(dir), 1);
+    assert.equal(read(dir, "a.txt"), "a\n");
+  }
+});
+
+/** Changes that the tool stashes itself, with what they leave in the files. */
+const OWN = {
+  an_unstaged_change: [dir => write(dir, "a.txt", "changed\n"), { "a.txt": "changed\n" }],
+  a_staged_change: [
+    dir => {
+      write(dir, "a.txt", "staged\n");
+      git(dir, "add", "a.txt");
+    },
+    { "a.txt": "staged\n" },
+  ],
+  staged_and_unstaged_changes: [
+    dir => {
+      write(dir, "a.txt", "staged\n");
+      write(dir, "new.txt", "new\n");
+      git(dir, "add", "-A");
+      write(dir, "a.txt", "then changed\n");
+      write(dir, "b.txt", "unstaged\n");
+    },
+    { "a.txt": "then changed\n", "b.txt": "unstaged\n", "new.txt": "new\n" },
+  ],
+  a_change_beside_an_untracked_file: [
+    dir => {
+      write(dir, "a.txt", "changed\n");
+      write(dir, "other.txt", "untracked\n");
+    },
+    { "a.txt": "changed\n", "other.txt": "untracked\n" },
+  ],
+  a_deleted_file: [dir => git(dir, "rm", "-q", "b.txt"), { "b.txt": undefined }],
+  // The tool's stash says 100644 for every file, also for those that are executable in the commit.
+  a_change_beside_an_executable_file: [
+    dir => {
+      fs.chmodSync(path.join(dir, "b.txt"), 0o755);
+      git(dir, "commit", "-q", "-a", "-m", "executable");
+      write(dir, "a.txt", "changed\n");
+    },
+    { "a.txt": "changed\n", "b.txt": "b\n" },
+  ],
+};
+
+for (const [name, [change, files]] of Object.entries(OWN)) {
+  test(`the_tools_own_stash_of_${name}_is_applied_and_popped`, async () => {
+    const dir = repo();
+    change(dir);
+    for (const args of [{ op: "push" }, { op: "apply" }]) {
+      const r = await run(dir, args);
+      assert.equal(r.isError, false, `${args.op}: ${r.text}`);
+    }
+    for (const [file, text] of Object.entries(files)) assert.equal(read(dir, file), text, file);
+    git(dir, "reset", "-q", "--hard");
+    const r = await run(dir, { op: "pop" });
+    assert.equal(r.isError, false, r.text);
+    for (const [file, text] of Object.entries(files)) assert.equal(read(dir, file), text, file);
+    assert.equal(stashes(dir), 0);
+  });
+}
+
+test("the_stash_that_ref_index_names_is_the_one_checked", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "from git\n");
+  git(dir, "stash", "push", "-q");
+  write(dir, "b.txt", "from the tool\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  const refused = await run(dir, { op: "pop", refIdx: 1 });
+  assert.equal(refused.isError, true, refused.text);
+  assert.ok(refused.text.includes("stash@{1}"), refused.text);
+  assert.equal(stashes(dir), 2);
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(read(dir, "b.txt"), "from the tool\n");
+  assert.equal(stashes(dir), 1);
+});
+
+test("a_stash_op_that_is_not_a_string_is_refused", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "changed\n");
+  git(dir, "stash", "push", "-q");
+  // isomorphic-git would take it for "pop".
+  const r = await run(dir, { op: ["pop"] });
+  assert.equal(r.isError, true, r.text);
+  assert.equal(stashes(dir), 1);
+});
+
+test("a_pop_that_fails_partway_keeps_the_stash", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "changed\n");
+  write(dir, "b.txt", "changed\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  // A folder that is not empty stands where the second file goes.
+  fs.rmSync(path.join(dir, "b.txt"));
+  fs.mkdirSync(path.join(dir, "b.txt/sub"), { recursive: true });
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, true, r.text);
+  assert.equal(stashes(dir), 1);
+});

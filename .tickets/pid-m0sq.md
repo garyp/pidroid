@@ -1,8 +1,8 @@
 ---
 id: pid-m0sq
-status: in_progress
+status: closed
 deps: []
-links: []
+links: [pid-rgqp, pid-ncm5]
 created: 2026-12-30T16:58:47Z
 type: bug
 priority: 2
@@ -22,3 +22,7 @@ pop and apply of a stash made by real git restore its changes, or refuse and kee
 **2026-12-30T19:06:27Z**
 
 2026-12-30, product manager: in 2.6.0 at P2, because it loses the user's work without saying so. The least that closes it for 2.6.0 is the second half of the acceptance: pop refuses a stash it cannot apply and keeps it, with a message saying so. Applying such a stash properly can follow in 2.7.0 if it is not a small change. Rare in practice: a clone brings no stashes, so it needs a repository imported with them.
+
+**2026-12-30T19:14:54Z**
+
+Cause: isomorphic-git's stash apply reads the differences between consecutive parents of the stash commit, which is its own layout, not git's. Real git's unstaged changes are in the stash commit's tree, which it never reads; with git stash -u (even with nothing untracked) pop also deleted every tracked file and dropped the stash. Unchanged in 1.47.2. pop and apply now refuse what would not be restored in full and keep the stash. Applying such stashes: pid-fd3j. Push faults found on the way: pid-vpg1.
