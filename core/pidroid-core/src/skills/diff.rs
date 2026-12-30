@@ -42,9 +42,7 @@ impl Skills {
             Some(store) => (store.diff_dir(), store.diff_memory()),
             // Skills with no extension store: the VFS is a directory of the data directory.
             None => (
-                crate::datadir::diff_cache_dir(
-                    self.vfs_root.parent().unwrap_or(&self.vfs_root),
-                ),
+                crate::datadir::diff_cache_dir(self.vfs_root.parent().unwrap_or(&self.vfs_root)),
                 diff::memory_budget(),
             ),
         }
@@ -109,8 +107,7 @@ impl Skills {
         let Some(proposal) = self.proposal(id, compares) else {
             return;
         };
-        let card =
-            self.proposal_card_diff(&proposal.name, proposal.compares, &proposal.snapshot);
+        let card = self.proposal_card_diff(&proposal.name, proposal.compares, &proposal.snapshot);
         self.put_on_card(id, &card);
     }
 
@@ -168,8 +165,7 @@ impl Skills {
         let written = read_with(&self.user_root().join(&proposal.name), &SKILL_RULES)
             .is_ok_and(|s| s.digest() == proposal.snapshot.digest());
         proposal.compares &= !written;
-        let card =
-            self.proposal_card_diff(&proposal.name, proposal.compares, &proposal.snapshot);
+        let card = self.proposal_card_diff(&proposal.name, proposal.compares, &proposal.snapshot);
         if card.digest != shown {
             self.put_on_card(id, &card);
             return Ok(None);
@@ -179,11 +175,7 @@ impl Skills {
 
     /// The spool of the diff that the staged review `id` shows, as [`Skills::proposal_spool`]. `None` when the review
     /// is gone or the installed files are not the ones it compared with.
-    pub(crate) fn import_spool(
-        &self,
-        id: &str,
-        digest: Option<&str>,
-    ) -> io::Result<Option<Spool>> {
+    pub(crate) fn import_spool(&self, id: &str, digest: Option<&str>) -> io::Result<Option<Spool>> {
         let staged = lock(&self.staged)
             .iter()
             .find_map(|(i, review)| match review {
