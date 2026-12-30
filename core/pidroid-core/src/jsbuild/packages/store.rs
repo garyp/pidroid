@@ -44,6 +44,11 @@ pub(super) struct Meta {
 pub(super) struct Staging(tempfile::TempDir);
 
 impl Staging {
+    /// The folder itself, for what is made in it and not stored.
+    pub(super) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     /// Where the compressed file goes, which the entry keeps.
     pub(super) fn tarball(&self) -> PathBuf {
         self.0.path().join("pkg.tgz")

@@ -539,6 +539,11 @@ fn stopped_for(e: BundleError, limit: Option<MemoryLimit>) -> BundleError {
     }
 }
 
+/// What [`BundleError::Unavailable`] says of a build that ran out of time.
+pub(crate) const TIMED_OUT: &str = "timed out";
+/// What it says of a build there was no storage for.
+pub(crate) const NO_STORAGE: &str = "there is not enough free storage";
+
 /// What a converter that gave no output means for a build.
 fn bundle_error(e: ConvertError) -> BundleError {
     match e {
@@ -551,7 +556,7 @@ fn bundle_error(e: ConvertError) -> BundleError {
             "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
         )),
         ConvertError::Crashed(_) => BundleError::Killed,
-        ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
+        ConvertError::Timeout => BundleError::Unavailable(TIMED_OUT.into()),
         ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
         // The converter could not run at all: not the tree's fault.
         ConvertError::Failed(m)
@@ -568,7 +573,7 @@ fn bundle_error(e: ConvertError) -> BundleError {
 /// What a failed read of a streamed build means.
 fn read_error(e: io::Error) -> BundleError {
     if e.kind() == io::ErrorKind::TimedOut {
-        return BundleError::Unavailable("timed out".into());
+        return BundleError::Unavailable(TIMED_OUT.into());
     }
     match e.get_ref().and_then(|i| i.downcast_ref::<ConvertError>()) {
         Some(inner) => bundle_error(inner.clone()),
@@ -583,7 +588,7 @@ fn write_build(mut from: impl Read, to: &Path, disk: &DiskSpace) -> Result<u64, 
     const TEXT: usize = 64 << 10;
     let failed = |e: io::Error| {
         BundleError::Unavailable(if e.kind() == io::ErrorKind::StorageFull {
-            "there is not enough free storage".into()
+            NO_STORAGE.into()
         } else {
             format!("writing the build: {e}")
         })

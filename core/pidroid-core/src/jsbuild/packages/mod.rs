@@ -2,6 +2,7 @@
 //! (`docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md`). The registry and
 //! everything it sends are untrusted.
 
+mod build;
 mod fetch;
 mod lock;
 mod npm_lock;
@@ -22,6 +23,7 @@ use crate::convert::{Converter, Op, Watched};
 use crate::egress::PrivateFetch;
 use crate::staged::{TreeWriter, WriteError};
 
+pub use build::{build, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE};
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
