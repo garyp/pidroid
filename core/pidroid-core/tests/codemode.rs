@@ -182,7 +182,8 @@ async fn prompt_has_codemode_section_and_guideline() {
     let mut texts = vec![];
     strings(&body["system"], &mut texts);
     let system = texts.join("\n");
-    let guideline = format!("<codemode_guideline>\n{GUIDELINE}\n{TIME_NOTE}\n</codemode_guideline>");
+    let guideline =
+        format!("<codemode_guideline>\n{GUIDELINE}\n{TIME_NOTE}\n</codemode_guideline>");
     assert_eq!(system.matches(&guideline).count(), 1, "{system}");
     let section = system
         .split("<codemode>")
