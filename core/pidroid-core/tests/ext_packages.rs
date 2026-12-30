@@ -806,7 +806,7 @@ async fn an_install_without_memory_says_what_to_do_on_the_card() {
     assert_eq!(
         why,
         "This can't be installed right now. Its packages need about 9 MB of memory to build, and 1 MB is free. \
-         Close other apps and ask the assistant to propose it again, or ask it to use smaller packages."
+         Close other apps and try again, or ask the assistant to use smaller packages."
     );
     assert!(versions(&app).await.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
