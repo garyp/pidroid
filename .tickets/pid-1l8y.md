@@ -31,6 +31,10 @@ From pid-u2z3 (amendment item 3):
 - Build a set of packages with Converter::bundle_to_file (stream in from the store's files, output to a file, no size caps) and state the packages' bytes as BundleInput::set_bytes. Producing the input tar from the store without holding it, and reading the output file without holding it, are this ticket's; Converter::bundle keeps the 64 MiB and 32 MiB caps.
 - BundleError::Memory carries what was needed and what was free; the card's message should use it.
 
+**2026-12-30T03:14:45Z**
+
+Plan Tasks 1 to 5 built on claude/npm-loader (lock reader, card summary, extension build in the converter, streamed output and stop). Tasks 6 to 14 remain; no PR yet.
+
 **2026-12-30T09:05:00Z**
 
 2026-12-30: the converter's memory on a real phone has no phone visit to ride on (the trusted-process trial is dropped, see pid-alfp). Architect's ask: each build's figures (input size, peak memory, the limit chosen) go into Diagnostics and the bug report in 2.6.0, so the owner's first real install gives the reading. Check them on the emulator.

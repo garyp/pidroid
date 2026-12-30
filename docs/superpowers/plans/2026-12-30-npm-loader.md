@@ -118,14 +118,14 @@ under caps.
 
 **Produces:** `ExtensionVersion.bundled: bool`; `ExtensionStore::place` takes `bundled: bool`.
 
-- [ ] **Step 1: failing tests** in `policy/schema.rs`: `release_2_5_0_data_gains_bundled_false` (open a 2.5.0
+- [x] **Step 1: failing tests** in `policy/schema.rs`: `release_2_5_0_data_gains_bundled_false` (open a 2.5.0
   database holding an `extensions` row; `SELECT bundled` is 0). In `ext/tests.rs`: `place(id, true)` gives a version
   with `bundled`; `install` (which places with `false`) does not.
-- [ ] **Step 2:** `cargo nextest run -p pidroid-core --features test-hooks schema ext::` fails.
-- [ ] **Step 3:** add `ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;` to `SINCE_2_5_0` and
+- [x] **Step 2:** `cargo nextest run -p pidroid-core --features test-hooks schema ext::` fails.
+- [x] **Step 3:** add `ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;` to `SINCE_2_5_0` and
   set `VERSION` to 22; add `bundled` to `COLUMNS`, the row reader, `place`'s `INSERT` and compose's
   `take("extensions", …)` column list.
-- [ ] **Step 4:** tests pass, with `backup` and `export` tests. **Step 5:** commit `Extensions: record which versions
+- [x] **Step 4:** tests pass, with `backup` and `export` tests. **Step 5:** commit `Extensions: record which versions
   are bundled`.
 
 ### Task 2: Read a lock
@@ -174,12 +174,12 @@ starting `file:`, `link:`, `git`, `http`, `github:` or `workspace:` refused. A m
 dependency refused ("the lock is incomplete"); of an optional or peer one, skipped. A reached entry with `optional`
 and `os` or `cpu` is skipped (a native build for one platform). Integrity or address missing: refused by `check`.
 
-- [ ] **Step 1: failing tests:** a real npm lock fixture (make it with `npm install --package-lock-only` for
+- [x] **Step 1: failing tests:** a real npm lock fixture (make it with `npm install --package-lock-only` for
   `yaml@2.9.1` plus a peer `@earendil-works/pi-schema`, a dev dependency and an alias; commit it under
   `core/pidroid-core/tests/fixtures/npm-lock/`); two versions nested; each refusal above; `needs_packages` false
   for only-shared and for none.
-- [ ] **Step 2:** `cargo nextest run -p pidroid-core --lib npm_lock` fails.
-- [ ] **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Packages: read an npm lock`.
+- [x] **Step 2:** `cargo nextest run -p pidroid-core --lib npm_lock` fails.
+- [x] **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Packages: read an npm lock`.
 
 ### Task 3: What the card says about packages
 
@@ -211,9 +211,9 @@ locked package declares it). Check the extension's own `dependencies` and `peerD
 package's; a range `deno_semver` cannot parse counts as not matching. Every name and range is passed through
 `crate::ext::proposal::clean` by the caller, not here.
 
-- [ ] **Step 1: failing tests:** added, removed, changed; a matching range warns nothing; `1.10.0` against `1.12.0`
+- [x] **Step 1: failing tests:** added, removed, changed; a matching range warns nothing; `1.10.0` against `1.12.0`
   warns with that text; a locked package's mismatch names it; `to_download` with one of two stored.
-- [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Packages: summarize a lock
+- [x] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes. **Step 5:** commit `Packages: summarize a lock
   for review`.
 
 ### Task 4: The extension build in the converter
@@ -254,15 +254,19 @@ Options: ESM, `Platform::Neutral`, code splitting on, `main_fields ["module","ma
 7. Unresolved bare `require` inside `ext/node_modules/` that is not a Node module: a virtual module that throws
    `Cannot find package "x"`. Unresolved otherwise: refused, naming importer and specifier.
 
-- [ ] **Step 1: failing tests** (trees built in code): ESM and CommonJS dependencies bundle; ESM and CJS importers of
+- [x] **Step 1: failing tests** (trees built in code): ESM and CommonJS dependencies bundle; ESM and CJS importers of
   a shared spec keep it external; `@earendil-works/pi-ai/other` refused; `pidroid:ui` from the extension kept, from a
   package refused; two entries and a test share one chunk; two versions of one package both present; `browser` field
   honoured; `import fs from "node:fs"` in a package builds (stub), `node:net` refused naming both; `fs` in the
   extension's own code refused; a `try { require("missing") } catch {}` package builds; an import of a base package
   not in the lock refused; TypeScript entry with `import type` of an unlisted package builds.
-- [ ] **Step 2:** `cargo nextest run -p pidroid-bundle --features build --test extension` fails.
-- [ ] **Step 3:** implement. **Step 4:** passes, and `-p pidroid-bundle -p pidroid-convert`. **Step 5:** commit
+- [x] **Step 2:** `cargo nextest run -p pidroid-bundle --features build --test extension` fails.
+- [x] **Step 3:** implement. **Step 4:** passes, and `-p pidroid-bundle -p pidroid-convert`. **Step 5:** commit
   `Bundle: build an extension with its packages`.
+
+**As built.** The base's `node_modules` are moved to `src/node-shims/node_modules/` before the build, so nothing under
+`ext/` can resolve into them; the injected files are the one import allowed from there. A package's own `browser` map
+for a Node module wins over PiDroid's shim for it.
 
 ### Task 5: A build's output to a folder, and Stop
 
@@ -282,9 +286,9 @@ fn bundle_to_file(&self, input, size, to, disk, stall, stop: Option<&AtomicBool>
 A name must be one path segment ending `.mjs`; a repeated name is `Invalid`; the output is complete only with the
 final `COMPLETE`.
 
-- [ ] **Step 1: failing tests:** round trip of `encode_bundle`; `../x.mjs`, `a/b.mjs`, duplicate, cut-short and a
+- [x] **Step 1: failing tests:** round trip of `encode_bundle`; `../x.mjs`, `a/b.mjs`, duplicate, cut-short and a
   file over `max_file` refused; a silent child converter ends within a second of the stop flag being set.
-- [ ] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes (`bundle_op` too). **Step 5:** commit
+- [x] **Step 2:** fails. **Step 3:** implement. **Step 4:** passes (`bundle_op` too). **Step 5:** commit
   `Converter: stop a streamed build and split its output`.
 
 ### Task 6: `node:path`, and `resolvePath` becomes a deprecated alias (pid-u9h8)
@@ -376,6 +380,9 @@ pub struct BuildDeps { pub packages: Arc<PackageStore>, pub base: Arc<BaseTree>,
 pub fn prepare_built(snap: &Snapshot, m: &Manifest, js: BTreeMap<String, String>, entries: Vec<String>,
     test: Option<String>) -> Prepared;
 ```
+
+The import map's export names never hold `default` (`jsbuild/derived.rs` drops it), so `make` adds `default` to the
+names of `node:path`, which the converter needs to re-export it.
 
 `make` reads the snapshot's `LOCK_FILE` through `Declared`/`Lock`, leaves the lock and skill folders out of
 `files`, and takes `shared` from `derived::current().import_map` (`specs`, and `test` when there is a test).

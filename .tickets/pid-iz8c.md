@@ -1,0 +1,18 @@
+---
+id: pid-iz8c
+status: open
+deps: []
+links: []
+created: 2026-12-30T03:14:45Z
+type: bug
+priority: 2
+tags: [core, security]
+---
+# cargo deny fails: html2text 0.17.4 has RUSTSEC-2026-0736
+
+cargo deny check advisories fails on main: html2text 0.17.4 (pinned '=0.17.4' for pidroid-convert, core/Cargo.toml) has RUSTSEC-2026-0736, link footnotes write href bytes unfiltered. Fixed in 0.17.5. Check whether PiDroid's use enables footnotes, and update the pin (read the release notes, CLAUDE.md Dependencies).
+
+## Acceptance Criteria
+
+cargo deny check advisories passes.
+
