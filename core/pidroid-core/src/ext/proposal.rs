@@ -412,10 +412,7 @@ pub(crate) fn card_diff(
         .and_then(|spool| Ok((spool.preview(PREVIEW_ROWS)?, spool)));
     match spooled {
         Ok((rows, spool)) => CardDiff {
-            preview: rows
-                .into_iter()
-                .map(CardRow::from)
-                .collect(),
+            preview: rows.into_iter().map(CardRow::from).collect(),
             rows: spool.summary().rows,
             digest: spool.summary().digest.clone(),
             unreadable: spool.unreadable().map(str::to_owned).collect(),

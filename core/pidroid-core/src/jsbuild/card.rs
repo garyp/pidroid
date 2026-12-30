@@ -15,11 +15,11 @@ use super::candidate::{CandidateReport, SmokeStep};
 use super::derived::Derived;
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
+use crate::datadir::{diff_cache_dir, diff_guard_dir};
 use crate::ext::proposal::{
     card_diff, clean, provider_entries, CardRow, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };
 use crate::ext::secrets::{secret_entries, ExtSecretDecl, SecretCardEntry};
-use crate::datadir::{diff_cache_dir, diff_guard_dir};
 use crate::review::diff;
 use std::collections::BTreeMap;
 use std::path::Path;
