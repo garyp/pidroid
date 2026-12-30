@@ -180,11 +180,13 @@ async fn import_sanitizes_names() {
     std::fs::create_dir_all(d.data.join("policy")).unwrap();
     std::fs::write(d.data.join("policy/policy.db"), "secret").unwrap();
     let before = tree(&d.data);
+    // Too long for a file name: cut, and marked.
     let emoji = "😀".repeat(75);
+    let cut = format!("{}…", "😀".repeat(29));
     let cases: [(&str, &str); 5] = [
         ("../../policy/policy.db", "policy.db"),
         ("a\u{202E}gpj.exe", "agpj.exe"),
-        (&emoji, ""),
+        (&emoji, &cut),
         ("", "file"),
         (".hidden", "hidden"),
     ];
@@ -204,13 +206,7 @@ async fn import_sanitizes_names() {
             stamp.len() == 20 && stamp.as_bytes()[8] == b'-' && stamp.as_bytes()[15] == b'-',
             "stamp {stamp}"
         );
-        let landed = segs[5];
-        if want.is_empty() {
-            assert!(landed.len() <= 120 && !landed.is_empty(), "{landed}");
-            assert!(landed.chars().all(|c| c == '😀'));
-        } else {
-            assert_eq!(landed, want);
-        }
+        assert_eq!(segs[5], want);
         let on_disk = d.data.join("vfs").join(&path[1..]);
         assert_eq!(std::fs::read(&on_disk).unwrap(), b"content");
         assert!(!src.exists(), "the staged file moved");
