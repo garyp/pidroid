@@ -1,6 +1,6 @@
 ---
 id: pid-efqd
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-29T21:32:40Z
@@ -15,3 +15,9 @@ shims::a_decompression_stream_stops_at_its_total_limit ends with CpuBudgetExceed
 ## Acceptance Criteria
 
 It passes ten times in a row in a cloud session.
+
+## Notes
+
+**2026-12-30T15:00:54Z**
+
+Fixed by #434 (1845474f), which optimises zlib-rs in the dev profile; it ran unoptimised before. In a 4-core cloud container the test takes 1.6 s with that override removed (3 runs) and 0.077 s on main (10 runs in a row passed). No budget or test change.
