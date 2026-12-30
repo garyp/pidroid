@@ -1,7 +1,7 @@
 ---
 name: Getting a model reply in the debug app by hand
 description: Save the key `test-key` and use `pidroid-call:` to script the mock's reply on a run.cloud emulator
-last-checked: 2026-12-29
+last-checked: 2026-12-30
 ---
 
 - The debug APK needs a stored key and a model before it sends: Settings, Providers, Anthropic, key `test-key`; the
@@ -20,3 +20,7 @@ last-checked: 2026-12-29
 - `pidroid-probe:<needle>` checks what the model is sent (tool descriptions included). Use it as a conversation's first
   message: sent later in one, it answered `Probe missing` even for text that was found before (cause not looked into).
   A tool result's echo stops at 600 characters; `read` with `offset` shows a later part of a file (2026-12-29).
+- For a reply too long for the feed (to open **Show all**), send `pidroid-perf:40000:0:0:a`: about 400 KB with no line
+  break, done in under a minute (2026-12-30).
+- A session made with `runcloud android create` stops after 60 s without input: keep sleeps shorter, or send input
+  (2026-12-30).
