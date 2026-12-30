@@ -629,19 +629,19 @@ impl Broker {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: Some(reason),
-                        })
+                        });
                     }
                     Planned::NoneAllowed(_) => {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: Some(DenyReason::Default),
-                        })
+                        });
                     }
                     Planned::New { .. } if picker.is_none() && items_request(req).is_some() => {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: None,
-                        })
+                        });
                     }
                     plan => plans.push((req, plan, picker)),
                 }
@@ -817,7 +817,7 @@ impl Broker {
             (Mode::Allow, _) if !local => return Ok(Planned::Runs),
             (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
             (Mode::Deny, Some(g)) if g.is_lease() => {
-                return Ok(Planned::Denied(DenyReason::Answer))
+                return Ok(Planned::Denied(DenyReason::Answer));
             }
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
             _ => {}
@@ -1151,7 +1151,7 @@ impl Broker {
                         return Ok(Err(BrokerError::InvalidGrant(format!(
                             "approval {} cannot be allowed for its site and subdomains",
                             id.0
-                        ))))
+                        ))));
                     }
                 }
             } else if site {
@@ -1167,7 +1167,7 @@ impl Broker {
                         return Ok(Err(BrokerError::InvalidGrant(format!(
                             "approval {}: {why}",
                             id.0
-                        ))))
+                        ))));
                     }
                 }
             };
@@ -1279,9 +1279,8 @@ impl Broker {
                     None => Vec::new(),
                 };
                 let note = match note {
-                    Some(n) => serde_json::from_str(&n).map_err(|e| {
-                        PolicyError::Corrupt(format!("approval {id}'s note: {e}"))
-                    })?,
+                    Some(n) => serde_json::from_str(&n)
+                        .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s note: {e}")))?,
                     None => Vec::new(),
                 };
                 // The sentence names a pinned device even where the card keeps its page and site
@@ -1896,7 +1895,7 @@ impl Broker {
                     return Ok(json!({
                         "verdict": "invalid",
                         "detail": "agent text contains control or format characters",
-                    }))
+                    }));
                 }
             }
         }
@@ -1916,7 +1915,7 @@ impl Broker {
                     return Ok(json!({
                         "verdict": "invalid",
                         "detail": format!("invalid capability request: {detail}"),
-                    }))
+                    }));
                 }
             }
         }
@@ -2037,7 +2036,7 @@ impl Broker {
                     }
                 }
                 Planned::NoneAllowed(items) => {
-                    return Ok(Err(crate::device::DeviceError::NoneAllowed { items }))
+                    return Ok(Err(crate::device::DeviceError::NoneAllowed { items }));
                 }
                 _ => out.push(GatePick::None),
             }
