@@ -13,7 +13,7 @@ void main() {
       live(
         slots: [slot('c1', status: 'running', output: 'half')],
       ),
-      [],
+      asksOf(),
     );
     expect(rows, hasLength(2));
     expect(rows[1].item?.key, 'tool:c1');
@@ -31,7 +31,7 @@ void main() {
       live(
         slots: [slot('', status: 'running', output: 'half')],
       ),
-      [],
+      asksOf(),
     );
     expect(rows, hasLength(2));
     expect(rows[0].slot, isNull);
@@ -45,7 +45,7 @@ void main() {
       live(
         slots: [slot('c9', name: 'fetch', status: 'pending')],
       ),
-      [],
+      asksOf(),
     );
     expect(rows, hasLength(2));
     expect(rows[1].item, isNull);
@@ -63,7 +63,7 @@ void main() {
           slot('c2', taskId: 't2', status: 'sleeping'),
         ],
       ),
-      [approval, other],
+      asksOf(approvals: [approval, other]),
     );
     expect(rows, hasLength(2));
     expect([for (final a in rows[0].approvals) a.id], [approval.id]);
@@ -74,7 +74,7 @@ void main() {
       live(
         slots: [slot('c1', taskId: 't1', status: 'sleeping')],
       ),
-      [approval],
+      asksOf(approvals: [approval]),
     );
     expect([for (final a in parked.single.approvals) a.id], [approval.id]);
   });
@@ -101,7 +101,7 @@ void main() {
         ],
       ),
       // Task order across tasks; one task's cards keep the order they come in.
-      [other, stray, second, third, first, own],
+      asksOf(approvals: [other, stray, second, third, first, own]),
     );
     expect(rows, hasLength(2));
     expect(
@@ -120,7 +120,7 @@ void main() {
       live(
         slots: [slot('f1', taskId: '30', name: 'web_fetch')],
       ),
-      [card],
+      asksOf(approvals: [card]),
     );
     expect(rows, hasLength(2));
     expect(rows[1].slot?.status, 'running');
@@ -131,7 +131,7 @@ void main() {
     final rows = overlay(
       conversation([userItem('u1', 'hi')]),
       live(slots: [slot('c1')], streaming: 'Hel'),
-      [],
+      asksOf(),
     );
     expect(rows, hasLength(3));
     expect(rows.last.streaming, 'Hel');
@@ -145,7 +145,7 @@ void main() {
       live(
         slots: [slot('c1', taskId: 't1', status: 'running', output: 'old')],
       ),
-      [fsApproval(taskId: 't1')],
+      asksOf(approvals: [fsApproval(taskId: 't1')]),
     );
     expect(rows, hasLength(1));
     expect(rows.single.item?.text, 'final');

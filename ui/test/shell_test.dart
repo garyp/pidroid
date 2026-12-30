@@ -34,8 +34,7 @@ const tripAndGroceries = [
   ),
 ];
 
-UiInbox twoApprovals() => UiInbox(
-  questions: const [],
+UiInbox twoApprovals() => inboxOf(
   approvals: [
     for (final id in ['a1', 'a2'])
       UiApproval(
@@ -338,8 +337,7 @@ void main() {
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     await goTo(tester, 'Inbox');
     gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [fsApproval(conversationId: '5')],
         notices: const [],
         reviews: const [],

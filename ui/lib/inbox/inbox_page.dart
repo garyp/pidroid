@@ -17,7 +17,7 @@ import '../trusted/source_card.dart';
 import '../arrival_time.dart';
 
 /// The Inbox: every pending approval as its trusted card, newest first, then each waiting
-/// question as its conversation shows it, newest first, then each extension
+/// dialog as its conversation shows it, newest first, then each extension
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
 /// the notices. Each entry is headed by when it arrived ([ArrivalTime]), if recorded.
 class InboxPage extends StatefulWidget {
@@ -35,7 +35,7 @@ class InboxPage extends StatefulWidget {
   /// Shows conversation [id] in Chat.
   final void Function(String id) onOpenConversation;
 
-  /// Opens a link in a question's surface; with none, such a link does nothing.
+  /// Opens a link in a dialog's surface; with none, such a link does nothing.
   final OpenUrlCallback? openUrl;
 
   @override
@@ -77,86 +77,86 @@ class _InboxPageState extends State<InboxPage> {
     super.dispose();
   }
 
+  /// The card of [ask], by its kind, under the time it was asked.
+  Widget _ask(UiAsk ask) {
+    final gateway = widget.gateway;
+    final (key, card) = switch (ask) {
+      UiAsk(approval: final a?) => (
+        'approval:${a.id}',
+        ApprovalCard(
+          key: ValueKey(a.id),
+          approval: a,
+          host: widget.host,
+          conversationTitle: _titles?[a.conversationId],
+          // No row for a request with no conversation, or one the list lacks.
+          onOpenConversation: switch (a.conversationId) {
+            final id? when _titles?.containsKey(id) ?? true =>
+              () => widget.onOpenConversation(id),
+            _ => null,
+          },
+          onAnswer: (allow, scope, reach) => gateway.answerApproval(
+            a.id,
+            allow: allow,
+            scope: scope,
+            reach: reach,
+          ),
+          onPick: (scope, ids) =>
+              gateway.answerPickedApproval(a.id, scope: scope, ids: ids),
+        ),
+      ),
+      UiAsk(dialog: final d?, conversationId: final conversationId?) => (
+        'question:${d.runId}:${d.n}',
+        _Dialog(
+          input: d,
+          conversationId: conversationId,
+          gateway: gateway,
+          host: widget.host,
+          openUrl: widget.openUrl ?? (_) async {},
+          conversationTitle: _titles?[conversationId],
+          onOpenConversation: () => widget.onOpenConversation(conversationId),
+        ),
+      ),
+      UiAsk(review: final r?) => (
+        'review:${r.id}',
+        ReviewCard(
+          key: ValueKey(r.id),
+          review: r,
+          gateway: gateway,
+          host: widget.host,
+        ),
+      ),
+      _ => throw StateError('an ask of no kind: ${ask.id}'),
+    };
+    return Padding(
+      key: ValueKey(key),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: _Entry(atMs: ask.atMs, card: card),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final inbox = _inbox;
     if (_error case final error?) return _Centered(error);
     if (inbox == null) return const SizedBox.shrink();
-    if (inbox.approvals.isEmpty &&
-        inbox.questions.isEmpty &&
-        inbox.reviews.isEmpty &&
+    if (inbox.asks.isEmpty &&
         inbox.skills.isEmpty &&
         inbox.source == null &&
         inbox.notices.isEmpty) {
       return const _Centered('Nothing needs you.');
     }
     // Rust lists approvals oldest first; the Inbox shows the newest first.
-    final approvals = [...inbox.approvals]
-      ..sort((a, b) => b.createdMs.compareTo(a.createdMs));
+    final approvals = inbox.asks.where((a) => a.approval != null).toList()
+      ..sort((a, b) => b.approval!.createdMs.compareTo(a.approval!.createdMs));
     final gateway = widget.gateway;
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        for (final a in approvals)
-          Padding(
-            key: ValueKey('approval:${a.id}'),
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _Entry(
-              atMs: a.createdMs,
-              card: ApprovalCard(
-                key: ValueKey(a.id),
-                approval: a,
-                host: widget.host,
-                conversationTitle: _titles?[a.conversationId],
-                // No row for a request with no conversation, or one the list lacks.
-                onOpenConversation: switch (a.conversationId) {
-                  final id? when _titles?.containsKey(id) ?? true =>
-                    () => widget.onOpenConversation(id),
-                  _ => null,
-                },
-                onAnswer: (allow, scope, reach) => gateway.answerApproval(
-                  a.id,
-                  allow: allow,
-                  scope: scope,
-                  reach: reach,
-                ),
-                onPick: (scope, ids) =>
-                    gateway.answerPickedApproval(a.id, scope: scope, ids: ids),
-              ),
-            ),
-          ),
-        for (final q in inbox.questions)
-          Padding(
-            key: ValueKey('question:${q.input.runId}:${q.input.n}'),
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _Entry(
-              // A dialog stored by an earlier release records no time.
-              atMs: q.atMs == BigInt.zero ? null : q.atMs.toInt(),
-              card: _Question(
-                question: q,
-                gateway: gateway,
-                host: widget.host,
-                openUrl: widget.openUrl ?? (_) async {},
-                conversationTitle: _titles?[q.conversationId],
-                onOpenConversation: () =>
-                    widget.onOpenConversation(q.conversationId),
-              ),
-            ),
-          ),
-        for (final p in inbox.reviews)
-          Padding(
-            key: ValueKey('review:${p.id}'),
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _Entry(
-              atMs: p.createdMs,
-              card: ReviewCard(
-                key: ValueKey(p.id),
-                review: p,
-                gateway: gateway,
-                host: widget.host,
-              ),
-            ),
-          ),
+        for (final ask in [
+          ...approvals,
+          ...inbox.asks.where((a) => a.approval == null),
+        ])
+          _ask(ask),
         if (inbox.source case final s?)
           Padding(
             key: ValueKey('source:${s.id}'),
@@ -199,11 +199,12 @@ class _InboxPageState extends State<InboxPage> {
   }
 }
 
-/// A waiting question: its conversation, then the dialog as the conversation shows it, which
+/// A waiting dialog: its conversation, then the dialog as the conversation shows it, which
 /// is answered here the same way.
-class _Question extends StatelessWidget {
-  const _Question({
-    required this.question,
+class _Dialog extends StatelessWidget {
+  const _Dialog({
+    required this.input,
+    required this.conversationId,
     required this.gateway,
     required this.host,
     required this.openUrl,
@@ -211,7 +212,8 @@ class _Question extends StatelessWidget {
     required this.onOpenConversation,
   });
 
-  final UiQuestion question;
+  final UiCustomInput input;
+  final String conversationId;
   final Gateway gateway;
   final Host host;
   final OpenUrlCallback openUrl;
@@ -220,11 +222,7 @@ class _Question extends StatelessWidget {
 
   Future<void> _cancel(BuildContext context) async {
     try {
-      await gateway.answerCustomInput(
-        question.input.runId,
-        question.input.n,
-        null,
-      );
+      await gateway.answerCustomInput(input.runId, input.n, null);
     } on UiError catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context)
@@ -255,8 +253,8 @@ class _Question extends StatelessWidget {
           host: host,
           openUrl: openUrl,
           child: UiCustomInputView(
-            input: question.input,
-            conversationId: question.conversationId,
+            input: input,
+            conversationId: conversationId,
             onCancel: () => _cancel(context),
             // The dialog takes a share of this, as it does of the chat's height.
             room: MediaQuery.sizeOf(context).height,

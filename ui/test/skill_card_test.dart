@@ -10,6 +10,7 @@ import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
+import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 
 const _md =
@@ -198,8 +199,7 @@ void main() {
       InboxPage(gateway: gateway, host: FakeHost(), onOpenConversation: (_) {}),
     );
     gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [],
         reviews: const [],

@@ -8,6 +8,7 @@
 //! overwrites one.
 
 use crate::common;
+use crate::common::ByKind;
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -1048,7 +1049,7 @@ async fn release_2_3_0_fixture_opens_with_own_permissions() {
         ]
     );
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.approvals.is_empty(), "{:?}", inbox.approvals);
+    assert!(inbox.approvals().is_empty(), "{:?}", inbox.approvals());
     let secrets = app.secrets().await.unwrap();
     assert!(
         secrets.iter().any(|s| s.name == "github-token"),
@@ -1477,7 +1478,7 @@ async fn release_2_4_0_fixture_opens_with_its_permissions() {
         ]
     );
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.approvals.is_empty(), "{:?}", inbox.approvals);
+    assert!(inbox.approvals().is_empty(), "{:?}", inbox.approvals());
     let secrets = app.secrets().await.unwrap();
     assert!(
         secrets.iter().any(|s| s.name == "github-token"),
@@ -1580,10 +1581,10 @@ async fn opens_with_pending_update(fixture: &str, has_call: bool) {
     };
     assert_eq!(greeter().await.active.as_deref(), Some("1.0.0"));
     let mut inbox = app.watch_inbox();
-    let cards = within("card", inbox.wait_for(|i| !i.reviews.is_empty()))
+    let cards = within("card", inbox.wait_for(|i| !i.reviews().is_empty()))
         .await
         .unwrap()
-        .reviews
+        .reviews()
         .clone();
     let [card] = cards.as_slice() else {
         panic!("{cards:?}: {RECAPTURE}")
@@ -1606,7 +1607,7 @@ async fn opens_with_pending_update(fixture: &str, has_call: bool) {
     )
     .await
     .unwrap();
-    within("card gone", inbox.wait_for(|i| i.reviews.is_empty()))
+    within("card gone", inbox.wait_for(|i| i.reviews().is_empty()))
         .await
         .unwrap();
     let installed = greeter().await;
@@ -2128,7 +2129,7 @@ async fn capture_release_fixture() {
         .await
         .unwrap();
     let mut inbox = app.watch_inbox();
-    within("card", inbox.wait_for(|i| i.reviews.len() == 1))
+    within("card", inbox.wait_for(|i| i.reviews().len() == 1))
         .await
         .unwrap();
     assert!(app.watch_conversations().borrow().len() >= 2);

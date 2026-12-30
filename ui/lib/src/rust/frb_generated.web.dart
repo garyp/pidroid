@@ -118,6 +118,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiApproval dco_decode_box_autoadd_ui_approval(dynamic raw);
+
+  @protected
   UiApprovalAnswer dco_decode_box_autoadd_ui_approval_answer(dynamic raw);
 
   @protected
@@ -148,6 +151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
+
+  @protected
+  UiReview dco_decode_box_autoadd_ui_review(dynamic raw);
 
   @protected
   UiReviewAnswer dco_decode_box_autoadd_ui_review_answer(dynamic raw);
@@ -201,7 +207,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
-  List<UiApproval> dco_decode_list_ui_approval(dynamic raw);
+  List<UiAsk> dco_decode_list_ui_ask(dynamic raw);
 
   @protected
   List<UiAudit> dco_decode_list_ui_audit(dynamic raw);
@@ -294,13 +300,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiProviderCard> dco_decode_list_ui_provider_card(dynamic raw);
 
   @protected
-  List<UiQuestion> dco_decode_list_ui_question(dynamic raw);
-
-  @protected
   List<UiReturnedSend> dco_decode_list_ui_returned_send(dynamic raw);
-
-  @protected
-  List<UiReview> dco_decode_list_ui_review(dynamic raw);
 
   @protected
   List<UiReviewLine> dco_decode_list_ui_review_line(dynamic raw);
@@ -366,6 +366,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAgentChoice? dco_decode_opt_box_autoadd_ui_agent_choice(dynamic raw);
 
   @protected
+  UiApproval? dco_decode_opt_box_autoadd_ui_approval(dynamic raw);
+
+  @protected
   UiApprovalAnswer? dco_decode_opt_box_autoadd_ui_approval_answer(dynamic raw);
 
   @protected
@@ -382,6 +385,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPackageReview? dco_decode_opt_box_autoadd_ui_package_review(dynamic raw);
+
+  @protected
+  UiReview? dco_decode_opt_box_autoadd_ui_review(dynamic raw);
 
   @protected
   UiReviewAnswer? dco_decode_opt_box_autoadd_ui_review_answer(dynamic raw);
@@ -426,9 +432,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_u_32(dynamic raw);
 
   @protected
-  BigInt dco_decode_u_64(dynamic raw);
-
-  @protected
   int dco_decode_u_8(dynamic raw);
 
   @protected
@@ -448,6 +451,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiApprovalAnswer dco_decode_ui_approval_answer(dynamic raw);
+
+  @protected
+  UiAsk dco_decode_ui_ask(dynamic raw);
 
   @protected
   UiAudit dco_decode_ui_audit(dynamic raw);
@@ -628,9 +634,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProviderStatus dco_decode_ui_provider_status(dynamic raw);
-
-  @protected
-  UiQuestion dco_decode_ui_question(dynamic raw);
 
   @protected
   UiReach dco_decode_ui_reach(dynamic raw);
@@ -863,6 +866,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiApproval sse_decode_box_autoadd_ui_approval(SseDeserializer deserializer);
+
+  @protected
   UiApprovalAnswer sse_decode_box_autoadd_ui_approval_answer(
     SseDeserializer deserializer,
   );
@@ -907,6 +913,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiReview sse_decode_box_autoadd_ui_review(SseDeserializer deserializer);
 
   @protected
   UiReviewAnswer sse_decode_box_autoadd_ui_review_answer(
@@ -976,7 +985,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
-  List<UiApproval> sse_decode_list_ui_approval(SseDeserializer deserializer);
+  List<UiAsk> sse_decode_list_ui_ask(SseDeserializer deserializer);
 
   @protected
   List<UiAudit> sse_decode_list_ui_audit(SseDeserializer deserializer);
@@ -1095,15 +1104,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<UiQuestion> sse_decode_list_ui_question(SseDeserializer deserializer);
-
-  @protected
   List<UiReturnedSend> sse_decode_list_ui_returned_send(
     SseDeserializer deserializer,
   );
-
-  @protected
-  List<UiReview> sse_decode_list_ui_review(SseDeserializer deserializer);
 
   @protected
   List<UiReviewLine> sse_decode_list_ui_review_line(
@@ -1183,6 +1186,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiApproval? sse_decode_opt_box_autoadd_ui_approval(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiApprovalAnswer? sse_decode_opt_box_autoadd_ui_approval_answer(
     SseDeserializer deserializer,
   );
@@ -1209,6 +1217,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiPackageReview? sse_decode_opt_box_autoadd_ui_package_review(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiReview? sse_decode_opt_box_autoadd_ui_review(SseDeserializer deserializer);
 
   @protected
   UiReviewAnswer? sse_decode_opt_box_autoadd_ui_review_answer(
@@ -1273,9 +1284,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
-  BigInt sse_decode_u_64(SseDeserializer deserializer);
-
-  @protected
   int sse_decode_u_8(SseDeserializer deserializer);
 
   @protected
@@ -1297,6 +1305,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiApprovalAnswer sse_decode_ui_approval_answer(SseDeserializer deserializer);
+
+  @protected
+  UiAsk sse_decode_ui_ask(SseDeserializer deserializer);
 
   @protected
   UiAudit sse_decode_ui_audit(SseDeserializer deserializer);
@@ -1489,9 +1500,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProviderStatus sse_decode_ui_provider_status(SseDeserializer deserializer);
-
-  @protected
-  UiQuestion sse_decode_ui_question(SseDeserializer deserializer);
 
   @protected
   UiReach sse_decode_ui_reach(SseDeserializer deserializer);
@@ -1751,6 +1759,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_approval(
+    UiApproval self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_approval_answer(
     UiApprovalAnswer self,
     SseSerializer serializer,
@@ -1804,6 +1818,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_review(
+    UiReview self,
     SseSerializer serializer,
   );
 
@@ -1895,10 +1915,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_ui_approval(
-    List<UiApproval> self,
-    SseSerializer serializer,
-  );
+  void sse_encode_list_ui_ask(List<UiAsk> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_ui_audit(List<UiAudit> self, SseSerializer serializer);
@@ -2060,19 +2077,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_ui_question(
-    List<UiQuestion> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_ui_returned_send(
     List<UiReturnedSend> self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_list_ui_review(List<UiReview> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_ui_review_line(
@@ -2180,6 +2188,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_approval(
+    UiApproval? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_approval_answer(
     UiApprovalAnswer? self,
     SseSerializer serializer,
@@ -2212,6 +2226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ui_package_review(
     UiPackageReview? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_review(
+    UiReview? self,
     SseSerializer serializer,
   );
 
@@ -2294,9 +2314,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
-  void sse_encode_u_64(BigInt self, SseSerializer serializer);
-
-  @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
 
   @protected
@@ -2322,6 +2339,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiApprovalAnswer self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_ask(UiAsk self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_audit(UiAudit self, SseSerializer serializer);
@@ -2568,9 +2588,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiProviderStatus self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_ui_question(UiQuestion self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_reach(UiReach self, SseSerializer serializer);

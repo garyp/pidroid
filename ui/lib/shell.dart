@@ -1288,7 +1288,10 @@ class _LinkApprovalState extends State<_LinkApproval> {
   void initState() {
     super.initState();
     _sub = widget.gateway.inbox().listen((inbox) {
-      final found = inbox.approvals.where((a) => a.id == widget.id).firstOrNull;
+      final found = inbox.asks
+          .map((ask) => ask.approval)
+          .where((a) => a?.id == widget.id)
+          .firstOrNull;
       if (found == null) {
         if (_approval != null) _close();
         return;

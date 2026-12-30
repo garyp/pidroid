@@ -7,6 +7,7 @@
 
 use crate::common;
 use crate::common::review::{answer, proposals, Proposal};
+use crate::common::ByKind;
 
 use common::{as_2_5_0, script, within};
 
@@ -449,7 +450,7 @@ async fn authoring_loop_draft_to_enabled() {
     assert_eq!(last_result(&app).await, PROPOSED);
     assert_passed(&card.tests, 1);
     within("answer", answer(&app, card.id, true)).await.unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     assert_eq!(greet(&app).await, "Hello, Ada!");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("vfs/workspace/hello.txt")).unwrap(),
@@ -462,7 +463,7 @@ async fn authoring_loop_draft_to_enabled() {
 /// Asserts that no card and no staging directory exist.
 fn assert_nothing_staged(app: &App, dir: &Path) {
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.reviews.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews().is_empty(), "{inbox:?}");
     assert_eq!(
         std::fs::read_dir(dir.join("ext-staging"))
             .map(|d| d.count())
@@ -609,7 +610,7 @@ async fn install_uses_the_snapshot_not_the_draft() {
     within("answer", answer(&app, card.id.clone(), true))
         .await
         .unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     assert_eq!(greet(&app).await, "Hello, Ada!");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("vfs/extensions/greeter/1.0.0/index.ts")).unwrap(),
@@ -631,7 +632,7 @@ async fn update_shows_capability_and_source_diff() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     within("answer", answer(&app, card.id, true)).await.unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     write_draft(dir.path(), "1.0.1", "Hi", "", &[NET]);
     let card = propose(&app).await;
     assert_eq!(card.version, "1.0.1");
@@ -780,7 +781,7 @@ async fn rollback_and_disable() {
         );
         let card = propose(&app).await;
         within("answer", answer(&app, card.id, true)).await.unwrap();
-        inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+        inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     }
     assert_eq!(greet(&app).await, "Hi, Ada!");
     within(
@@ -932,8 +933,8 @@ async fn a_long_diff_is_previewed_on_the_card_and_read_whole_in_chunks() {
     })
     .await
     .unwrap();
-    let inbox = inbox_until(&app, "the approval", |i| i.approvals.len() == 1).await;
-    assert_eq!(inbox.reviews.len(), 1);
+    let inbox = inbox_until(&app, "the approval", |i| i.approvals().len() == 1).await;
+    assert_eq!(inbox.reviews().len(), 1);
     let after = app
         .with_agent(async |a| a.extensions().debug_proposal_reads())
         .await
@@ -1068,7 +1069,7 @@ async fn the_inbox_does_not_wait_for_a_card_to_be_compared_again() {
     })
     .await
     .unwrap();
-    inbox_until(&app, "the approval", |i| i.approvals.len() == 1).await;
+    inbox_until(&app, "the approval", |i| i.approvals().len() == 1).await;
 
     // Answering the card as it was compares it again itself, holding nothing either.
     let answering = tokio::spawn({
@@ -1152,8 +1153,8 @@ async fn a_start_removes_spools_and_rebuilds_a_card_without_a_diff_digest() {
          '$.diff_digest', '$.diff_unreadable'), '$.diff', '+old', '$.diff_truncated', 0);",
     );
     let app = running(dir.path(), &server).await;
-    let inbox = inbox_until(&app, "the rebuilt card", |i| i.reviews.len() == 1).await;
-    let ui = &inbox.reviews[0];
+    let inbox = inbox_until(&app, "the rebuilt card", |i| i.reviews().len() == 1).await;
+    let ui = &inbox.reviews()[0];
     assert_eq!(ui.diff_digest, card.ui.diff_digest);
     assert_eq!(ui.preview, card.ui.preview);
     assert_eq!(
@@ -1200,7 +1201,7 @@ async fn reject_removes_the_card() {
     within("answer", answer(&app, card.id.clone(), false))
         .await
         .unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
     assert!(app.extensions().await.unwrap().is_empty());
     let rejected: Vec<_> = app
@@ -1262,7 +1263,7 @@ async fn propose_refuses_bad_drafts() {
     );
 
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.reviews.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews().is_empty(), "{inbox:?}");
     assert_eq!(
         std::fs::read_dir(dir.path().join("ext-staging"))
             .map(|d| d.count())
@@ -1300,7 +1301,7 @@ async fn revoked_read_blocks_proposals() {
     let result = last_result(&app).await;
     assert!(result.contains("CapabilityDenied"), "{result}");
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.reviews.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews().is_empty(), "{inbox:?}");
     assert!(
         !dir.path().join("ext-staging").exists()
             || std::fs::read_dir(dir.path().join("ext-staging"))
@@ -1333,7 +1334,7 @@ async fn bad_tool_view_is_a_tool_error() {
         "{result}"
     );
     let inbox = app.watch_inbox().borrow().clone();
-    assert!(inbox.reviews.is_empty(), "{inbox:?}");
+    assert!(inbox.reviews().is_empty(), "{inbox:?}");
 }
 
 /// When the active version's files no longer match what was installed there is no diff base:
@@ -1346,7 +1347,7 @@ async fn previous_unreadable_shows_every_file_as_new() {
     let app = running(dir.path(), &server).await;
     let card = propose(&app).await;
     within("answer", answer(&app, card.id, true)).await.unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     let installed = dir.path().join("vfs/extensions/greeter/1.0.0/index.ts");
     let mut src = std::fs::read_to_string(&installed).unwrap();
     src.push_str("\n// changed after install\n");
@@ -1629,7 +1630,7 @@ async fn shipped_example_installs_and_shares() {
     within("answer", answer(&app, card.id.clone(), true))
         .await
         .unwrap();
-    inbox_until(&app, "the card gone", |i| i.reviews.is_empty()).await;
+    inbox_until(&app, "the card gone", |i| i.reviews().is_empty()).await;
     assert_eq!(
         app.extensions().await.unwrap()[0].active.as_deref(),
         Some("1.0.0")
@@ -1816,7 +1817,7 @@ async fn newer_proposal_replaces_the_waiting_one() {
         .await
         .unwrap();
     inbox_until(&app, "the newer card", |i| {
-        i.reviews.len() == 1 && i.reviews[0].id != first.id
+        i.reviews().len() == 1 && i.reviews()[0].id != first.id
     })
     .await;
     let second = proposals(&app, 1).await.remove(0);
@@ -1919,7 +1920,7 @@ async fn turning_the_extension_off_keeps_the_card() {
         .unwrap();
     // Built again: with the extension off, turning it on grants all of it.
     inbox_until(&app, "the rebuilt card", |i| {
-        i.reviews.len() == 1 && i.reviews[0].sections[0].key == "off"
+        i.reviews().len() == 1 && i.reviews()[0].sections[0].key == "off"
     })
     .await;
     let rebuilt = proposals(&app, 1).await.remove(0);
@@ -1981,7 +1982,9 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     policy_sql(dir.path(), "UPDATE asks SET state = 'answered';");
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "back to waiting", |i| {
-        i.reviews.iter().any(|r| !r.applying && r.reason.is_some())
+        i.reviews()
+            .iter()
+            .any(|r| !r.applying && r.reason.is_some())
     })
     .await;
     let card = proposals(&app, 1).await.remove(0);
@@ -2007,7 +2010,7 @@ async fn a_review_left_applying_is_settled_at_the_next_start() {
     saved.restore_applying();
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "waiting again", |i| {
-        i.reviews.iter().any(|r| !r.applying)
+        i.reviews().iter().any(|r| !r.applying)
     })
     .await;
     until("the inactive version removed", || {
@@ -2162,7 +2165,7 @@ async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
     );
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "the blocked card", |i| {
-        i.reviews.iter().any(|r| r.blocked)
+        i.reviews().iter().any(|r| r.blocked)
     })
     .await;
     let blocked = proposals(&app, 1).await.remove(0);
@@ -2186,7 +2189,7 @@ async fn a_2_5_0_proposal_that_fails_now_is_blocked() {
     within("shutdown", app.shutdown()).await.unwrap();
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "the card again", |i| {
-        i.reviews.iter().any(|r| r.blocked)
+        i.reviews().iter().any(|r| r.blocked)
     })
     .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2295,7 +2298,7 @@ async fn a_blocked_update_of_an_off_extension_only_says_it_is_off() {
     );
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "the blocked card", |i| {
-        i.reviews.iter().any(|r| r.blocked)
+        i.reviews().iter().any(|r| r.blocked)
     })
     .await;
     let card = proposals(&app, 1).await.remove(0);
@@ -2325,7 +2328,7 @@ async fn a_blocked_update_says_it_is_one() {
     );
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     inbox_until(&app, "the blocked card", |i| {
-        i.reviews.iter().any(|r| r.blocked)
+        i.reviews().iter().any(|r| r.blocked)
     })
     .await;
     until("told", || {

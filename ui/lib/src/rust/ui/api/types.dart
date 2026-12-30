@@ -359,6 +359,54 @@ class UiApprovalAnswer {
           picked == other.picked;
 }
 
+/// Something that waits for the user. Exactly one of the last three is set.
+class UiAsk {
+  /// The ask's id, which [`crate::ui::api::answer_ask`] takes.
+  final String id;
+
+  /// The conversation it belongs to; `None` when there is none the user can open.
+  final String? conversationId;
+
+  /// When it was first asked, in milliseconds since the Unix epoch; `None` for a dialog stored
+  /// by a release that kept no time.
+  final PlatformInt64? atMs;
+  final UiApproval? approval;
+
+  /// The dialog its conversation shows now.
+  final UiCustomInput? dialog;
+  final UiReview? review;
+
+  const UiAsk({
+    required this.id,
+    this.conversationId,
+    this.atMs,
+    this.approval,
+    this.dialog,
+    this.review,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      conversationId.hashCode ^
+      atMs.hashCode ^
+      approval.hashCode ^
+      dialog.hashCode ^
+      review.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiAsk &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          conversationId == other.conversationId &&
+          atMs == other.atMs &&
+          approval == other.approval &&
+          dialog == other.dialog &&
+          review == other.review;
+}
+
 /// One audit row, for Settings → Activity.
 class UiAudit {
   final PlatformInt64 id;
@@ -828,12 +876,11 @@ class UiCustomInput {
   final String ext;
 
   /// Who the header says asks: `<ext> extension` for a command's or tap's dialog; for a
-  /// tool's question `Assistant` (a built-in's) or `Assistant (<ext> extension)` (an installed
+  /// tool's dialog `Assistant` (a built-in's) or `Assistant (<ext> extension)` (an installed
   /// extension's).
   final String asker;
 
-  /// Whether a tool call asks (a question) and not an extension run (a dialog): Back leaves a
-  /// question waiting.
+  /// Whether a tool call asks and not an extension run: Back leaves a tool's dialog waiting.
   final bool fromTool;
 
   /// The dialog's number in the run (1 for its first).
@@ -1695,18 +1742,13 @@ class UiImportResult {
           error == other.error;
 }
 
-/// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first), reviews (oldest first) and
-/// skill proposals (oldest first).
+/// The Inbox: what waits for an answer, notices (every kind but `CapabilityRequired` first, then
+/// newest first) and skill proposals (oldest first).
 class UiInbox {
-  final List<UiApproval> approvals;
+  /// Pending approvals (oldest first), then the dialog each conversation shows (at most one
+  /// each, newest first), then the reviews waiting or being applied (oldest first).
+  final List<UiAsk> asks;
   final List<UiNotice> notices;
-
-  /// At most one per conversation, newest first.
-  final List<UiQuestion> questions;
-
-  /// The proposals waiting for the user (or being applied), oldest first.
-  final List<UiReview> reviews;
   final List<UiSkillProposal> skills;
 
   /// The source change the user is asked to approve: at most one, a newer proposal
@@ -1714,10 +1756,8 @@ class UiInbox {
   final UiSourceProposal? source;
 
   const UiInbox({
-    required this.approvals,
+    required this.asks,
     required this.notices,
-    required this.questions,
-    required this.reviews,
     required this.skills,
     this.source,
   });
@@ -1727,22 +1767,15 @@ class UiInbox {
 
   @override
   int get hashCode =>
-      approvals.hashCode ^
-      notices.hashCode ^
-      questions.hashCode ^
-      reviews.hashCode ^
-      skills.hashCode ^
-      source.hashCode;
+      asks.hashCode ^ notices.hashCode ^ skills.hashCode ^ source.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is UiInbox &&
           runtimeType == other.runtimeType &&
-          approvals == other.approvals &&
+          asks == other.asks &&
           notices == other.notices &&
-          questions == other.questions &&
-          reviews == other.reviews &&
           skills == other.skills &&
           source == other.source;
 }
@@ -3001,34 +3034,6 @@ enum UiProviderStatus {
   extensionOff,
 }
 
-/// A dialog waiting for the user, as the Inbox lists it and Android notifies it: the one its
-/// conversation shows now.
-class UiQuestion {
-  final String conversationId;
-
-  /// When it was first shown, in milliseconds since the Unix epoch.
-  final BigInt atMs;
-  final UiCustomInput input;
-
-  const UiQuestion({
-    required this.conversationId,
-    required this.atMs,
-    required this.input,
-  });
-
-  @override
-  int get hashCode => conversationId.hashCode ^ atMs.hashCode ^ input.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiQuestion &&
-          runtimeType == other.runtimeType &&
-          conversationId == other.conversationId &&
-          atMs == other.atMs &&
-          input == other.input;
-}
-
 /// What an answer on an approval card covers.
 enum UiReach {
   /// The request itself ("Allow", "Allow once", "Allow page").
@@ -4098,7 +4103,7 @@ class UiSlots {
   /// run row ([`UiRunRow`]) whose task is among them is still running.
   final List<String> liveRuns;
 
-  /// The task ids of the conversation's tool calls with a question waiting, the one shown
+  /// The task ids of the conversation's tool calls with a dialog waiting, the one shown
   /// ([`UiSlots::custom_input`]) and those queued behind it, oldest first.
   final List<String> askingTasks;
 

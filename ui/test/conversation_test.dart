@@ -45,8 +45,7 @@ Future<void> pumpChat(
   gateway.conversationController.add(conv);
   gateway.liveController.add(state ?? live());
   gateway.inboxController.add(
-    UiInbox(
-      questions: const [],
+    inboxOf(
       approvals: approvals,
       notices: [],
       reviews: const [],
@@ -274,8 +273,7 @@ void main() {
       ]),
     );
     void push(List<UiReview> proposals) => gateway.inboxController.add(
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [],
         reviews: proposals,
@@ -317,8 +315,7 @@ void main() {
     );
     Future<void> push(String callId) async {
       gateway.inboxController.add(
-        UiInbox(
-          questions: const [],
+        inboxOf(
           approvals: const [],
           notices: const [],
           reviews: [updateProposal(conversationId: '1', callId: callId)],

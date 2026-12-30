@@ -101,8 +101,7 @@ UiConversationMeta titled(String id, String title) => UiConversationMeta(
   waiting: false,
 );
 
-UiInbox inboxWith(UiApproval approval) => UiInbox(
-  questions: const [],
+UiInbox inboxWith(UiApproval approval) => inboxOf(
   approvals: [approval],
   notices: const [],
   reviews: const [],
@@ -111,10 +110,9 @@ UiInbox inboxWith(UiApproval approval) => UiInbox(
 
 final conversationRow = find.byKey(const ValueKey('approval-conversation'));
 
-UiQuestion colourQuestion() => UiQuestion(
-  conversationId: '5',
-  atMs: BigInt.from(1764200000000),
-  input: const UiCustomInput(
+UiAsk colourQuestion() => dialogAsk(
+  '5',
+  const UiCustomInput(
     runId: '7',
     ext: 'ask-user',
     asker: 'Assistant',
@@ -125,16 +123,17 @@ UiQuestion colourQuestion() => UiQuestion(
     componentsJson: '[{"id":"root","component":"Text","text":"Which colour?"}]',
     dataJson: '{}',
   ),
+  atMs: 1764200000000,
 );
 
 void main() {
   testWidgets('question_is_shown_and_answerable_in_the_inbox', (tester) async {
     final gateway = FakeGateway();
     final opened = <String>[];
-    final inbox = UiInbox(
+    final inbox = inboxOf(
       approvals: const [],
       notices: const [],
-      questions: [colourQuestion()],
+      dialogs: [colourQuestion()],
       reviews: const [],
       skills: const [],
     );
@@ -149,6 +148,34 @@ void main() {
     await tester.tap(find.byTooltip('Cancel'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('answerCustomInput(7, 1, null)'));
+  });
+
+  testWidgets('every_kind_of_ask_has_its_card_in_order', (tester) async {
+    tester.view.physicalSize = const Size(800, 6000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    // Rust lists approvals oldest first.
+    final inbox = inboxOf(
+      approvals: [
+        fsApproval(id: 'apr_old', createdMs: 1000),
+        fsApproval(id: 'apr_new', createdMs: 2000),
+      ],
+      dialogs: [colourQuestion()],
+      reviews: [updateProposal(createdMs: 3000)],
+    );
+    expect(inboxWaiting(inbox), 4);
+    await pumpInbox(tester, gateway, inbox);
+    final keys = [
+      'approval:apr_new',
+      'approval:apr_old',
+      'question:7:1',
+      'review:${inbox.asks.last.id}',
+    ];
+    final tops = [
+      for (final k in keys) tester.getTopLeft(find.byKey(ValueKey(k))).dy,
+    ];
+    expect(tops, [...tops]..sort());
   });
 
   testWidgets('card_names_its_conversation', (tester) async {
@@ -308,8 +335,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [older, newer],
         notices: [_cap, _required],
         reviews: const [],
@@ -345,8 +371,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [netApproval()],
         notices: const [],
         reviews: const [],
@@ -368,8 +393,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
+      inboxOf(
         approvals: [],
         notices: [_required, _cap],
         reviews: [],
@@ -412,8 +436,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
+      inboxOf(
         approvals: [],
         notices: [_runFailed, _cap],
         reviews: [],
@@ -478,8 +501,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
+      inboxOf(
         approvals: [],
         notices: [
           UiNotice(
@@ -517,8 +539,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [
           UiNotice(
@@ -559,13 +580,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
-        approvals: [],
-        notices: [_required],
-        reviews: [],
-        skills: [],
-      ),
+      inboxOf(approvals: [], notices: [_required], reviews: [], skills: []),
     );
     await tester.tap(find.text('Always allow'));
     await tester.tap(find.text('Always allow'));
@@ -588,8 +603,7 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: [fsApproval()],
         notices: const [_required],
         reviews: const [],
@@ -609,8 +623,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [_cap],
         reviews: [updateProposal()],
@@ -639,8 +652,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(
-        questions: const [],
+      inboxOf(
         approvals: const [],
         notices: const [],
         reviews: const [],
@@ -662,8 +674,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
+      inboxOf(
         approvals: [],
         notices: [_faulted, _cap],
         reviews: [],
@@ -698,8 +709,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(
-        questions: [],
+      inboxOf(
         approvals: [],
         notices: [_turnedOff, _cap],
         reviews: [],
@@ -723,13 +733,7 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      const UiInbox(
-        questions: [],
-        approvals: [],
-        notices: [],
-        reviews: [],
-        skills: [],
-      ),
+      inboxOf(approvals: [], notices: [], reviews: [], skills: []),
     );
     expect(find.text('Nothing needs you.'), findsOneWidget);
   });

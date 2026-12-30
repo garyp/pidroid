@@ -41,7 +41,10 @@ List<FeedPart> groups(
   List<UiReview> proposals = const [],
 }) {
   final l = state ?? live();
-  return groupSteps(overlay(conv, l, approvals, proposals), busy: l.busy);
+  return groupSteps(
+    overlay(conv, l, asksOf(approvals: approvals, reviews: proposals)),
+    busy: l.busy,
+  );
 }
 
 StepGroup only(List<FeedPart> parts) => parts.whereType<StepGroup>().single;

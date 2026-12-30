@@ -7,6 +7,7 @@
 //! each with a row in its conversation that holds its approval cards.
 
 use crate::common;
+use crate::common::ByKind;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use pidroid_core::ui::api::types::{UiCommand, UiCustomInput, UiItemKind, UiRunRo
 use pidroid_core::ui::api::types::{UiConversationMeta, UiRendererMessage, UiSlots};
 use pidroid_core::ui::Answer;
 use pidroid_core::ui_runs::{
-    read_custom_input, read_live_runs, read_questions, RunRecord, UiRunNotice, ROUTE_TTL_MS,
+    read_custom_input, read_dialogs, read_live_runs, RunRecord, UiRunNotice, ROUTE_TTL_MS,
 };
 use pidroid_core::ui_slots::{read_slots, SlotEntry, SlotName, SlotSurfaceIn};
 use pidroid_core::waker::RecordingPlatform;
@@ -786,7 +787,7 @@ async fn refused_answer_keeps_dialog_in_every_push() {
     assert!(shown_first.custom_input.is_some());
     // The Inbox shows the dialog too: every value it takes is collected.
     let mut inbox = app.watch_inbox();
-    within("the question", inbox.wait_for(|i| !i.questions.is_empty()))
+    within("the dialog", inbox.wait_for(|i| !i.dialogs().is_empty()))
         .await
         .unwrap();
     let (inbox_tx, mut inboxes) = tokio::sync::mpsc::unbounded_channel();
@@ -810,7 +811,7 @@ async fn refused_answer_keeps_dialog_in_every_push() {
         assert!(push.custom_input.is_some(), "a push without the dialog");
     }
     while let Ok(value) = inboxes.try_recv() {
-        assert!(!value.questions.is_empty(), "an Inbox without the dialog");
+        assert!(!value.dialogs().is_empty(), "an Inbox without the dialog");
     }
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -835,7 +836,7 @@ async fn second_dialog_queues() {
     .await;
     // The first still shows.
     assert_eq!(shown(dir.path()).unwrap().run_id, a.run_id);
-    // Only a tool call's question is reported as asking.
+    // Only a tool call's dialog is reported as asking.
     assert!(ui_slots(&app).await.asking_tasks.is_empty());
     // Only the dialog shown can be answered.
     let b_id = {
@@ -849,7 +850,7 @@ async fn second_dialog_queues() {
     };
     let early = app.answer_custom_input(&b_id, 1, None).await.unwrap_err();
     assert!(early.to_string().contains("not showing"), "{early}");
-    // A cancel of the first: its run asks its second question, behind the other run's first.
+    // A cancel of the first: its run asks its second dialog, behind the other run's first.
     within("cancel", app.answer_custom_input(&a.run_id, 1, None))
         .await
         .unwrap();
@@ -1653,7 +1654,7 @@ async fn asking_server() -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![script(&call), script(HELLO)])]).await
 }
 
-/// Asks, and returns the question once it shows with the turn parked on it.
+/// Asks, and returns the dialog once it shows with the turn parked on it.
 async fn asked(dir: &Path, app: &App) -> UiCustomInput {
     let out = within("submit", app.submit("pick a colour", "r1"))
         .await
@@ -1677,39 +1678,39 @@ fn choose(index: u32) -> Option<Value> {
     Some(json!({"name": "choose", "context": {"index": index}}))
 }
 
-/// The question waits across a restart of the whole app, and its answer reaches the model.
+/// The dialog waits across a restart of the whole app, and its answer reaches the model.
 #[tokio::test]
 async fn ask_user_is_answered_after_a_restart() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
-    assert_eq!(question.ext, "ask-user");
-    assert_eq!(question.asker, "Assistant");
-    assert!(question.from_tool);
-    let listed = read_questions(&policy_db(dir.path())).unwrap();
+    let dialog = asked(dir.path(), &app).await;
+    assert_eq!(dialog.ext, "ask-user");
+    assert_eq!(dialog.asker, "Assistant");
+    assert!(dialog.from_tool);
+    let listed = read_dialogs(&policy_db(dir.path())).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].conversation_id, FIRST);
-    assert_eq!(listed[0].input, question);
-    assert!(listed[0].at_ms > 0);
+    assert_eq!(listed[0].conversation_id.as_deref(), Some(FIRST));
+    assert_eq!(listed[0].dialog.as_ref(), Some(&dialog));
+    assert!(listed[0].at_ms > Some(0));
     within("the Inbox", async {
         let mut inbox = app.watch_inbox();
-        while inbox.borrow_and_update().questions != listed {
+        while inbox.borrow_and_update().dialogs() != listed {
             inbox.changed().await.unwrap();
         }
     })
     .await;
     assert!(
-        question.components_json.contains("Which colour?"),
-        "{question:?}"
+        dialog.components_json.contains("Which colour?"),
+        "{dialog:?}"
     );
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
     let app = running(dir.path(), &server).await;
-    assert_eq!(shows(dir.path(), 1).await, question);
+    assert_eq!(shows(dir.path(), 1).await, dialog);
     within(
         "answer",
-        app.answer_custom_input(&question.run_id, 1, choose(1)),
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
     )
     .await
     .unwrap();
@@ -1736,13 +1737,10 @@ async fn ask_user_takes_typed_text_and_a_cancel() {
         let server = asking_server().await;
         let dir = tempfile::tempdir().unwrap();
         let app = running(dir.path(), &server).await;
-        let question = asked(dir.path(), &app).await;
-        within(
-            "answer",
-            app.answer_custom_input(&question.run_id, 1, answer),
-        )
-        .await
-        .unwrap();
+        let dialog = asked(dir.path(), &app).await;
+        within("answer", app.answer_custom_input(&dialog.run_id, 1, answer))
+            .await
+            .unwrap();
         let got = told(&server).await;
         assert!(got.contains(told_text), "{got}");
         within("shutdown", app.shutdown()).await.unwrap();
@@ -1750,25 +1748,23 @@ async fn ask_user_takes_typed_text_and_a_cancel() {
 }
 
 #[tokio::test]
-async fn stop_drops_a_question() {
+async fn stop_drops_a_dialog() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
+    let dialog = asked(dir.path(), &app).await;
     within("stop", app.stop_turn(FIRST)).await.unwrap();
     assert_eq!(shown(dir.path()), None);
     assert_eq!(runs(dir.path()), 0);
-    let late = app
-        .answer_custom_input(&question.run_id, 1, choose(0))
-        .await;
+    let late = app.answer_custom_input(&dialog.run_id, 1, choose(0)).await;
     assert!(late.is_err(), "{late:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A question whose stored dialog was lost while the app was closed (a restore drops it) can no
+/// A dialog whose stored dialog was lost while the app was closed (a restore drops it) can no
 /// longer be answered: the call is told the user dismissed it, rather than wait for ever.
 #[tokio::test]
-async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
+async fn a_dialog_with_no_stored_dialog_is_dismissed_at_start() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
@@ -1785,7 +1781,7 @@ async fn a_question_with_no_stored_dialog_is_dismissed_at_start() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Extension `quiz`, whose `quiz` tool asks one question as an installed extension's tool does,
+/// Extension `quiz`, whose `quiz` tool asks one dialog as an installed extension's tool does,
 /// and reports which button was tapped.
 fn quiz() -> pidroid_core::ext::Snapshot {
     let mut snap = inline(
@@ -1835,17 +1831,17 @@ async fn calling(calls: &[(&str, Value)]) -> ScriptedServer {
 
 /// An installed extension's tool asks through the assistant, and the header names the extension.
 #[tokio::test]
-async fn an_installed_extension_s_question_names_it() {
+async fn an_installed_extension_s_dialog_names_it() {
     let server = calling(&[("quiz", json!({}))]).await;
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[quiz()]);
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
-    assert_eq!(question.ext, "quiz");
-    assert_eq!(question.asker, "Assistant (quiz extension)");
+    let dialog = asked(dir.path(), &app).await;
+    assert_eq!(dialog.ext, "quiz");
+    assert_eq!(dialog.asker, "Assistant (quiz extension)");
     within(
         "answer",
-        app.answer_custom_input(&question.run_id, 1, choose(1)),
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
     )
     .await
     .unwrap();
@@ -1853,10 +1849,10 @@ async fn an_installed_extension_s_question_names_it() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Turning an extension off, or making another version active, while its question waits
-/// cancels the question, and the model is told there was no answer.
+/// Turning an extension off, or making another version active, while its dialog waits
+/// cancels the dialog, and the model is told there was no answer.
 #[tokio::test]
-async fn turning_off_or_updating_an_extension_cancels_its_question() {
+async fn turning_off_or_updating_an_extension_cancels_its_dialog() {
     for update in [false, true] {
         let server = calling(&[("quiz", json!({}))]).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1884,14 +1880,14 @@ async fn turning_off_or_updating_an_extension_cancels_its_question() {
 }
 
 /// After an app update an installed extension loads only once its tests pass again. An answer
-/// given before that is refused and the question stays, so it is not lost.
+/// given before that is refused and the dialog stays, so it is not lost.
 #[tokio::test]
 async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     let server = calling(&[("quiz", json!({}))]).await;
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[quiz()]);
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
+    let dialog = asked(dir.path(), &app).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
 
@@ -1902,26 +1898,23 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     cfg.debug_ext_tests_hold = Some(gate.clone());
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    // The user is looking at the question, so the agent stays open.
+    // The user is looking at the dialog, so the agent stays open.
     app.set_ui_visible(true);
     within("the held re-test", gate.reached.notified()).await;
 
     let early = app
-        .answer_custom_input(&question.run_id, 1, choose(1))
+        .answer_custom_input(&dialog.run_id, 1, choose(1))
         .await
         .unwrap_err();
     assert_eq!(
         early.to_string(),
         "quiz isn't loaded yet. Try again in a moment."
     );
-    assert_eq!(shown(dir.path()), Some(question.clone()));
+    assert_eq!(shown(dir.path()), Some(dialog.clone()));
 
     gate.release.notify_one();
     within("the re-test", async {
-        while let Err(e) = app
-            .answer_custom_input(&question.run_id, 1, choose(1))
-            .await
-        {
+        while let Err(e) = app.answer_custom_input(&dialog.run_id, 1, choose(1)).await {
             assert!(e.to_string().contains("loaded yet"), "{e}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1931,7 +1924,7 @@ async fn an_answer_before_the_extension_has_loaded_is_refused_and_kept() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Stores `answer` to the question shown as a process that died before it told the runtime leaves it (no agent
+/// Stores `answer` to the dialog shown as a process that died before it told the runtime leaves it (no agent
 /// running).
 fn answer_stored(dir: &Path, answer: &Value) {
     let c = rusqlite::Connection::open(policy_db(dir)).unwrap();
@@ -1960,7 +1953,7 @@ async fn no_asks(dir: &Path) {
     .await;
 }
 
-/// An answer the last process stored and did not deliver reaches the run at the next start, once; the question does
+/// An answer the last process stored and did not deliver reaches the run at the next start, once; the dialog does
 /// not show again.
 #[tokio::test]
 async fn a_stored_answer_is_delivered_at_the_next_start() {
@@ -2058,7 +2051,7 @@ async fn a_stored_answer_waits_for_its_extension() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A stored answer to a question whose extension was turned off meanwhile is not given to anything: the call is told
+/// A stored answer to a dialog whose extension was turned off meanwhile is not given to anything: the call is told
 /// there was none.
 #[tokio::test]
 async fn a_stored_answer_to_a_turned_off_extension_is_lost() {
@@ -2081,17 +2074,17 @@ async fn a_stored_answer_to_a_turned_off_extension_is_lost() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A runtime that refuses an answer did not store it: the user sees the error, and the question waits again.
+/// A runtime that refuses an answer did not store it: the user sees the error, and the dialog waits again.
 #[tokio::test]
-async fn an_answer_the_runtime_refuses_leaves_the_question_waiting() {
+async fn an_answer_the_runtime_refuses_leaves_the_dialog_waiting() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
+    let dialog = asked(dir.path(), &app).await;
     let refused = within(
         "the refused answer",
         app.with_agent(async |a| {
-            a.answer_custom_input(&question.run_id, 1, Some(&json!({"context": {}})))
+            a.answer_custom_input(&dialog.run_id, 1, Some(&json!({"context": {}})))
                 .await
                 .map_err(|e| e.to_string())
         }),
@@ -2104,10 +2097,10 @@ async fn an_answer_the_runtime_refuses_leaves_the_question_waiting() {
             .is_err_and(|e| e.contains("an answer is an action with a name")),
         "{refused:?}"
     );
-    assert_eq!(shown(dir.path()), Some(question.clone()));
+    assert_eq!(shown(dir.path()), Some(dialog.clone()));
     within(
         "answer",
-        app.answer_custom_input(&question.run_id, 1, choose(1)),
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
     )
     .await
     .unwrap();
@@ -2115,14 +2108,14 @@ async fn an_answer_the_runtime_refuses_leaves_the_question_waiting() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// An ask is named by its kind and id: an answer of another kind to a question's id answers nothing.
+/// An ask is named by its kind and id: an answer of another kind to a dialog's id answers nothing.
 #[tokio::test]
 async fn an_answer_of_another_kind_is_refused() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
-    let id = format!("{}:1", question.run_id);
+    let dialog = asked(dir.path(), &app).await;
+    let id = format!("{}:1", dialog.run_id);
     for answer in [
         Answer::Approval(ApprovalAnswer::Allow(GrantScope::Always)),
         Answer::Picked {
@@ -2137,27 +2130,27 @@ async fn an_answer_of_another_kind_is_refused() {
         let refused = within("the answer", app.answer_ask(&id, answer.clone())).await;
         assert!(refused.is_err(), "{answer:?}");
     }
-    assert_eq!(shown(dir.path()), Some(question));
+    assert_eq!(shown(dir.path()), Some(dialog));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A question 2.5.0 left waiting shows after the update and takes its answer.
+/// A dialog 2.5.0 left waiting shows after the update and takes its answer.
 #[tokio::test]
-async fn a_2_5_0_question_is_answered_after_the_update() {
+async fn a_2_5_0_dialog_is_answered_after_the_update() {
     let server = asking_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
-    let listed = read_questions(&policy_db(dir.path())).unwrap();
+    let dialog = asked(dir.path(), &app).await;
+    let listed = read_dialogs(&policy_db(dir.path())).unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
     common::as_2_5_0(&policy_db(dir.path()));
     let app = running(dir.path(), &server).await;
-    assert_eq!(shows(dir.path(), 1).await, question);
-    assert_eq!(read_questions(&policy_db(dir.path())).unwrap(), listed);
+    assert_eq!(shows(dir.path(), 1).await, dialog);
+    assert_eq!(read_dialogs(&policy_db(dir.path())).unwrap(), listed);
     within(
         "answer",
-        app.answer_custom_input(&question.run_id, 1, choose(1)),
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
     )
     .await
     .unwrap();
@@ -2175,11 +2168,11 @@ async fn ask_user_from_codemode() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let question = asked(dir.path(), &app).await;
-    assert_eq!(question.asker, "Assistant");
+    let dialog = asked(dir.path(), &app).await;
+    assert_eq!(dialog.asker, "Assistant");
     within(
         "answer",
-        app.answer_custom_input(&question.run_id, 1, choose(1)),
+        app.answer_custom_input(&dialog.run_id, 1, choose(1)),
     )
     .await
     .unwrap();
@@ -2188,9 +2181,9 @@ async fn ask_user_from_codemode() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Two questions asked in one response show one at a time, and each call gets its own answer.
+/// Two dialogs asked in one response show one at a time, and each call gets its own answer.
 #[tokio::test]
-async fn parallel_questions_are_answered_one_at_a_time() {
+async fn parallel_dialogs_are_answered_one_at_a_time() {
     let server = calling(&[
         (
             "ask_user",
@@ -2211,7 +2204,7 @@ async fn parallel_questions_are_answered_one_at_a_time() {
         }
     })
     .await;
-    // Both calls ask: the one whose question shows, and the one queued behind it.
+    // Both calls ask: the one whose dialog shows, and the one queued behind it.
     let asking = ui_slots(&app).await.asking_tasks.clone();
     assert_eq!(asking.len(), 2, "{asking:?}");
     assert_eq!(asking[0], first.run_id);

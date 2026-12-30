@@ -54,7 +54,7 @@ use crate::broker::Broker;
 use crate::ext::ExtTools;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::runtime::{json_host_fn, HostFn};
-pub use crate::ui::api::types::{UiCommand, UiCustomInput, UiQuestion, UiRunNotice};
+pub use crate::ui::api::types::{UiAsk, UiCommand, UiCustomInput, UiRunNotice};
 use crate::ui_slots::SlotSurfaceIn;
 
 /// How long a route waits for its runner task to bind it, in milliseconds.
@@ -684,21 +684,21 @@ fn stored_input(
     })
 }
 
-/// The dialog each conversation shows now, newest first, read as [`read_custom_input`] reads.
-pub fn read_questions(policy_db: &Path) -> Result<Vec<UiQuestion>, PolicyError> {
-    read_questions_answering(policy_db, &BTreeSet::new())
+/// The dialog each conversation shows now, as an ask, newest first, read as [`read_custom_input`] reads.
+pub fn read_dialogs(policy_db: &Path) -> Result<Vec<UiAsk>, PolicyError> {
+    read_dialogs_answering(policy_db, &BTreeSet::new())
 }
 
-/// [`read_questions`], counting `answering` as [`read_custom_input_answering`] does.
-pub(crate) fn read_questions_answering(
+/// [`read_dialogs`], counting `answering` as [`read_custom_input_answering`] does.
+pub(crate) fn read_dialogs_answering(
     policy_db: &Path,
     answering: &BTreeSet<String>,
-) -> Result<Vec<UiQuestion>, PolicyError> {
+) -> Result<Vec<UiAsk>, PolicyError> {
     let Some(c) = open_read_only(policy_db)? else {
         return Ok(vec![]);
     };
     let mut stmt = c.prepare(
-        "SELECT a.conversation, a.id, r.ext, a.surface_json, r.tool, ifnull(a.created_ms, 0) FROM asks a \
+        "SELECT a.conversation, a.id, r.ext, a.surface_json, r.tool, a.created_ms FROM asks a \
          JOIN ext_runs r ON r.task_id = a.task_id \
          WHERE a.kind = 'dialog' AND (a.state = 'waiting' OR a.id IN (SELECT value FROM json_each(?1))) \
          ORDER BY a.conversation, a.seq",
@@ -711,22 +711,30 @@ pub(crate) fn read_questions_answering(
                 r.get(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
+                r.get::<_, Option<i64>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut out: Vec<UiQuestion> = Vec::new();
+    let mut out: Vec<UiAsk> = Vec::new();
     for (conversation_id, id, ext, stored, tool, at_ms) in rows {
-        if out.iter().any(|q| q.conversation_id == conversation_id) {
+        if out
+            .iter()
+            .any(|a| a.conversation_id.as_ref() == Some(&conversation_id))
+        {
             continue;
         }
-        out.push(UiQuestion {
-            conversation_id,
-            at_ms: u64::try_from(at_ms).unwrap_or_default(),
-            input: stored_input(&id, ext, &stored, &tool)?,
+        let dialog = stored_input(&id, ext, &stored, &tool)?;
+        out.push(UiAsk {
+            id,
+            conversation_id: Some(conversation_id),
+            at_ms,
+            approval: None,
+            dialog: Some(dialog),
+            review: None,
         });
     }
-    out.sort_by_key(|q| std::cmp::Reverse(q.at_ms));
+    // A dialog with no time goes last.
+    out.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
     Ok(out)
 }
 

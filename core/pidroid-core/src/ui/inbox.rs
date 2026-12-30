@@ -17,7 +17,8 @@ use crate::jsbuild::history::ToCheck;
 use crate::policy::{Notice, NoticeKind};
 use crate::review::{Review, State};
 use crate::ui::api::types::{
-    UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice, UiQuestion, UiToolSays, UiWider,
+    UiApproval, UiAsk, UiChoice, UiCovered, UiCustomInput, UiField, UiGrant, UiNotice, UiToolSays,
+    UiWider,
 };
 use crate::waker::Alert;
 
@@ -739,8 +740,8 @@ pub(crate) const MAX_NOTIFIED: usize = 5;
 
 /// The notifications for what waits ([`crate::waker::Platform::asks`]): the oldest
 /// [`MAX_NOTIFIED`] of `pending` (oldest first) and a count of the rest, then the first
-/// [`MAX_NOTIFIED`] of `questions` (newest first).
-pub(crate) fn alerts(pending: &[PendingApproval], questions: &[UiQuestion]) -> Vec<Alert> {
+/// [`MAX_NOTIFIED`] of `dialogs` (the asks holding one, newest first).
+pub(crate) fn alerts(pending: &[PendingApproval], dialogs: &[UiAsk]) -> Vec<Alert> {
     let mut out: Vec<Alert> = pending
         .iter()
         .take(MAX_NOTIFIED)
@@ -750,7 +751,12 @@ pub(crate) fn alerts(pending: &[PendingApproval], questions: &[UiQuestion]) -> V
     if more > 0 {
         out.push(more_alert(more));
     }
-    out.extend(questions.iter().take(MAX_NOTIFIED).map(dialog_alert));
+    out.extend(
+        dialogs
+            .iter()
+            .filter_map(|a| Some(dialog_alert(a, a.dialog.as_ref()?)))
+            .take(MAX_NOTIFIED),
+    );
     out
 }
 
@@ -799,15 +805,18 @@ fn more_alert(more: usize) -> Alert {
 
 /// Names who asks; the dialog's own text, the model's or an extension's words, is never in a
 /// notification.
-fn dialog_alert(q: &UiQuestion) -> Alert {
+fn dialog_alert(ask: &UiAsk, dialog: &UiCustomInput) -> Alert {
     Alert {
-        tag: format!("{}:{}", q.input.run_id, q.input.n),
+        tag: ask.id.clone(),
         channel: "questions",
-        title: format!("{} has a question", q.input.asker),
+        title: format!("{} has a question", dialog.asker),
         text: "Open PiDroid to answer.".into(),
         public_title: None,
         public: false,
-        route: format!("chat:{}", q.conversation_id),
+        route: ask
+            .conversation_id
+            .as_ref()
+            .map_or_else(|| "inbox".into(), |c| format!("chat:{c}")),
         actions: Vec::new(),
     }
 }
@@ -1019,11 +1028,14 @@ mod tests {
         );
     }
 
-    fn dialog(run: &str, conversation: &str, asker: &str) -> UiQuestion {
-        UiQuestion {
-            conversation_id: conversation.into(),
-            at_ms: 1,
-            input: crate::ui::api::types::UiCustomInput {
+    fn dialog(run: &str, conversation: &str, asker: &str) -> UiAsk {
+        UiAsk {
+            id: format!("{run}:1"),
+            conversation_id: Some(conversation.into()),
+            at_ms: Some(1),
+            approval: None,
+            review: None,
+            dialog: Some(UiCustomInput {
                 run_id: run.into(),
                 ext: "ask-user".into(),
                 asker: asker.into(),
@@ -1033,7 +1045,7 @@ mod tests {
                 components_json: r#"["the secret question"]"#.into(),
                 data_json: "{}".into(),
                 title: Some("the secret title".into()),
-            },
+            }),
         }
     }
 
@@ -1135,7 +1147,7 @@ mod tests {
     /// The limit is per kind: many dialogs leave the approvals' alerts in place.
     #[test]
     fn alerts_limit_each_kind_apart() {
-        let dialogs: Vec<UiQuestion> = (0..7)
+        let dialogs: Vec<UiAsk> = (0..7)
             .map(|i| dialog(&i.to_string(), &i.to_string(), "Assistant"))
             .collect();
         assert_eq!(

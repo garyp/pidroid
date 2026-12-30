@@ -95,8 +95,7 @@ class _ConversationPageState extends State<ConversationPage> {
     slots: [],
     loaded: false,
   );
-  List<UiApproval> _approvals = const [];
-  List<UiReview> _reviews = const [];
+  List<UiAsk> _asks = const [];
   String? _error;
   bool _loading = false;
 
@@ -197,11 +196,8 @@ class _ConversationPageState extends State<ConversationPage> {
       )
       ..add(
         _gateway.inbox().listen((i) {
-          _answered(i.reviews);
-          setState(() {
-            _approvals = i.approvals;
-            _reviews = i.reviews;
-          });
+          _answered([for (final ask in i.asks) ?ask.review]);
+          setState(() => _asks = i.asks);
         }, onError: (Object _) {}),
       );
     _loadViews();
@@ -657,7 +653,7 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     if (conv == null) return const SizedBox.shrink();
-    final overlaid = overlay(conv, _live, _approvals, _reviews);
+    final overlaid = overlay(conv, _live, _asks);
     final tracks = surfaceTracks(conv);
     final timedReplies = _timedReplies(overlaid);
     final status = theme.textTheme.bodySmall;
