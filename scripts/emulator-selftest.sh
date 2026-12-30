@@ -8,6 +8,7 @@
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #   scripts/emulator-selftest.sh --cards <log> [<out.md>]   # the card table from a saved `ui` log
+#   scripts/emulator-selftest.sh --check-shards             # ui/integration_test/shards.txt, without an emulator
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
 # with it installed, grants POST_NOTIFICATIONS (and the Calendar permissions for `calendar` and `all`), launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
@@ -306,6 +307,14 @@ if [ "${1:-}" = "--cards" ]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   table="$(card_table "$2" "$(git -C "$ROOT" rev-parse --short HEAD)")"
   if [ $# -eq 3 ]; then echo "$table" >"$3"; else echo "$table"; fi
+  exit 0
+fi
+
+# What a sharded `ui` run checks before it starts (ui_pack_shards), for the PR checks.
+if [ "${1:-}" = "--check-shards" ]; then
+  [ $# -eq 1 ] || { echo "usage: $0 --check-shards" >&2; exit 2; }
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  ui_pack_shards 1 >/dev/null
   exit 0
 fi
 

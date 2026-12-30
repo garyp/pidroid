@@ -283,6 +283,8 @@ run() {
     ) ;;
     flutter-catalogs) (cd "$ROOT/runtime-js"; npm ci; npm run catalogs) ;;
     flutter-checks) (
+      # Otherwise only a `ui` emulator run reads shards.txt.
+      "$ROOT/scripts/emulator-selftest.sh" --check-shards
       cd "$ROOT/ui"
       flutter pub get
       find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
