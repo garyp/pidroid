@@ -378,6 +378,15 @@ export type GrepFileResult =
   | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean; longLine?: number };
 
 /**
+ * Durable's `FileListing`, and what the walk left out: `count` folders and files, the first of them named in `files`
+ * (`path` relative to the listed folder, `.` for that folder itself), each `unreadable` or with a `name` that is not
+ * UTF-8. Absent when nothing was left out.
+ */
+export type PiDroidListing = FileListing & {
+  notSearched?: { count: number; files: { path: string; reason: "unreadable" | "name" }[] };
+};
+
+/**
  * What a tool call's environment has beyond Durable's `ExecutionEnv`: searching one file and matching globs in Rust,
  * and `listFiles` with a `glob`.
  */
@@ -543,9 +552,9 @@ export class VfsExecutionEnv implements ExecutionEnv {
    * Durable's `listFiles`, plus PiDroid's `glob` (fs-search): only entries whose relative path matches it, matched in
    * Rust with `globset` (`vfs/glob.rs`), so an agent's glob never becomes a JS `RegExp`.
    */
-  async listFiles(path: string, options: (ListFilesOptions & { glob?: string }) | undefined, context: Context): Promise<Result<FileListing, FileError>> {
+  async listFiles(path: string, options: (ListFilesOptions & { glob?: string }) | undefined, context: Context): Promise<Result<PiDroidListing, FileError>> {
     const p = this.resolve(path);
-    return this.host<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
+    return this.host<PiDroidListing>("vfs_list_files", { ...options, path: p }, context, p);
   }
 
   /**

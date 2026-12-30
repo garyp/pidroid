@@ -3,8 +3,9 @@
 //!
 //! The walk is depth first, parents before their entries, siblings in byte order of their names.
 //! `.git` is never listed. Symbolic links are listed as `symlink` and not followed; other kinds
-//! and unreadable entries are skipped. A directory the walk cannot go into because its path is
-//! too long makes the listing `truncated`.
+//! are skipped. A directory the walk cannot go into because its path is too long makes the
+//! listing `truncated`. What could not be read, and names that are not UTF-8, are left out and
+//! reported as `notSearched` (the shape of `grep`'s, in the extensions guide).
 //!
 //! Git rules follow `ignore::WalkBuilder` with `git_global(false)`, `git_exclude(true)` and
 //! `require_git(true)`: `.gitignore` files and `.git/info/exclude` apply only inside a work tree
@@ -15,13 +16,15 @@
 //! while here parents count only up to the mount root and every ignore file is read from
 //! inside the VFS, without following symlinks.
 
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::ops::{is_root, open_nofollow};
@@ -39,6 +42,39 @@ const MAX_BYTES_LIMIT: u64 = 16_672_358;
 const MAX_IGNORE_FILE_BYTES: u64 = 1 << 20;
 /// Directories whose relative path is longer than this are listed but not entered.
 const MAX_DESCEND_PATH_BYTES: usize = 4096;
+/// Paths left out that are named; the rest are counted. They reach the model's context.
+const MAX_NAMED_LEFT_OUT: usize = 10;
+
+/// The folders and files the walk left out.
+#[derive(Default, Serialize)]
+struct LeftOut {
+    count: u64,
+    /// The first of them: `path` relative to the listed directory (`.` itself), and `reason`,
+    /// `unreadable` or `name` (not UTF-8, shown with U+FFFD).
+    files: Vec<Value>,
+}
+
+impl LeftOut {
+    fn add(&mut self, rel: &str, reason: &str) {
+        self.count += 1;
+        if self.files.len() < MAX_NAMED_LEFT_OUT {
+            let path = if rel.is_empty() { "." } else { rel };
+            self.files.push(json!({ "path": path, "reason": reason }));
+        }
+    }
+
+    /// Records `e`, met at `rel`: a path too long to name cuts the listing short instead
+    /// (returns `true`), and one that went away during the walk is not missing from it.
+    fn failed(&mut self, rel: &str, e: &std::io::Error) -> bool {
+        if too_long(e) {
+            return true;
+        }
+        if e.kind() != std::io::ErrorKind::NotFound {
+            self.add(rel, "unreadable");
+        }
+        false
+    }
+}
 
 /// The git rules of one directory on the walk's path.
 struct Frame {
@@ -137,6 +173,7 @@ struct Walk<'a> {
     entries: Vec<Value>,
     bytes: u64,
     truncated: bool,
+    left: LeftOut,
 }
 
 impl Walk<'_> {
@@ -145,30 +182,43 @@ impl Walk<'_> {
         let read = match std::fs::read_dir(dir) {
             Ok(read) => read,
             Err(e) => {
-                self.truncated |= too_long(&e);
+                self.truncated |= self.left.failed(rel, &e);
                 return true;
             }
         };
-        let mut children: Vec<(String, PathBuf)> = read
-            .filter_map(Result::ok)
-            .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
-            .collect();
+        let mut children: Vec<(OsString, PathBuf)> = Vec::new();
+        let mut unread = None;
+        for entry in read {
+            match entry {
+                Ok(entry) => children.push((entry.file_name(), entry.path())),
+                Err(e) => unread = Some(e),
+            }
+        }
+        if let Some(e) = unread {
+            self.truncated |= self.left.failed(rel, &e);
+        }
         children.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        for (name, path) in children {
+        for (os_name, path) in children {
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 self.truncated = true;
                 return false;
             }
+            let name = os_name.to_string_lossy();
             if name == ".git"
                 || (!self.hidden && name.starts_with('.'))
-                || self.exclude.contains(&name)
+                || self.exclude.iter().any(|x| x.as_str() == name)
             {
                 continue;
             }
+            let entry = if rel.is_empty() {
+                name.into_owned()
+            } else {
+                format!("{rel}/{name}")
+            };
             let meta = match std::fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
                 Err(e) => {
-                    self.truncated |= too_long(&e);
+                    self.truncated |= self.left.failed(&entry, &e);
                     continue;
                 }
             };
@@ -188,11 +238,10 @@ impl Walk<'_> {
                     continue;
                 }
             }
-            let entry = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
+            if os_name.to_str().is_none() {
+                self.left.add(&entry, "name");
+                continue;
+            }
             let cost = entry.len() as u64 + 2;
             if self.entries.len() as u64 >= self.max_entries || self.bytes + cost > self.max_bytes {
                 self.truncated = true;
@@ -292,11 +341,105 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         entries: Vec::new(),
         bytes: 0,
         truncated: false,
+        left: LeftOut::default(),
     };
     walk.walk(disk, "");
     if let Some(g) = &glob {
         walk.entries
             .retain(|e| e["path"].as_str().is_some_and(|p| g.is_match(p)));
     }
-    Ok(json!({ "entries": walk.entries, "truncated": walk.truncated }))
+    let mut listing = json!({ "entries": walk.entries, "truncated": walk.truncated });
+    if walk.left.count > 0 {
+        listing["notSearched"] = json!(walk.left);
+    }
+    Ok(listing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn set_mode(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Walks `dir` as a user that file modes bind, which root is not: `setfsuid` changes only
+    /// the calling thread, and does nothing for a user that is not root.
+    fn walked(dir: &Path) -> (Vec<String>, Value) {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // SAFETY: changes only this thread's file system user, and the thread ends here.
+                unsafe { libc::setfsuid(65534) };
+                let mut walk = Walk {
+                    hidden: true,
+                    exclude: &[],
+                    max_entries: DEFAULT_MAX_ENTRIES,
+                    max_bytes: DEFAULT_MAX_BYTES,
+                    deadline: None,
+                    frames: None,
+                    entries: Vec::new(),
+                    bytes: 0,
+                    truncated: false,
+                    left: LeftOut::default(),
+                };
+                walk.walk(dir, "");
+                assert!(!walk.truncated);
+                let paths = walk.entries.iter().map(|e| e["path"].as_str().unwrap());
+                (paths.map(str::to_owned).collect(), json!(walk.left))
+            })
+            .join()
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn unreadable_folders_and_names_that_are_not_utf8_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), 0o755);
+        let shut = dir.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(shut.join("in.txt"), "").unwrap();
+        std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
+        std::fs::write(dir.path().join("ok.txt"), "").unwrap();
+        set_mode(&shut, 0);
+        let (entries, left) = walked(dir.path());
+        set_mode(&shut, 0o755);
+        assert_eq!(entries, ["ok.txt", "shut"]);
+        assert_eq!(
+            left,
+            json!({"count": 2, "files": [
+                {"path": "bad\u{FFFD}", "reason": "name"},
+                {"path": "shut", "reason": "unreadable"},
+            ]})
+        );
+    }
+
+    #[test]
+    fn what_is_left_out_is_counted_past_the_first_ten_names() {
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), 0o755);
+        for i in 0..12 {
+            let name = [format!("bad{i:02}").as_bytes(), b"\xff"].concat();
+            std::fs::write(dir.path().join(std::ffi::OsStr::from_bytes(&name)), "").unwrap();
+        }
+        let (entries, left) = walked(dir.path());
+        assert!(entries.is_empty());
+        assert_eq!(left["count"], 12);
+        assert_eq!(left["files"].as_array().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn an_unreadable_listed_folder_is_reported_as_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), 0);
+        let (entries, left) = walked(dir.path());
+        set_mode(dir.path(), 0o755);
+        assert!(entries.is_empty());
+        assert_eq!(
+            left,
+            json!({"count": 1, "files": [{"path": ".", "reason": "unreadable"}]})
+        );
+    }
 }

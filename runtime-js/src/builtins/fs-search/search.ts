@@ -12,7 +12,9 @@ export const DEFAULT_MAX_BYTES = 50 * 1024;
 export const DEFAULT_MAX_LINES = 2000;
 /** Room kept below both caps for the closing notes, so Durable's truncation never drops them. */
 const NOTE_BYTES = 2048;
-const NOTE_LINES = 8;
+const NOTE_LINES = 10;
+/** UTF-8 bytes the names a listing left out share in their note. */
+const LEFT_OUT_NAME_BYTES = 512;
 /** UTF-8 bytes the names of files not searched share: they are spent from the model's context. */
 const NOT_SEARCHED_NAME_BYTES = 1024;
 /** Binary files the note names: a tree may hold many, and the model seldom needs them. */
@@ -31,6 +33,26 @@ export const LISTING_CUT = {
   grep: "[file listing cut short (very large tree): not every file was searched; search a subdirectory]",
   find: "[file listing cut short (very large tree): there may be more matches; search a subdirectory]",
 };
+
+/** Why a listing left a folder or file out (`listFiles`' `notSearched`). */
+export const LEFT_OUT_REASONS = ["unreadable", "name"] as const;
+
+/** The note of what a listing left out: `count` folders and files, `names` being the first of them. */
+export function leftOutLine(count: number, names: readonly string[]): string {
+  let room = LEFT_OUT_NAME_BYTES;
+  const shown: string[] = [];
+  for (const name of names) {
+    room -= utf8Length(name) + 2;
+    if (room < 0) break;
+    shown.push(name);
+  }
+  const more = count - shown.length;
+  const list =
+    shown.length === 0
+      ? `${count} ${count === 1 ? "file or folder" : "files or folders"}`
+      : `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+  return `[left out, could not be read or not a UTF-8 name: ${list}]`;
+}
 
 /** Why `grep` left a file, or a line of it, unsearched; the order of their notes. */
 export const NOT_SEARCHED_REASONS = ["binary", "large", "busy", "longLine"] as const;

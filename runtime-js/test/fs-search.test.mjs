@@ -391,6 +391,61 @@ test("notes_survive_a_full_output", async () => {
   assert.deepEqual(lines.slice(-3), [m.BYTES_LINE, LISTING_CUT.grep, "[not searched, binary: /files/z.bin]"]);
 });
 
+test("context_past_its_bound_is_said", async () => {
+  const env = fakeEnv({ "/files/a": "needle" });
+  const asked = [];
+  const grepFile = env.grepFile;
+  env.grepFile = async (p, o) => (asked.push(o.context), grepFile(p, o));
+  const note = "[context limited to 100 lines on each side]";
+  assert.equal((await run("grep", { pattern: "needle", context: 250 }, env)).text, `/files/a:1: needle\n${note}`);
+  assert.equal((await run("grep", { pattern: "absent", context: 101 }, env)).text, `No matches found\n${note}`);
+  assert.equal((await run("grep", { pattern: "needle", context: 100 }, env)).text, "/files/a:1: needle");
+  assert.deepEqual(asked, [100, 100, 100]);
+});
+
+/** `fakeEnv` over `files`, whose listing says it left out `notSearched`. */
+function envLeavingOut(files, notSearched) {
+  const env = fakeEnv(files);
+  const listFiles = env.listFiles;
+  env.listFiles = async (p, o) => ({ ok: true, value: { ...(await listFiles(p, o)).value, notSearched } });
+  return env;
+}
+
+test("what_a_listing_left_out_is_said", async () => {
+  const listed = [{ path: "shut", reason: "unreadable" }, { path: "bad\uFFFD", reason: "name" }];
+  const env = envLeavingOut({ "/files/t/a.md": "needle", "/files/t/b.bin": "\0" }, { count: 5, files: listed });
+  const note = "[left out, could not be read or not a UTF-8 name: shut, bad\uFFFD and 3 more]";
+  const grep = await run("grep", { pattern: "needle", path: "/files/t" }, env);
+  assert.equal(grep.text, `/files/t/a.md:1: needle\n[not searched, binary: /files/t/b.bin]\n${note}`);
+  assert.equal(grep.value.truncated, true);
+  assert.deepEqual(grep.value.notSearched, {
+    count: 6,
+    files: [
+      { path: "/files/t/b.bin", reason: "binary" },
+      { path: "/files/t/shut", reason: "unreadable" },
+      { path: "/files/t/bad\uFFFD", reason: "name" },
+    ],
+  });
+  const none = await run("grep", { pattern: "absent", path: "/files/t" }, env);
+  assert.ok(none.text.startsWith("No matches found\n") && none.text.endsWith(note), none.text);
+  const found = await run("find", { pattern: "*.md", path: "/files/t" }, env);
+  assert.equal(found.text, `a.md\n${note}`);
+  assert.equal(found.value.truncated, true);
+  // Paths are relative to the searched folder, as the entries are.
+  assert.deepEqual(found.value.notSearched, { count: 5, files: listed });
+  assert.equal((await run("find", { pattern: "*.py", path: "/files/t" }, env)).text, `No files found matching pattern\n${note}`);
+  // The listed folder itself.
+  const root = envLeavingOut({ "/files/t/a.md": "" }, { count: 1, files: [{ path: ".", reason: "unreadable" }] });
+  const shut = await run("grep", { pattern: "needle", path: "/files/t" }, root);
+  assert.deepEqual(shut.value.notSearched.files, [{ path: "/files/t", reason: "unreadable" }]);
+  // Names past the note's budget are counted.
+  const long = envLeavingOut({}, { count: 1, files: [{ path: "n".repeat(600), reason: "unreadable" }] });
+  assert.equal(
+    (await run("find", { pattern: "*", path: "/files" }, long)).text,
+    "No files found matching pattern\n[left out, could not be read or not a UTF-8 name: 1 file or folder]",
+  );
+});
+
 test("a_window_of_a_long_line_is_marked", async () => {
   const line = { line: 1, text: "xxneedle", match: true, cut: false, cutStart: true };
   const env = envFinding({ "/files/a": "" }, { "/files/a": { lines: [line], matches: 1, more: false, bytesCut: false } });
