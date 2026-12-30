@@ -9,13 +9,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use similar::ChangeTag;
+use similar::udiff::UnifiedHunkHeader;
+use similar::{ChangeTag, DiffOp, DiffableStr};
 
-use crate::ext::proposal::{clean, DIFF_TIMEOUT};
+use crate::ext::proposal::clean;
 
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
@@ -40,6 +43,14 @@ pub(crate) const CHUNK_BYTES: usize = 64 << 10;
 /// Files in one page of [`Spool::files`]. It protects the size of one message to the app: an entry is a path and five
 /// numbers. A starting value, not measured.
 pub(crate) const FILE_PAGE: usize = 200;
+
+/// Lines of both sides together, between the common first lines and the common last ones, that are compared. A longer
+/// middle is shown as removed whole and then added whole. It protects CPU time, and is a bound on the input, not on
+/// the clock, so that the same two sides always give the same rows. Comparing on x86-64 Linux (release build, one
+/// core of a loaded 4-core VM), lines of a few bytes, all of them reordered or drawn from a small set of values, at
+/// 300,000 lines: up to 1.1 s; at 200,000: 0.6 s; at 400,000: 1.6 s; at 800,000: 4.4 s. Sides with no line in common
+/// take far less. Not measured on a phone.
+const MAX_COMPARED_LINES: usize = 300_000;
 
 /// What comparing a pair of files is taken to need beyond the files themselves: [`MEMORY_PER_LINE`] for each line of
 /// both sides and [`MEMORY_PER_BYTE`] for each byte. It protects the app's memory (the comparison keeps entries for each
@@ -152,14 +163,15 @@ struct IndexFile {
 }
 
 pub(crate) struct Spool {
-    path: PathBuf,
+    /// Read through this handle: the spool stays readable whatever happens to its name.
+    file: File,
     summary: Summary,
     index: Index,
 }
 
 impl Spool {
-    /// Opens the spool of these two sides under `dir`, making it first when it is missing or not whole. `note`, if any,
-    /// is the first row. A pair of files whose comparison would need more than `memory` bytes is not compared, and a
+    /// Opens the spool of these two sides under `dir`, making it first when it is missing or not whole. One spool is
+    /// made at a time, which also keeps to one comparison's memory and CPU. `note`, if any, is the first row. A pair of files whose comparison would need more than `memory` bytes is not compared, and a
     /// row says so.
     pub fn open(
         dir: &Path,
@@ -172,24 +184,30 @@ impl Spool {
         if let Ok(spool) = Spool::at(dir, &digest) {
             return Ok(spool);
         }
+        static BUILDING: Mutex<()> = Mutex::new(());
+        let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+        // Made while this call waited.
+        if let Ok(spool) = Spool::at(dir, &digest) {
+            return Ok(spool);
+        }
         std::fs::create_dir_all(dir)?;
         // Renamed into place when whole; dropped, and so removed, on a failure.
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         let index = write_spool(temp.as_file_mut(), note, old, new, memory)?;
-        let path = dir.join(&digest);
-        temp.persist(&path).map_err(|e| e.error)?;
-        Ok(Spool::of(path, digest, index))
+        let file = temp.persist(dir.join(&digest)).map_err(|e| e.error)?;
+        Ok(Spool::of(file, digest, index))
     }
 
     /// The whole spool named `digest` under `dir`; an error when there is none.
     pub fn at(dir: &Path, digest: &str) -> io::Result<Spool> {
         let path = spool_path(dir, digest)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such diff spool"))?;
-        let index = read_index(&path)?;
-        Ok(Spool::of(path, digest.to_owned(), index))
+        let file = File::open(path)?;
+        let index = read_index(&file)?;
+        Ok(Spool::of(file, digest.to_owned(), index))
     }
 
-    fn of(path: PathBuf, digest: String, index: Index) -> Spool {
+    fn of(file: File, digest: String, index: Index) -> Spool {
         let summary = Summary {
             digest,
             chunks: index.chunks.len() as u64,
@@ -197,7 +215,7 @@ impl Spool {
             unreadable: index.unreadable,
         };
         Spool {
-            path,
+            file,
             summary,
             index,
         }
@@ -240,14 +258,13 @@ impl Spool {
         let Some(&(offset, len)) = found else {
             return Ok(Vec::new());
         };
-        let mut file = File::open(&self.path)?;
-        file.seek(SeekFrom::Start(offset))?;
-        let mut bytes = Vec::new();
-        file.take(len).read_to_end(&mut bytes)?;
         let damaged = || io::Error::new(io::ErrorKind::InvalidData, "damaged diff spool");
-        if bytes.len() as u64 != len {
+        // No chunk is longer than its text and three bytes a row.
+        if len > (CHUNK_BYTES + 3 * CHUNK_ROWS) as u64 {
             return Err(damaged());
         }
+        let mut bytes = vec![0; len as usize];
+        self.file.read_exact_at(&mut bytes, offset)?;
         let text = String::from_utf8(bytes).map_err(|_| damaged())?;
         text.split_terminator('\n')
             .map(|line| {
@@ -343,9 +360,8 @@ fn paths<'a>(old: &'a Files, new: &'a Files) -> BTreeSet<&'a String> {
     old.keys().chain(new.keys()).collect()
 }
 
-fn read_index(path: &Path) -> io::Result<Index> {
+fn read_index(mut file: &File) -> io::Result<Index> {
     let damaged = || io::Error::new(io::ErrorKind::InvalidData, "not a whole diff spool");
-    let mut file = File::open(path)?;
     let end = file.metadata()?.len().checked_sub(16).ok_or_else(damaged)?;
     file.seek(SeekFrom::Start(end))?;
     let (mut offset, mut magic) = ([0; 8], [0; 8]);
@@ -448,12 +464,10 @@ fn write_file<W: Write>(
     }
     entry.first_chunk = w.line("header", "--- a/", path)?;
     w.line("header", "+++ b/", path)?;
-    let diff = similar::TextDiff::configure()
-        .timeout(DIFF_TIMEOUT)
-        .diff_lines(a, b);
-    for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
-        w.line("hunk", "", &hunk.header().to_string())?;
-        for change in hunk.iter_changes() {
+    let (a, b) = (a.tokenize_lines(), b.tokenize_lines());
+    for ops in hunks(&a, &b) {
+        w.line("hunk", "", &UnifiedHunkHeader::new(&ops).to_string())?;
+        for change in ops.iter().flat_map(|op| op.iter_changes(&a, &b)) {
             let (kind, mark) = match change.tag() {
                 ChangeTag::Insert => {
                     entry.added += 1;
@@ -477,6 +491,38 @@ fn write_file<W: Write>(
     }
     w.index.files.push(entry);
     Ok(())
+}
+
+/// The hunks of the unified diff of the lines `a` and `b`, with three lines of context. A middle of more than
+/// [`MAX_COMPARED_LINES`] is one replacement.
+fn hunks<'a>(a: &'a [&'a str], b: &'a [&'a str]) -> Vec<Vec<DiffOp>> {
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let ends = a[prefix..].iter().rev().zip(b[prefix..].iter().rev());
+    let suffix = ends.take_while(|(x, y)| x == y).count();
+    let (old_len, new_len) = (a.len() - prefix - suffix, b.len() - prefix - suffix);
+    if old_len + new_len <= MAX_COMPARED_LINES {
+        return similar::TextDiff::configure()
+            .diff_slices(a, b)
+            .grouped_ops(3);
+    }
+    let equal = |old_index, new_index, len| DiffOp::Equal {
+        old_index,
+        new_index,
+        len,
+    };
+    let replace = DiffOp::Replace {
+        old_index: prefix,
+        old_len,
+        new_index: prefix,
+        new_len,
+    };
+    let mut ops = vec![
+        equal(0, 0, prefix),
+        replace,
+        equal(prefix + old_len, prefix + new_len, suffix),
+    ];
+    ops.retain(|op| !matches!(op, DiffOp::Equal { len: 0, .. }));
+    similar::group_diff_ops(ops, 3)
 }
 
 /// Writes rows into chunks of at most [`CHUNK_ROWS`] rows and [`CHUNK_BYTES`] bytes. A run of removed and added rows is
@@ -878,6 +924,94 @@ mod tests {
         );
     }
 
+    /// Two files that share their first and last five lines. Their middles, `middle` lines a side, have every tenth
+    /// line in common.
+    fn sharing(middle: usize) -> (Files, Files) {
+        let text = |side: &str| {
+            let mut text: String = (0..5).map(|i| format!("head{i}\n")).collect();
+            for i in 0..middle {
+                match i % 10 {
+                    5 => text += &format!("shared{i}\n"),
+                    _ => text += &format!("{side}{i}\n"),
+                }
+            }
+            (0..5).for_each(|i| text += &format!("tail{i}\n"));
+            text
+        };
+        (files(&[("a", &text("o"))]), files(&[("a", &text("n"))]))
+    }
+
+    #[test]
+    fn a_middle_within_the_bound_is_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = sharing(MAX_COMPARED_LINES / 2);
+        let spool = open(dir.path(), &old, &new);
+        assert!(rows(&spool).contains(&row("context", " shared5")));
+    }
+
+    #[test]
+    fn a_middle_over_the_bound_is_removed_then_added_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let middle = MAX_COMPARED_LINES / 2 + 1;
+        let (old, new) = sharing(middle);
+        let spool = open(dir.path(), &old, &new);
+        let got = rows(&spool);
+        let n = middle + 6;
+        assert_eq!(got[2], row("hunk", &format!("@@ -3,{n} +3,{n} @@")));
+        assert_eq!(
+            got[3..6],
+            [2, 3, 4].map(|i| row("context", &format!(" head{i}")))
+        );
+        let (removed, rest) = got[6..].split_at(middle);
+        let (added, context) = rest.split_at(middle);
+        assert!(removed.iter().all(|r| r.kind == "removed"));
+        assert!(added.iter().all(|r| r.kind == "added"));
+        assert_eq!(removed[5], row("removed", "-shared5"));
+        assert_eq!(added[5], row("added", "+shared5"));
+        assert_eq!(
+            context,
+            [0, 1, 2].map(|i| row("context", &format!(" tail{i}")))
+        );
+        let entry = &spool.files(0)[0];
+        assert_eq!((entry.added, entry.removed), (middle as u64, middle as u64));
+    }
+
+    #[test]
+    fn a_spool_is_read_through_the_file_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(dir.path(), &Files::new(), &files(&[("a", "x\n")]));
+        let before = rows(&spool);
+        let path = dir.path().join(&spool.summary().digest);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(rows(&spool), before);
+        std::fs::write(&path, "another").unwrap();
+        assert_eq!(rows(&spool), before);
+    }
+
+    #[test]
+    fn a_missing_spool_is_built_once_however_many_open_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (0..20_000).map(|i| format!("{i}\n")).collect();
+        let new = files(&[("a", &text)]);
+        let barrier = std::sync::Barrier::new(8);
+        let built: BTreeSet<u64> = std::thread::scope(|scope| {
+            let opens: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let spool = open(dir.path(), &Files::new(), &new);
+                        let path = dir.path().join(&spool.summary().digest);
+                        std::fs::metadata(path).unwrap().ino()
+                    })
+                })
+                .collect();
+            // Each build renames a new file into place, so one build leaves one file for all to see.
+            opens.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(built.len(), 1, "{built:?}");
+    }
+
     #[test]
     fn a_note_is_the_first_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -941,7 +1075,7 @@ mod tests {
         let one = open(dir.path(), &Files::new(), &files(&[("a", "x\n")]));
         let two = open(dir.path(), &Files::new(), &files(&[("a", "y\n")]));
         remove(dir.path(), &one.summary().digest);
-        assert!(one.chunk(0).is_err());
+        assert!(Spool::at(dir.path(), &one.summary().digest).is_err());
         assert!(!two.chunk(0).unwrap().is_empty());
         // Nothing there is fine.
         remove(dir.path(), &one.summary().digest);
@@ -979,7 +1113,7 @@ mod tests {
         open(&spools, &Files::new(), &files(&[("a", "y\n")]));
         assert_eq!(std::fs::read_dir(&spools).unwrap().count(), 2);
         clear(&spools);
-        assert!(spool.chunk(0).is_err());
+        assert!(Spool::at(&spools, &spool.summary().digest).is_err());
         assert!(std::fs::read_dir(&spools).map_or(0, Iterator::count) == 0);
         // Nothing there is fine.
         clear(&dir.path().join("none"));

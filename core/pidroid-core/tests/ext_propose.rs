@@ -11,6 +11,7 @@ use crate::common::review::{answer, proposals, Proposal};
 use common::{as_2_5_0, script, within};
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::PREVIOUS_CHANGED;
-use pidroid_core::ext::{api_stamp, read_draft};
+use pidroid_core::ext::{api_stamp, read_draft, Snapshot, TestReport};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiDiffLine, UiDiffOf, UiInbox, UiItemKind};
@@ -969,6 +970,154 @@ async fn a_diff_that_is_not_the_cards_is_refused() {
         .is_empty());
 }
 
+/// The next comparisons of the app's cards wait until the sender sends or is dropped; `true` comes on the receiver as
+/// each starts waiting.
+async fn hold_comparisons(app: &App) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let (release, held) = mpsc::channel::<()>();
+    let (started, waiting) = mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    on_diff_build(app, move || {
+        let _ = started.send(());
+        // Bounded, so that a failing test ends.
+        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+    })
+    .await;
+    (release, waiting)
+}
+
+async fn on_diff_build(app: &App, hook: impl Fn() + Send + Sync + 'static) {
+    app.with_agent(async |a| a.extensions().debug_on_diff_build(Some(Arc::new(hook))))
+        .await
+        .unwrap();
+}
+
+async fn until_waiting(waiting: mpsc::Receiver<()>) -> mpsc::Receiver<()> {
+    tokio::task::spawn_blocking(move || {
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a comparison");
+        waiting
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_review_dismissed_while_its_diff_is_made_again_reads_as_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let (app, card) = long_proposal(dir.path(), &server).await;
+    let store = app
+        .with_agent(async |a| a.extensions().clone())
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    let id = card.id.clone();
+    on_diff_build(&app, move || store.reject(&id).unwrap()).await;
+    let e = app
+        .diff_summary(diff_of_review(&card.id))
+        .await
+        .unwrap_err();
+    let replaced = "This change was replaced. Go back to the card.";
+    assert!(e.to_string().contains(replaced), "{e}");
+    assert_eq!(spools(dir.path()), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_diff_being_made_holds_up_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let (app, card) = long_proposal(dir.path(), &server).await;
+    std::fs::remove_dir_all(dir.path().join("cache/diffs")).unwrap();
+    let (release, waiting) = hold_comparisons(&app).await;
+    let reading = tokio::spawn({
+        let (app, of) = (app.clone(), diff_of_review(&card.id));
+        async move { app.diff_summary(of).await }
+    });
+    let _waiting = until_waiting(waiting).await;
+    // Closing the agent takes the slot every reader of it holds.
+    tokio::time::timeout(Duration::from_secs(10), app.shutdown())
+        .await
+        .expect("shut down while a diff is compared")
+        .unwrap();
+    drop(release);
+    let _ = reading.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_does_not_wait_for_a_card_to_be_compared_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let app = running(dir.path(), &server).await;
+    let first = propose(&app).await;
+    answer(&app, &first.id, true).await.unwrap();
+    write_draft(dir.path(), "1.1.0", "Howdy", "", &[]);
+    let card = propose(&app).await;
+    assert!(card.diff.contains("-"), "{}", card.diff);
+
+    let (release, waiting) = hold_comparisons(&app).await;
+    // The card compares with a version that is now turned off: it is made again.
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    let waiting = until_waiting(waiting).await;
+    app.with_agent(async |a| {
+        let v = gate(a, "t1", json!([{"verb": "write", "path": "/fs/files/a"}])).await;
+        assert_eq!(v["verdict"], "ask", "{v}");
+    })
+    .await
+    .unwrap();
+    inbox_until(&app, "the approval", |i| i.approvals.len() == 1).await;
+
+    // Answering the card as it was compares it again itself, holding nothing either.
+    let answering = tokio::spawn({
+        let (app, id) = (app.clone(), card.id.clone());
+        async move { app.answer_review(id, true).await }
+    });
+    let _waiting = until_waiting(waiting).await;
+    tokio::time::timeout(Duration::from_secs(10), app.shutdown())
+        .await
+        .expect("shut down while a card is compared")
+        .unwrap();
+    drop(release);
+    let e = answering.await.unwrap().unwrap_err();
+    assert!(e.to_string().contains("changed since you saw it"), "{e}");
+}
+
+#[tokio::test]
+async fn a_proposal_that_cannot_be_staged_leaves_no_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[Turn::Propose]).await;
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    answer(&app, &card.id, true).await.unwrap();
+    assert_eq!(spools(dir.path()), Vec::<String>::new());
+
+    write_draft(dir.path(), "1.0.0", "Howdy", "", &[]);
+    let draft = draft_dir(dir.path());
+    let files = ["package.json", "index.ts", "test.ts"]
+        .into_iter()
+        .map(|f| (f.to_string(), std::fs::read(draft.join(f)).unwrap()))
+        .collect();
+    let snap = Snapshot { files };
+    let report = TestReport {
+        passed: vec!["greets".into()],
+        failed: vec![],
+        passed_count: 1,
+        failed_count: 0,
+        ms: 1,
+    };
+    let store = app
+        .with_agent(async |a| a.extensions().clone())
+        .await
+        .unwrap();
+    let e = pidroid_core::ext::propose(&store, &snap, &report, None).unwrap_err();
+    assert!(e.contains("already installed"), "{e}");
+    assert_eq!(spools(dir.path()), Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_ended_review_leaves_no_spool() {
     for accept in [false, true] {
@@ -1028,6 +1177,10 @@ async fn a_diff_that_cannot_be_stored_leaves_a_card_that_answers() {
         .await
         .unwrap_err();
     assert!(e.to_string().contains(message), "{e}");
+    // With room for it, the card's diff is made when it is asked for.
+    std::fs::remove_file(dir.path().join("cache/diffs")).unwrap();
+    let rows = all_rows(&app, &card.id).await;
+    assert!(rows.iter().any(|r| r.text == "+++ b/index.ts"), "{rows:?}");
     answer(&app, &card.id, true).await.unwrap();
 }
 

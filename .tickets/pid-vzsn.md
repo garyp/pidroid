@@ -22,3 +22,7 @@ A change of any size the app accepts can be read in full on every review card, i
 **2026-12-29T23:22:34Z**
 
 Step 1 also removes the card JSON's escaped diff: today 256 KiB of quotes or backslashes can push an extension card past MAX_CARD_BYTES (review of PR 431, not run). The preview keeps it far below; check with a test.
+
+**2026-12-30T00:52:43Z**
+
+Diff screen follow-ups from review: jump-to-file lands on the first line of the file's first chunk, not on the file itself; the remembered chunk heights go stale when the screen is rotated or the text size changes.

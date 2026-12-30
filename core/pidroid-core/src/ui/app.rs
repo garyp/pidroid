@@ -2329,6 +2329,7 @@ impl App {
     /// (or reruns) at once.
     pub async fn answer_ask(&self, id: &str, answer: Answer) -> Result<(), AppError> {
         let (slot, reopened) = self.slot_reopened().await;
+        let mut stale = None;
         let res = match answer {
             Answer::Approval(answer) => self.answer_approval_in(&slot, id, answer).await,
             Answer::Picked { scope, ids } => self.answer_picked_in(&slot, id, scope, &ids).await,
@@ -2336,7 +2337,9 @@ impl App {
             Answer::Review {
                 accept,
                 card_digest,
-            } => self.answer_review_in(&slot, id, accept, &card_digest),
+            } => self
+                .answer_review_in(&slot, id, accept, &card_digest)
+                .map(|card| stale = card),
         };
         drop(slot);
         if reopened {
@@ -2344,7 +2347,10 @@ impl App {
                 app.wake();
             }
         }
-        res
+        match stale {
+            Some(card) => card.refuse().await,
+            None => res,
+        }
     }
 
     async fn answer_picked_in(

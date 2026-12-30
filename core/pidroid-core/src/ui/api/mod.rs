@@ -31,7 +31,14 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile, UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput, UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch, UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
+    UiCommand, UiConversation, UiConversationMeta, UiConversationSearch, UiCustomProviderInput,
+    UiDebugInfo, UiDeclaredSecret, UiDeviceSource, UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary,
+    UiDraft, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult,
+    UiInbox, UiJsBuildStatus, UiJsFileDiff, UiJsGeneration, UiJsVersion, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiReturnedSend, UiRunNotice, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillFetch,
+    UiSkillReview, UiSlots, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.

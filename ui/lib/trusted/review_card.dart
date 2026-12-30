@@ -288,12 +288,18 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
                 ],
               ),
             ),
-            if (rows > p.preview.length)
+            // With files not shown, the screen may still make them: a diff there was no room to store is made when
+            // it is asked for.
+            if (rows > p.preview.length || unreadable > 0)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
                   onPressed: _openDiff,
-                  child: Text('Show all ($rows lines)'),
+                  child: Text(
+                    rows > p.preview.length
+                        ? 'Show all ($rows lines)'
+                        : 'Show all',
+                  ),
                 ),
               ),
             if (unreadable > 0) Text(unreadableNote(unreadable), style: body),

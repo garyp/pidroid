@@ -127,13 +127,27 @@ pub struct ExtensionStore {
     write: Mutex<()>,
     /// Bumped by every change of the versions or proposals ([`ExtensionStore::subscribe`]).
     changes: watch::Sender<u64>,
+    /// The reviews whose cards are being compared again in the background.
+    rebuilding: Mutex<HashSet<String>>,
     /// Where an install records its reviewed skills ([`ExtensionStore::attach_skills`]).
     skills: OnceLock<Weak<crate::skills::Skills>>,
     /// The memory that comparing files for a card's diff may take ([`diff::memory_budget`]).
     diff_memory: AtomicU64,
     #[cfg(feature = "test-hooks")]
     proposal_reads: std::sync::atomic::AtomicU32,
+    #[cfg(feature = "test-hooks")]
+    diff_hook: Mutex<Option<DiffHook>>,
 }
+
+/// The name of the spool the card `card_json` shows.
+fn card_digest(card_json: &str) -> Option<String> {
+    let card: serde_json::Value = serde_json::from_str(card_json).ok()?;
+    Some(card.get("diff_digest")?.as_str()?.to_owned())
+}
+
+/// Test-only: what [`ExtensionStore::debug_on_diff_build`] runs.
+#[cfg(feature = "test-hooks")]
+pub type DiffHook = Arc<dyn Fn() + Send + Sync>;
 
 const COLUMNS: &str =
     "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp";
@@ -148,10 +162,13 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            rebuilding: Default::default(),
             skills: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            diff_hook: Default::default(),
         };
         store.sweep()?;
         Ok(store)
@@ -165,6 +182,27 @@ impl ExtensionStore {
     /// The memory that comparing files for a card's diff may take.
     pub(crate) fn diff_memory(&self) -> u64 {
         self.diff_memory.load(Ordering::SeqCst)
+    }
+
+    /// Test-only: runs `hook` each time a card's diff is about to be compared again.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_on_diff_build(&self, hook: Option<DiffHook>) {
+        *self.diff_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    pub(crate) fn before_diff_build(&self) {
+        #[cfg(feature = "test-hooks")]
+        {
+            // Cloned first: the hook runs without the lock.
+            let hook = self
+                .diff_hook
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
     }
 
     /// Test-only: sets [`ExtensionStore::diff_memory`].
@@ -200,9 +238,7 @@ impl ExtensionStore {
         });
         reviews
             .iter()
-            .filter_map(|r| r.card_json.as_deref())
-            .filter_map(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-            .filter_map(|card| Some(card.get("diff_digest")?.as_str()?.to_owned()))
+            .filter_map(|r| card_digest(r.card_json.as_deref()?))
             .collect()
     }
 
@@ -212,6 +248,24 @@ impl ExtensionStore {
         for digest in before.difference(&self.card_digests()) {
             diff::remove(&dir, digest);
         }
+    }
+
+    /// Removes the spool named `digest` unless a review's card shows it.
+    pub(crate) fn drop_spool(&self, digest: &str) {
+        let _w = self.lock();
+        self.drop_spools(BTreeSet::from([digest.to_owned()]));
+    }
+
+    /// Marks review `id` as having its card compared again in the background; `false`: it already is.
+    pub(crate) fn start_rebuild(&self, id: &str) -> bool {
+        let mut rebuilding = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
+        rebuilding.insert(id.to_owned())
+    }
+
+    /// Ends what [`ExtensionStore::start_rebuild`] marked.
+    pub(crate) fn end_rebuild(&self, id: &str) {
+        let mut rebuilding = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
+        rebuilding.remove(id);
     }
 
     /// The user's configuration directory (`mcp.json`).
@@ -228,10 +282,13 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            rebuilding: Default::default(),
             skills: OnceLock::new(),
             diff_memory: AtomicU64::new(diff::memory_budget()),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            diff_hook: Default::default(),
         }
     }
 
@@ -348,14 +405,21 @@ impl ExtensionStore {
         tests_stamp: &str,
         origin: &Origin,
     ) -> Result<String, ExtError> {
-        no_empty_stamp(tests_stamp)?;
-        check_card(card_json)?;
-        let id = self.begin(snap, tests_stamp, origin)?;
-        if let Err(e) = self.ready(&id, card_json, tests_stamp) {
-            self.refuse(&id);
-            return Err(e);
+        let staged = no_empty_stamp(tests_stamp)
+            .and_then(|()| check_card(card_json))
+            .and_then(|()| self.begin(snap, tests_stamp, origin))
+            .and_then(|id| match self.ready(&id, card_json, tests_stamp) {
+                Ok(()) => Ok(id),
+                Err(e) => {
+                    self.refuse(&id);
+                    Err(e)
+                }
+            });
+        // The card's diff was spooled for a review there is not.
+        if let (Err(_), Some(digest)) = (&staged, card_digest(card_json)) {
+            self.drop_spool(&digest);
         }
-        Ok(id)
+        staged
     }
 
     /// Keeps `snap` as a review being prepared and returns its id. The name's waiting proposal stays until this one is
@@ -422,7 +486,8 @@ impl ExtensionStore {
     ) -> Result<(), ExtError> {
         check_card(card_json)?;
         let _w = self.lock();
-        let shown = self.card_digests();
+        let mut shown = self.card_digests();
+        shown.extend(card_digest(card_json));
         let review = self.review(id)?;
         let base = self.base_of(&review.item)?;
         let note = note_for(&review, blocked.map(|(_, note)| (note, "")))?;
@@ -926,7 +991,8 @@ impl ExtensionStore {
     ) -> Result<(), ExtError> {
         check_card(card_json)?;
         let _w = self.lock();
-        let shown = self.card_digests();
+        let mut shown = self.card_digests();
+        shown.extend(card_digest(card_json));
         self.policy
             .with_tx(|tx| review::recard(tx, proposal, card_json, base))?;
         self.changed();

@@ -55,8 +55,9 @@ Files are compared one at a time. Comparing holds both sides in memory, so a pai
 estimated to need, a figure per line and per byte measured in step 1, fits a quarter of the device's total memory. A
 share of the total, not of what is free, so that a spool made again has the same rows. One that does not fit gets a row
 saying so
-with both sizes, and counts as **unreadable**. The 500 ms `DIFF_TIMEOUT` stays: on it the diff is coarser, not
-shorter.
+with both sizes, and counts as **unreadable**. No clock bounds a comparison, so the rows depend on nothing but what
+the digest names: a pair whose middle, between the common first and last lines, has more than `MAX_COMPARED_LINES`
+lines is not compared, and its diff is that middle removed and then added, with the context: coarser, not shorter.
 
 ### 4.2 UI API (trusted UI only, no host function)
 

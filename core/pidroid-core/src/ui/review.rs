@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::agent::Agent;
 use crate::app::{App, AppError};
 use crate::ext::proposal::{sides, ProposalCard, NOT_STORED};
-use crate::ext::review::Extensions;
+use crate::ext::review::{rebuild, Extensions, Standing};
+use crate::ext::ExtensionStore;
 use crate::review::diff::Spool;
 use crate::review::{self, Kind, Review, Start, State};
 use crate::ui::api::types::{
@@ -126,7 +127,7 @@ pub(crate) fn extension_card(
             .collect();
         if !card.skills.is_empty() {
             lines.push(line(if cut.is_empty() {
-                "Installing adds these skills. Their files are shown above."
+                "Installing adds these skills. Their files are in the changes above."
             } else {
                 "Installing adds these skills."
             }));
@@ -204,9 +205,79 @@ fn paged_card(review: &Review) -> Option<ProposalCard> {
     (!card.diff_digest.is_empty()).then_some(card)
 }
 
+fn replaced() -> AppError {
+    AppError::Invalid(REPLACED.into())
+}
+
+/// The spool of `card`, the card of `review`; see [`App::diff_spool`]. It may compare files.
+fn card_spool(
+    store: &ExtensionStore,
+    review: &Review,
+    card: &ProposalCard,
+) -> Result<Spool, AppError> {
+    let dir = store.diff_dir();
+    if let Ok(spool) = Spool::at(&dir, &card.diff_digest) {
+        return Ok(spool);
+    }
+    store.before_diff_build();
+    let built = (|| {
+        let snap = store
+            .staged(&review.id)
+            .map_err(|e| AppError::Failed(e.to_string()))?;
+        let sides = sides(store, &review.item).map_err(AppError::Failed)?;
+        Spool::open(
+            &dir,
+            sides.note.as_deref(),
+            &sides.old,
+            &snap.files,
+            store.diff_memory(),
+        )
+        .map_err(storage_error)
+    })();
+    // It may have been answered, replaced or built again meanwhile, and then what failed is beside the point.
+    let stands = store
+        .review(&review.id)
+        .ok()
+        .and_then(|r| paged_card(&r))
+        .is_some_and(|c| c.diff_digest == card.diff_digest);
+    let spool = match built {
+        Ok(spool) if stands && spool.summary().digest == card.diff_digest => return Ok(spool),
+        built if stands => built?,
+        built => {
+            if let Ok(spool) = built {
+                store.drop_spool(&spool.summary().digest);
+            }
+            return Err(replaced());
+        }
+    };
+    // What the card compares with is not what is installed.
+    store.drop_spool(&spool.summary().digest);
+    if review.state == State::Waiting {
+        rebuild(store, review).map_err(AppError::Failed)?;
+    }
+    Err(replaced())
+}
+
 fn storage_error(e: std::io::Error) -> AppError {
     log::warn!(target: "pidroid::review", "reading a diff: {e}");
     AppError::Failed(NOT_STORED.into())
+}
+
+/// A review whose card no longer compares with what is installed, met while answering it.
+pub(crate) struct StaleCard {
+    store: Arc<ExtensionStore>,
+    review: Review,
+}
+
+impl StaleCard {
+    /// Builds the card again and refuses the answer. It compares files: the caller holds no agent slot.
+    pub(crate) async fn refuse(self) -> Result<(), AppError> {
+        tokio::task::spawn_blocking(move || rebuild(&self.store, &self.review))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
+            .map_err(AppError::Failed)?;
+        Err(AppError::Invalid(CHANGED.into()))
+    }
 }
 
 impl App {
@@ -274,72 +345,40 @@ impl App {
         if of.kind != "review" {
             return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
         }
-        let replaced = || AppError::Invalid(REPLACED.into());
-        let slot = self.slot().await;
-        let agent = self.running(&slot)?;
-        let kind = Extensions { agent };
-        let review = kind
-            .reviews()
-            .map_err(AppError::Failed)?
-            .into_iter()
-            .find(|r| r.id == of.id && r.state != State::Preparing)
-            .ok_or_else(replaced)?;
-        let card = paged_card(&review).ok_or_else(replaced)?;
+        let (store, review, card) = {
+            // Not held while files are compared.
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            let review = Extensions { agent }
+                .reviews()
+                .map_err(AppError::Failed)?
+                .into_iter()
+                .find(|r| r.id == of.id && r.state != State::Preparing)
+                .ok_or_else(replaced)?;
+            let card = paged_card(&review).ok_or_else(replaced)?;
+            (agent.extensions().clone(), review, card)
+        };
         if digest.is_some_and(|d| d != card.diff_digest) {
             return Err(replaced());
         }
-        let store = agent.extensions().clone();
-        let (id, name, wanted) = (review.id.clone(), review.item.clone(), card.diff_digest);
-        let spool = tokio::task::spawn_blocking(move || {
-            let dir = store.diff_dir();
-            if let Ok(spool) = Spool::at(&dir, &wanted) {
-                return Ok(Some(spool));
-            }
-            let snap = store
-                .staged(&id)
-                .map_err(|e| AppError::Failed(e.to_string()))?;
-            let sides = sides(&store, &name).map_err(AppError::Failed)?;
-            let spool = Spool::open(
-                &dir,
-                sides.note.as_deref(),
-                &sides.old,
-                &snap.files,
-                store.diff_memory(),
-            )
-            .map_err(storage_error)?;
-            if spool.summary().digest == wanted {
-                return Ok(Some(spool));
-            }
-            crate::review::diff::remove(&dir, &spool.summary().digest);
-            Ok::<_, AppError>(None)
-        })
-        .await
-        .map_err(|e| AppError::Failed(e.to_string()))??;
-        if let Some(spool) = spool {
-            return Ok(spool);
-        }
-        if review.state == State::Waiting {
-            let card = kind.card(&review, card.tests).map_err(AppError::Failed)?;
-            agent
-                .extensions()
-                .recard(&review.id, &card, &review.base)
-                .map_err(|e| AppError::Failed(e.to_string()))?;
-        }
-        Err(replaced())
+        tokio::task::spawn_blocking(move || card_spool(&store, &review, &card))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))?
     }
 
     /// Answers review `id`, whose card had `card_digest` when the user saw it. `accept` moves it to applying and
     /// applies exactly its snapshot in the background: the outcome shows on the card, which leaves when it is in place
     /// and returns to waiting with the reason when it is not. Otherwise it ends and the proposing conversation is told.
     /// A review that is not waiting, or whose card is not the one the user saw or no longer stands, is
-    /// [`AppError::Invalid`].
+    /// [`AppError::Invalid`]. A card to build again is returned instead, for the caller to [`StaleCard::refuse`] once it
+    /// holds no agent slot.
     pub(crate) fn answer_review_in(
         &self,
         slot: &Option<Agent>,
         id: &str,
         accept: bool,
         card_digest: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<StaleCard>, AppError> {
         let agent = self.running(slot)?;
         let kind = Extensions { agent };
         let gone = || AppError::Invalid(GONE.into());
@@ -357,11 +396,20 @@ impl App {
             kind.dismiss(&review)
                 .map_err(|e| AppError::Failed(e.to_string()))?;
             self.deliver_review_notes();
-            return Ok(());
+            return Ok(None);
         }
-        if !kind.stand(&review).map_err(AppError::Failed)? {
-            self.deliver_review_notes();
-            return Err(changed());
+        match kind.stand(&review).map_err(AppError::Failed)? {
+            Standing::Current => {}
+            Standing::Withdraw(_) => {
+                self.deliver_review_notes();
+                return Err(changed());
+            }
+            Standing::Rebuild => {
+                return Ok(Some(StaleCard {
+                    store: agent.extensions().clone(),
+                    review,
+                }));
+            }
         }
         let started = agent
             .extensions()
@@ -373,7 +421,7 @@ impl App {
             Start::Changed => return Err(changed()),
         }
         let Some(app) = self.arc() else {
-            return Ok(());
+            return Ok(None);
         };
         tokio::spawn(async move {
             let slot = app.slot().await;
@@ -384,7 +432,7 @@ impl App {
             review::carry_out(&Extensions { agent }, &review).await;
             agent.deliver_review_notes().await;
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Delivers the waiting notes to their conversations in the background.

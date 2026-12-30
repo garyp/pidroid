@@ -434,7 +434,7 @@ UiReview updateProposal({
             if (skills.isNotEmpty)
               reviewLine(
                 cut.isEmpty
-                    ? 'Installing adds these skills. Their files are shown above.'
+                    ? 'Installing adds these skills. Their files are in the changes above.'
                     : 'Installing adds these skills.',
               ),
             if (cut.isNotEmpty) ...[

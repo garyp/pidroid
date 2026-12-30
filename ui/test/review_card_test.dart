@@ -300,7 +300,7 @@ void main() {
     }
     for (final text in [
       'Skills',
-      'Installing adds these skills. Their files are shown above.',
+      'Installing adds these skills. Their files are in the changes above.',
       'Left out',
     ]) {
       final f = inCard(find.text(text));
@@ -334,6 +334,36 @@ void main() {
     final long = inCard(find.text('long'));
     expect(long, findsOneWidget);
     expect(framed(long), isTrue);
+  });
+
+  // The card of a diff that could not be stored holds one row that says so: the screen makes the diff when asked.
+  testWidgets('a_card_with_unshown_files_offers_the_diff', (tester) async {
+    final gateway = FakeGateway()
+      ..nextDiffChunks = [
+        [
+          const UiDiffLine(
+            kind: 'added',
+            text: '+made later',
+            continued: false,
+          ),
+        ],
+      ];
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: 'Not enough storage to show this diff.',
+        diffUnreadable: 3,
+      ),
+      gateway,
+    );
+    await tester.ensureVisible(find.text('Show all'));
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DiffScreen), findsOneWidget);
+    expect(
+      find.textContaining('+made later', findRichText: true),
+      findsOneWidget,
+    );
   });
 
   // W14: Install with files Rust could not show takes two taps, the second within 5 s.

@@ -2,6 +2,8 @@
 //! runs the tests and builds the card ([`super::proposal`]); applying installs the staged snapshot and loads it, and
 //! removes it again if it does not load.
 
+use std::sync::Arc;
+
 use crate::agent::{Agent, AgentError};
 use crate::ext::proposal::{self, ProposalAnchor, ProposalCard};
 use crate::ext::{api_stamp, ExtError, ExtensionStore, TestError};
@@ -85,22 +87,62 @@ pub(crate) fn check(store: &ExtensionStore, review: &Review) -> Result<Standing,
     Ok(Standing::Rebuild)
 }
 
+/// Builds the card of `review`'s staged files again, keeping the test line `tests`. It compares files: call it on a
+/// blocking thread.
+fn build_card(store: &ExtensionStore, review: &Review, tests: String) -> Result<String, String> {
+    let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
+    let mut card: ProposalCard = proposal::card(store, &snap)?;
+    card.tests = tests;
+    card.anchor = anchor(review);
+    serde_json::to_string(&card).map_err(|e| e.to_string())
+}
+
+/// Puts a new card on waiting `review`, against what is installed now. It compares files: call it on a blocking thread,
+/// holding no agent slot.
+pub(crate) fn rebuild(store: &ExtensionStore, review: &Review) -> Result<(), String> {
+    store.before_diff_build();
+    let tests = review
+        .card_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<ProposalCard>(j).ok())
+        .map(|c| c.tests)
+        .unwrap_or_default();
+    // Read before the card: a change while it is built shows as one more to build.
+    let base = store.base_of(&review.item).map_err(|e| e.to_string())?;
+    let card = build_card(store, review, tests)?;
+    store
+        .recard(&review.id, &card, &base)
+        .map_err(|e| e.to_string())
+}
+
+/// [`rebuild`] on a blocking thread, unless one for this review is under way.
+fn rebuild_in_background(store: &Arc<ExtensionStore>, review: Review) {
+    if !store.start_rebuild(&review.id) {
+        return;
+    }
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || {
+        let built = rebuild(&store, &review);
+        store.end_rebuild(&review.id);
+        if let Err(e) = built {
+            log::error!(target: "pidroid::review", "review {}: {e}", review.id);
+            return;
+        }
+        // What is installed may have changed again while it was built, and been passed over as under way.
+        let stale = store.review(&review.id).and_then(|r| check(&store, &r));
+        if matches!(stale, Ok(Standing::Rebuild)) {
+            store.touch();
+        }
+    });
+}
+
 impl Extensions<'_> {
     fn store(&self) -> &ExtensionStore {
         self.agent.extensions()
     }
 
-    /// Builds the card of `review`'s staged files again, keeping the test line `tests`.
-    pub(crate) fn card(&self, review: &Review, tests: String) -> Result<String, String> {
-        let store = self.store();
-        let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
-        let mut card: ProposalCard = proposal::card(store, &snap)?;
-        card.tests = tests;
-        card.anchor = anchor(review);
-        serde_json::to_string(&card).map_err(|e| e.to_string())
-    }
-
-    /// Brings every waiting card up to date with what is installed: rebuilt, or withdrawn with a notice.
+    /// Brings every waiting card up to date with what is installed: withdrawn with a notice, or built again in the
+    /// background, which shows as a change of the store. It compares nothing, so the Inbox is not held up.
     pub(crate) fn settle(&self) {
         let reviews = match self.store().reviews() {
             Ok(r) => r,
@@ -110,33 +152,21 @@ impl Extensions<'_> {
             if review.state != State::Waiting || review.card_json.is_none() {
                 continue;
             }
-            if let Err(e) = self.stand(&review) {
-                log::error!(target: "pidroid::review", "review {}: {e}", review.id);
+            match self.stand(&review) {
+                Ok(Standing::Rebuild) => rebuild_in_background(self.agent.extensions(), review),
+                Ok(_) => {}
+                Err(e) => log::error!(target: "pidroid::review", "review {}: {e}", review.id),
             }
         }
     }
 
-    /// Acts on [`check`]; `false`: the card the user saw is not the one that stands now.
-    pub(crate) fn stand(&self, review: &Review) -> Result<bool, String> {
-        let store = self.store();
-        match check(store, review).map_err(|e| e.to_string())? {
-            Standing::Current => return Ok(true),
-            Standing::Rebuild => {
-                let tests = review
-                    .card_json
-                    .as_deref()
-                    .and_then(|j| serde_json::from_str::<ProposalCard>(j).ok())
-                    .map(|c| c.tests)
-                    .unwrap_or_default();
-                let card = self.card(review, tests)?;
-                let base = store.base_of(&review.item).map_err(|e| e.to_string())?;
-                store
-                    .recard(&review.id, &card, &base)
-                    .map_err(|e| e.to_string())?;
-            }
-            Standing::Withdraw(why) => self.withdraw(review, &why)?,
+    /// [`check`], withdrawing a review that says so. A card to [`rebuild`] is the caller's to have built.
+    pub(crate) fn stand(&self, review: &Review) -> Result<Standing, String> {
+        let standing = check(self.store(), review).map_err(|e| e.to_string())?;
+        if let Standing::Withdraw(why) = &standing {
+            self.withdraw(review, why)?;
         }
-        Ok(false)
+        Ok(standing)
     }
 
     /// Whether `review` changes an installed extension, as its card `card_json` says; without a card, whether
@@ -225,7 +255,13 @@ impl Kind for Extensions<'_> {
                 return Prepared::Later(r)
             }
         };
-        match self.card(review, tests) {
+        let (store, built) = (self.agent.extensions().clone(), review.clone());
+        let card = tokio::task::spawn_blocking(move || build_card(&store, &built, tests)).await;
+        let card = match card {
+            Ok(card) => card,
+            Err(e) => return Prepared::Later(e.to_string()),
+        };
+        match card {
             Ok(card_json) => match failed {
                 None => Prepared::Ready {
                     card_json,
