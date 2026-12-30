@@ -42,3 +42,7 @@ Plan Tasks 1 to 5 built on claude/npm-loader (lock reader, card summary, extensi
 **2026-12-30T10:00:00Z**
 
 Plan Tasks 6 to 13 built on claude/npm-loader. Left: Task 14 (docs, emulator run, fresh review, PR). The card gives no download size for packages not yet stored until pid-vdfw's look-up.
+
+**2026-12-30T12:33:54Z**
+
+2026-12-30: record of each limited build added (Diagnostics and bug report), docs written, rebased, scripts/pr-checks.sh green at be4f2168. Emulator run with real registry packages: install, progress, Stop, tools run, memory refusal, update from stored packages, older version on offline, backup, clear storage and offline restore with both tools running. Screenshots in the project files under pid-1l8y/. Left: fresh review, product acceptance, PR.
