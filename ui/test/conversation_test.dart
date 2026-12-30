@@ -3,6 +3,7 @@ import 'dart:math' as math;
 // The Material library flutter_markdown_plus builds on: its selectable text is this type.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' as markdown show SelectableText;
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/arrival_time.dart';
 import 'package:pidroid/conversation/compact_row.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/joined_blocks.dart';
 import 'package:pidroid/conversation/thinking_row.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/safe_markdown.dart';
@@ -931,12 +933,12 @@ void main() {
         canLoadEarlier: true,
       ),
     );
-    await tester.tap(find.text('Load earlier'));
+    await tester.tap(find.text('Show older messages'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['loadEarlier']);
     gateway.conversationController.add(conversation([userItem('u1', 'hi')]));
     await tester.pumpAndSettle();
-    expect(find.text('Load earlier'), findsNothing);
+    expect(find.text('Show older messages'), findsNothing);
   });
 
   group('a window away from the newest end', () {
@@ -948,7 +950,7 @@ void main() {
     testWidgets('load_later_and_jump_to_latest', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away());
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Jump to latest'));
       await tester.pumpAndSettle();
@@ -957,7 +959,7 @@ void main() {
         conversation([userItem('9', 'newest')]),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Load later'), findsNothing);
+      expect(find.text('Show newer messages'), findsNothing);
       expect(find.text('Jump to latest'), findsNothing);
     });
 
@@ -966,7 +968,7 @@ void main() {
       final items = [for (var i = 0; i < 40; i++) userItem('$i', 'message $i')];
       await pumpChat(tester, gateway, conv: away(items));
       final before = tester.getTopLeft(find.text('message 38')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(
         away([
           ...items,
@@ -1014,7 +1016,7 @@ void main() {
       final items = messages(0, 40);
       final gateway = await awayAndWaiting(tester, items);
       final before = tester.getTopLeft(find.text('message 39')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(0, 60)));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -1029,7 +1031,7 @@ void main() {
         toolItem('a'),
         toolItem('b'),
       ]);
-      final later = tester.getBottomLeft(find.text('Load later')).dy;
+      final later = tester.getBottomLeft(find.text('Show newer messages')).dy;
       expect(
         tester.getTopLeft(find.byType(ApprovalCard)).dy,
         greaterThan(later),
@@ -1042,7 +1044,7 @@ void main() {
     testWidgets('a_page_builds_only_the_rows_near_the_screen', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 500)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(0, 700)));
       await tester.pump();
       expect(built().length, lessThan(100));
@@ -1055,7 +1057,7 @@ void main() {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(100, 200)));
       final before = tester.getTopLeft(find.text('message 198')).dy;
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(away(messages(150, 250)));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('message 198')).dy, before);
@@ -1079,7 +1081,7 @@ void main() {
           tester.getTopLeft(find.text('message 102')).dy -
           tester.getBottomLeft(find.byType(CustomScrollView)).dy;
       final before = fromBottom();
-      await tester.tap(find.text('Load earlier'));
+      await tester.tap(find.text('Show older messages'));
       gateway.conversationController.add(
         conversation(messages(50, 150), canLoadEarlier: true, hasLater: true),
       );
@@ -1090,7 +1092,7 @@ void main() {
     testWidgets('the_feed_follows_again_at_the_newest_end', (tester) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 40)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       // The page reaches the newest end, with the reader there.
       gateway.conversationController.add(conversation(messages(0, 40)));
       await tester.pumpAndSettle();
@@ -1105,7 +1107,7 @@ void main() {
     ) async {
       final gateway = FakeGateway();
       await pumpChat(tester, gateway, conv: away(messages(0, 40)));
-      await tester.tap(find.text('Load later'));
+      await tester.tap(find.text('Show newer messages'));
       gateway.conversationController.add(conversation(messages(0, 60)));
       await tester.pumpAndSettle();
       for (var i = 0; i < 5; i++) {
@@ -1196,9 +1198,68 @@ void main() {
     await tester.tap(find.text('Show all'));
     await tester.pumpAndSettle();
     expect(find.text('Full text'), findsOneWidget);
-    expect(find.text('first piece'), findsOneWidget);
-    expect(find.text('the end'), findsOneWidget);
+    // The pieces run on as one text, though the first ends inside a line.
+    expect(find.text('first piecethe end'), findsOneWidget);
     expect(gateway.calls, ['entryText(1, 0)', 'entryText(1, 1)']);
+  });
+
+  testWidgets('full_text_copies_the_line_breaks_between_blocks', (
+    tester,
+  ) async {
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      },
+    );
+    // More than one block, cut at line breaks.
+    final text = List.generate(260, (i) => 'line $i of the text').join('\n');
+    final gateway = FakeGateway()..nextEntryText = [text];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([assistantItem('2', 'cut', truncatedBytes: 10)]),
+    );
+    // Tall enough to build every block.
+    tester.view.physicalSize = const Size(800, 6000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    final region = tester.state<SelectableRegionState>(
+      find.byType(SelectableRegion),
+    );
+    region.selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    region.contextMenuButtonItems
+        .firstWhere((b) => b.type == ContextMenuButtonType.copy)
+        .onPressed!();
+    await tester.pump();
+    expect(find.byType(JoinedBlock), findsAtLeast(2));
+    expect(copied.single, text);
+  });
+
+  testWidgets('full_text_reads_a_piece_only_when_scrolled_to', (tester) async {
+    final long = List.filled(300, 'a line').join('\n');
+    final gateway = FakeGateway()..nextEntryText = [long, 'the end'];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([assistantItem('2', 'cut', truncatedBytes: 10)]),
+    );
+    await tester.tap(find.text('Show all'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['entryText(2, 0)']);
+    for (var i = 0; i < 20 && gateway.calls.length < 2; i++) {
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -1000));
+      await tester.pump();
+    }
+    expect(gateway.calls, ['entryText(2, 0)', 'entryText(2, 1)']);
   });
 
   testWidgets('show_all_says_when_the_text_cannot_be_loaded', (tester) async {

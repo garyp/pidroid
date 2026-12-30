@@ -35,6 +35,28 @@ class AgentContentFrame extends StatefulWidget {
   State<AgentContentFrame> createState() => _AgentContentFrameState();
 }
 
+BoxDecoration _frameDecoration(BuildContext context) => BoxDecoration(
+  border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+  borderRadius: const BorderRadius.all(Radius.circular(12)),
+);
+
+/// The border of an uncapped [AgentContentFrame] around a sliver, for content too long to
+/// build at once.
+class AgentContentSliverFrame extends StatelessWidget {
+  const AgentContentSliverFrame({super.key, required this.sliver});
+
+  final Widget sliver;
+
+  @override
+  Widget build(BuildContext context) => DecoratedSliver(
+    decoration: _frameDecoration(context),
+    sliver: SliverPadding(
+      padding: AgentContentFrame.defaultPadding,
+      sliver: sliver,
+    ),
+  );
+}
+
 /// The tallest an [AgentContentFrame] gets in [context]: `min(560, 0.6 × screen height)`.
 double agentFrameMaxHeight(BuildContext context) {
   final screen = MediaQuery.sizeOf(context).height;
@@ -54,10 +76,7 @@ class _AgentContentFrameState extends State<AgentContentFrame> {
   Widget build(BuildContext context) {
     const radius = BorderRadius.all(Radius.circular(12));
     return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-        borderRadius: radius,
-      ),
+      decoration: _frameDecoration(context),
       child: widget.capped
           ? ConstrainedBox(
               constraints: BoxConstraints(

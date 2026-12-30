@@ -73,7 +73,7 @@ const heldCardLine =
 /// runtime can forge any of them, user rows included. So all feed content (user bubbles,
 /// assistant and streamed text, tool rows, the failure line) sits inside an
 /// [AgentContentFrame]; only PiDroid's own chrome (approval cards, status icons, the
-/// composer, "Load earlier", **Pin to Home**, the [ThinkingRow] header and redacted note) is
+/// composer, "Show older messages", **Pin to Home**, the [ThinkingRow] header and redacted note) is
 /// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
 /// answer; while an answer streams, its thinking so far is one above the streamed text.
 ///
@@ -138,7 +138,7 @@ class _ConversationPageState extends State<ConversationPage> {
   /// A page is on its way: the feed stays put.
   bool _paging = false;
 
-  /// The page asked for and not shown yet, if any: **Load later**'s, or another.
+  /// The page asked for and not shown yet, if any: **Show newer messages**'s, or another.
   ({bool later})? _due;
 
   /// A Retry is in flight.
@@ -831,7 +831,7 @@ class _ConversationPageState extends State<ConversationPage> {
           key: const ValueKey('earlier'),
           child: TextButton(
             onPressed: _loading ? null : _loadEarlier,
-            child: const Text('Load earlier'),
+            child: const Text('Show older messages'),
           ),
         ),
       for (final part in parts) ..._part(part, conv, tracks, timedReplies),
@@ -840,7 +840,7 @@ class _ConversationPageState extends State<ConversationPage> {
           key: const ValueKey('later'),
           child: TextButton(
             onPressed: _loading ? null : _loadLater,
-            child: const Text('Load later'),
+            child: const Text('Show newer messages'),
           ),
         ),
         // What waits on the user and whose row is not held here (a call, a command's run,
@@ -1009,7 +1009,7 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_recenter || (_center != null && !ids.contains(_center))) {
       _recenter = false;
       // The newest built row that stays: the rows under it are the fewest to change slivers.
-      // A later page goes in above **Load later**, so no row from there on can be it.
+      // A later page goes in above **Show newer messages**, so no row from there on can be it.
       final later = ids.indexOf('later');
       final held = ids
           .take(later < 0 ? ids.length : later)

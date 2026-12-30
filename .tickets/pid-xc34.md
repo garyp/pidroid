@@ -2,7 +2,7 @@
 id: pid-xc34
 status: closed
 deps: []
-links: [pid-0ec5, pid-n7fh]
+links: [pid-0ec5, pid-n7fh, pid-qeor]
 created: 2026-12-18T15:03:36Z
 type: feature
 priority: 3

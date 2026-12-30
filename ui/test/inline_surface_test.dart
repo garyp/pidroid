@@ -354,7 +354,7 @@ void main() {
   });
 
   testWidgets('update_without_loaded_creator_shows_line', (tester) async {
-    // The creating call is older than "Load earlier": the update has no surface to fold into.
+    // The creating call is older than "Show older messages": the update has no surface to fold into.
     final gateway = FakeGateway();
     await pumpChat(
       tester,

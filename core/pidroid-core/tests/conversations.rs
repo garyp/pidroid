@@ -631,7 +631,7 @@ async fn submit_answered_while_other_parked() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// P18: "Load earlier" pages the selected conversation only.
+/// P18: "Show older messages" pages the selected conversation only.
 #[tokio::test]
 async fn load_earlier_pages_selected() {
     let server = server(script(HELLO)).await;

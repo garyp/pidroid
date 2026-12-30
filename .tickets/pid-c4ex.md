@@ -2,7 +2,7 @@
 id: pid-c4ex
 status: in_progress
 deps: []
-links: []
+links: [pid-5k3b]
 created: 2026-12-29T13:53:43Z
 type: bug
 priority: 2
