@@ -7334,10 +7334,12 @@ impl SseDecode for crate::ui::api::types::UiReviewSection {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_key = <String>::sse_decode(deserializer);
         let mut var_title = <Option<String>>::sse_decode(deserializer);
+        let mut var_summary = <Option<String>>::sse_decode(deserializer);
         let mut var_lines = <Vec<crate::ui::api::types::UiReviewLine>>::sse_decode(deserializer);
         return crate::ui::api::types::UiReviewSection {
             key: var_key,
             title: var_title,
+            summary: var_summary,
             lines: var_lines,
         };
     }
@@ -10027,6 +10029,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReviewSection {
         [
             self.key.into_into_dart().into_dart(),
             self.title.into_into_dart().into_dart(),
+            self.summary.into_into_dart().into_dart(),
             self.lines.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -12749,6 +12752,7 @@ impl SseEncode for crate::ui::api::types::UiReviewSection {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.key, serializer);
         <Option<String>>::sse_encode(self.title, serializer);
+        <Option<String>>::sse_encode(self.summary, serializer);
         <Vec<crate::ui::api::types::UiReviewLine>>::sse_encode(self.lines, serializer);
     }
 }

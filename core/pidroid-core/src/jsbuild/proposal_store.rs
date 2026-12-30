@@ -63,6 +63,7 @@ pub(crate) struct Row {
     pub based_on: Option<u64>,
     pub base_commit: String,
     pub messages: Vec<String>,
+    pub unlisted_commits: usize,
     pub outside_src: usize,
     /// The card, in every state but [`State::Evaluating`].
     pub card: Option<SourceCard>,
@@ -73,6 +74,8 @@ pub(crate) struct Row {
 struct Record {
     description: String,
     messages: Vec<String>,
+    #[serde(default)]
+    unlisted_commits: usize,
     outside_src: usize,
 }
 
@@ -126,6 +129,7 @@ impl ProposalStore {
         let record = json(&Record {
             description: staged.description.clone(),
             messages: staged.proposed.messages.clone(),
+            unlisted_commits: staged.proposed.unlisted_commits,
             outside_src: staged.proposed.outside_src,
         })?;
         let digest = crate::ext::store::hex(&staged.proposed.digest);
@@ -253,6 +257,7 @@ fn read(stored: Review) -> Result<Row, PolicyError> {
         based_on: None,
         base_commit: String::new(),
         messages: Vec::new(),
+        unlisted_commits: 0,
         outside_src: 0,
         card: None,
     };
@@ -270,11 +275,14 @@ fn read(stored: Review) -> Result<Row, PolicyError> {
         let record: Record = serde_json::from_str(&body).map_err(|_| corrupt("record"))?;
         row.description = record.description;
         row.messages = record.messages;
+        row.unlisted_commits = record.unlisted_commits;
         row.outside_src = record.outside_src;
     } else {
         let card: SourceCard = serde_json::from_str(&body).map_err(|_| corrupt("card"))?;
         row.description = card.description.clone();
         row.messages = card.messages.clone();
+        row.unlisted_commits =
+            usize::try_from(card.unlisted_commits).map_err(|_| corrupt("unlisted_commits"))?;
         row.outside_src = usize::try_from(card.outside_src).map_err(|_| corrupt("outside_src"))?;
         row.card = Some(card);
     }

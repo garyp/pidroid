@@ -23,7 +23,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
-use super::card::cut_chars;
+use super::card::{cut_chars, marked_cut};
 use super::generations::{Change, GenMeta, GenSummary, GenerationStore, SmokeResults};
 use super::git::{self, GitError};
 use super::proposal::{Approved, SourceProposals};
@@ -123,6 +123,16 @@ pub enum InstallError {
         "PiDroid could not start with the new code ({0}), and could not go back either ({1})."
     )]
     StuckAfterFailedStart(String, String),
+}
+
+impl InstallError {
+    /// Whether the code running before the install still runs and the text above does not already say so.
+    pub(crate) fn leaves_code_unsaid(&self) -> bool {
+        matches!(
+            self,
+            Self::NotWhatWasShown | Self::Stale | Self::Disk(_) | Self::ApprovedNotSaved
+        )
+    }
 }
 
 pub(super) fn disk(e: impl std::fmt::Display) -> InstallError {
@@ -377,7 +387,7 @@ pub(super) async fn switch_runtime(
     let retryable = failure.retryable;
     log::error!(target: "pidroid::jsbuild", "the runtime did not start on {to:?} (retryable: {retryable}): {why}");
     let root = env.root.clone();
-    let reason = cut_chars(&why, 200);
+    let reason = marked_cut(&why, 200);
     let parked = reason.clone();
     let reverted = blocking(move || {
         let store = GenerationStore::open(&root).map_err(disk)?;
@@ -398,7 +408,7 @@ pub(super) async fn switch_runtime(
         Ok(()) => Err(InstallError::StartFailed(reason)),
         Err(again) => Err(InstallError::StuckAfterFailedStart(
             reason,
-            cut_chars(&again.reason, 200),
+            marked_cut(&again.reason, 200),
         )),
     }
 }

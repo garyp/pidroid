@@ -561,6 +561,7 @@ UiReview sourceReview({
   String? conversationId,
   String? callId,
   String cardDigest = 'digest_1',
+  bool failedCheck = false,
 }) => UiReview(
   createdMs: createdMs,
   id: id,
@@ -573,16 +574,6 @@ UiReview sourceReview({
   saysLabel: 'The assistant says',
   says: 'Greets the user by name in the first reply.',
   sections: [
-    UiReviewSection(
-      key: 'left-out',
-      lines: [
-        reviewLine(
-          "This doesn't build on your installed change below.",
-          strong: true,
-        ),
-        reviewLine('Louder <b>beeps</b>', framed: true),
-      ],
-    ),
     UiReviewSection(
       key: 'commit',
       title: 'Commit 0a1b2c3d4e5f',
@@ -610,13 +601,34 @@ UiReview sourceReview({
   diffDigest: 'digest1',
   diffUnreadable: diffUnreadable,
   notes: [
+    if (failedCheck)
+      UiReviewSection(
+        key: 'checks',
+        title: 'Checks',
+        lines: [
+          reviewLine('Build: passed'),
+          reviewLine('boot: failed'),
+          reviewLine('boot: the agent did not start', framed: true),
+        ],
+      )
+    else
+      UiReviewSection(
+        key: 'checks',
+        summary: 'Checks: all 2 passed',
+        lines: [reviewLine('Build: passed'), reviewLine('boot: passed')],
+      ),
     UiReviewSection(
-      key: 'checks',
-      title: 'Checks',
+      key: 'applies',
+      lines: [reviewLine('Applies when the agent is idle')],
+    ),
+    UiReviewSection(
+      key: 'left-out',
       lines: [
-        reviewLine('Build: passed'),
-        reviewLine('boot: passed'),
-        reviewLine('Applies when the agent is idle'),
+        reviewLine(
+          "This doesn't build on your installed change below.",
+          strong: true,
+        ),
+        reviewLine('Louder <b>beeps</b>', framed: true),
       ],
     ),
   ],

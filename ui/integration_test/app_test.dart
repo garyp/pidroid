@@ -5644,7 +5644,7 @@ describe("$name", () => {
     );
     await waitFor(
       tester,
-      find.descendant(of: card, matching: anyText('Build: passed')),
+      find.descendant(of: card, matching: find.textContaining('Checks: all ')),
       timeout: const Duration(seconds: 5),
     );
     await waitArmed(tester, card);

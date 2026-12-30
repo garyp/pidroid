@@ -48,6 +48,7 @@ fn section(key: &str, title: Option<&str>, lines: Vec<UiReviewLine>) -> UiReview
     UiReviewSection {
         key: key.into(),
         title: title.map(str::to_owned),
+        summary: None,
         lines,
     }
 }
@@ -213,25 +214,20 @@ pub(crate) fn source_card(
     secrets: Vec<Vec<String>>,
 ) -> UiReview {
     let mut sections = vec![];
-    if let Some(left) = &card.leaves_out {
-        let warning = if left.waiting {
-            "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check, and whatever of it isn't in this one is left out."
-        } else {
-            "This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost."
-        };
-        let strong = UiReviewLine {
-            strong: true,
-            ..line(warning)
-        };
-        // What the assistant called that change.
-        let lines = vec![strong, framed(left.description.clone())];
-        sections.push(section("left-out", None, lines));
-    }
-    let messages = card
-        .messages
-        .iter()
-        .map(|m| framed(format!("\u{2022} {m}")))
-        .collect();
+    let mut messages: Vec<UiReviewLine> = match card.unlisted_commits {
+        0 => vec![],
+        1 => vec![line(
+            "1 earlier commit isn't listed here. Its changes are in the diff below.",
+        )],
+        n => vec![line(format!(
+            "{n} earlier commits aren't listed here. Their changes are in the diff below."
+        ))],
+    };
+    messages.extend(
+        card.messages
+            .iter()
+            .map(|m| framed(format!("\u{2022} {m}"))),
+    );
     let commit = format!("Commit {}", card.commit);
     sections.push(section("commit", Some(&commit), messages));
     let mut files: Vec<UiReviewLine> = card
@@ -273,9 +269,37 @@ pub(crate) fn source_card(
             .filter(|s| !s.ok && !s.detail.is_empty())
             .map(|s| framed(format!("{}: {}", s.name, s.detail))),
     );
+    let all_passed = card.build_ok && card.smoke.iter().all(|s| s.ok);
+    let checks = if all_passed {
+        UiReviewSection {
+            summary: Some(format!("Checks: all {} passed", checks.len())),
+            ..section("checks", None, checks)
+        }
+    } else {
+        section("checks", Some("Checks"), checks)
+    };
+    let mut notes = vec![checks];
     if card.applies_when_idle {
-        checks.push(line(""));
-        checks.push(line("Applies when the agent is idle"));
+        notes.push(section(
+            "applies",
+            None,
+            vec![line("Applies when the agent is idle")],
+        ));
+    }
+    // Last, so that it is next to the answers it warns about.
+    if let Some(left) = &card.leaves_out {
+        let warning = if left.waiting {
+            "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check, and whatever of it isn't in this one is left out."
+        } else {
+            "This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost."
+        };
+        let strong = UiReviewLine {
+            strong: true,
+            ..line(warning)
+        };
+        // What the assistant called that change.
+        let lines = vec![strong, framed(left.description.clone())];
+        notes.push(section("left-out", None, lines));
     }
 
     UiReview {
@@ -293,7 +317,7 @@ pub(crate) fn source_card(
         diff_rows: to_i64(card.diff_rows),
         diff_digest: card.diff_digest,
         diff_unreadable: to_i64(card.diff_unreadable),
-        notes: vec![section("checks", Some("Checks"), checks)],
+        notes,
         warning: None,
         accept_label: "Install".into(),
         reason: review.reason.clone(),
@@ -896,6 +920,7 @@ mod tests {
             from_commit: "fedcba987654".into(),
             commit: "0a1b2c3d4e5f".into(),
             messages: vec!["Greet".into()],
+            unlisted_commits: 0,
             outside_src: 3,
             leaves_out: Some(LeftOut {
                 description: "Louder beeps".into(),
@@ -905,9 +930,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_source_card_says_everything_about_the_change() {
-        let review = Review {
+    fn waiting() -> Review {
+        Review {
             id: "s1".into(),
             kind: "source".into(),
             item: "source".into(),
@@ -927,7 +951,40 @@ mod tests {
                 call_id: Some("toolu_1".into()),
             },
             created_ms: 5,
-        };
+        }
+    }
+
+    #[test]
+    fn passed_checks_are_one_line_and_unlisted_commits_are_counted() {
+        let mut card = proposed();
+        card.smoke[1].ok = true;
+        card.unlisted_commits = 5;
+        let ui = source_card(&waiting(), card.clone(), vec![]);
+        let checks = &ui.notes[0];
+        assert_eq!(
+            (checks.summary.as_deref(), checks.title.as_deref()),
+            (Some("Checks: all 3 passed"), None)
+        );
+        let names: Vec<_> = checks.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(names, ["Build: passed", "boot: passed", "tools: passed"]);
+        let commit = ui.sections.iter().find(|s| s.key == "commit").unwrap();
+        assert_eq!(
+            commit.lines[0].text,
+            "5 earlier commits aren't listed here. Their changes are in the diff below."
+        );
+        assert!(!commit.lines[0].framed);
+        card.unlisted_commits = 1;
+        let ui = source_card(&waiting(), card, vec![]);
+        let commit = ui.sections.iter().find(|s| s.key == "commit").unwrap();
+        assert_eq!(
+            commit.lines[0].text,
+            "1 earlier commit isn't listed here. Its changes are in the diff below."
+        );
+    }
+
+    #[test]
+    fn a_source_card_says_everything_about_the_change() {
+        let review = waiting();
         let secrets = vec![vec!["Adds a secret".into()]];
         let ui = source_card(&review, proposed(), secrets);
         assert_eq!(
@@ -968,8 +1025,6 @@ mod tests {
         assert_eq!(
             text(&ui.sections),
             [
-                "* This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost.",
-                "| Louder beeps",
                 "Commit 0a1b2c3d4e5f",
                 "| \u{2022} Greet",
                 "Files: 4",
@@ -982,6 +1037,8 @@ mod tests {
                 "* Adds a secret",
             ]
         );
+        // A failed check shows at once.
+        assert!(ui.notes.iter().all(|s| s.summary.is_none()));
         assert_eq!(
             text(&ui.notes),
             [
@@ -990,8 +1047,9 @@ mod tests {
                 "boot: passed",
                 "tools: failed",
                 "| tools: boom",
-                "",
                 "Applies when the agent is idle",
+                "* This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost.",
+                "| Louder beeps",
             ]
         );
     }

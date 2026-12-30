@@ -553,7 +553,6 @@ void main() {
     expect(framed(find.text('Louder <b>beeps</b>')), isTrue);
     expect(framed(find.text('\u2022 Greet the user by name')), isTrue);
     expect(framed(find.textContaining('src/host.ts: edited')), isTrue);
-    expect(find.text('Build: passed'), findsOneWidget);
     expect(find.text('Applies when the agent is idle'), findsOneWidget);
     // The diff reads left to right, a right-to-left character in it or not.
     final diff = find.byKey(const ValueKey('review-diff'));
@@ -563,6 +562,50 @@ void main() {
     );
     expect(Directionality.of(tester.element(diff)), TextDirection.ltr);
     expect(find.widgetWithText(FilledButton, 'Install'), findsOneWidget);
+  });
+
+  testWidgets('passed_checks_are_one_line_that_opens_to_the_list', (
+    tester,
+  ) async {
+    await pumpCard(tester, sourceReview(), FakeGateway());
+    expect(find.text('Checks: all 2 passed'), findsOneWidget);
+    expect(find.text('Build: passed'), findsNothing);
+    await tester.tap(find.text('Checks: all 2 passed'));
+    await tester.pump();
+    expect(find.text('Build: passed'), findsOneWidget);
+    expect(find.text('boot: passed'), findsOneWidget);
+    await tester.tap(find.text('Checks: all 2 passed'));
+    await tester.pump();
+    expect(find.text('Build: passed'), findsNothing);
+  });
+
+  testWidgets('a_failed_check_shows_with_its_reason_without_a_tap', (
+    tester,
+  ) async {
+    await pumpCard(tester, sourceReview(failedCheck: true), FakeGateway());
+    expect(find.text('boot: failed'), findsOneWidget);
+    expect(find.text('boot: the agent did not start'), findsOneWidget);
+  });
+
+  testWidgets('the_left_out_warning_is_between_the_diff_and_the_answers', (
+    tester,
+  ) async {
+    await pumpCard(tester, sourceReview(), FakeGateway());
+    final warning = tester.getTopLeft(
+      find.textContaining("doesn't build on your installed change"),
+    );
+    expect(
+      warning.dy,
+      greaterThan(
+        tester.getBottomLeft(find.byKey(const ValueKey('review-diff'))).dy,
+      ),
+    );
+    expect(
+      warning.dy,
+      lessThan(
+        tester.getTopLeft(find.widgetWithText(FilledButton, 'Install')).dy,
+      ),
+    );
   });
 
   testWidgets('a_source_cards_install_with_unreadable_files_takes_two_taps', (

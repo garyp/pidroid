@@ -6321,12 +6321,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiReviewSection dco_decode_ui_review_section(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiReviewSection(
       key: dco_decode_String(arr[0]),
       title: dco_decode_opt_String(arr[1]),
-      lines: dco_decode_list_ui_review_line(arr[2]),
+      summary: dco_decode_opt_String(arr[2]),
+      lines: dco_decode_list_ui_review_line(arr[3]),
     );
   }
 
@@ -9480,8 +9481,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_key = sse_decode_String(deserializer);
     var var_title = sse_decode_opt_String(deserializer);
+    var var_summary = sse_decode_opt_String(deserializer);
     var var_lines = sse_decode_list_ui_review_line(deserializer);
-    return UiReviewSection(key: var_key, title: var_title, lines: var_lines);
+    return UiReviewSection(
+      key: var_key,
+      title: var_title,
+      summary: var_summary,
+      lines: var_lines,
+    );
   }
 
   @protected
@@ -12407,6 +12414,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.key, serializer);
     sse_encode_opt_String(self.title, serializer);
+    sse_encode_opt_String(self.summary, serializer);
     sse_encode_list_ui_review_line(self.lines, serializer);
   }
 

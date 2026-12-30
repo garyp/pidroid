@@ -385,7 +385,7 @@ async fn the_card_lists_commit_messages() {
     let c = card_of(&agent);
     assert_eq!(c.messages.len(), 3);
     assert_eq!(&c.messages[..2], ["First change", "Second change"]);
-    assert_eq!(c.messages[2], "x".repeat(200));
+    assert_eq!(c.messages[2], format!("{} [\u{2026}]", "x".repeat(200)));
     within("close", agent.close()).await.unwrap();
 }
 

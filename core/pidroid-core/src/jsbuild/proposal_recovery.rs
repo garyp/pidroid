@@ -26,6 +26,8 @@ use crate::review::diff;
 
 /// What the user is told when a stored proposal cannot be taken back. Rust's own text.
 pub(crate) const CHANGED: &str = "PiDroid's source changed after a code change was proposed, so that proposal was dropped. Ask the assistant to propose it again.";
+/// As [`CHANGED`], for a proposal an earlier release was waiting on when PiDroid was updated.
+pub(crate) const UPDATED: &str = "PiDroid was updated, and the change was made for the version before. Ask the assistant to propose it again.";
 const UNREADABLE: &str = "A proposed code change could not be read back after PiDroid restarted, so it was dropped. Ask the assistant to propose it again.";
 const FAILED: &str = "A proposed code change did not pass its checks when PiDroid ran them again, so it was dropped. Ask the assistant to propose it again.";
 const GAVE_UP: &str = "PiDroid could not check a proposed code change after several tries, so it was dropped. Ask the assistant to propose it again.";
@@ -73,7 +75,7 @@ pub(crate) fn recover(
     // An earlier release's proposal cannot be taken back. Any generation counts as installing it: an update may have
     // carried the change over and made another one active.
     if row.legacy {
-        return drop_stored((!installed(&row.digest, None)).then_some(CHANGED));
+        return drop_stored((!installed(&row.digest, None)).then_some(UPDATED));
     }
     let eff = match load_effective(root) {
         Ok(eff) => eff,
@@ -132,6 +134,7 @@ fn read_back(
             digest,
             commit: row.commit,
             messages: row.messages,
+            unlisted_commits: row.unlisted_commits,
             outside_src: row.outside_src,
         }),
         based_on: row.based_on,

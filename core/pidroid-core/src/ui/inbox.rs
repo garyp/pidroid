@@ -63,6 +63,13 @@ pub(crate) fn scheduled_body(reason: &str) -> Option<&'static str> {
     }
 }
 
+/// The reason a source change's notice gives.
+fn source_reason(n: &Notice) -> Option<String> {
+    n.detail["reason"]
+        .as_str()
+        .map(|r| crate::jsbuild::card::marked_cut(r, 400))
+}
+
 /// The notice's `(title, body)`.
 pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     match n.kind {
@@ -279,21 +286,28 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "Anytype needs approval".into(),
             "Anytype needs your approval again. Open Settings → MCP servers.".into(),
         ),
-        // `reason` is Rust's own text (`InstallError`), written for the user; capped here all the same.
-        NoticeKind::SourceInstallFailed => (
-            "A code change was not installed".into(),
-            n.detail["reason"]
-                .as_str()
-                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
-                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
-        ),
-        NoticeKind::SourceProposalDropped => (
-            "A proposed code change was dropped".into(),
-            n.detail["reason"]
-                .as_str()
-                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
-                .unwrap_or_else(|| "Ask the assistant to propose it again.".into()),
-        ),
+        // `reason` is Rust's own text (`InstallError`, or `proposal_recovery`'s), written for the user; a long one
+        // is cut here and says so. `unchanged` says the failed install left the running code alone.
+        NoticeKind::SourceInstallFailed => {
+            let mut body = source_reason(n)
+                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into());
+            if n.detail["unchanged"].as_bool() == Some(true) {
+                body.push_str(" PiDroid is still running the same code as before.");
+            }
+            ("A code change was not installed".into(), body)
+        }
+        NoticeKind::SourceProposalDropped => {
+            let title = if n.detail["reason"].as_str()
+                == Some(crate::jsbuild::proposal_recovery::UPDATED)
+            {
+                "A code change waiting for your review was withdrawn"
+            } else {
+                "A proposed code change was dropped"
+            };
+            let body = source_reason(n)
+                .unwrap_or_else(|| "Ask the assistant to propose it again.".into());
+            (title.into(), body)
+        }
         // The generation number is Rust's own (the watchdog stored it).
         NoticeKind::SourceBootFallback => (
             "PiDroid went back to its original code".into(),
@@ -996,6 +1010,52 @@ mod tests {
     use crate::broker::path::{self, Verb};
     use crate::broker::ApprovalId;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_source_notice_says_what_happened_to_the_change() {
+        let words = |kind, detail| {
+            let n = Notice {
+                id: 1,
+                at_ms: 0,
+                kind,
+                detail,
+            };
+            notice_text(&n)
+        };
+        let updated = crate::jsbuild::proposal_recovery::UPDATED;
+        assert_eq!(
+            words(
+                NoticeKind::SourceProposalDropped,
+                json!({ "reason": updated })
+            ),
+            (
+                "A code change waiting for your review was withdrawn".into(),
+                "PiDroid was updated, and the change was made for the version before. Ask the assistant to propose it again."
+                    .into()
+            )
+        );
+        assert_eq!(
+            words(
+                NoticeKind::SourceInstallFailed,
+                json!({ "reason": "It broke.", "unchanged": true })
+            )
+            .1,
+            "It broke. PiDroid is still running the same code as before."
+        );
+        // A long reason says it was cut, and keeps what follows it.
+        let body = words(
+            NoticeKind::SourceInstallFailed,
+            json!({ "reason": "r".repeat(500), "unchanged": true }),
+        )
+        .1;
+        assert_eq!(
+            body,
+            format!(
+                "{} [\u{2026}] PiDroid is still running the same code as before.",
+                "r".repeat(400)
+            )
+        );
+    }
 
     /// An extension written for an older PiDroid: the reason is the whole body.
     #[test]

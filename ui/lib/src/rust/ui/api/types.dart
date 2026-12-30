@@ -3432,15 +3432,24 @@ class UiReviewLine {
 /// A titled group of lines on a review card.
 class UiReviewSection {
   /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-  /// `skills`, `checks`.
+  /// `skills`, `checks`, `applies`.
   final String key;
   final String? title;
+
+  /// When set, the section shows this line alone, and `lines` open on a tap.
+  final String? summary;
   final List<UiReviewLine> lines;
 
-  const UiReviewSection({required this.key, this.title, required this.lines});
+  const UiReviewSection({
+    required this.key,
+    this.title,
+    this.summary,
+    required this.lines,
+  });
 
   @override
-  int get hashCode => key.hashCode ^ title.hashCode ^ lines.hashCode;
+  int get hashCode =>
+      key.hashCode ^ title.hashCode ^ summary.hashCode ^ lines.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3449,6 +3458,7 @@ class UiReviewSection {
           runtimeType == other.runtimeType &&
           key == other.key &&
           title == other.title &&
+          summary == other.summary &&
           lines == other.lines;
 }
 

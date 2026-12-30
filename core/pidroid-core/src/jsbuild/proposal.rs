@@ -52,7 +52,7 @@ pub const NO_CHANGE: &str = "this commit's runtime-js/src is the same as what ru
 const MAX_COMMITS: usize = 1000;
 /// Most commit messages on the card.
 pub const MAX_MESSAGES: usize = 20;
-/// Longest commit message line kept, in characters.
+/// Longest commit message line kept, in characters; a cut one says so.
 const MAX_MESSAGE_CHARS: usize = 200;
 /// The directory of the repository PiDroid's JS lives in.
 const JS_DIR: &str = "runtime-js/";
@@ -68,8 +68,10 @@ pub struct ProposedCommit {
     /// The commit's id, 40 hex digits.
     pub commit: String,
     /// The first lines of the commit messages since the shipped commit, oldest first: the newest [`MAX_MESSAGES`], each
-    /// cut to 200 characters. Untrusted text.
+    /// cut to 200 characters and marked when longer. Untrusted text.
     pub messages: Vec<String>,
+    /// How many earlier commits `messages` does not list.
+    pub unlisted_commits: usize,
     /// How many files anywhere in the repository but outside `runtime-js/src` the commit changes against the shipped
     /// commit. They are not installed.
     pub outside_src: usize,
@@ -93,6 +95,7 @@ impl ProposedCommit {
             overlay,
             commit: String::new(),
             messages: Vec::new(),
+            unlisted_commits: 0,
             outside_src: 0,
         }
     }
@@ -712,11 +715,12 @@ fn overlay_between(
 /// The first line of a commit message, cut.
 pub(crate) fn first_line(message: &[u8]) -> String {
     let line = message.lines().next().unwrap_or_default();
-    String::from_utf8_lossy(line)
-        .trim()
-        .chars()
-        .take(MAX_MESSAGE_CHARS)
-        .collect()
+    let line = String::from_utf8_lossy(line);
+    let line = line.trim();
+    match line.char_indices().nth(MAX_MESSAGE_CHARS) {
+        Some((at, _)) => format!("{} [\u{2026}]", &line[..at]),
+        None => line.to_string(),
+    }
 }
 
 /// Why [`commit_overlay`] did not give an overlay. Each caller words a git failure for its own flow.
@@ -836,6 +840,7 @@ pub(crate) fn propose_commit(
         messages.push(first_line(&commit.message));
     }
     messages.reverse();
+    let unlisted_commits = chain.len() - messages.len();
     let (overlay, outside_src) =
         commit_overlay(&store, shipped, tip, &base.files).map_err(|e| match e {
             OverlayFailure::Git {
@@ -855,6 +860,7 @@ pub(crate) fn propose_commit(
         digest,
         commit: tip.to_string(),
         messages,
+        unlisted_commits,
         outside_src,
     })
 }
@@ -1679,6 +1685,16 @@ mod tests {
         assert_eq!(
             resolve_ref(&repo, None).unwrap_err(),
             "The repository has no commits yet."
+        );
+    }
+
+    #[test]
+    fn a_cut_commit_message_line_says_so() {
+        let kept = "m".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(first_line(format!(" {kept} \nbody").as_bytes()), kept);
+        assert_eq!(
+            first_line(format!("{kept}x").as_bytes()),
+            format!("{kept} [\u{2026}]")
         );
     }
 }

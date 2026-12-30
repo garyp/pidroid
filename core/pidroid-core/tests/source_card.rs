@@ -746,7 +746,14 @@ async fn an_earlier_releases_proposal_is_withdrawn() {
                 "{inbox:?}"
             );
         } else {
-            inbox_until(&app, "withdrawn", dropped_notice).await;
+            inbox_until(&app, "withdrawn", |i| {
+                source(i).is_none()
+                    && i.notices.iter().any(|n| {
+                        n.title == "A code change waiting for your review was withdrawn"
+                            && n.body.starts_with("PiDroid was updated")
+                    })
+            })
+            .await;
             assert_eq!(
                 GenerationStore::peek_or_empty(dir.path()).active_generation(),
                 None

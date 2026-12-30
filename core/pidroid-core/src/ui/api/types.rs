@@ -1005,9 +1005,11 @@ pub struct UiReview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
     /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `secrets`, `files`,
-    /// `skills`, `checks`.
+    /// `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,
+    /// When set, the section shows this line alone, and `lines` open on a tap.
+    pub summary: Option<String>,
     pub lines: Vec<UiReviewLine>,
 }
 

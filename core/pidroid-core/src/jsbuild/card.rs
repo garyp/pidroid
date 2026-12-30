@@ -24,14 +24,8 @@ use crate::review::diff;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Longest file path on the card, in characters.
-pub const MAX_PATH_CHARS: usize = 200;
-/// Longest smoke detail on the card, in characters.
-pub const MAX_SMOKE_DETAIL_CHARS: usize = 200;
 /// The base's commit as the card shows it, in characters.
 pub const COMMIT_CHARS: usize = 12;
-/// Longest commit message line on the card, in characters.
-pub const MAX_MESSAGE_CHARS: usize = 200;
 /// A file's hash as the card shows it, in hex digits.
 pub const HASH_CHARS: usize = 12;
 
@@ -86,7 +80,7 @@ pub struct SourceCard {
     pub diff_unreadable: u64,
     /// The candidate built (always true: a card is only built for a passed report).
     pub build_ok: bool,
-    /// The smoke steps, in order, details cleaned and cut.
+    /// The smoke steps, in order, details cleaned ([`super::candidate`] bounds them, marking a cut).
     pub smoke: Vec<SmokeStep>,
     /// Always true: an installed change applies once the agent is idle.
     pub applies_when_idle: bool,
@@ -100,9 +94,12 @@ pub struct SourceCard {
     pub from_commit: String,
     /// The proposed commit, at most [`COMMIT_CHARS`] characters.
     pub commit: String,
-    /// The first lines of the commit messages since the shipped commit, oldest first, each cleaned and cut
-    /// ([`MAX_MESSAGE_CHARS`]).
+    /// The first lines of the commit messages since the shipped commit, oldest first, each cleaned: the newest
+    /// [`super::proposal::MAX_MESSAGES`].
     pub messages: Vec<String>,
+    /// How many earlier commits `messages` does not list.
+    #[serde(default)]
+    pub unlisted_commits: u64,
     /// How many files outside `runtime-js/src`, anywhere in the repository, the commit changes. They are not installed.
     pub outside_src: u64,
     /// An earlier change of the user's that this one is not built on, so that installing it loses it.
@@ -177,6 +174,15 @@ pub(crate) fn cut_chars(s: &str, max: usize) -> String {
     clean(&s.chars().take(max).collect::<String>())
 }
 
+/// [`cut_chars`], saying so when something was left out.
+pub(crate) fn marked_cut(s: &str, max: usize) -> String {
+    let mut out = cut_chars(s, max);
+    if s.chars().nth(max).is_some() {
+        out.push_str(" [\u{2026}]");
+    }
+    out
+}
+
 pub(crate) fn new_id() -> Result<String, String> {
     let mut raw = [0u8; 8];
     getrandom::fill(&mut raw).map_err(|e| format!("random: {e}"))?;
@@ -235,7 +241,7 @@ pub fn card(
                 _ => FileStatus::Edited,
             };
             CardFile {
-                path: cut_chars(p, MAX_PATH_CHARS),
+                path: clean(p),
                 bytes: new.get(*p).map_or(0, |b| b.len() as u64),
                 base_hash12: base
                     .files
@@ -266,7 +272,7 @@ pub fn card(
             .map(|s| SmokeStep {
                 name: s.name.clone(),
                 ok: s.ok,
-                detail: cut_chars(&s.detail, MAX_SMOKE_DETAIL_CHARS),
+                detail: clean(&s.detail),
             })
             .collect(),
         applies_when_idle: true,
@@ -274,12 +280,8 @@ pub fn card(
         secrets: secret_changes(report.derived.as_ref()),
         from_commit: cut_chars(commit, COMMIT_CHARS),
         commit: cut_chars(&staged.proposed.commit, COMMIT_CHARS),
-        messages: staged
-            .proposed
-            .messages
-            .iter()
-            .map(|m| cut_chars(m, MAX_MESSAGE_CHARS))
-            .collect(),
+        messages: staged.proposed.messages.iter().map(|m| clean(m)).collect(),
+        unlisted_commits: staged.proposed.unlisted_commits as u64,
         outside_src: staged.proposed.outside_src as u64,
     })
 }
@@ -401,6 +403,40 @@ mod tests {
         // Nor for another proposal's report.
         let other = staged(overlay(vec![edited(&b, "src/b.ts", "y\n")]), "d");
         assert!(card(&s, &b, &b, &passed(&other), "c", Path::new("unused")).is_err());
+    }
+
+    #[test]
+    fn card_cuts_no_path_detail_or_message() {
+        let b = base();
+        let path = format!("src/{}.ts", "p".repeat(300));
+        let mut o = Overlay::default();
+        o.files.insert(
+            path.clone(),
+            OverlayEntry::New {
+                bytes: b"n\n".to_vec(),
+            },
+        );
+        let mut s = staged(o, "long");
+        let message = format!("{} [\u{2026}]", "m".repeat(200));
+        let proposed = Arc::make_mut(&mut s.proposed);
+        proposed.messages = vec![message.clone()];
+        proposed.unlisted_commits = 7;
+        let detail = "s".repeat(400);
+        let report = CandidateReport::for_test(
+            &s,
+            true,
+            vec![SmokeStep {
+                name: "boot".into(),
+                ok: true,
+                detail: detail.clone(),
+            }],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", dir.path()).unwrap();
+        assert_eq!(c.files[0].path, path);
+        assert_eq!(c.smoke[0].detail, detail);
+        assert_eq!(c.messages, [message]);
+        assert_eq!(c.unlisted_commits, 7);
     }
 
     #[test]

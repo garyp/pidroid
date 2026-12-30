@@ -458,6 +458,7 @@ pub async fn reconcile(
     let tip = commits.last().expect("a replay with commits").to_string();
     if !candidate.files.is_empty() {
         let proposed = ProposedCommit {
+            unlisted_commits: commits.len().saturating_sub(messages.len()),
             digest: candidate.digest(),
             overlay: candidate.clone(),
             commit: tip.clone(),
