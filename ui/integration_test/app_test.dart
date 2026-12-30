@@ -5617,12 +5617,16 @@ describe("$name", () => {
     var before = await callTool(tester, 'propose_source_change', {
       'description': 'Journey: reword the git tool description.',
     });
+    // From the core, not the screen: the card shows from its start under its call, and is taller than the feed,
+    // so the reply under it is off screen.
     await withProgress(
       'the candidate build and smoke tests',
-      () => waitAnswer(
+      () => waitUntil(
         tester,
-        before,
-        'Proposed commit',
+        () =>
+            _answers().length > before &&
+            _answers().last.contains('Proposed commit'),
+        'the answer to the proposal',
         timeout: const Duration(minutes: 3),
       ),
     );
