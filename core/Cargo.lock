@@ -4854,6 +4854,7 @@ name = "pidroid-convert-wire"
 version = "0.0.0"
 dependencies = [
  "pidroid-bundle",
+ "tempfile",
 ]
 
 [[package]]

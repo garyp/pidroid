@@ -263,12 +263,15 @@ pub enum BundleError {
         /// It was started, and the converter died under its limit; else it was not tried.
         started: bool,
     },
+    /// The caller told it to stop.
+    Stopped,
 }
 
 impl std::fmt::Display for BundleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(e) => f.write_str(e),
+            Self::Stopped => f.write_str("the JS build was stopped"),
             Self::Unavailable(e) => write!(f, "the JS build did not run: {e}"),
             Self::Killed => write!(
                 f,
@@ -410,8 +413,8 @@ pub trait Converter: Send + Sync {
     /// ([`pidroid_convert_wire::encode_bundle`]); returns its length. This process holds
     /// neither, so neither is capped: the converter's memory and `disk` are the limits. It ends
     /// when no output comes for `stall`, which is also the longest it waits for a build before
-    /// it. A build of input that was not read whole is no build. Blocking. On a failure there is
-    /// no file.
+    /// it, and when `stop` is set. A build of input that was not read whole is no build. Blocking.
+    /// On a failure there is no file.
     fn bundle_to_file(
         &self,
         input: Box<dyn Read + Send>,
@@ -419,7 +422,12 @@ pub trait Converter: Send + Sync {
         to: &Path,
         disk: &DiskSpace,
         stall: Duration,
+        stop: Option<&AtomicBool>,
     ) -> Result<u64, BundleError> {
+        let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
+        if stopped() {
+            return Err(BundleError::Stopped);
+        }
         let taken = limited(self, size, stall)?;
         let limit = taken.as_ref().map(|(_, limit)| *limit);
         let op = Op::Bundle {
@@ -431,11 +439,15 @@ pub trait Converter: Send + Sync {
             inner: input,
             seen: Arc::clone(&seen),
         });
-        let built = self
-            .open(op, input, stall)
+        // Ends at `stop` even while the converter says nothing.
+        let built = Watched::open(self, op, input, stall, None, stop)
             .map_err(bundle_error)
             .and_then(|out| write_build(out, to, disk));
-        let built = whole(built, &seen, size.bytes);
+        // Whatever a stopped build said of itself, it was stopped.
+        let built = whole(built, &seen, size.bytes).map_err(|e| match stopped() {
+            true => BundleError::Stopped,
+            false => e,
+        });
         built.map_err(|e| {
             // Not there when the converter did not start.
             let _ = std::fs::remove_file(to);

@@ -3,6 +3,8 @@
 
 use std::io::{Cursor, Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use pidroid_bundle::Tree;
@@ -371,7 +373,7 @@ fn to_file_from(
     dir: &std::path::Path,
 ) -> Result<Vec<u8>, BundleError> {
     let to = dir.join("bundle.out");
-    let got = runner.bundle_to_file(input, size, &to, disk, PATIENT);
+    let got = runner.bundle_to_file(input, size, &to, disk, PATIENT, None);
     match got {
         Ok(n) => {
             let out = std::fs::read(&to).expect("the file");
@@ -536,10 +538,45 @@ fn a_build_that_cannot_take_its_turn_is_busy() {
         &dir.path().join("out"),
         &DiskSpace::default(),
         Duration::from_millis(300),
+        None,
     );
     assert_eq!(got.map(drop), busy);
     assert!(started.elapsed() < Duration::from_secs(4));
     let _ = held.join();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bundle_to_a_file_ends_when_told_to_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = scripted(dir.path(), "cat >/dev/null; exec /bin/sleep 60");
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let started = std::time::Instant::now();
+    let to = dir.path().join("out");
+    let got = runner.bundle_to_file(
+        Box::new(Cursor::new(b"tar".to_vec())),
+        BundleInput {
+            bytes: 3,
+            set_bytes: 1,
+        },
+        &to,
+        &DiskSpace::default(),
+        PATIENT,
+        Some(&stop),
+    );
+    stopper.join().unwrap();
+    assert_eq!(got.map(drop), Err(BundleError::Stopped));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!to.exists());
 }
 
 /// A converter that cannot be asked what is free has not said that nothing is.
@@ -573,6 +610,7 @@ fn free_memory_that_cannot_be_read_is_not_none_free() {
         &dir.path().join("out"),
         &DiskSpace::default(),
         PATIENT,
+        None,
     );
     assert!(
         matches!(&got, Err(BundleError::Unavailable(m)) if m.contains("no answer")),
@@ -653,6 +691,7 @@ fn a_converter_that_did_not_run_says_why() {
         &dir.path().join("out"),
         &DiskSpace::default(),
         PATIENT,
+        None,
     );
     assert_eq!(why(got.map(drop)), "cannot limit VmData");
 }

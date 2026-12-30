@@ -592,6 +592,7 @@ fn package_bundle(core: &Core, a: SetBundleArgs) -> Result<Value, String> {
             &out,
             &DiskSpace::default(),
             BUNDLE_DEADLINE,
+            None,
         )
     } else {
         over_limit(core, input, input_bytes, set_bytes, free.unwrap_or(0))
