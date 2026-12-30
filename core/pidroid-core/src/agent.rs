@@ -1954,8 +1954,10 @@ impl Agent {
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
         // The source change the user was asked about, or approved, before the last process ended. After
         // the reconciliation above, which can change what it is based on.
-        let source_proposals =
-            Arc::new(crate::jsbuild::SourceProposals::persistent(policy.clone()));
+        let source_proposals = Arc::new(crate::jsbuild::SourceProposals::persistent(
+            policy.clone(),
+            data_dir.diff_cache_dir(),
+        ));
         let unfinished_proposal = {
             let (root, proposals, policy) = (
                 data_dir.root().to_path_buf(),
@@ -3060,6 +3062,23 @@ impl Agent {
             .answer(id, install, |staged| {
                 crate::jsbuild::proposal::is_current_on_disk(staged, &root)
             })
+    }
+
+    /// Drops the waiting source-change card, with a notice, when the installed source is no longer the one it was made
+    /// on, so no card stays with a diff against code that does not run.
+    pub(crate) fn withdraw_stale_proposal(&self) {
+        let root = self.settings.data_dir.root().to_path_buf();
+        let withdrawn = self
+            .settings
+            .source_proposals
+            .withdraw_stale(|staged| crate::jsbuild::proposal::is_current_on_disk(staged, &root));
+        if withdrawn {
+            notice_proposal(
+                &self.settings.policy,
+                NoticeKind::SourceProposalDropped,
+                crate::jsbuild::proposal_recovery::CHANGED,
+            );
+        }
     }
 
     /// Returns once no turn is running (a turn that waits only on the user has ended: it returned parked).

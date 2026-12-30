@@ -14,7 +14,7 @@ import 'arming.dart';
 import 'diff_screen.dart';
 import 'trusted_frame.dart';
 
-/// Source-change lines shown before **Show all**.
+/// Diff lines shown before **Show all**.
 const collapsedDiffLines = 40;
 
 /// How long the second tap of an install with a cut diff may wait.
@@ -177,11 +177,17 @@ class _ReviewCardState extends State<ReviewCard> with CutInstall<ReviewCard> {
       _busy = true;
       _error = null;
     });
+    // Held before the await: Rust can drop the card as it refuses the answer, and the text must
+    // still reach the user, outside the card.
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await widget.gateway.answerReview(widget.review, accept);
       // Answered: the card shows the outcome, or leaves with the review.
     } on UiError catch (e) {
-      if (!mounted) return;
+      if (!mounted) {
+        messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+        return;
+      }
       setState(() {
         _busy = false;
         _error = e.message;

@@ -5,7 +5,7 @@
 //! description, paths and the sandbox's smoke text are untrusted, so each has card-unsafe characters replaced and a
 //! length cap, and the UI shows them as plain text.
 //!
-//! The diff is cut by the extension card's own constants and routine ([`diff_detail`]), against the effective source:
+//! The diff is the extension card's ([`card_diff`]: a preview, and the whole in a spool), against the effective source:
 //! a commit that would silently revert an approved edit shows as a diff the user can see. There is no
 //! fingerprint on this card (spec decision 5).
 
@@ -16,10 +16,13 @@ use super::derived::Derived;
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
 use crate::ext::proposal::{
-    clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
+    card_diff, clean, provider_entries, CardRow, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };
 use crate::ext::secrets::{secret_entries, ExtSecretDecl, SecretCardEntry};
+use crate::datadir::{diff_cache_dir, diff_guard_dir};
+use crate::review::diff;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// Longest file path on the card, in characters.
 pub const MAX_PATH_CHARS: usize = 200;
@@ -62,51 +65,25 @@ pub struct CardFile {
     pub status: FileStatus,
 }
 
-/// What a diff line is, for colouring.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DiffKind {
-    /// `--- a/path` and `+++ b/path`.
-    Header,
-    /// `@@ -1,3 +1,4 @@`.
-    Hunk,
-    Context,
-    Added,
-    Removed,
-}
-
-impl DiffKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Header => "header",
-            Self::Hunk => "hunk",
-            Self::Context => "context",
-            Self::Added => "added",
-            Self::Removed => "removed",
-        }
-    }
-}
-
-/// One line of the diff, without its trailing newline.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DiffLine {
-    pub kind: DiffKind,
-    pub text: String,
-}
-
-/// The card of a proposed source change. `policy.db` keeps it (`source_proposals.card_json`), so a field added here
+/// The card of a proposed source change. `policy.db` keeps it (`reviews.card_json`, [`super::proposal_store`]), so a field added here
 /// needs `#[serde(default)]` to read a released build's row.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceCard {
-    /// For `answer_source_proposal`: random, and new for every proposal.
+    /// [`StagedSource::id`], which an answer names.
     pub id: String,
     /// The agent's words, at most [`MAX_DESCRIPTION_CHARS`] characters.
     pub description: String,
     /// Every file that differs from the current source, in path order.
     pub files: Vec<CardFile>,
-    /// A unified diff of each, against the current source (the effective tree), cut by the extension card's rules.
-    pub diff: Vec<DiffLine>,
-    /// Diff lines left out past the line or byte cap. Install then needs a second tap.
-    pub truncated: u64,
+    /// The first rows of the diff of each against the current source (the effective tree), as the extension card's
+    /// ([`crate::ext::proposal::PREVIEW_ROWS`]).
+    pub preview: Vec<CardRow>,
+    /// The rows of the whole diff.
+    pub diff_rows: u64,
+    /// Names the whole diff ([`crate::review::diff`]).
+    pub diff_digest: String,
+    /// The files whose change the diff cannot show. Install then needs a second tap.
+    pub diff_unreadable: u64,
     /// The candidate built (always true: a card is only built for a passed report).
     pub build_ok: bool,
     /// The smoke steps, in order, details cleaned and cut.
@@ -200,7 +177,7 @@ pub(crate) fn cut_chars(s: &str, max: usize) -> String {
     clean(&s.chars().take(max).collect::<String>())
 }
 
-fn id() -> Result<String, String> {
+pub(crate) fn new_id() -> Result<String, String> {
     let mut raw = [0u8; 8];
     getrandom::fill(&mut raw).map_err(|e| format!("random: {e}"))?;
     Ok(crate::ext::store::hex(&raw))
@@ -224,6 +201,7 @@ pub fn card(
     base: &Tree,
     report: &CandidateReport,
     commit: &str,
+    root: &Path,
 ) -> Result<SourceCard, String> {
     if !report.passed {
         return Err("a card is only built for a candidate that passed".into());
@@ -268,30 +246,19 @@ pub fn card(
             }
         })
         .collect();
-    let pick = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
-        changed
-            .iter()
-            .filter_map(|p| m.get(*p).map(|b| ((*p).clone(), b.clone())))
-            .collect()
-    };
-    let shown = diff_detail(&pick(&old), &pick(&new));
-    let mut lines: Vec<&str> = shown.text.lines().collect();
-    if lines
-        .last()
-        .is_some_and(|l| l.starts_with('…') && l.ends_with("more lines"))
-    {
-        // diff_detail's own `… N more lines` ends its text; `truncated` says it.
-        lines.pop();
-    }
-    let diff = diff_lines(&lines);
+    let (before, after) = diff_sides(effective, &candidate);
+    let bounds = diff::Bounds::new(diff::memory_budget(), diff_guard_dir(root));
+    let shown = card_diff(&diff_cache_dir(root), bounds, None, &before, &after);
     Ok(SourceCard {
         leaves_out: None,
         created_ms: Some(crate::policy::now_ms()),
-        id: id()?,
+        id: staged.id.clone(),
         description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
         files,
-        diff,
-        truncated: shown.more,
+        preview: shown.preview,
+        diff_rows: shown.rows,
+        diff_digest: shown.digest,
+        diff_unreadable: shown.unreadable.len() as u64,
         build_ok: report.build.is_ok(),
         smoke: report
             .smoke
@@ -317,69 +284,25 @@ pub fn card(
     })
 }
 
-/// Each line of a unified diff with its kind. A line of the source can start like a file header
-/// (`-- a/x` removed reads `--- a/x`), so a header is told by where it stands: the `---`,
-/// `+++`, `@@` run that starts a file.
-pub(super) fn diff_lines(lines: &[&str]) -> Vec<DiffLine> {
-    let starts = |i: usize, prefix: &str| lines.get(i).is_some_and(|l| l.starts_with(prefix));
-    let mut in_hunk = false;
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            if starts(i, "--- a/") && starts(i + 1, "+++ b/") && starts(i + 2, "@@") {
-                in_hunk = false;
-            }
-            let kind = if l.starts_with("@@") {
-                in_hunk = true;
-                DiffKind::Hunk
-            } else if !in_hunk {
-                if l.starts_with("---") || l.starts_with("+++") {
-                    DiffKind::Header
-                } else {
-                    DiffKind::Context
-                }
-            } else if l.starts_with('+') {
-                DiffKind::Added
-            } else if l.starts_with('-') {
-                DiffKind::Removed
-            } else {
-                DiffKind::Context
-            };
-            DiffLine {
-                kind,
-                text: l.to_string(),
-            }
-        })
-        .collect()
+/// The two sides of the diff of `candidate` against `effective`: the files under `src/` that differ.
+pub(crate) fn diff_sides(effective: &Tree, candidate: &Tree) -> (diff::Files, diff::Files) {
+    let (old, new) = (src_files(effective), src_files(candidate));
+    let pick = |from: &diff::Files, other: &diff::Files| {
+        from.iter()
+            .filter(|(p, b)| other.get(*p) != Some(b))
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect()
+    };
+    (pick(&old, &new), pick(&new, &old))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn source_lines_that_look_like_a_header_keep_their_kind() {
-        let kinds: Vec<DiffKind> = diff_lines(&[
-            "--- a/x.ts",
-            "+++ b/x.ts",
-            "@@ -1,2 +1,2 @@",
-            "--- a/x",
-            "+++ b/x",
-            "+++n;",
-            "--x;",
-        ])
-        .into_iter()
-        .map(|l| l.kind)
-        .collect();
-        use DiffKind::*;
-        assert_eq!(
-            kinds,
-            [Header, Header, Hunk, Removed, Added, Added, Removed]
-        );
-    }
     use crate::jsbuild::overlay::{Overlay, OverlayEntry};
     use crate::jsbuild::proposal::ProposedCommit;
+    use crate::review::diff::{Row, Spool};
     use std::sync::Arc;
 
     fn tree(files: &[(&str, &str)]) -> Tree {
@@ -401,6 +324,8 @@ mod tests {
 
     fn staged(overlay: Overlay, description: &str) -> StagedSource {
         StagedSource {
+            id: new_id().unwrap(),
+            origin: Default::default(),
             description: description.into(),
             proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on: None,
@@ -436,44 +361,35 @@ mod tests {
         )
     }
 
+    /// The card of `s` against `effective`, and every row of its diff.
+    fn built(s: &StagedSource, effective: &Tree, base: &Tree) -> (SourceCard, Vec<Row>) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = card(s, effective, base, &passed(s), "c", dir.path()).unwrap();
+        let spool = Spool::at(dir.path(), &c.diff_digest).unwrap();
+        let rows = (0..spool.summary().chunks)
+            .flat_map(|n| spool.chunk(n).unwrap())
+            .collect();
+        (c, rows)
+    }
+
+    fn has(rows: &[Row], kind: &str, text: &str) -> bool {
+        rows.iter().any(|r| r.kind == kind && r.text == text)
+    }
+
     #[test]
-    fn card_diff_cuts_like_the_extension_card() {
+    fn a_long_diff_is_previewed_on_the_card_and_whole_in_the_spool() {
         let b = base();
         let big: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
         let s = staged(overlay(vec![edited(&b, "src/a.ts", &big)]), "big");
-        let c = card(&s, &b, &b, &passed(&s), "0123456789abcdef").unwrap();
-        assert!(c.truncated > 0, "{}", c.truncated);
-        assert!(c.diff.len() <= crate::ext::proposal::MAX_DIFF_LINES);
-        assert!(c
-            .diff
-            .iter()
-            .all(|l| l.kind != DiffKind::Context || l.text.len() < 400));
-        // A long line is shown whole, so nothing is counted.
-        let long = "x".repeat(1_000);
-        let s = staged(
-            overlay(vec![edited(&b, "src/a.ts", &format!("{long}\n"))]),
-            "long",
-        );
-        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
-        assert_eq!(c.truncated, 0);
-        assert!(c.diff.iter().any(|l| l.text == format!("+{long}")));
-        // A small change is cut nowhere.
-        let s = staged(
-            overlay(vec![edited(&b, "src/a.ts", "a1\nchanged\n")]),
-            "small",
-        );
-        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
-        assert_eq!(c.truncated, 0);
-        assert!(c
-            .diff
-            .iter()
-            .any(|l| l.kind == DiffKind::Added && l.text == "+changed"));
-        assert!(c
-            .diff
-            .iter()
-            .any(|l| l.kind == DiffKind::Removed && l.text == "-a2"));
-        assert!(c.diff.iter().any(|l| l.kind == DiffKind::Header));
-        assert!(c.diff.iter().any(|l| l.kind == DiffKind::Hunk));
+        let (c, rows) = built(&s, &b, &b);
+        assert_eq!(c.preview.len(), crate::ext::proposal::PREVIEW_ROWS);
+        assert!(c.diff_rows > 5_000, "{}", c.diff_rows);
+        assert_eq!(c.diff_rows, rows.len() as u64);
+        assert_eq!(c.diff_unreadable, 0);
+        assert!(has(&rows, "added", "+line 4999"));
+        assert!(has(&rows, "removed", "-a2"));
+        assert!(rows.iter().any(|r| r.kind == "header"));
+        assert!(rows.iter().any(|r| r.kind == "hunk"));
     }
 
     #[test]
@@ -481,10 +397,10 @@ mod tests {
         let b = base();
         let s = staged(overlay(vec![edited(&b, "src/a.ts", "x\n")]), "d");
         let failed = CandidateReport::for_test(&s, false, vec![]);
-        assert!(card(&s, &b, &b, &failed, "c").is_err());
+        assert!(card(&s, &b, &b, &failed, "c", Path::new("unused")).is_err());
         // Nor for another proposal's report.
         let other = staged(overlay(vec![edited(&b, "src/b.ts", "y\n")]), "d");
-        assert!(card(&s, &b, &b, &passed(&other), "c").is_err());
+        assert!(card(&s, &b, &b, &passed(&other), "c", Path::new("unused")).is_err());
     }
 
     #[test]
@@ -532,7 +448,8 @@ mod tests {
             },
         );
         let s = staged(o, "two");
-        let c = card(&s, &b, &b, &passed(&s), "0123456789abcdefXYZ").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &passed(&s), "0123456789abcdefXYZ", dir.path()).unwrap();
         assert_eq!(c.from_commit, "0123456789ab");
         assert!(c.applies_when_idle && c.build_ok);
         let a = &c.files[0];
@@ -561,15 +478,12 @@ mod tests {
             )]),
             "drop b",
         );
-        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        let (c, rows) = built(&s, &b, &b);
         assert_eq!(c.files.len(), 1);
         assert_eq!(c.files[0].status, FileStatus::Deleted);
         assert_eq!(c.files[0].bytes, 0);
         assert_eq!(c.files[0].base_hash12, hex_sha256(b"b\n")[..12]);
-        assert!(c
-            .diff
-            .iter()
-            .any(|l| l.kind == DiffKind::Removed && l.text == "-b"));
+        assert!(has(&rows, "removed", "-b"));
     }
 
     /// The overlay is whole: a commit made without an approved edit would revert it. The card diffs against what the
@@ -583,17 +497,11 @@ mod tests {
         eff.files.insert("src/b.ts".into(), b"kept\n".to_vec());
         // The candidate keeps b.ts, and the commit puts a.ts back to the base's text: no overlay entry for it.
         let s = staged(overlay(vec![edited(&b, "src/b.ts", "kept\n")]), "stale");
-        let c = card(&s, &eff, &b, &passed(&s), "c").unwrap();
+        let (c, rows) = built(&s, &eff, &b);
         assert_eq!(c.files.len(), 1, "{:?}", c.files);
         assert_eq!(c.files[0].path, "src/a.ts");
-        assert!(c
-            .diff
-            .iter()
-            .any(|l| l.kind == DiffKind::Removed && l.text == "-approved"));
-        assert!(c
-            .diff
-            .iter()
-            .any(|l| l.kind == DiffKind::Added && l.text == "+a1"));
+        assert!(has(&rows, "removed", "-approved"));
+        assert!(has(&rows, "added", "+a1"));
     }
 
     #[test]
@@ -601,7 +509,7 @@ mod tests {
         let b = base();
         let desc = format!("see\u{202e} this {}", "d".repeat(400));
         let s = staged(overlay(vec![edited(&b, "src/a.ts", "x\n")]), &desc);
-        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        let (c, _) = built(&s, &b, &b);
         assert_eq!(c.description.chars().count(), MAX_DESCRIPTION_CHARS);
         assert!(c.description.starts_with("see\u{FFFD} this"));
     }

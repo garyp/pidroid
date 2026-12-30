@@ -88,6 +88,28 @@ Future<void> scrollToEnd(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a_source_card_shows_under_the_call_that_proposed_it', (
+    tester,
+  ) async {
+    for (final tool in ['propose_source_change', 'codemode']) {
+      final gateway = FakeGateway();
+      await pumpChat(
+        tester,
+        gateway,
+        conv: conversation([toolItem('c1', name: tool)]),
+      );
+      push(gateway, [
+        sourceReview(
+          conversationId: '1',
+          callId: tool == 'codemode' ? 'c1/0' : 'c1',
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReviewCard), findsOneWidget, reason: tool);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('a_tall_card_opens_at_its_headline_and_stays_there', (
     tester,
   ) async {

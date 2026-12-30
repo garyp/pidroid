@@ -504,6 +504,8 @@ mod tests {
 
     fn staged(overlay: Overlay, based_on: Option<u64>) -> StagedSource {
         StagedSource {
+            id: crate::jsbuild::card::new_id().unwrap(),
+            origin: Default::default(),
             description: "tidy a".into(),
             proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on,
@@ -563,7 +565,8 @@ mod tests {
     fn approve(env: &InstallEnv, base: &pidroid_bundle::Tree, staged: StagedSource) -> String {
         let seq = env.proposals.stage(staged.clone()).unwrap();
         let report = CandidateReport::for_test_built(&staged);
-        let c = make_card(&staged, base, base, &report, COMMIT).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = make_card(&staged, base, base, &report, COMMIT, diffs.path()).unwrap();
         let id = c.id.clone();
         assert!(env.proposals.publish(seq, c, report).unwrap());
         env.proposals.answer(&id, true, |_| true).unwrap();
@@ -795,7 +798,8 @@ mod tests {
         let shown = staged(edit(&base, "src/a.ts", "shown\n"), None);
         let seq = env.proposals.stage(shown.clone()).unwrap();
         let report = CandidateReport::for_test_built(&shown);
-        let c = make_card(&shown, &base, &base, &report, COMMIT).unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = make_card(&shown, &base, &base, &report, COMMIT, diffs.path()).unwrap();
         let id = c.id.clone();
         // The approval pairs the card's staged snapshot with a report of another: never installed.
         let other = staged(edit(&base, "src/a.ts", "other\n"), None);

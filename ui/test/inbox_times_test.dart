@@ -69,8 +69,10 @@ void main() {
     gateway.inboxController.add(
       inboxOf(
         approvals: [fsApproval(createdMs: ago(const Duration(minutes: 5)))],
-        reviews: [updateProposal(createdMs: ago(const Duration(hours: 3)))],
-        source: sourceProposal(createdMs: ago(const Duration(minutes: 7))),
+        reviews: [
+          updateProposal(createdMs: ago(const Duration(hours: 3))),
+          sourceReview(createdMs: ago(const Duration(minutes: 7))),
+        ],
         skills: [_skill(now.subtract(const Duration(minutes: 9)))],
         notices: [_notice(now.subtract(const Duration(seconds: 10)))],
       ),

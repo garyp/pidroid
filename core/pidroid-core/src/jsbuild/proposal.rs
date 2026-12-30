@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
-use super::card::{card, LeftOut, SourceCard};
+use super::card::{card, new_id, LeftOut, SourceCard};
 use super::generations::GenerationStore;
 use super::git::{self, Entry, GitError, ImportCaps};
 use super::overlay::{hex_sha256, Overlay, OverlayEntry, OverlayError};
@@ -36,6 +36,9 @@ use super::repo::{base_tag, rebased_ref, store_dir, WORKING_COPY};
 use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
+use crate::datadir::diff_cache_dir;
+use crate::ext::proposal::proposal_origin;
+use crate::review::Origin;
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -98,6 +101,10 @@ impl ProposedCommit {
 /// One source proposal, read from a commit and waiting for the build and the user.
 #[derive(Clone, Debug)]
 pub struct StagedSource {
+    /// Names its review and its card: random, and new for every proposal.
+    pub id: String,
+    /// The conversation and tool call that proposed it.
+    pub origin: Origin,
     pub description: String,
     pub proposed: Arc<ProposedCommit>,
     /// The active generation when the commit was proposed (`None`: the base alone). The proposal is only right while the
@@ -190,9 +197,9 @@ fn not_saved(e: crate::policy::PolicyError) -> String {
 
 impl SourceProposals {
     /// Proposals kept in `policy.db`.
-    pub(crate) fn persistent(policy: Arc<crate::policy::PolicyStore>) -> Self {
+    pub(crate) fn persistent(policy: Arc<crate::policy::PolicyStore>, diffs: PathBuf) -> Self {
         Self {
-            store: Some(ProposalStore::new(policy)),
+            store: Some(ProposalStore::new(policy, diffs)),
             ..Self::default()
         }
     }
@@ -330,6 +337,25 @@ impl SourceProposals {
         self.lock().pending.as_ref().map(|p| p.card.clone())
     }
 
+    /// The review of the card that waits, as `policy.db` has it.
+    pub(crate) fn waiting_review(&self) -> Option<crate::review::Review> {
+        let card = self.card()?;
+        match self.store.as_ref()?.review(&card.id) {
+            Ok(review) => review,
+            Err(e) => {
+                log::error!(target: "pidroid::jsbuild", "reading the pending source change: {e}");
+                None
+            }
+        }
+    }
+
+    /// The proposal of card `id`, while it waits.
+    pub(crate) fn waiting_proposal(&self, id: &str) -> Option<StagedSource> {
+        let slot = self.lock();
+        let pending = slot.pending.as_ref().filter(|p| p.card.id == id)?;
+        Some(pending.staged.clone())
+    }
+
     /// The card id of the approved proposal that waits for its install, if one does.
     pub fn approved_id(&self) -> Option<String> {
         self.lock().approved.as_ref().map(|a| a.id.clone())
@@ -376,7 +402,22 @@ impl SourceProposals {
         }
     }
 
-    /// Records the user's answer to the card `id`. Reject drops the proposal. Install checks, once more, that the
+    /// Drops the waiting card if `current` no longer holds for its proposal (the installed source moved on); `true`
+    /// when it did.
+    pub(crate) fn withdraw_stale(&self, current: impl FnOnce(&StagedSource) -> bool) -> bool {
+        let mut slot = self.lock();
+        if slot.pending.as_ref().is_none_or(|p| current(&p.staged)) {
+            return false;
+        }
+        slot.pending = None;
+        slot.staged = None;
+        self.forget();
+        drop(slot);
+        self.changed();
+        true
+    }
+
+    /// Records the user's answer to the card `id`. Reject drops the proposal and tells the conversation that made it. Install checks, once more, that the
     /// installed source is still what the proposal was made on (`current`): when it is not, the proposal is dropped
     /// and the answer refused. Either way the card leaves the Inbox. An `id` that is not the pending card's (an
     /// answered or replaced one) is refused and changes nothing, as is an answer that cannot be stored.
@@ -392,10 +433,12 @@ impl SourceProposals {
         };
         let stale = install && !current(&p.staged);
         if let Some(store) = &self.store {
-            let saved = if install && !stale {
-                store.approve()
-            } else {
+            let saved = if !install {
+                store.dismiss(id)
+            } else if stale {
                 store.remove()
+            } else {
+                store.approve(id)
             };
             if let Err(e) = saved {
                 log::error!(target: "pidroid::jsbuild", "saving the answer: {e}");
@@ -941,6 +984,12 @@ struct ProposeArgs {
     ext: Option<String>,
     #[serde(default, deserialize_with = "crate::host_args::lenient")]
     call: Option<String>,
+    #[serde(
+        default,
+        rename = "toolCallId",
+        deserialize_with = "crate::host_args::lenient"
+    )]
+    tool_call_id: Option<String>,
     description: String,
     #[serde(default, rename = "ref")]
     reference: Option<String>,
@@ -984,7 +1033,7 @@ fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), Stri
     }
 }
 
-/// Host function `source_propose {ext, call, description, ref?}` -> `{digest, commit, files, bytes, changes,
+/// Host function `source_propose {ext, call, toolCallId?, description, ref?}` -> `{digest, commit, files, bytes, changes,
 /// outside_src, smoke, leaves_out?}`: reads the commit `ref` (default `HEAD`) of the repository at [`WORKING_COPY`]
 /// ([`propose_commit`]), stages the [`ProposedCommit`] in `proposals`, and then, as `ext_propose` does for an
 /// extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox ([`evaluate_candidate`]).
@@ -1021,11 +1070,18 @@ pub(crate) fn propose_host_fn(
                     "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the code, commit it and propose again."
                 ));
             }
-            let mut built = card(&p.staged, &p.effective, &p.base, &report, &p.base_commit)
-                .map_err(|e| {
-                    proposals.abandon(p.seq);
-                    format!("The change was not proposed to the user: {e}")
-                })?;
+            let mut built = card(
+                &p.staged,
+                &p.effective,
+                &p.base,
+                &report,
+                &p.base_commit,
+                &root,
+            )
+            .map_err(|e| {
+                proposals.abandon(p.seq);
+                format!("The change was not proposed to the user: {e}")
+            })?;
             let smoke: Vec<Value> = report
                 .smoke
                 .iter()
@@ -1134,6 +1190,8 @@ fn prepare(
     .load_tree_verified()
     .map_err(|e| format!("reading the installed source failed: {e}"))?;
     let staged = StagedSource {
+        id: new_id()?,
+        origin: proposal_origin(broker, args.call.as_deref(), args.tool_call_id),
         description: description.to_string(),
         proposed: Arc::new(set),
         based_on: eff.generation,
@@ -1210,6 +1268,8 @@ mod tests {
             },
         );
         StagedSource {
+            id: new_id().unwrap(),
+            origin: Origin::default(),
             description: "d".into(),
             proposed: Arc::new(ProposedCommit::for_test(overlay)),
             based_on: None,
@@ -1223,7 +1283,8 @@ mod tests {
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
         let seq = p.stage(s.clone()).unwrap();
-        let c = card(&s, &b, &b, &report, "c").unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
         let id = c.id.clone();
         assert!(p.publish(seq, c, report).unwrap());
         (seq, id)
@@ -1251,7 +1312,8 @@ mod tests {
         p.stage(staged_of("D\n")).unwrap();
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
-        let c = card(&s, &b, &b, &report, "c").unwrap();
+        let diffs = tempfile::tempdir().unwrap();
+        let c = card(&s, &b, &b, &report, "c", diffs.path()).unwrap();
         assert!(!p.publish(slow, c, report).unwrap());
         assert!(p.card().is_none(), "staging cleared the old card");
     }
@@ -1359,6 +1421,8 @@ mod tests {
         assert_eq!(eff.tree.files["src/a.ts"], b"A1\n");
         assert!(eff.overlay.files.contains_key("src/a.ts"));
         let staged = StagedSource {
+            id: String::new(),
+            origin: Origin::default(),
             description: "d".into(),
             proposed: Arc::new(ProposedCommit::for_test(eff.overlay.clone())),
             based_on: eff.generation,

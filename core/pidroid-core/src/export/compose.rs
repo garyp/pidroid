@@ -444,7 +444,7 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
             "reviews",
             "id, kind, item, preparing, version, digest, card_json, base, stamp, reason, retry, \
              blocked, replaced, conversation, call_id, created_ms, attempts",
-            "kind = 'extension'",
+            "kind IN ('extension', 'source')",
         )?;
         take(
             "asks",
@@ -460,12 +460,6 @@ pub(super) fn policy_db(staged: &Path, device: &Path, parts: &Parts) -> Result<(
         } else {
             take("review_notes", "id, conversation, text, line", "true")?;
         }
-        take(
-            "source_proposals",
-            "slot, state, description, commit_id, digest, based_on, base_commit, messages_json, \
-             outside_src, card_id, card_json",
-            "true",
-        )?;
     }
     if elsewhere(Skills) {
         take(
@@ -539,9 +533,10 @@ mod tests {
                        VALUES ('{who}', '1', 'd', '{{}}', 1, 1);
                      INSERT INTO reviews(id, kind, item, version, digest, conversation, created_ms)
                        VALUES ('{who}', 'extension', '{who}', '1', 'd', '1', 1);
-                     INSERT INTO source_proposals(slot, state, description, commit_id, digest,
-                         base_commit, messages_json, outside_src)
-                       VALUES (1, 'waiting', '{who}', 'c', 'd', 'b', '[]', 0);
+                     INSERT INTO reviews(id, kind, item, version, digest, base, conversation, created_ms)
+                       VALUES ('{who}-own', 'source', 'source', 'c', 'd', 'b -', '1', 1);
+                     INSERT INTO asks(id, kind, state, conversation)
+                       VALUES ('{who}-own', 'review', 'answered', '1');
                      INSERT INTO skill_proposals VALUES ('{who}', '{who}', '{{}}', 'd', 0, 1);
                      INSERT INTO skill_proposal_files VALUES ('{who}', 'SKILL.md', x'00');
                      INSERT INTO composer_drafts(conversation, text, attachments_json)
@@ -572,7 +567,7 @@ mod tests {
                      DELETE FROM approvals WHERE answer IS NULL; DELETE FROM asks;
                      DELETE FROM settings WHERE key = 'install_id';
                      DELETE FROM budget_usage; DELETE FROM reviews; DELETE FROM review_notes; DELETE FROM ext_runs;
-                     DELETE FROM source_proposals; DELETE FROM skill_proposals;
+                     DELETE FROM skill_proposals;
                      DELETE FROM skill_proposal_files; DELETE FROM composer_drafts;",
                 )?;
                 Ok(())
@@ -608,8 +603,7 @@ mod tests {
             ),
             ("runs", "SELECT task_id FROM ext_runs"),
             ("extensions", "SELECT name FROM extensions"),
-            ("proposals", "SELECT id FROM reviews"),
-            ("source", "SELECT description FROM source_proposals"),
+            ("proposals", "SELECT id FROM reviews ORDER BY 1"),
             ("skills", "SELECT name FROM skill_proposals"),
             ("skill files", "SELECT proposal FROM skill_proposal_files"),
             ("drafts", "SELECT text FROM composer_drafts"),
@@ -628,7 +622,7 @@ mod tests {
         .collect()
     }
 
-    fn row(v: &[&str; 17]) -> Vec<(&'static str, String)> {
+    fn row(v: &[&str; 16]) -> Vec<(&'static str, String)> {
         [
             "audit",
             "notices",
@@ -640,7 +634,6 @@ mod tests {
             "runs",
             "extensions",
             "proposals",
-            "source",
             "skills",
             "skill files",
             "drafts",
@@ -659,8 +652,8 @@ mod tests {
         assert_eq!(
             composed(&Part::ALL),
             row(&[
-                "a", "a", "a", "a", "", "a-done", "", "", "a", "", "", "", "", "", "\"a\"",
-                "\"d\"", "d"
+                "a", "a", "a", "a", "", "a-done", "", "", "a", "", "", "", "", "\"a\"", "\"d\"",
+                "d"
             ]),
         );
         assert_eq!(
@@ -672,11 +665,10 @@ mod tests {
                 "a",
                 "d",
                 "d-asked,d-done",
-                "d-asked@1,d-task:1@1,d@1",
+                "d-asked@1,d-own@1,d-task:1@1,d@1",
                 "d-task",
                 "d",
-                "d",
-                "d",
+                "d,d-own",
                 "d",
                 "d",
                 "d",
@@ -688,14 +680,14 @@ mod tests {
         assert_eq!(
             composed(&[Conversations]),
             row(&[
-                "a", "a", "a", "d", "", "a-done", "d", "", "d", "d", "d", "d", "d", "", "\"d\"",
-                "\"d\"", "d"
+                "a", "a", "a", "d", "", "a-done", "d,d-own", "", "d", "d,d-own", "d", "d", "",
+                "\"d\"", "\"d\"", "d"
             ]),
         );
         assert_eq!(
             composed(&[Extensions]),
             row(&[
-                "d", "d", "d", "d", "d", "d-done", "", "", "a", "", "", "d", "d", "d", "\"d\"",
+                "d", "d", "d", "d", "d", "d-done", "", "", "a", "", "d", "d", "d", "\"d\"",
                 "\"d\"", "d"
             ]),
         );
@@ -708,11 +700,10 @@ mod tests {
                 "d",
                 "d",
                 "d-asked,d-done",
-                "d-asked@1,d-task:1@1,d@1",
+                "d-asked@1,d-own@1,d-task:1@1,d@1",
                 "d-task",
                 "d",
-                "d",
-                "d",
+                "d,d-own",
                 "d",
                 "d",
                 "d",

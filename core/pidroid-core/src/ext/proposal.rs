@@ -1094,20 +1094,32 @@ fn read(
         .map_err(|e| e.to_string())?;
     crate::providers::extension::check_provider_clash(store, &m.name, &m.providers)?;
     super::secrets::check_secret_clash(store, &m.name, &m.secrets)?;
-    let anchor = caller
-        .broker
-        .call_attribution(args.call.as_deref())
+    let origin = proposal_origin(&caller.broker, args.call.as_deref(), args.tool_call_id);
+    let anchor = origin
         .conversation
-        .zip(args.tool_call_id)
-        .map(|(conversation_id, mut call_id)| {
-            // Cut as the conversation's feed cuts ids, so a long one still matches its row.
-            call_id.truncate(call_id.floor_char_boundary(crate::ui::conversation::MAX_UI_ID));
-            ProposalAnchor {
-                conversation_id,
-                call_id,
-            }
+        .zip(origin.call_id)
+        .map(|(conversation_id, call_id)| ProposalAnchor {
+            conversation_id,
+            call_id,
         });
     Ok((snap, anchor))
+}
+
+/// Where a proposal comes from: the conversation of the tool call leased as `call`, and the tool call id the runtime
+/// reported, which only places the card.
+pub(crate) fn proposal_origin(
+    broker: &Broker,
+    call: Option<&str>,
+    tool_call_id: Option<String>,
+) -> crate::review::Origin {
+    crate::review::Origin {
+        conversation: broker.call_attribution(call).conversation,
+        // Cut as the conversation's feed cuts ids, so a long one still matches its row.
+        call_id: tool_call_id.map(|mut id| {
+            id.truncate(id.floor_char_boundary(crate::ui::conversation::MAX_UI_ID));
+            id
+        }),
+    }
 }
 
 #[cfg(test)]

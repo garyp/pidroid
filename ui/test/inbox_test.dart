@@ -13,7 +13,6 @@ import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/review_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
-import 'package:pidroid/trusted/source_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
@@ -656,18 +655,17 @@ void main() {
       inboxOf(
         approvals: const [],
         notices: const [],
-        reviews: const [],
+        reviews: [sourceReview()],
         skills: const [],
-        source: sourceProposal(),
       ),
     );
     // The card alone is not "Nothing needs you".
     expect(find.text('Nothing needs you.'), findsNothing);
-    expect(find.byType(SourceCard), findsOneWidget);
+    expect(find.byType(ReviewCard), findsOneWidget);
     await tester.pump(Arming.delay);
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Dismiss'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['answerSourceProposal(src_1, false)']);
+    expect(gateway.calls, ['answerReview(src_1, false)']);
   });
 
   testWidgets('faulted_notice_turns_off_its_extension', (tester) async {

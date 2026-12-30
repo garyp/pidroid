@@ -34,10 +34,11 @@ use crate::broker::path;
 /// they outlive the process. 16: `approvals.input_digest`, the input a call's card was asked for
 /// (`crate::broker`). 17: the permissions an extension names; the schema is 16's, its stored
 /// permissions rewritten ([`name_permissions`]). 18: an extension's permissions on paths of its
-/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 20: the `reviews` table
-/// (`crate::review`) holds what `ext_proposals` held, and the `asks` table (`crate::asks`) says what waits for the user
+/// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 21: the `reviews` table
+/// (`crate::review`) holds what `ext_proposals` and
+/// `source_proposals` held, and the `asks` table (`crate::asks`) says what waits for the user
 /// ([`SINCE_2_5_0`]).
-pub(crate) const VERSION: i64 = 20;
+pub(crate) const VERSION: i64 = 21;
 
 /// The version PiDroid 2.5.0 writes: [`RELEASE_2_3_0`]'s schema.
 pub const RELEASE_2_5_0: i64 = 18;
@@ -305,6 +306,12 @@ const SINCE_2_5_0: &str = r#"
             created_ms
         FROM ext_proposals;
     DROP TABLE ext_proposals;
+
+    -- An own-code proposal of an earlier release. `base` '2.5.0' marks it as one, which has no card and names no
+    -- base: start-up withdraws it (crate::jsbuild::proposal_recovery).
+    INSERT INTO reviews(id, kind, item, version, digest, base, created_ms)
+        SELECT 'source-2.5.0', 'source', 'source', commit_id, digest, '2.5.0', 0 FROM source_proposals;
+    DROP TABLE source_proposals;
 
     -- What waits for the user (crate::asks): one row for each approval, dialog and review, until its answer was
     -- carried out. `kind` is approval, dialog or review, and `id` the approval's, the review's, or `<task>:<n>` for
@@ -1130,6 +1137,32 @@ mod tests {
         c
     }
 
+    /// An own-code proposal of 2.5.0, in any state, becomes one review that says only that it is one.
+    #[test]
+    fn release_2_5_0_own_code_proposal_becomes_a_marked_review() {
+        for state in ["evaluating", "waiting", "approved"] {
+            let mut c = release_2_5_0();
+            c.execute(
+                "INSERT INTO source_proposals(slot, state, description, commit_id, digest, base_commit, \
+                 messages_json, outside_src) VALUES (1, ?1, 'd', 'abc', 'ff', 'b', '[]', 0)",
+                [state],
+            )
+            .unwrap();
+            open_schema(&mut c).unwrap();
+            assert_eq!(
+                all(
+                    &c,
+                    "SELECT concat_ws('|', id, kind, item, preparing, version, digest, base, \
+                     ifnull(card_json, '-')) FROM reviews WHERE kind = 'source'"
+                ),
+                ["source-2.5.0|source|source|0|abc|ff|2.5.0|-"],
+                "{state}"
+            );
+            assert!(all(&c, "SELECT id FROM asks WHERE kind = 'review'").is_empty());
+            check_schema(&c).unwrap();
+        }
+    }
+
     /// Every column of every row of `table`, as text.
     fn rows_of(c: &Connection, table: &str) -> Vec<String> {
         let mut stmt = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
@@ -1199,10 +1232,10 @@ mod tests {
         );
     }
 
-    /// 19 is the version of builds between 2.5.0 and this one, which no release wrote.
+    /// 19 and 20 are versions of builds between 2.5.0 and this one, which no release wrote.
     #[test]
     fn other_versions_are_refused() {
-        for v in [RELEASE_2_0_0 - 1, 19, VERSION + 1] {
+        for v in [RELEASE_2_0_0 - 1, 19, 20, VERSION + 1] {
             let mut c = Connection::open_in_memory().unwrap();
             c.pragma_update(None, "user_version", v).unwrap();
             assert!(matches!(open_schema(&mut c), Err(PolicyError::Corrupt(_))));

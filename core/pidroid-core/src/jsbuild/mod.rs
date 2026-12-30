@@ -19,7 +19,7 @@ pub mod pipeline;
 pub mod prefill;
 pub mod proposal;
 pub(crate) mod proposal_recovery;
-mod proposal_store;
+pub(crate) mod proposal_store;
 pub mod reconcile;
 pub mod repo;
 mod retry;

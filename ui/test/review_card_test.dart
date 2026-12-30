@@ -169,16 +169,13 @@ void main() {
       tester,
       updateProposal(
         providers: const [
-          UiProviderCard(
-            change: 'added',
-            lines: [
-              'Adds a model provider: Tinfoil',
-              'Changed from 1.0.0',
-              'Your key for it is sent only to inference.tinfoil.sh.',
-              'It can reach without asking: inference.tinfoil.sh, '
-                  'kdsintf.amd.com (GET).',
-            ],
-          ),
+          [
+            'Adds a model provider: Tinfoil',
+            'Changed from 1.0.0',
+            'Your key for it is sent only to inference.tinfoil.sh.',
+            'It can reach without asking: inference.tinfoil.sh, '
+                'kdsintf.amd.com (GET).',
+          ],
         ],
       ),
       FakeGateway(),
@@ -545,5 +542,69 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
     expect(gateway.answers.single.review?.cardDigest, 'rebuilt');
+  });
+
+  testWidgets('a_source_card_shows_what_rust_wrote', (tester) async {
+    await pumpCard(tester, sourceReview(), FakeGateway());
+    expect(inCard(find.text('Change PiDroid itself?')), findsOneWidget);
+    expect(inCard(find.text('The assistant says')), findsOneWidget);
+    expect(inCard(find.text('Commit 0a1b2c3d4e5f')), findsOneWidget);
+    // Agent text is framed.
+    expect(framed(find.text('Louder <b>beeps</b>')), isTrue);
+    expect(framed(find.text('\u2022 Greet the user by name')), isTrue);
+    expect(framed(find.textContaining('src/host.ts: edited')), isTrue);
+    expect(find.text('Build: passed'), findsOneWidget);
+    expect(find.text('Applies when the agent is idle'), findsOneWidget);
+    // The diff reads left to right, a right-to-left character in it or not.
+    final diff = find.byKey(const ValueKey('review-diff'));
+    expect(
+      tester.widget<Text>(diff).textSpan!.toPlainText(),
+      contains('-const hello = 1;\n+const hello = 2;'),
+    );
+    expect(Directionality.of(tester.element(diff)), TextDirection.ltr);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsOneWidget);
+  });
+
+  testWidgets('a_source_cards_install_with_unreadable_files_takes_two_taps', (
+    tester,
+  ) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, sourceReview(diffUnreadable: 2), gateway);
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Install without seeing 2 files'),
+    );
+    await tester.pump(Arming.delay * 2);
+    expect(gateway.calls, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Tap again to install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerReview(src_1, true)']);
+  });
+
+  testWidgets('a_long_source_diff_offers_show_all', (tester) async {
+    await pumpCard(tester, sourceReview(diffRows: 5000), FakeGateway());
+    expect(find.text('Show all (5000 lines)'), findsOneWidget);
+  });
+
+  // Rust drops the card as it refuses the answer: the text must outlive the card.
+  testWidgets('a_refused_answer_shows_its_text_after_the_card_is_gone', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..hold = Completer<void>()
+      ..failWith = const UiError(
+        code: 'invalid',
+        message: 'PiDroid\'s source changed after this change was prepared.',
+      );
+    await pumpCard(tester, sourceReview(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pump();
+    // The Inbox removes the card, then the refusal arrives.
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    gateway.hold!.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('source changed after'), findsOneWidget);
   });
 }

@@ -112,7 +112,7 @@ const proposeTool = defineTool({
     ref: opt(str({ description: "The branch, tag or commit to propose. Defaults to HEAD." })),
   }),
   replay: "unsafe",
-  execute: async (args, _api, context: Context) => {
+  execute: async (args, api, context: Context) => {
     const call = callOf(context);
     let proposed: {
       digest: string;
@@ -127,6 +127,7 @@ const proposeTool = defineTool({
       proposed = await hostCall("source_propose", {
         ext: "source-edit",
         ...(call === undefined ? {} : { call }),
+        toolCallId: api.callId,
         description: args.description,
         ...(args.ref === undefined ? {} : { ref: args.ref }),
       });

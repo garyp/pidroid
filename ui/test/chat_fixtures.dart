@@ -394,7 +394,7 @@ UiReview updateProposal({
   int? diffRows,
   List<({String name, String description, bool shownInFull})> skills = const [],
   List<String> skillNotes = const [],
-  List<UiProviderCard> providers = const [],
+  List<List<String>> providers = const [],
   String? conversationId,
   String? callId,
   String? reason,
@@ -451,8 +451,7 @@ UiReview updateProposal({
           lines: [
             for (final (n, p) in providers.indexed) ...[
               if (n > 0) reviewLine(''),
-              for (final (i, t) in p.lines.indexed)
-                reviewLine(t, strong: i == 0),
+              for (final (i, t) in p.indexed) reviewLine(t, strong: i == 0),
             ],
           ],
         ),
@@ -552,70 +551,81 @@ UiChatAgent chatAgent({
   folder: folder,
 );
 
-/// A source-change card with three files, a diff and passed smoke steps.
-UiSourceProposal sourceProposal({
+/// The review card of a change to PiDroid's own code, as Rust builds it: an earlier change it
+/// leaves out, commit messages, a file line, and the checks.
+UiReview sourceReview({
   int? createdMs,
   String id = 'src_1',
-  String description = 'Greets the user by name in the first reply.',
-  int truncated = 0,
-  List<UiSourceFile>? files,
-  List<UiSmokeStep>? smoke,
-  List<UiProviderCard> providers = const [],
-  String commit = '0a1b2c3d4e5f',
-  List<String> messages = const ['Greet the user by name'],
-  int outsideSrc = 0,
-  String? leftOut,
-  bool leftOutWaiting = false,
-}) => UiSourceProposal(
+  int diffUnreadable = 0,
+  int? diffRows,
+  String? conversationId,
+  String? callId,
+  String cardDigest = 'digest_1',
+}) => UiReview(
   createdMs: createdMs,
   id: id,
-  description: description,
-  files:
-      files ??
-      const [
-        UiSourceFile(
-          path: 'src/host.ts',
-          bytes: 120,
-          baseHash12: '0123456789ab',
-          status: 'edited',
+  cardDigest: cardDigest,
+  kind: 'source',
+  conversationId: conversationId,
+  callId: callId,
+  asks: 'PiDroid asks',
+  title: 'Change PiDroid itself?',
+  saysLabel: 'The assistant says',
+  says: 'Greets the user by name in the first reply.',
+  sections: [
+    UiReviewSection(
+      key: 'left-out',
+      lines: [
+        reviewLine(
+          "This doesn't build on your installed change below.",
+          strong: true,
         ),
-        UiSourceFile(
-          path: 'src/extra.ts',
-          bytes: 10,
-          baseHash12: '',
-          status: 'new',
-        ),
-        UiSourceFile(
-          path: 'src/old.ts',
-          bytes: 0,
-          baseHash12: 'ba9876543210',
-          status: 'deleted',
+        reviewLine('Louder <b>beeps</b>', framed: true),
+      ],
+    ),
+    UiReviewSection(
+      key: 'commit',
+      title: 'Commit 0a1b2c3d4e5f',
+      lines: [reviewLine('\u2022 Greet the user by name', framed: true)],
+    ),
+    UiReviewSection(
+      key: 'files',
+      title: 'Files: 1',
+      lines: [
+        reviewLine(
+          'src/host.ts: edited from 0123456789ab (APK fedcba987654)',
+          framed: true,
         ),
       ],
-  diff: const [
-    UiDiffLine(kind: 'header', text: '--- a/src/host.ts', continued: false),
-    UiDiffLine(kind: 'header', text: '+++ b/src/host.ts', continued: false),
-    UiDiffLine(kind: 'hunk', text: '@@ -1,2 +1,2 @@', continued: false),
-    UiDiffLine(kind: 'removed', text: '-const hello = 1;', continued: false),
-    UiDiffLine(kind: 'added', text: '+const hello = 2;', continued: false),
+    ),
   ],
-  truncated: truncated,
-  buildOk: true,
-  smoke:
-      smoke ??
-      const [
-        UiSmokeStep(name: 'boot', ok: true, detail: ''),
-        UiSmokeStep(name: 'tools', ok: true, detail: ''),
+  preview: [
+    for (final (kind, text) in unifiedDiffLines(
+      '--- a/src/host.ts\n+++ b/src/host.ts\n@@ -1 +1 @@\n'
+      '-const hello = 1;\n+const hello = 2; // \u202b',
+    ))
+      UiDiffLine(kind: kind, text: text, continued: false),
+  ],
+  diffRows: diffRows ?? 5,
+  diffDigest: 'digest1',
+  diffUnreadable: diffUnreadable,
+  notes: [
+    UiReviewSection(
+      key: 'checks',
+      title: 'Checks',
+      lines: [
+        reviewLine('Build: passed'),
+        reviewLine('boot: passed'),
+        reviewLine('Applies when the agent is idle'),
       ],
-  appliesWhenIdle: true,
-  providers: providers,
-  secrets: const [],
-  fromCommit: 'fedcba987654',
-  commit: commit,
-  messages: messages,
-  outsideSrc: outsideSrc,
-  leftOut: leftOut,
-  leftOutWaiting: leftOutWaiting,
+    ),
+  ],
+  acceptLabel: 'Install',
+  canRetry: false,
+  blocked: false,
+  applying: false,
+  attempt: 0,
+  replaced: false,
 );
 
 UiAsk approvalAsk(UiApproval a) => UiAsk(
@@ -657,12 +667,10 @@ UiInbox inboxOf({
   List<UiReview> reviews = const [],
   List<UiNotice> notices = const [],
   List<UiSkillProposal> skills = const [],
-  UiSourceProposal? source,
 }) => UiInbox(
   asks: asksOf(approvals: approvals, dialogs: dialogs, reviews: reviews),
   notices: notices,
   skills: skills,
-  source: source,
 );
 
 /// An `onText` for a card nothing is read from.

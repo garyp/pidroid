@@ -511,6 +511,8 @@ async fn evaluate(
     })?;
     // Built on the generation that is active now (the old one), against the new base: what `is_current` asks.
     let staged = StagedSource {
+        id: String::new(),
+        origin: Default::default(),
         description: old.description.clone(),
         proposed: Arc::new(proposed),
         based_on: env.store.active_generation(),

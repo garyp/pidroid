@@ -1,14 +1,19 @@
-//! The review cards of the Inbox (`crate::review`): what each kind's stored card shows, and the user's answer.
+//! The review cards of the Inbox (`crate::review`): what each kind's stored card shows, and the user's answer. The
+//! kinds are extensions (`crate::ext::review`) and PiDroid's own code (`crate::jsbuild`, stored by its proposal).
 
+use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 use crate::agent::Agent;
 use crate::app::{App, AppError};
-use crate::ext::proposal::{clean, sides, ProposalCard, NOT_STORED, PREVIEW_ROWS};
+use crate::datadir::{diff_cache_dir, diff_guard_dir};
+use crate::ext::proposal::{clean, sides, CardRow, ProposalCard, NOT_STORED, PREVIEW_ROWS};
 use crate::ext::review::{rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
-use crate::jsbuild::{history, InstallError};
-use crate::review::diff::{self, Spool};
+use crate::jsbuild::card::{CardFile, FileStatus};
+use crate::jsbuild::proposal_recovery::proposal_sides;
+use crate::jsbuild::{history, InstallError, SourceCard, StagedSource};
+use crate::review::diff::{self, memory_budget, Spool};
 use crate::review::{self, Kind, Review, Start, State};
 use crate::ui::api::types::{
     UiDiffFile, UiDiffLine, UiDiffOf, UiDiffSummary, UiReview, UiReviewLine, UiReviewSection,
@@ -168,15 +173,7 @@ pub(crate) fn extension_card(
         says_label: "The extension says".into(),
         says: card.description,
         sections,
-        preview: card
-            .preview
-            .into_iter()
-            .map(|r| UiDiffLine {
-                kind: r.kind,
-                text: r.text,
-                continued: r.continued,
-            })
-            .collect(),
+        preview: preview(card.preview),
         diff_rows: to_i64(card.diff_rows),
         diff_digest: card.diff_digest,
         diff_unreadable: to_i64(card.diff_unreadable),
@@ -191,6 +188,132 @@ pub(crate) fn extension_card(
         replaced: review.replaced,
         created_ms: Some(review.created_ms),
     }
+}
+
+/// One file of an own-code card: where it comes from, as the APK has it.
+fn file_line(f: &CardFile, commit: &str) -> String {
+    let apk = if commit.is_empty() {
+        "APK".to_owned()
+    } else {
+        format!("APK {commit}")
+    };
+    let (path, hash) = (&f.path, &f.base_hash12);
+    match f.status {
+        FileStatus::New if hash.is_empty() => format!("{path}: new file"),
+        FileStatus::New => format!("{path}: new file (the APK has {hash})"),
+        FileStatus::Deleted => format!("{path}: deleted (was {hash} in the {apk})"),
+        FileStatus::Edited => format!("{path}: edited from {hash} ({apk})"),
+    }
+}
+
+/// The card of own-code review `review`, whose stored card is `card`; `secrets` gives its secret entries' lines.
+pub(crate) fn source_card(
+    review: &Review,
+    card: SourceCard,
+    secrets: Vec<Vec<String>>,
+) -> UiReview {
+    let mut sections = vec![];
+    if let Some(left) = &card.leaves_out {
+        let warning = if left.waiting {
+            "This doesn't build on your earlier change below, which is still waiting to be checked after the update. Installing this one stops that check, and whatever of it isn't in this one is left out."
+        } else {
+            "This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost."
+        };
+        let strong = UiReviewLine {
+            strong: true,
+            ..line(warning)
+        };
+        // What the assistant called that change.
+        let lines = vec![strong, framed(left.description.clone())];
+        sections.push(section("left-out", None, lines));
+    }
+    let messages = card
+        .messages
+        .iter()
+        .map(|m| framed(format!("\u{2022} {m}")))
+        .collect();
+    let commit = format!("Commit {}", card.commit);
+    sections.push(section("commit", Some(&commit), messages));
+    let mut files: Vec<UiReviewLine> = card
+        .files
+        .iter()
+        .map(|f| framed(file_line(f, &card.from_commit)))
+        .collect();
+    match card.outside_src {
+        0 => {}
+        1 => files.push(line(
+            "1 other file in this commit isn't installed on the phone.",
+        )),
+        n => files.push(line(format!(
+            "{n} other files in this commit aren't installed on the phone."
+        ))),
+    }
+    let count = format!("Files: {}", card.files.len());
+    sections.push(section("files", Some(&count), files));
+    if !card.providers.is_empty() {
+        let lines = entries(card.providers.iter().map(|p| p.lines.as_slice()));
+        sections.push(section("providers", Some("Model providers"), lines));
+    }
+    if !secrets.is_empty() {
+        let lines = entries(secrets.iter().map(Vec::as_slice));
+        sections.push(section("secrets", Some("Secrets"), lines));
+    }
+
+    let passed = |ok: bool| if ok { "passed" } else { "failed" };
+    let mut checks = vec![line(format!("Build: {}", passed(card.build_ok)))];
+    checks.extend(
+        card.smoke
+            .iter()
+            .map(|s| line(format!("{}: {}", s.name, passed(s.ok)))),
+    );
+    // A step's detail comes from running the agent's code.
+    checks.extend(
+        card.smoke
+            .iter()
+            .filter(|s| !s.ok && !s.detail.is_empty())
+            .map(|s| framed(format!("{}: {}", s.name, s.detail))),
+    );
+    if card.applies_when_idle {
+        checks.push(line(""));
+        checks.push(line("Applies when the agent is idle"));
+    }
+
+    UiReview {
+        id: review.id.clone(),
+        card_digest: review.card_digest(),
+        kind: review.kind.clone(),
+        conversation_id: review.origin.conversation.clone(),
+        call_id: review.origin.call_id.clone(),
+        asks: "PiDroid asks".into(),
+        title: "Change PiDroid itself?".into(),
+        says_label: "The assistant says".into(),
+        says: Some(card.description),
+        sections,
+        preview: preview(card.preview),
+        diff_rows: to_i64(card.diff_rows),
+        diff_digest: card.diff_digest,
+        diff_unreadable: to_i64(card.diff_unreadable),
+        notes: vec![section("checks", Some("Checks"), checks)],
+        warning: None,
+        accept_label: "Install".into(),
+        reason: review.reason.clone(),
+        can_retry: review.retry,
+        blocked: review.blocked,
+        applying: review.state == State::Applying,
+        attempt: review.attempts,
+        replaced: review.replaced,
+        created_ms: Some(review.created_ms),
+    }
+}
+
+fn preview(rows: Vec<CardRow>) -> Vec<UiDiffLine> {
+    rows.into_iter()
+        .map(|r| UiDiffLine {
+            kind: r.kind,
+            text: r.text,
+            continued: r.continued,
+        })
+        .collect()
 }
 
 fn to_i64(n: u64) -> i64 {
@@ -304,6 +427,19 @@ fn storage_error(e: std::io::Error) -> AppError {
     AppError::Failed(NOT_STORED.into())
 }
 
+/// The spool `digest` of own-code proposal `staged`, made again when it is gone; `None` when the installed source no
+/// longer gives that diff. It may compare files.
+fn own_spool(root: &Path, staged: &StagedSource, digest: &str) -> Result<Option<Spool>, AppError> {
+    let dir = diff_cache_dir(root);
+    if let Ok(spool) = Spool::at(&dir, digest) {
+        return Ok(Some(spool));
+    }
+    let (old, new) = proposal_sides(root, staged).map_err(AppError::Failed)?;
+    let bounds = diff::Bounds::new(memory_budget(), diff_guard_dir(root));
+    let spool = Spool::open(&dir, None, &old, &new, bounds).map_err(storage_error)?;
+    Ok((spool.summary().digest == digest).then_some(spool))
+}
+
 /// A review whose card no longer compares with what is installed, met while answering it.
 pub(crate) struct StaleCard {
     store: Arc<ExtensionStore>,
@@ -322,6 +458,27 @@ impl StaleCard {
 }
 
 impl App {
+    /// [`App::answer_review_in`] for own code: the answer is recorded, and the loop that waits for the agent to be
+    /// idle installs the change and ends the review.
+    fn answer_source_review_in(
+        &self,
+        agent: &Agent,
+        review: &Review,
+        accept: bool,
+        card_digest: &str,
+    ) -> Result<(), AppError> {
+        if review.card_digest() != card_digest {
+            return Err(AppError::Invalid(CHANGED.into()));
+        }
+        agent
+            .answer_source_proposal(&review.id, accept)
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+        if !accept {
+            self.deliver_review_notes();
+        }
+        Ok(())
+    }
+
     /// What there is to page of the diff `of` (trusted UI only, as the two calls below).
     pub async fn diff_summary(&self, of: UiDiffOf) -> Result<UiDiffSummary, AppError> {
         let spool = self.diff_spool(&of, None).await?;
@@ -418,6 +575,43 @@ impl App {
         Ok(())
     }
 
+    /// [`App::diff_spool`] of the own-code card `id`; `None` when no own-code card of that id waits. A diff that cannot
+    /// be made again as the card names it is against code that does not run, and the card is withdrawn.
+    async fn own_code_spool(
+        &self,
+        id: &str,
+        digest: Option<&str>,
+    ) -> Result<Option<Spool>, AppError> {
+        let (card, staged) = {
+            // Not held while files are compared.
+            let slot = self.slot().await;
+            let proposals = self.running(&slot)?.source_proposals();
+            let found = proposals.waiting_review().filter(|r| r.id == id);
+            let Some((review, staged)) = found.zip(proposals.waiting_proposal(id)) else {
+                return Ok(None);
+            };
+            let card: SourceCard = review
+                .card_json
+                .as_deref()
+                .and_then(|c| serde_json::from_str(c).ok())
+                .ok_or_else(replaced)?;
+            (card, staged)
+        };
+        if digest.is_some_and(|d| d != card.diff_digest) {
+            return Err(replaced());
+        }
+        let root = self.cfg.agent.data_dir.clone();
+        let named = card.diff_digest;
+        let spool = tokio::task::spawn_blocking(move || own_spool(&root, &staged, &named))
+            .await
+            .map_err(|e| AppError::Failed(e.to_string()))??;
+        if spool.is_none() {
+            self.withdraw_stale_proposal().await;
+            return Err(replaced());
+        }
+        Ok(spool)
+    }
+
     /// The spool of the diff the card `of` names, which has to be `digest` when given; made again when it is gone. A
     /// card that no longer matches what is installed is built again, and the call refused.
     async fn diff_spool(&self, of: &UiDiffOf, digest: Option<&str>) -> Result<Spool, AppError> {
@@ -432,6 +626,9 @@ impl App {
         }
         if of.kind != "review" {
             return Err(AppError::Invalid(format!("no diff of kind {}", of.kind)));
+        }
+        if let Some(spool) = self.own_code_spool(&of.id, digest).await? {
+            return Ok(spool);
         }
         let (store, review, card) = self.paged_review(&of.id).await?;
         if digest.is_some_and(|d| d != card.diff_digest) {
@@ -542,6 +739,17 @@ impl App {
         card_digest: &str,
     ) -> Result<Option<StaleCard>, AppError> {
         let agent = self.running(slot)?;
+        let own_code = agent
+            .source_proposals()
+            .waiting_review()
+            .filter(|r| r.id == id);
+        // The dispatch by kind. An own-code review is not resumed by [`review::resume`] and has no [`Kind`]:
+        // `crate::jsbuild`'s proposal recovery takes it back at start, and the agent's install loop carries out its yes.
+        if let Some(review) = own_code {
+            return self
+                .answer_source_review_in(agent, &review, accept, card_digest)
+                .map(|()| None);
+        }
         let kind = Extensions { agent };
         let gone = || AppError::Invalid(GONE.into());
         let changed = || AppError::Invalid(CHANGED.into());
@@ -632,5 +840,159 @@ impl App {
             kind.settle();
             agent.deliver_review_notes().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jsbuild::card::LeftOut;
+    use crate::jsbuild::SmokeStep;
+    use crate::review::Origin;
+
+    fn file(path: &str, hash: &str, status: FileStatus) -> CardFile {
+        CardFile {
+            path: path.into(),
+            bytes: 1,
+            base_hash12: hash.into(),
+            status,
+        }
+    }
+
+    fn proposed() -> SourceCard {
+        SourceCard {
+            id: "s1".into(),
+            description: "Greets by name".into(),
+            files: vec![
+                file("src/host.ts", "0123456789ab", FileStatus::Edited),
+                file("src/extra.ts", "", FileStatus::New),
+                file("src/back.ts", "1111", FileStatus::New),
+                file("src/old.ts", "ba98", FileStatus::Deleted),
+            ],
+            preview: vec![CardRow {
+                kind: "added".into(),
+                text: "+hi".into(),
+                continued: false,
+            }],
+            diff_rows: 90,
+            diff_digest: "abc".into(),
+            diff_unreadable: 3,
+            build_ok: true,
+            smoke: vec![
+                SmokeStep {
+                    name: "boot".into(),
+                    ok: true,
+                    detail: "quiet".into(),
+                },
+                SmokeStep {
+                    name: "tools".into(),
+                    ok: false,
+                    detail: "boom".into(),
+                },
+            ],
+            applies_when_idle: true,
+            providers: vec![],
+            secrets: vec![],
+            from_commit: "fedcba987654".into(),
+            commit: "0a1b2c3d4e5f".into(),
+            messages: vec!["Greet".into()],
+            outside_src: 3,
+            leaves_out: Some(LeftOut {
+                description: "Louder beeps".into(),
+                waiting: false,
+            }),
+            created_ms: Some(9),
+        }
+    }
+
+    #[test]
+    fn a_source_card_says_everything_about_the_change() {
+        let review = Review {
+            id: "s1".into(),
+            kind: "source".into(),
+            item: "source".into(),
+            state: State::Waiting,
+            version: "c".into(),
+            digest: "d".into(),
+            card_json: Some("{}".into()),
+            base: "b -".into(),
+            stamp: String::new(),
+            reason: None,
+            retry: false,
+            blocked: false,
+            replaced: true,
+            attempts: 0,
+            origin: Origin {
+                conversation: Some("2".into()),
+                call_id: Some("toolu_1".into()),
+            },
+            created_ms: 5,
+        };
+        let secrets = vec![vec!["Adds a secret".into()]];
+        let ui = source_card(&review, proposed(), secrets);
+        assert_eq!(
+            (ui.kind.as_str(), ui.asks.as_str(), ui.title.as_str()),
+            ("source", "PiDroid asks", "Change PiDroid itself?")
+        );
+        assert_eq!(
+            (ui.says_label.as_str(), ui.says.as_deref()),
+            ("The assistant says", Some("Greets by name"))
+        );
+        assert_eq!(ui.accept_label, "Install");
+        assert_eq!(ui.card_digest, review.card_digest());
+        assert_eq!(ui.call_id.as_deref(), Some("toolu_1"));
+        assert_eq!((ui.replaced, ui.created_ms), (true, Some(5)));
+        assert_eq!(ui.warning, None);
+        assert_eq!(ui.preview[0].text, "+hi");
+        assert_eq!(
+            (ui.diff_rows, ui.diff_digest.as_str(), ui.diff_unreadable),
+            (90, "abc", 3)
+        );
+        let text = |sections: &[UiReviewSection]| {
+            sections
+                .iter()
+                .flat_map(|s| {
+                    s.title.iter().cloned().chain(s.lines.iter().map(|l| {
+                        let mark = if l.framed {
+                            "| "
+                        } else if l.strong {
+                            "* "
+                        } else {
+                            ""
+                        };
+                        format!("{mark}{}", l.text)
+                    }))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(&ui.sections),
+            [
+                "* This doesn't build on your installed change below. Installing this one replaces it, and whatever of it isn't in this one is lost.",
+                "| Louder beeps",
+                "Commit 0a1b2c3d4e5f",
+                "| \u{2022} Greet",
+                "Files: 4",
+                "| src/host.ts: edited from 0123456789ab (APK fedcba987654)",
+                "| src/extra.ts: new file",
+                "| src/back.ts: new file (the APK has 1111)",
+                "| src/old.ts: deleted (was ba98 in the APK fedcba987654)",
+                "3 other files in this commit aren't installed on the phone.",
+                "Secrets",
+                "* Adds a secret",
+            ]
+        );
+        assert_eq!(
+            text(&ui.notes),
+            [
+                "Checks",
+                "Build: passed",
+                "boot: passed",
+                "tools: failed",
+                "| tools: boom",
+                "",
+                "Applies when the agent is idle",
+            ]
+        );
     }
 }
