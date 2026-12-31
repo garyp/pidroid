@@ -41,7 +41,7 @@ const decoder = new TextDecoder();
 class PacketReader {
   private buf: Uint8Array = new Uint8Array(0);
   private at = 0;
-  private lines = 0;
+  private count = 0;
   constructor(
     private readonly body: AsyncIterator<Uint8Array>,
     private readonly pace: Pace,
@@ -64,7 +64,7 @@ class PacketReader {
   /** The length of the next line's data; `null` for a flush, `undefined` at the end. */
   async length(): Promise<number | null | undefined> {
     // One piece of an answer can hold tens of thousands of short lines.
-    if ((++this.lines & 255) === 0 && this.pace.due()) await this.pace.pause();
+    if ((++this.count & 255) === 0 && this.pace.due()) await this.pace.pause();
     while (this.buf.length - this.at < 4) {
       if (await this.more()) continue;
       if (this.buf.length > this.at) throw new PackError("the server's answer is cut off");

@@ -1117,7 +1117,8 @@ async fn switch_and_pull_many(files: usize, per: usize, every: bool) {
     rig.close().await;
 }
 
-/// A text near all limits of a merge (`merge.ts`) at once, with a slow phone's CPU slice.
+/// A text near all limits of a merge (`merge.ts`) at once. isomorphic-git merges it in one call with no pause, so the
+/// CPU slice is 1 s: half the default, and more than twice what the call takes.
 #[tokio::test(flavor = "multi_thread")]
 async fn merges_the_largest_text_it_takes() {
     let server = GitServer::with_args(&[]);
