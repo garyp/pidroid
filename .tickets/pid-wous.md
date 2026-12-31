@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-30T17:24:57Z
 type: chore
-priority: 3
-tags: [tests]
+priority: 2
+tags: [tests, release-2-6]
 ---
 # git_tool::merges_the_largest_text_it_takes can exceed the CPU budget beside other tests
 
@@ -26,3 +26,7 @@ The test does not fail from load in PR checks.
 **2026-12-31T00:58:16Z**
 
 pid-bqtr re-review (2026-12-31): the release run includes both tests, and #468 did not cover them. Proposed for 2.6.0: measure the longest CPU slice per hostile case and shorten it if near the 2 s default; do not just add them to SCALE_TESTS.
+
+**2026-12-31T01:05:09Z**
+
+2026-12-31, product manager: P2 for 2.6.0, because it can fail the release run.

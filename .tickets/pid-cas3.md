@@ -22,3 +22,9 @@ Found by the re-review of the slow 2.6.0 work (pid-bqtr, 2026-12-31), by reading
 8. Script rows measure text for git progress (compact_row.dart, tool_view.dart); measuring is copied three times (full_text_page.dart, trusted/skill_text.dart), only one applying system text overrides.
 9. scripts/pr-checks.sh --apk: keep only if used; at least stop the build when a check fails.
 
+
+## Notes
+
+**2026-12-31T01:05:09Z**
+
+2026-12-31, product manager, item 1: keep the count of other matches. It is built and accepted, and a number tells the user whether opening the list is worth it. Nothing to trim there.
