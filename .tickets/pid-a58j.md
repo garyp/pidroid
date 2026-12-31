@@ -7,7 +7,7 @@ created: 2026-12-29T23:41:23Z
 type: task
 priority: 3
 parent: pid-4lgq
-tags: [limits, runtime-js, release-2-7]
+tags: [limits, runtime-js, release-2-8]
 ---
 # Let an extension ask how much storage is free
 

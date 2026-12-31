@@ -61,3 +61,7 @@ Owner, 2026-12-29: "for the refactor of trusted Rust to trusted JavaScript, the 
 **2026-12-30T09:04:35Z**
 
 2026-12-30: no owner's trial build. Step 2 is tested by stopping the process on the emulator, and the owner tries the 2.7.0 draft with the script in pid-alfp before it is published. The design on main says so (section 6, steps 0b and 2).
+
+**2026-12-31T16:01:07Z**
+
+2026-12-31, product manager: 2.7.0 scope. The split and the first trusted slices (design step 2, with pid-alfp) start now in their own thread, split into steps. They ship in 2.7.0 only if finished when the release's small groups are; otherwise 2.8.0, without holding 2.7.0. Whether 2.7.0 should wait for them is a question put to the owner, not yet answered.

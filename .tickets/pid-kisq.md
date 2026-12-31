@@ -6,7 +6,7 @@ links: [pid-gci3]
 created: 2026-12-31T15:57:05Z
 type: chore
 priority: 2
-tags: [tooling, tests]
+tags: [tooling, tests, release-2-7]
 ---
 # Run the no-hooks lib tests before a merge that changes the core
 

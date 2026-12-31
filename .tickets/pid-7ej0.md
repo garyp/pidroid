@@ -7,7 +7,7 @@ created: 2026-12-29T14:30:36Z
 type: task
 priority: 4
 parent: pid-4lgq
-tags: [limits, owner-observations, core, runtime-js, release-2-7]
+tags: [limits, owner-observations, core, runtime-js, release-2-8]
 ---
 # Look again at the guards the file layer and git keep in 2.6.0
 

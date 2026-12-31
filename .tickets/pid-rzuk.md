@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:04Z
 type: chore
 priority: 1
-tags: [tooling, docs]
+tags: [tooling, docs, release-2-7]
 ---
 # Keep threads responsive and cheap while long commands run
 

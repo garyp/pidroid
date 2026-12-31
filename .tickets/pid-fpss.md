@@ -6,7 +6,7 @@ links: []
 created: 2026-12-30T05:12:54Z
 type: bug
 priority: 3
-tags: [runtime-js, release-2-7]
+tags: [runtime-js, release-2-8]
 ---
 # One repository reached through two symlinked paths takes separate fetch and index turns
 

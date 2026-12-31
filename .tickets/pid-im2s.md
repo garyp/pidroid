@@ -6,7 +6,7 @@ links: [pid-c5au]
 created: 2026-12-29T21:37:47Z
 type: bug
 priority: 3
-tags: [release-2-7, core, limits]
+tags: [release-2-8, core, limits]
 ---
 # A failed own-code proposal leaves objects in js/git that nothing prunes
 

@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:04Z
 type: chore
 priority: 1
-tags: [tooling, tests, owner]
+tags: [tooling, tests, owner, release-2-7]
 ---
 # Stop repeating every PR check after a rebase or a small fix
 

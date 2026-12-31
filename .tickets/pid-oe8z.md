@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T19:47:39Z
 type: feature
 priority: 3
-tags: [core, ui, security, owner-observations, release-2-7]
+tags: [core, ui, security, owner-observations, release-2-8]
 ---
 # Open user jobs to extensions through app-drawn forms
 

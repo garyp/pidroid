@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 3
 parent: pid-4lgq
-tags: [limits, owner-observations, core, design, release-2-7]
+tags: [limits, owner-observations, core, design, release-2-8]
 ---
 # Add a skill from git without holding it in memory
 

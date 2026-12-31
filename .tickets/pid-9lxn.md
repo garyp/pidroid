@@ -7,7 +7,7 @@ created: 2026-12-30T16:28:35Z
 type: feature
 priority: 2
 parent: pid-4lgq
-tags: [release-2-7, core, ui, limits]
+tags: [release-2-8, core, ui, limits]
 ---
 # When a package build may not fit in memory, say the risk and let the user try
 

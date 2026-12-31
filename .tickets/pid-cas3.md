@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T00:58:16Z
 type: chore
 priority: 3
-tags: [review, release-2-7]
+tags: [review, release-2-8]
 ---
 # Trim the over-built parts of the 2.6.0 work
 

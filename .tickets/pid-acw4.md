@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:05Z
 type: chore
 priority: 3
-tags: [docs, tooling]
+tags: [docs, tooling, release-2-7]
 ---
 # Ask for release note approval as soon as the draft is stable
 

@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:04Z
 type: chore
 priority: 3
-tags: [tooling, tests]
+tags: [tooling, tests, release-2-7]
 ---
 # Run all of test.sh and report every failure at the end
 

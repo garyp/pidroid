@@ -6,7 +6,7 @@ links: []
 created: 2026-12-28T22:06:44Z
 type: bug
 priority: 3
-tags: [runtime-js, security, release-2-7]
+tags: [runtime-js, security, release-2-8]
 ---
 # Limit what a git server's list of refs takes in memory
 
