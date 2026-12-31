@@ -1,12 +1,12 @@
 # See what a version of PiDroid's own code changes, and offer it upstream
 
 Design for pid-9r3c, pid-ye08 and pid-sfgm, checked against main ea6d0611 and `docs/architecture.md`. The product
-requirements are numbered in the tickets ("9r3c-4", "ye08-3"). Claims about the code come from reading it; nothing was
-run. Sections 3, 4 and the patch file (5.6) are built; the pull request (section 5) is not.
+requirements are numbered in the tickets ("9r3c-4", "ye08-3"). Claims about the code come from reading it. Sections 3, 4 and the patch file (5.6) are built; the pull request (section 5) is not.
 
-Status of section 5: it needs the software architect's check and the product manager's (questions in section 9).
-The architect's earlier check of this document: `architecture/review-2.6.0/own-code-changes-and-pull-requests-architect-review.md`
-in the project files.
+Status of section 5: the software architect said yes with one change (the reserved folder, 5.4, made here) and the
+product manager answered its questions. The architect answers again on each PR's "New surface" part. The architect's
+earlier check of this document: `architecture/review-2.6.0/own-code-changes-and-pull-requests-architect-review.md` in
+the project files.
 
 ## 1. What exists
 
@@ -115,7 +115,10 @@ as an app update. If it does not apply, the user is told and nothing is pushed.
 | **C. A "publish" contribution any extension can declare** | Button on the change, one app-drawn form, one tap | One new extension point |
 
 **C is recommended.** It is to "send these commits somewhere" what `registerProvider` is to models: the core knows the
-shape, not who fills it. It reuses user jobs and the no-conversation handler call that pid-h045 builds.
+shape, not who fills it. It reuses user jobs and pid-h045's call of a handler with no conversation: Rust's
+`call_handler` (`agent/handler_call.rs`), which takes any lease and returns done, failed or cancelled, and the
+runtime's `runHandler` and `cancelHandler` (`runs/handler-call.ts`). The handlers' `SettingsContext` comes from
+`pidroid/settings.ts`. The job runner is this design's.
 
 ```json
 "pidroid": { "publish": { "label": "Create pull request", "origins": ["https://github.com", "https://api.github.com"],
@@ -132,7 +135,7 @@ definePiDroidExtension({
 });
 // PublishInput:  { upstream: string /* URL */, ref: string /* "main" */, target: string /* as typed */,
 //                  branch: string, title: string, body: string, repo: string /* a bare repository's folder */ }
-// PublishPlan:   { requests: { method: string, url: string }[] } | { error: string }
+// PublishPlan:   { requests: { method: string, url: string }[] } | { error: string }  // fetch's and send's
 // PublishResult: { url: string } | { error: string, target?: string }  // target: a suggested other destination
 ```
 
@@ -159,7 +162,8 @@ The publisher does the transport, both ways, and Rust does the rebase.
 | The publisher rebases | A second rebase process, in untrusted code, that the app would have to read back anyway to draw what changed |
 
 **Upstream `main` is fetched after the tap.** Until the tap nothing leaves the phone at all (ye08-3), and the form,
-with its diff, is drawn from local data. The fetch is part of the planned requests, so the one tap covers it.
+with its diff, is drawn from local data, so a clash is found only after the tap, with nothing pushed. The fetch's
+addresses are in the plan and on the form with the rest, so the one tap covers them.
 
 The screen cannot prove that what the publisher fetched is upstream's `main`. That is no wider than what it can
 already do: it sends the bytes (5.3).
@@ -171,29 +175,33 @@ description and commit messages), the commits (all of them: each one is sent, in
 removes again), and the diff one tap away. Below, in the app's voice:
 
 > (GitHub extension, shipped with PiDroid) sends this to **github.com** and **api.github.com** with your saved GitHub
-> sign-in, on top of the latest PiDroid source, which it downloads first. While it runs it can change anything those
-> addresses allow in **(destination as typed)** as you. A public repository can be read by anyone.
+> sign-in, on top of the latest PiDroid source, which it downloads first (about 12 MB). While it runs it can change
+> anything those addresses allow in **(destination as typed)** as you. A public repository can be read by anyone.
 
-with the addresses (method and path) folded under "Addresses".
+with the addresses (method and path) folded under "Addresses". One more line says that the assistant can prepare a
+fuller pull request, with a test and a ticket. The description the app fills in says that the pull request was made
+from the app from the listed commits, and claims no tests.
 
 **The tap authorises what was on screen.** The job's scope is built from the plan value the form showed, never from a
 fresh `plan` call at the tap; editing a field plans again and shows the result before the button is enabled. Rust
 refuses a plan with an address outside the manifest's `origins` or on a private network. The tap starts a user job
 over exactly those method and address pairs plus one new job folder. No card and no grant; the lease ends with the
-job. A saved deny still refuses. In the trusted-side split, checking the plan and making the job belong to the trusted
-side.
+job. A saved deny of an address still refuses. In the trusted-side split, checking the plan and making the job belong
+to the trusted side; the rule of the reserved folder (5.4) stays in the kernel.
 
 The job runs `fetch`, then Rust rebases (5.4), then:
 
 | Rebase result | What happens |
 |---|---|
 | Every change carried over with the same lines (section 3's "unchanged in the move") | `send` runs. No second tap |
-| Lines differ, or some changes are already in `main` | Nothing is sent. The form shows the new commits and diff, says what changed ("The latest PiDroid changed around your change", dropped ones as "Already part of PiDroid"), and waits for a second tap |
+| Lines differ, or some changes are already in `main` | Nothing is sent. The form says "PiDroid has changed since your version. This is your change on the latest PiDroid.", shows the new commits and diff (dropped ones as "Already part of PiDroid"), and waits for a second tap |
 | Every change is already in `main` | Nothing is sent: "PiDroid already has this change." |
 | A conflict or a merge commit | Nothing is sent: "Your change does not apply to the latest PiDroid. These files clash: …". The screen offers the patch file and says the assistant can bring the change up to date and open the pull request |
 
 The second tap runs `send` with the commits then on screen, under a new job over the same plan and folder; it does not
-fetch again. `main` moving in between is harmless: a pull request is compared from the merge base.
+fetch again. Rust need not check the folder again: no lease but a publish job's own reaches it, between the jobs too
+(5.4). `main` moving in between leaves the pull request right, since it is compared from the merge base; it costs a
+full upload (5.5).
 
 There is no build or test of the rebased code on the phone: the pull request's CI checks it, and nothing of it runs
 here.
@@ -209,11 +217,14 @@ not what bytes it sends.
 
 ### 5.4 The rebase and the folder
 
-1. Rust creates the job folder, `/workspace/.publish/<random>`, as an empty bare repository. A conversation may write
-   anywhere in `/workspace`, so the broker refuses every lease but the job's under `/workspace/.publish`, whatever is
-   granted: what was on screen cannot be changed from a conversation before it is sent. The handlers reach the folder
-   through `pidroid:files` `envFs`; there is no new file API.
-2. `fetch` leaves upstream's tip, shallow (depth 1), at `refs/remotes/origin/main`.
+1. Rust creates the job folder as an empty bare repository under the reserved root for user-job folders,
+   `/workspace/.jobs`. One rule in `broker/job.rs` covers the whole root: only a job's own lease reaches its own folder,
+   and no grant or other lease reaches anything under it, while the job runs, between jobs or afterwards. So what was on
+   screen cannot be changed from a conversation before it is sent. Recursive listings and watches of `/workspace` skip
+   the root. The handlers reach the folder through `pidroid:files` `envFs`; there is no new file API. Moving the skill
+   fetch and pid-oe8z's jobs onto the root has its own ticket.
+2. `fetch` leaves upstream's tip, shallow (depth 1), at `refs/remotes/origin/main`, with what the publisher's own
+   push needs (5.5).
 3. Rust reads that repository as untrusted (`git::open_isolated`) and copies, each object checked against its hash
    (`git::missing_objects`, `ImportCaps`), the fetched tip with its tree into a scratch repository of its own, along
    with the version's base tree and commits from the store. Neither the store nor the backup grows.
@@ -236,15 +247,25 @@ build's "Uncommitted changes" one, is not in the chain and is never sent.
 - It imports `isomorphic-git` directly, as the `git` built-in does. That is an npm package, which any extension can
   list in its `package.json`, not a runtime internal, so OD-35 holds. A built-in may not reach into another's folder,
   so it has its own small `http` client over `fetch`, passing the job's `signal`. It does not call the `git` extension.
-- `fetch`: `git.fetch` of `ref` from `upstream`, `depth: 1`, `singleBranch`, no tags.
+- `fetch`: `git.fetch` of `ref` from `upstream`, `depth: 1`, `singleBranch`, no tags, then the symbolic ref
+  `refs/remotes/origin/HEAD` to `refs/remotes/origin/main`. Measured with the patched isomorphic-git 1.46.0 in Node:
+  12.1 MB, 2,864 objects, 2 s, 171 MB peak RSS.
 - `send` pushes `refs/heads/<branch>` (no force), then `POST /repos/{upstream}/pulls` with `base: ref`, and returns
-  the pull request's `html_url`. The fetched tip is in the repository, so only the new objects should go up.
+  the pull request's `html_url`. What goes up, as measured:
+
+  | Push from the shallow repository | Upload |
+  |---|---|
+  | Without the `origin/HEAD` symbolic ref | everything, 12.23 MB |
+  | With it, remote `main` still at the fetched tip | 11.5 KB, 12 objects |
+  | With it, remote `main` moved on | 12.24 MB, accepted |
+  | To a fork two commits behind | rejected, "missing necessary objects" |
 - **No push rights:** `GET /repos/{target}` says so before anything is pushed. The result suggests
   `target: "<login>/<name>"` (from `GET /user`); the form shows it with "You can't write to owner/name. Send from your
   own copy (a fork) instead", and another tap, with its own addresses, creates the fork
   (`POST /repos/{owner}/{name}/forks`, asynchronous, polled), brings its default branch up to date
   (`POST /repos/{fork}/merge-upstream`, so the fork has the commit the change sits on), pushes there and opens the
-  pull request with `head: "<login>:<branch>"`.
+  pull request with `head: "<login>:<branch>"`. If `main` moved between the fetch and that sync, the push uploads
+  everything or is rejected; a rejection shows with Retry, which starts again from the fetch.
 - **Token kind:** a fine-grained token cannot contribute to a public repository its user is not a member of; that
   needs a classic token with `public_repo`. The error says so. The owner pushes to their own repository and is not
   affected.
@@ -269,8 +290,8 @@ the committer the update's replay writes. GitHub shows the pull request as the u
 - The returned link is stored in the version's `meta.json` (`published`: publisher, URL, time), checked to be `https`
   on a declared origin. It travels in backups with the version and is copied to the version an update carries it into.
   A failure is shown on the screen with the reason and Retry, and stays until the next try.
-- The link opens the pull request in the browser, where its state is. The screen shows no state: reading it would run
-  extension code with the saved sign-in without a tap. This leaves out that part of ye08-4.
+- The link opens the pull request in the browser, where its state is. In 2.7.0 the screen shows no open, merged or
+  closed state (reading it would run extension code with the saved sign-in without a tap); a follow-up ticket holds it.
 - No sign-in saved: the form says the publisher needs it and opens the existing secret card (the app knows the
   declared secret from the manifest). Nothing is planned or sent.
 - Offline: the form opens; sending fails at the fetch with "No connection" and Retry.
@@ -295,7 +316,7 @@ cards. Installing a change stays on the installed source and offline.
   `publish:<extension>`: empty for `plan`, a user-job scope for the others.
 - Stored data: `GenMeta.published`. The job folder and the scratch repository are temporary.
 - UI API: publisher list, publish form, send (with the rebase result and the new diff) and close.
-- A reserved VFS folder, `/workspace/.publish`, that only a publish job's lease reaches (5.4).
+- A reserved root for user-job folders, `/workspace/.jobs`, where only a job's own lease reaches its own folder (5.4).
 - No new permission, verb, grant kind, `pidroid:*` export, host function or import-map entry.
 
 Nearest existing mechanisms not reused: the approval card (answers a tool call in a conversation; ye08 asks for one
@@ -307,21 +328,20 @@ input, not "everything under the typed one"). The two share one runner (5.3).
 
 ## 7. Build order
 
-pid-h045 builds running an extension's handler with no conversation (its build step 1). Only the PRs that call a
-publisher need it.
+The publisher calls need pid-h045's `call_handler` and `runHandler` (5.1). The first two PRs need neither, nor does
+the reserved root (plan: `docs/superpowers/plans/2026-12-31-pull-request-groundwork.md`).
 
 | PR | Content | Needs |
 |---|---|---|
-| 1 | The assistant path (5.9): guidance and tool description, checked on an emulator against the mock GitHub server | nothing |
-| 2 | The rebase (5.4, steps 3 to 5) in `jsbuild`, with the cherry-pick loop shared with `replay` and the comparison shared with `history.rs`; tests with local repositories: same lines, changed lines, dropped, conflict, files outside the source, a hostile fetched repository | nothing |
-| 3 | The publish contribution: manifest key, the three handlers, the job runner and folder, `published`, UI API; tested with an example publisher | pid-h045 step 1, PR 2 |
-| 4 | The form and the `github` implementation; emulator with the mock GitHub server, then one real check (closes pid-ye08 and pid-sfgm) | PR 3 |
+| 1 | The reserved root for job folders in `broker/job.rs` (5.4, step 1) | nothing |
+| 2 | The rebase (5.4, steps 3 to 5) in `jsbuild`, with the cherry-pick loop shared with `replay` and the comparison shared with `history.rs`; tests with local repositories | nothing |
+| 3 | The assistant path (5.9): guidance and tool description, checked on an emulator against the mock GitHub server | nothing |
+| 4 | The publish contribution: manifest key, the three handlers, the job runner and folder, `published`, UI API; tested with an example publisher | pid-h045's first PR, PRs 1 and 2 |
+| 5 | The form and the `github` implementation; emulator with the mock GitHub server, then one real check (closes pid-ye08 and pid-sfgm) | PR 4 |
 
-Before PR 3, a spike on an emulator, since it can change the design: a depth-1 fetch of PiDroid's repository by
-isomorphic-git stays within the runtime's limits on long-running JavaScript (the `git` built-in replaces
-isomorphic-git's receiving code for large repositories), and a push from that shallow repository sends only the new
-objects. If the fetch downloads too much, Rust can seed the job folder with the shipped commit so that only the
-difference comes down, if GitHub honours that for a shallow fetch.
+Before PR 4, a spike on an emulator, since it can change the design: the depth-1 fetch stays within QuickJS's limits
+on long-running JavaScript (the `git` built-in replaces isomorphic-git's receiving code for large repositories), and
+the same uploads against real GitHub.
 
 ## 8. For the owner
 
@@ -329,25 +349,8 @@ difference comes down, if GitHub honours that for a shallow fetch.
    accepting it, with the sentence on the form: narrowing it to one branch needs Rust to read git's push protocol.
 2. **Commits keep "PiDroid agent" as author** (5.7). Recommend keeping it, as an app update does.
 
-## 9. Open questions
+## 9. Not verified
 
-For the architect:
-
-1. Is a third handler (`fetch`) right, or should the publisher's `send` call back into Rust for the rebase? Three
-   handlers keep Rust in control of the order and add no host function.
-2. The reserved job folder (5.4) is a new broker rule. Is it right, or is there an existing place no conversation
-   lease reaches?
-
-For the product manager:
-
-1. With the fetch after the tap, a change that no longer applies is found only then. Fetching when the form opens would
-   tell sooner, but sends requests before the tap (against ye08-3's wording).
-2. A pull request from the button holds the installed commits only: no ticket and no test (`own-code.md`, "What a
-   change comes with"). Is that acceptable, with the description saying so?
-3. ye08-4's open, merged or closed state is left out (5.8).
-
-## 10. Not verified
-
-Nothing was run. The shallow fetch and push (section 7); fork creation, `merge-upstream`, pushing to a fork and the
-token limits against GitHub (`docs.github.com` is blocked in cloud sessions, so confirm before the copy is written);
+The fetch and push figures (5.5) come from a run in Node; QuickJS limits and real GitHub are not measured. Also not
+verified: fork creation, `merge-upstream`, pushing to a fork and the token limits against GitHub (`docs.github.com` is blocked in cloud sessions, so confirm before the copy is written);
 release notes of isomorphic-git after the pinned 1.46.0 (npm's latest is 1.47.3).

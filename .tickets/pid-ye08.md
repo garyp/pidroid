@@ -2,7 +2,7 @@
 id: pid-ye08
 status: in_progress
 deps: [pid-9r3c, pid-rypn, pid-sfgm]
-links: [pid-9r3c, pid-c1au]
+links: [pid-9r3c, pid-c1au, pid-bbz3]
 created: 2026-12-29T13:23:05Z
 type: feature
 priority: 3
@@ -35,3 +35,7 @@ Design: docs/superpowers/specs/2026-12-29-own-code-changes-and-pull-requests-des
 **2026-12-29T17:35:09Z**
 
 Step 3 (patch file) built: Share as a patch file on the version screen. No maintained crate writes format-patch mboxes (gix and diffy do not; sley-mail is little known), so jsbuild/history/patch.rs does, with similar's hunks. Files with CRLF endings need git am --keep-cr, as with git's own patches. Not tried on a device.
+
+**2026-12-31T16:55:57Z**
+
+Corrects the earlier note: isomorphic-git need not become an official dependency for extensions; the github built-in imports the npm package directly, as the git built-in does. pid-h045 is needed only for calling the publisher's handlers. Open/merged/closed state (requirement 4) is left out of 2.7.0 (pid-bbz3). Design section 5; groundwork plan docs/superpowers/plans/2026-12-31-pull-request-groundwork.md.
