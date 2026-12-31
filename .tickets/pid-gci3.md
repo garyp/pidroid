@@ -2,7 +2,7 @@
 id: pid-gci3
 status: open
 deps: []
-links: [pid-w425]
+links: [pid-w425, pid-kisq]
 created: 2026-12-30T21:00:52Z
 type: chore
 priority: 2
@@ -21,4 +21,4 @@ A runtime-js change that breaks a Rust test editing or reading its source fails 
 
 **2026-12-31T15:57:05Z**
 
-2.6.0 retrospective (pid-fjb4): this left main failing from 18:57 to 20:38 on 2026-12-30 and cost the git history PR a check run. Suggest ranking it higher.
+2.6.0 retrospective (pid-fjb4): this left main failing from 18:57 to 20:21 on 2026-12-30 and cost the git history PR a check run. Suggest ranking it higher.

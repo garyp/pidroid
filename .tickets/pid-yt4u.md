@@ -2,7 +2,7 @@
 id: pid-yt4u
 status: in_progress
 deps: []
-links: []
+links: [pid-6izk]
 created: 2026-12-31T01:10:42Z
 type: chore
 priority: 1
