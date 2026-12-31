@@ -361,8 +361,7 @@ run() {
       "$ROOT/scripts/emulator-selftest.sh" --check-shards
       cd "$ROOT/ui"
       flutter pub get
-      find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
-        xargs -0 dart format --output=none --set-exit-if-changed
+      "$ROOT/scripts/format.sh" --check dart
       flutter analyze
       flutter test
     ) ;;
