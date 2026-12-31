@@ -23,3 +23,7 @@ A pull request made from an older release contains only the user's change on top
 **2026-12-29T17:30:16Z**
 
 Source folders from 2.4.0 where the user committed on top of the build's 'Uncommitted changes in this build' commit (mise.lock only, author PiDroid build) still carry it in their history; the rebase onto upstream main should drop it (pid-rypn).
+
+**2026-12-31T17:43:59Z**
+
+The assistant path (spec 5.9) is done, and Rust's rebase onto a fetched tip is built (jsbuild/publish.rs) but nothing calls it yet. The Create pull request button (pid-ye08, plan PRs 4 and 5) remains. Checked with the git tool in Node against git http-backend; not on an emulator.

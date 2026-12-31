@@ -542,8 +542,8 @@ const commands = defineTool({
     "and `abortMerge` undoes that. When such a call was stopped, `abortMerge` leaves files the merge had already written: run the same call again first, then `abortMerge`. `stash` works up to 10,000 files. Commits are by " +
     "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
     "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
-    "user is asked about that host up front. Before pushing a new branch from PiDroid's own source folder, `fetch` " +
-    "as its own-code guide says, or the whole tree is uploaded. `push` may be forced with `args.force: true` or may delete a remote branch " +
+    "user is asked about that host up front. Before a pull request from PiDroid's own source folder, rebase onto " +
+    "upstream `main` as its own-code guide says. `push` may be forced with `args.force: true` or may delete a remote branch " +
     "with `args.delete: true`; both need `url` and `remoteRef` (the full name, refs/heads/<branch>), the user is " +
     "asked about such a call whatever other access they have given, unless they allowed these for that repository, and the remote's branch protection still applies. Pull requests are not this tool's: use `github`. " +
     "To rebase: check the new base out on a new branch " +

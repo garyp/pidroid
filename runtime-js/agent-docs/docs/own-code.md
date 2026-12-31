@@ -37,9 +37,8 @@ read in the code) and **Not checked** (everything else it relies on, including t
 
 After an update, PiDroid replays every commit up to the installed one, each whole. A ticket or test in one of them can
 conflict, and then your change is left out. So commit only `runtime-js/src` and call `propose_source_change` on that.
-For a pull request, make another branch at the proposed commit (`branch` with `object` set to its id), `checkout` it,
-and commit the ticket and test there. Then `checkout` your earlier branch: start the next change from the proposed
-commit, not from the one with the ticket and test.
+For a pull request, the ticket and test go on the pull request's own branch, which starts at upstream `main` (see
+"Send the changes to git"). Start the next change from the proposed commit, not from that branch.
 
 ## Change the code
 
@@ -88,18 +87,32 @@ those components and needs an update for that.
 
 ## Send the changes to git
 
-Your commits stay in the repository on the phone, and nothing needs a network or an account to install them. To share
-them, just before you push a new branch, `fetch` with
-`{url, remote: "origin", ref: "pidroid-base-<12 hex>", remoteRef: "HEAD", singleBranch: true}` (the newest base tag).
-Without the remote's current `main`, a push from this folder uploads the whole source tree; a fetch of every branch
-would download far more than that. Then push the branch with the `git` tool's `push` and open a pull request with the `github` tool:
-`op: "openPullRequest"` with `repository` (`owner/name`, from `origin`'s address), `head` (the branch you pushed),
-`base` (the default branch, usually `main`), `title` and `body`. To change an open pull request's title or description,
-use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`; if you don't know the number,
-`op: "findPullRequest"` with `repository` and `head` gives it. Both tools use the user's GitHub
-token (Settings → Secrets), and the user approves what they reach on cards. The remote must have the commit your work is
-based on (the `pidroid-base-*` tag names it). When it lacks it, `fetch` `origin/main`, check it out on a new branch and
-`cherryPick` your commits onto it first, oldest first.
+Your commits stay in the repository on the phone, and nothing needs a network or an account to install them. A pull
+request is made from upstream's current `main`, not from the installed version's source. All `args` below are the `git`
+tool's:
+
+1. Always fetch `main` first, however new the installed version is: `fetch` with
+   `{url, remote: "origin", ref: "main", remoteRef: "main", singleBranch: true, depth: 1, tags: false}` (about 12 MB;
+   `url` is `origin`'s address).
+2. `writeRef` with `{ref: "refs/remotes/origin/HEAD", value: "refs/remotes/origin/main", symbolic: true, force: true}`.
+   Without it the push uploads the whole source tree.
+3. `branch` with `{ref: <new branch>, object: "refs/remotes/origin/main"}`, `checkout` it, and `cherryPick` onto it,
+   oldest first, only the commits your branch has after the `pidroid-base-*` tag it starts from. Then commit the ticket
+   and test there.
+4. A `cherryPick` that conflicts fails, names the files and changes nothing: tell the user which files clash, and
+   push nothing until they have agreed a resolution. If the added or removed lines of the result differ from what is
+   installed (`main` may already have part of the change), show the user before you push. If `main` already has all of
+   it, say so and stop.
+5. `push` the branch, then open a pull request. A push to a fork is rejected unless the fork's `main` is up to date:
+   bring it up to date first (GitHub's `merge-upstream`, "Sync fork" on the site).
+
+Open the pull request with the `github` tool: `op: "openPullRequest"` with `repository` (`owner/name`, from `origin`'s
+address), `head` (the branch you pushed), `base` (`main`), `title` and `body`. To change an open pull request's title or
+description, use `op: "updatePullRequest"` with `repository`, `number`, and `title` and/or `body`; if you don't know the
+number, `op: "findPullRequest"` with `repository` and `head` gives it. Both tools use the user's GitHub token
+(Settings → Secrets), and the user approves what they reach on cards.
+
+Afterwards `checkout` your earlier branch.
 
 ## After a PiDroid update
 
@@ -138,6 +151,6 @@ does not work with the new version: proposing it again is refused with the error
 - A version set aside by the boot watchdog cannot be turned on again from Settings. Its commits stay in the
   repository, where you can propose them again.
 - Two times PiDroid is killed by Android in a row while it starts on new code count as two failed starts.
-- Pushing needs the user's GitHub token and a remote that has the base commit.
+- Pushing needs the user's GitHub token, and a fork must be up to date with upstream `main`.
 - If the check after an update cannot run on a phone, PiDroid stays on the original code. The commits are not lost.
 - This code is untrusted, and the card has no fingerprint.

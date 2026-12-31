@@ -313,6 +313,16 @@ test("own_code_doc_says_what_a_change_comes_with", () => {
   }
 });
 
+test("own_code_pull_requests_start_from_upstream_main", () => {
+  const page = fs.readFileSync("agent-docs/docs/own-code.md", "utf8");
+  const start = page.indexOf("\n## Send the changes to git\n");
+  const send = page.slice(start, page.indexOf("\n## ", start + 1));
+  for (const words of ["Always", "depth: 1", "cherryPick", "refs/remotes/origin/HEAD", "push nothing", "merge-upstream"]) {
+    assert.ok(send.includes(words), words);
+  }
+  assert.ok(!send.includes("When it lacks it"));
+});
+
 // The extension UI page is PiDroid's own: no pi-coding-agent attribution, linked from the README, extensions.md and the
 // import table, and its limits are the core's.
 test("extension_ui_doc_is_linked_and_matches_the_core", () => {
