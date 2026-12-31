@@ -13,14 +13,17 @@ import { MAX_ENTRIES, MAX_OPEN_TREES, PATH_TOO_LONG, sameId, TOO_MANY_ENTRIES, t
 
 /**
  * The most a text file that both sides changed may have, in its three versions together: bytes, lines, and points at which
- * diff3 tries to match two versions. One that has more is a conflict. diff3 works in one go, and tries more points the
- * more lines differ: 4,000 shuffled lines have it try 16 million. Measured in QuickJS with a CPU slice of 500 ms: 5.5 MB
- * with 60,000 lines and 195,000 points pass, and 8 MB with 90,000 lines and as many points do not. The heap is not what
- * ends first: that takes 45 MiB.
+ * diff3 tries to match two versions. One that has more is a conflict. diff3 works in one go, and keeps an object for each
+ * point it tries. It tries more of them the more lines differ, about the square of their number: 4,000 shuffled lines have
+ * it try 16 million. What ends first is the CPU slice. Measured in QuickJS with a slice of 500 ms: 5.5 MB with 60,000
+ * lines and 195,000 points pass, and 8 MB with 90,000 lines and as many points do not; files of up to 1 MB pass 245,000
+ * points, and some do not pass 360,000.
  */
 const MAX_BYTES = 6 << 20;
 const MAX_LINES = 60_000;
 const MAX_POINTS = 150_000;
+const SMALL_BYTES = 1 << 20;
+const SMALL_POINTS = 200_000;
 /** How many entries are merged between two looks at the clock. `CHECK_ITEMS` of them take longer than a slow phone's CPU slice. */
 const CHECK_ENTRIES = 256;
 /** The most conflicts that are written to the work tree and the index, which are held in memory until then. */
@@ -123,7 +126,8 @@ async function mergeable(versions: Uint8Array[], pace: Pace): Promise<string[] |
     if (pace.due()) await pace.pause();
   }
   const [base, ours, theirs] = lines;
-  const rest = await pointsLeft(base, ours, MAX_POINTS, pace);
+  const most = versions.reduce((n, b) => n + b.length, 0) <= SMALL_BYTES ? SMALL_POINTS : MAX_POINTS;
+  const rest = await pointsLeft(base, ours, most, pace);
   return rest >= 0 && (await pointsLeft(base, theirs, rest, pace)) >= 0 ? texts : undefined;
 }
 
@@ -137,6 +141,9 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
   const conflicts: Conflicts = new Map();
   let count = 0;
   const lists = { all: [] as string[], bothModified: [] as string[], deleteByUs: [] as string[], deleteByTheirs: [] as string[] };
+  /** The first `MAX_LISTED` of the files that both sides changed and that were not merged as text, and how many there are. */
+  const unmerged: string[] = [];
+  let unmergedCount = 0;
   let entries = 0;
   let open = 0;
 
@@ -166,6 +173,7 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
       texts = await mergeable(versions, pace);
     }
     if (texts === undefined) {
+      if (unmergedCount++ < MAX_LISTED) unmerged.push(path);
       conflict(path, "bothModified", sides);
       return ours;
     }
@@ -260,6 +268,13 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
   if (count === 0) return tree;
   const e = new git.Errors.MergeConflictError(lists.all, lists.bothModified, lists.deleteByUs, lists.deleteByTheirs);
   if (count > lists.all.length) e.message += ` ${count} files are in conflict; these are the first ${lists.all.length}.`;
+  if (unmergedCount > 0) {
+    // Such a file has no conflict markers, so only this says that their changes are not in it.
+    e.message += ` ${abortOnConflict ? "Not merged as text" : "These could not be merged as text and hold only our version, with no conflict markers"}: ${unmerged.join(", ")}. `;
+    e.message += `Their version of each is in ${args.theirOid}: readBlob {oid, filepath} reads it, and checkout {ref: oid, filepaths, force: true, noUpdateHead: true} puts it in place of ours.`;
+    if (!abortOnConflict) e.message += " Take in their changes before add and commit, or they are lost.";
+    if (unmergedCount > unmerged.length) e.message += ` ${unmergedCount} files were not merged as text; these are the first ${unmerged.length}.`;
+  }
   if (!abortOnConflict) conflicted({ tree, conflicts });
   return e;
 }

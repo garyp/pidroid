@@ -356,3 +356,32 @@ test("trees_that_git_would_not_write", async () => {
   assert.equal(text(dir, "show", "main:a"), "A");
   assert.equal(text(dir, "status", "--porcelain"), "");
 });
+
+test("a_merge_names_the_files_it_did_not_merge_as_text", async () => {
+  const data = side => Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`d/${1000 + i}`, `\0${side}`]));
+  const dir = diverged({ ...data("base"), a: "a\n" }, { ...data("ours"), a: "1\n" }, { ...data("theirs"), a: "2\n" });
+  const theirs = text(dir, "rev-parse", "other").trim();
+  // Refused: nothing is written, so no file is said to hold anything.
+  const refused = (await run("merge", dir, { theirs: "other" })).text;
+  assert.match(refused, new RegExp(` Not merged as text: d/1000, .*, d/1099\\. Their version of each is in ${theirs}`));
+  assert.match(refused, /101 files were not merged as text; these are the first 100\./);
+  assert.equal(text(dir, "status", "--porcelain"), "");
+  const written = (await run("merge", dir, { theirs: "other", abortOnConflict: false })).text;
+  // `a` has conflict markers, so it is not among them.
+  assert.match(written, new RegExp(`hold only our version, with no conflict markers: d/1000, .*, d/1099\\. Their version of each is in ${theirs}`));
+  assert.equal(fs.readFileSync(path.join(dir, "d/1000"), "utf8"), "\0ours");
+  // As the message says.
+  await good("checkout", dir, { ref: theirs, filepaths: ["d/1000"], force: true, noUpdateHead: true });
+  assert.equal(fs.readFileSync(path.join(dir, "d/1000"), "utf8"), "\0theirs");
+  assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+});
+
+test("a_cherry_pick_says_where_their_version_is", async () => {
+  const dir = diverged({ d: "\0base" }, { d: "\0ours" }, { d: "\0theirs" });
+  const oid = text(dir, "rev-parse", "other").trim();
+  const written = (await run("cherryPick", dir, { oid, abortOnConflict: false })).text;
+  const [, at] = written.match(/conflict markers: d\. Their version of each is in ([0-9a-f]{40})/);
+  await good("checkout", dir, { ref: at, filepaths: ["d"], force: true, noUpdateHead: true });
+  assert.equal(fs.readFileSync(path.join(dir, "d"), "utf8"), "\0theirs");
+  assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+});
