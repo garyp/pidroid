@@ -4386,7 +4386,7 @@ describe("$name", () => {
 
     await openNewConversation(tester);
     var before = await callTool(tester, 'tool_search', {
-      'query': 'mocktest note',
+      'query': 'mocktest notebook',
     });
     await answerWithoutCard(tester, before, 'Tool result');
     // The git built-in is deferred: the search finds and loads it like a server's tools.

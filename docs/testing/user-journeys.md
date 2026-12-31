@@ -620,7 +620,7 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
 - **Steps:** Settings → MCP servers → **Add server**: `Name` `mocktest`, `Server URL`
   `http://mcp.test/mcp`, `Token (optional)` `j32-token`, `On my local network` on; **Save**. Open
   the server; turn on `Allow read-only tools without asking`. In a new conversation
-  `pidroid-call:tool_search {"query":"mocktest note"}`, then
+  `pidroid-call:tool_search {"query":"mocktest notebook"}`, then
   `pidroid-call:mcp__mocktest__echo {"text":"J32-ECHO"}`, then
   `pidroid-call:mcp__mocktest__add_note {"text":"J32-NOTE"}` (Allow once).
 - **Expected:** the tile shows `Connected · 2 tools`; the server view first shows `echo` as `Asks
