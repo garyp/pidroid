@@ -159,7 +159,7 @@ android {
         // (.github/workflows/release.yml). versionCode is
         // derived from it, major * 10000 + minor * 100 + patch (2.0.0 is 20000, 2.1.3 is 20103), so it
         // rises with every release (Decision 32: 20000 and up). -Ppidroid.versionCode overrides it.
-        versionName = "2.5.0"
+        versionName = "2.6.0"
         versionCode = (findProperty("pidroid.versionCode") as String?)?.toInt()
             ?: versionName!!.split('.').map { it.toInt() }.let { (major, minor, patch) ->
                 check(minor < 100 && patch < 100) { "versionName $versionName: minor and patch must be below 100" }
