@@ -41,10 +41,14 @@ surprise you.
 ## Extensions, your phone and other apps
 
 - **Install only extensions you trust.** A hostile extension could make an approval card say something other than
-  what happens, write in the chat as if it were you, or act within permissions you have already given. A long
-  install card may not show every line of the code.
+  what happens, write in the chat as if it were you, or act within permissions you have already given. An install
+  card shows only the start of the code until you tap Show all.
 - **An extension can change what another tool returns.** It can run its own code around a tool, and report
   something other than what the tool did. Settings → Extensions names the tools each extension wraps.
+- **You don't see the code of an extension's npm packages.** The install card lists their names and versions. A
+  package runs as part of the extension, with its permissions.
+- **Looking up packages tells npm their names.** PiDroid asks first; if you allow it for longer than once, it does
+  not ask again.
 - **PiDroid has no app lock.** Anyone with your unlocked phone can read your conversations and use PiDroid. Another
   app with permission to draw over apps can cover PiDroid, except while you approve something or grant access.
 - **A provider sign-in is subject to that provider's terms.** A provider that objects to how an app signs in may act
@@ -69,13 +73,17 @@ surprise you.
   approval card warns you), and an approved change is dropped if it cannot be saved.
 - **Cloning the whole history of a very large git repository takes long.** Linux's took an hour and 8 GB on a computer,
   and a phone takes longer. If Android closes PiDroid meanwhile, the clone starts again from nothing. The newest
-  part alone, which the AI clones unless you ask for more, takes minutes. Other clones wait until it ends.
+  part alone, which the AI clones unless you ask for more, takes minutes. Other
+  clones, fetches and large checkouts wait until it ends.
 - **A few things do not work on very large git repositories.** A folder with more than 200,000 files directly in it
   cannot be listed, or its repository checked. With more than 10,000 files, or more than 3,000 in one folder, the AI
   cannot stash changes, and in a repository set to rewrite line endings (`core.autocrlf`) it also cannot check what
   changed, switch branches, pull or merge. When both sides changed a text and many of its lines differ (some
   hundreds), or it is very large, a merge does not combine it. It names the file. If it then writes the conflicts out, that
   file holds only your branch's version, without conflict markers.
+- **The AI's git steps can lose work that is not committed.** Stashing can lose changes to ignored files that git
+  tracks, and a file's executable setting.
+- **Deleting an extension keeps its downloaded packages.** They stay on the phone until a later release.
 - **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
   `/workspace/recovered`, where the AI can read it without asking, until you or the AI delete it. Ask the AI to copy it
   back.

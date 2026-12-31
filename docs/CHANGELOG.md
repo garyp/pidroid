@@ -1,3 +1,114 @@
+## 2.6.0
+
+### For you
+
+**Before you update**
+
+- A change to PiDroid's own code that is still waiting for your answer is withdrawn, with a notice. Ask the assistant
+  to propose it again. Waiting extension installs and updates are kept and tested again. (pid-c5au, pid-qabj, #379,
+  #453)
+- 2.5.0 could fail a git step ("incorrect header check" or "The repository's data is damaged") when two ran at once,
+  and could leave a branch half switched or pulled. This is fixed. If a step failed for you, check the branch out again,
+  without force, before you commit: that keeps your uncommitted edits. Two fetches at once could also damage the
+  history of a shallow clone. (pid-0xor, #445)
+
+**Extensions with npm packages**
+
+- Extensions can use npm packages, and the assistant can add them: no lock file is needed from you. (pid-u2z3,
+  pid-1l8y, pid-vdfw, pid-o3g1, #435, #466, #478, #493)
+- You are asked twice at most. The first card asks to look packages up on npm and names them; nothing goes to npm
+  before you allow it. If you allow it for the conversation or always, later look-ups do not ask. The install card then
+  lists the packages and the download size, and notes ones published in the last 7 days, ones left out and ones with
+  install scripts (which never run).
+- Nothing is downloaded to install until you allow it. Then you see progress and Stop. A failed or stopped download
+  offers "Try again". Packages come only from the npm registry and are checked against the lock.
+- Packages already on the phone need no connection. Versions change only when the assistant asks npm for newer ones.
+  Backups include packages.
+- Limits: an extension, lock file included, is at most 2 MB. A large set needs a lot of memory, and PiDroid says so
+  when there is too little. Packages that need native add-ons do not work.
+- Packages downloaded for an extension stay on the phone after you delete it. A later release will remove them.
+
+**Reviewing changes**
+
+- Extension, skill and PiDroid-code changes are reviewed on the same kind of card. Diffs are no longer cut: the card
+  shows the start, "Show all" opens the rest, and changed words are highlighted. A skill's full text opens the same way.
+  (pid-qabj, pid-c5au, pid-vzsn, pid-vx0r, pid-3s58, pid-jcjc, pid-t5uu, #379, #412, #416, #438, #441, #447, #452,
+  #453, #470)
+- A waiting review now sends a phone notification. Installing or dismissing one leaves a line in the chat. If an update
+  fails to start, the old version stays on and the card says why. A review blocked by an app update says what to do.
+  (pid-fixt, pid-qabj, pid-eiwy, pid-met4, pid-p0mt, #379, #419, #425, #458)
+- Settings → PiDroid's own code shows what each version changes, says after an app update whether each change carried
+  over unchanged, and can share the changes as a patch file. (pid-9r3c, #398, #414)
+- An approval card with long details offers "Show all". (pid-c4ex, #460)
+
+**Conversations**
+
+- You can archive conversations. Sending a message in one brings it back. (pid-5ncb, #455)
+- A question the assistant or an extension asked, and your answer, now stay visible in the chat, and can be searched
+  and exported. (pid-jrvy, #446, #450)
+- All your history stays reachable: scroll back through older messages, open a long message in full, and find every
+  matching message in search. The 500-conversation limit is gone, and conversations it had dropped reappear.
+  (pid-9yue, pid-zqbb, pid-qeor, #429, #449, #472)
+
+**Files and git**
+
+- Files of any size can be read and written, and you can attach as many and as large as storage allows. A file that
+  cannot be attached is listed with the reason. (pid-ruzu, pid-7l5s, #427, #448)
+- Git works on much larger repositories: status, switching branches, pull and merge work with more than 10,000 files,
+  large pushes work, and the whole history can be cloned, however long. (pid-neg4, pid-pqqz, pid-nz33, pid-859d, #448,
+  #471)
+- When the phone's storage is full, PiDroid says so plainly, and a file it failed to write keeps its old content.
+  PiDroid keeps 128 MB free for its own data. Stopping a checkout or pull says what was already changed. (pid-awkn,
+  pid-rc6y, pid-ijob, #448, #469, #474, #480)
+- Applying a git stash that PiDroid cannot restore in full is now refused and the stash kept. Before, part or all of it
+  could be lost. (pid-m0sq, #479)
+- Applying a git stash or switching branches no longer overwrites or drops uncommitted or staged changes. (pid-rgqp,
+  pid-h54s, #489)
+- A git merge now says which files it did not merge line by line. (pid-9wnb, #488)
+
+**Also**
+
+- Where a list or a long text is cut, PiDroid now says so or lets you page through it: Activity, links in
+  notifications, skills from git, long file names and charts. (pid-c4ex, #460)
+- Fixed: a card pinned on Home could show "This surface can't be shown." after an update. The Inbox count on the menu
+  button was cut off. A git step's progress in a script was cut short. (pid-38ta, pid-vyms, pid-vugn, #413, #473, #475)
+- Fixed: a git result over 50 KB could reach the assistant empty (also in 2.5.0). It now gets the start, with a note
+  that the result was cut and how to narrow the request. (pid-fe05, #498)
+
+### For the agent
+
+- Dates and `Intl` now agree: `Intl` uses the phone's time zone and takes any zone, as npm date libraries expect.
+  (pid-g4yv, #442)
+- Extensions can import `node:path`, open files in pieces with `pidroid:files`, and send a large request body as a
+  stream. `resolvePath` is deprecated. A full disk is `ENOSPC` from `envFs`. (pid-ruzu, pid-neg4, pid-1l8y, pid-awkn,
+  #448, #466, #474)
+- `grep` and `find` search whole files and lines and say what they left out. The caps on the number of MCP tools,
+  models, listed skills and extension commands are gone, and other cut results say what is missing. (pid-96gc,
+  pid-mmam, pid-c4ex, #428, #451)
+- The assistant adds npm packages by listing them in `package.json`; `propose_extension` writes the lock, and
+  `latestPackages: true` updates them. (pid-vdfw, #493)
+- The git tool can clone the whole history (`depth: 0`), lists only changed files in pages, and `merge` and
+  `cherryPick` now update the files too. (pid-pqqz, pid-859d, #448, #471)
+- Better guidance for updating a chat card or pinned card, and for what a change to PiDroid's own code must come with.
+  (pid-43wq, pid-c1au, #386, #417)
+- Search and reading of past conversations include answered questions and mark archived conversations. (pid-jrvy,
+  pid-5ncb, #450, #455)
+
+### Internal
+
+- Approvals, questions and reviews are one record of what waits for you, with one notifier. (pid-fixt, #415, #437,
+  #440)
+- Groundwork for moving trusted code into its own process. It runs only in debug and dev builds. (pid-ln4k, #432, #436)
+- Release builds are checked to ship exactly the tagged source. (pid-rypn, #405)
+- html2text 0.17.5, which fixes a security advisory in the converter for web pages. (pid-iz8c, #487)
+- A guard against a file comparison that gets the app killed for memory at every start. (pid-dnwu, #459)
+- Test speed and reliability, and checks run before a merge. (pid-3zgj, pid-pvfa, pid-018t, pid-xx73, pid-a3mv,
+  pid-vjg8, #411, #418, #424, #434, #454, #464, #468)
+- Dependencies since 2.5.0. New in the app: the npm resolver (Rust `deno_npm` 0.74.0 and its supporting crates, such
+  as `deno_lockfile`, `deno_package_json` and `chrono`, plus `httpdate`), `path-browserify` 1.0.1 (for `node:path`) and
+  Dart `diff_match_patch` 0.4.1 (changed-word highlighting). `ws` 8.23.4 in
+  the lock file for a security advisory; its code is not in the app. (pid-u2z3, pid-kvss, #493, #496)
+
 ## 2.5.0
 
 ### For you
