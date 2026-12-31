@@ -756,11 +756,12 @@ test("a_result_over_the_cap_is_left_out_and_says_how_to_ask_for_less", async () 
   const oid = (await run("resolveRef", dir, { ref: "HEAD" })).value;
   const blob = await run("readBlob", dir, { oid, filepath: "big.txt" });
   assert.ok(tool.description.includes("In code mode, no `result` with `truncated: true` means it was too big: ask for less."));
-  assert.deepEqual(blob.structured, { truncated: true });
-  assert.match(blob.text, /\[truncated: the file is 307200 bytes; only the first 262144 are shown\. .*`grep`/);
+  assert.deepEqual(blob.structured, { truncated: true, note: "`result` is absent: the file is 307200 bytes, and `result` holds at most 262144. For a file of the work tree, read it in parts with `read` or search it with `grep`." });
+  assert.match(blob.text, /\[truncated: the file is 307200 bytes; only the first 262144 bytes of the result are shown\. .*`grep`/);
   await run("commit", dir, { message: "m".repeat(200 * 1024) });
   const log = await run("log", dir);
-  assert.deepEqual(log.structured, { truncated: true });
+  assert.equal(log.structured.truncated, true);
+  assert.match(log.structured.note, /^`result` is absent: the result is \d+ bytes.*Pass a smaller `depth`/);
   assert.match(log.text, /shown\. Pass a smaller `depth`/);
   // What the model reads of each, after Pi Durable's cut at its default limits.
   for (const [text, hint] of [[blob.text, "`grep`"], [log.text, "Pass a smaller `depth`"]]) {

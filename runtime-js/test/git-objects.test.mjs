@@ -720,7 +720,7 @@ test("a_large_blob_is_shown_from_its_start", async () => {
   fs.writeFileSync(path.join(dir, "big.bin"), Buffer.alloc(1 << 20, 0xff));
   const oid = commitAll(dir);
   const text = (await run("readBlob", dir, { oid, filepath: "big.txt" })).text;
-  assert.match(text, /^\[truncated: the file is 20971520 bytes; only the first 262144 are shown\. .*`grep`\.\] \{"oid":"[0-9a-f]{40}","blob":\{"text":"é{1000}/);
+  assert.match(text, /^\[truncated: the file is 20971520 bytes; only the first 262144 bytes of the result are shown\. .*`grep`\.\] \{"oid":"[0-9a-f]{40}","blob":\{"text":"é{1000}/);
   assert.match((await run("readBlob", dir, { oid, filepath: "big.bin" })).text, /^\[truncated: the file is 1048576 bytes.*"base64":"\/{1000}/s);
 });
 

@@ -1,6 +1,6 @@
 ---
 id: pid-fe05
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-28T15:40:26Z
@@ -26,3 +26,7 @@ Worse than "the first 50 KB": a result from a tool whose output is framed as unt
 **2026-12-31T06:39:18Z**
 
 2026-12-31, product manager: P1 in 2.6.0. Not new, but 2.6.0 is the release that makes large repositories and long files work, so long git results become ordinary, and a result that reaches the model with nothing in it leaves the assistant stuck (a 2.6.0 journey already hit it). The bar: a long git result reaches the model as its beginning, with a note that it was cut and how to narrow the call; a code-mode script gets the same. Preferred way, for the implementer and architect to confirm: the tool cuts its own output to fit under Pi Durable's limit, so its own note with the narrowing hint is what the model reads, and one call does not put five times as much in the model's context. Other framed tools with one long line are a 2.7.0 follow-up unless the same change covers them.
+
+**2026-12-31T08:33:16Z**
+
+2026-12-31: fixed in the git extension. A model call reads at most 48 KiB, note first; list pages shrink for the model so `after` skips nothing; scripts keep `result` up to 256 KiB and get a `note` when it is absent. Other framed tools: pid-r6vq (2.7.0).

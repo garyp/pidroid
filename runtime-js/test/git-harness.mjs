@@ -22,6 +22,7 @@ await bundleNode({
   contents: [
     'export { Git } from "./index.ts";',
     'export { newObjects } from "./trees.ts";',
+    'export { UNTRUSTED_FRAME } from "../../approvals.ts";',
     'export { default as iso } from "isomorphic-git";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";',
@@ -36,9 +37,9 @@ let n = 0;
 export const fresh = () => path.join(tmp, `d${n++}`);
 
 /** Runs the tool and gives its text, its value, and what a script gets beside that. */
-export async function run(op, dir, args = {}, { on = env, signal, details = async () => {} } = {}) {
+export async function run(op, dir, args = {}, { on = env, signal, details = async () => {}, caller } = {}) {
   const context = signal === undefined ? m.BACKGROUND_CONTEXT : m.withAbortSignal(signal, m.BACKGROUND_CONTEXT);
-  const res = await tool.execute({ op, dir, args }, { env: on, details }, context);
+  const res = await tool.execute({ op, dir, args }, { env: on, details, caller }, context);
   const text = res.output.map(o => o.text).join("");
   let value;
   try {

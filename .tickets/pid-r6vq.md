@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T07:40:00Z
 type: bug
 priority: 2
-tags: [runtime-js, review]
+tags: [runtime-js, review, release-2-7]
 ---
 # Keep a long single-line result of a framed tool from being cut to nothing
 

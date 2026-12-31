@@ -7,8 +7,6 @@ import { MODULE } from "./trees.ts";
 import { Ignored, InOrder, pathText, sameId, surelyChanged, walk, workId } from "./walk.ts";
 
 const encoder = new TextEncoder();
-/** The most bytes of a list's entries in one result, as JSON: some less than what a result shows. */
-const PAGE_BYTES = 240 << 10;
 
 /** A list that may be too long for one result: those of its entries that come after a path, as many as fit. */
 export class Page<T> {
@@ -21,8 +19,11 @@ export class Page<T> {
   private bytes = 2;
   private readonly after: Uint8Array | undefined;
 
-  /** `after` is a path, or missing for the start of the list. */
-  constructor(after: unknown) {
+  /** `after` is a path, or missing for the start of the list; `most` the bytes of entries, as JSON, that a page holds. */
+  constructor(
+    after: unknown,
+    private readonly most: number,
+  ) {
     this.after = typeof after === "string" ? encoder.encode(after) : undefined;
   }
 
@@ -31,7 +32,7 @@ export class Page<T> {
     if (this.more || (this.after !== undefined && compareBytes(path, 0, path.length, this.after) <= 0)) return;
     const made = make();
     this.bytes += encoder.encode(JSON.stringify(made)).length + 1;
-    if (this.bytes > PAGE_BYTES && this.entries.length > 0) {
+    if (this.bytes > this.most && this.entries.length > 0) {
       this.more = true;
       return;
     }
@@ -55,6 +56,8 @@ export interface StatusOptions {
   /** Whether the index gets the times of files that were read and found to be as staged. */
   refresh: boolean;
   after?: unknown;
+  /** The bytes of rows that a page holds. */
+  pageBytes: number;
 }
 
 /**
@@ -64,7 +67,7 @@ export interface StatusOptions {
 export async function statusRows(repo: Repo, fs: NodeFsPromises, tree: string | undefined, options: StatusOptions, report: Progress): Promise<{ page: Page<Row>; checked: number }> {
   const { env, context, gitdir, pace } = repo;
   const rules = new Ignored(repo, fs);
-  const page = new Page<Row>(options.after);
+  const page = new Page<Row>(options.after, options.pageBytes);
   const fresh = new Entries();
   const order = new InOrder();
   let checked = 0;
@@ -118,8 +121,8 @@ export async function statusRows(repo: Repo, fs: NodeFsPromises, tree: string | 
 }
 
 /** The paths of the files in the index, or in `tree` when it is given. */
-export async function listPaths(repo: Repo, tree: string | undefined, after: unknown): Promise<Page<string>> {
-  const page = new Page<string>(after);
+export async function listPaths(repo: Repo, tree: string | undefined, after: unknown, pageBytes: number): Promise<Page<string>> {
+  const page = new Page<string>(after, pageBytes);
   await walk(repo, { roots: tree === undefined ? [] : [tree], index: tree === undefined, work: false }, at => {
     if (!at.folder) page.add(at.path, () => pathText(at));
   });

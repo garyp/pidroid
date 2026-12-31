@@ -47,6 +47,7 @@ and "Owner decision 40 records it; check designs against it."
 | Resolving packages (pid-vdfw) | The converter's answer is at most 8 MiB (`RESOLVE_MAX_OUTPUT`) | It protects the app's memory, which holds the answer whole. Unmeasured: a lock entry is under 1 KiB. | Keep. It goes when snapshots stream. |
 | Resolving packages (pid-vdfw) | The converter may give no answer for at most 120 s (`QUIET`). It answers once, at the end of a round, so this is the time of one round | Time: a converter that hangs would otherwise hold the one-build turn and the proposing call until the user stops it. Unmeasured: how long a round of a large set takes on a phone is not known. | Keep. Measure with a large set; raise it if a round comes near. |
 | Resolving packages (pid-vdfw) | A package published in the last 7 days is said to be new (`RECENT_DAYS`) | Not a limit: a product number on the install card. | Nothing. |
+| `git` results (pid-fe05) | The model reads at most 48 KiB of a result or error, with list pages of 38 KiB; a script gets up to 256 KiB | Meets it as a guard on the model's context: Pi Durable cuts a tool's output at 50 KB, and the untrusted frame takes under 200 bytes of that. The rest is reached by narrower calls and `after`. | Keep. Once the frame or its cut handles one long line (the 2.7.0 ticket), take the model trimming out of the git extension. |
 
 ## 5. What I do next
 
