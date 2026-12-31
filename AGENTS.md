@@ -167,16 +167,20 @@
 
 - Every agent, subagents included, uses the actual superpowers skills, not only their names or a remembered version
   of the process. Invoke each with the Skill tool (`superpowers:<name>`). If the Skill tool answers "Unknown skill",
-  find the file with `find ~/.claude/plugins -path '*/skills/<name>/SKILL.md'`, read all of it and follow it.
+  find the file with `find ~/.claude/plugins -path '*/skills/<name>/SKILL.md'`, read all of it and the files it
+  tells you to use, and follow them. If the command finds nothing, say so rather than working from memory.
+- Where a skill and this file disagree, this file wins. In particular, don't wait for the owner to choose an
+  approach, approve a spec or plan, or pick how to execute it, even where a skill says to: decide and record it
+  ("Autonomy between phases").
 - Which skill, when:
-  - Before designing a feature or behaviour change: `brainstorming` (ask questions only where "Autonomy between
-    phases" and the other rules here leave them open).
+  - Before designing a feature or behaviour change: `brainstorming`.
   - Before fixing a bug or test failure: `systematic-debugging`.
   - For multi-step work: `writing-plans`, then `subagent-driven-development` or `executing-plans`.
   - Before writing implementation code: `test-driven-development`.
   - Before a merge: `requesting-code-review`; on getting a review: `receiving-code-review`.
   - Before saying something works or is done: `verification-before-completion`.
   - Before changing a skill or agent instructions: `writing-skills`.
+  - And any other superpowers skill whose description fits.
 - A subagent starts without this process. Each subagent prompt names the skills that apply to its task, says to
   invoke (or read) them as above before starting, and asks the report to list them.
 - Each PR description has a "Skills used" list: author and subagents, each skill marked "invoked" (Skill tool) or
