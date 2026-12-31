@@ -223,6 +223,13 @@ not what bytes it sends.
    screen cannot be changed from a conversation before it is sent. Recursive listings and watches of `/workspace` skip
    the root. The handlers reach the folder through `pidroid:files` `envFs`; there is no new file API. Moving the skill
    fetch and pid-oe8z's jobs onto the root has its own ticket.
+
+   **Limit.** Extensions run in the same JavaScript realm as the job's handler, so "no extension reaches the folder"
+   holds between jobs, not against a hostile extension while a job runs: it can interfere with the handler and so act
+   through the job's lease or open handles.
+
+   A start removes what jobs left. What was at the root before it was reserved, or is not a folder, moves to
+   `/workspace/recovered-jobs`, replacing nothing.
 2. `fetch` leaves upstream's tip, shallow (depth 1), at `refs/remotes/origin/main`, with what the publisher's own
    push needs (5.5).
 3. Rust reads that repository as untrusted (`git::open_isolated`) and copies, each object checked against its hash

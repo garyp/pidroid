@@ -24,6 +24,7 @@ use rustix::fs::{flock, FlockOperation};
 use super::path::validated_path;
 use super::{vfs_name, FsError, Vfs};
 use crate::broker::capability::Mount;
+use crate::broker::JOB_ROOT;
 use crate::rename::rename_no_replace;
 
 /// The folder's name under the VFS root. No mount has it, so no path names it.
@@ -35,6 +36,10 @@ const RECOVERED: &str = "recovered";
 /// The longest file name storage takes, in bytes, and the longest ending of one that counts as an extension.
 const MAX_NAME: usize = 255;
 const MAX_EXT: usize = 32;
+/// The file under the VFS root that records that the job root is reserved. No mount has it.
+const JOBS_RESERVED: &str = ".jobs-reserved";
+/// Where content at the job root that no job made goes, below `/workspace`.
+const MOVED_JOB_ROOT: &str = "recovered-jobs";
 /// Bytes copied at a time.
 const PIECE: usize = 1 << 20;
 
@@ -120,6 +125,60 @@ impl Staged {
             res => res,
         }
     }
+}
+
+/// Clears the job root ([`JOB_ROOT`]) under `vfs_root` at a start, before any job runs.
+///
+/// Only jobs write under the root once it is reserved, which [`JOBS_RESERVED`] records: from then
+/// on a folder there is a job's leftover and is removed. Anything else found at the root (what
+/// was there before it was reserved, or a file or link) is the user's: it moves whole to a free
+/// name like [`MOVED_JOB_ROOT`] in `/workspace`.
+pub(crate) fn sweep_job_root(vfs_root: &Path) {
+    let root = vfs_root.join(JOB_ROOT.trim_start_matches('/'));
+    let reserved = vfs_root.join(JOBS_RESERVED);
+    let swept = match std::fs::symlink_metadata(&root) {
+        Ok(m) if m.is_dir() && reserved.exists() => std::fs::remove_dir_all(&root),
+        Ok(_) => move_aside(&root),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    // Not recorded after a failure, so that the next start does not take the content for a job's.
+    let recorded = swept
+        .and_then(|()| std::fs::create_dir_all(vfs_root))
+        .and_then(|()| File::create(reserved).map(drop));
+    if let Err(e) = recorded {
+        log::error!(target: "pidroid::vfs", "cannot sweep {JOB_ROOT}: {e}");
+    }
+}
+
+/// Moves the entry at the job root (a link itself, not what it names) to a free name beside it.
+fn move_aside(root: &Path) -> io::Result<()> {
+    for n in 1.. {
+        let name = if n == 1 {
+            MOVED_JOB_ROOT.to_owned()
+        } else {
+            format!("{MOVED_JOB_ROOT} ({n})")
+        };
+        let to = root.with_file_name(&name);
+        let moved = match rename_no_replace(root, &to) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                if std::fs::symlink_metadata(&to).is_ok() {
+                    continue;
+                }
+                std::fs::rename(root, &to)
+            }
+            res => res,
+        };
+        match moved {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Ok(()) => {
+                log::warn!(target: "pidroid::vfs", "{JOB_ROOT} is reserved; what was there is in /workspace/{name}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("some number is free")
 }
 
 impl Vfs {
@@ -280,6 +339,67 @@ impl Vfs {
             }
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(&mark);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn read(p: &Path) -> String {
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    #[test]
+    fn a_job_root_that_no_job_made_is_moved_aside_and_only_then_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        let root = ws.join(".jobs");
+        // Made before the root was reserved, beside a folder that already has the name.
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a"), "mine").unwrap();
+        std::fs::create_dir(ws.join("recovered-jobs")).unwrap();
+        sweep_job_root(dir.path());
+        assert!(!root.exists());
+        assert_eq!(read(&ws.join("recovered-jobs (2)/notes/a")), "mine");
+        assert_eq!(
+            std::fs::read_dir(ws.join("recovered-jobs"))
+                .unwrap()
+                .count(),
+            0
+        );
+        // What a job left.
+        std::fs::create_dir_all(root.join("1")).unwrap();
+        sweep_job_root(dir.path());
+        assert!(!root.exists());
+        assert!(!ws.join("recovered-jobs (3)").exists());
+    }
+
+    #[test]
+    fn a_file_or_a_link_at_the_job_root_is_kept() {
+        for claimed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ws = dir.path().join("workspace");
+            std::fs::create_dir_all(&ws).unwrap();
+            if claimed {
+                sweep_job_root(dir.path());
+            }
+            std::fs::write(ws.join(".jobs"), "mine").unwrap();
+            sweep_job_root(dir.path());
+            assert!(!ws.join(".jobs").exists(), "{claimed}");
+            assert_eq!(read(&ws.join("recovered-jobs")), "mine");
+
+            let target = dir.path().join("elsewhere");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("a"), "there").unwrap();
+            symlink(&target, ws.join(".jobs")).unwrap();
+            sweep_job_root(dir.path());
+            assert!(std::fs::symlink_metadata(ws.join(".jobs")).is_err());
+            let moved = std::fs::symlink_metadata(ws.join("recovered-jobs (2)")).unwrap();
+            assert!(moved.file_type().is_symlink());
+            assert_eq!(read(&target.join("a")), "there");
         }
     }
 }

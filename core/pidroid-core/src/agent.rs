@@ -1810,6 +1810,8 @@ impl Agent {
                 .vfs_root()
                 .join(skill_fetch::FETCH_DIR.trim_start_matches('/')),
         );
+        // So did a user job.
+        crate::vfs::sweep_job_root(&data_dir.vfs_root());
         let secrets = Arc::new(SecretStore::open(
             data_dir.secrets_file(),
             cfg.cipher,

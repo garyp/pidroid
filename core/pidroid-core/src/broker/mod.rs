@@ -52,7 +52,9 @@ pub use ext_card::{ExtCard, Wider};
 use grants::Leases;
 pub(crate) use grants::{mode_str, validate_spec, MAX_LABEL_CHARS};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
-pub use job::{JobScope, UserJob, USER_JOB_TOOL};
+pub(crate) use job::in_job_root;
+use job::under_job_root;
+pub use job::{JobScope, UserJob, JOB_ROOT, USER_JOB_TOOL};
 use path::{Match, Root};
 pub use request::{Request, RequestError};
 
@@ -1437,7 +1439,8 @@ impl Broker {
     /// decide). A default `Deny` (anything outside the spec's table) is final: no grant opens
     /// it. A request that does not survive re-validation unchanged is denied (defence in depth:
     /// construction already validates). One for an extension's own permission that lets a
-    /// network request run ([`Request::lets_run`]) is denied when that request is.
+    /// network request run ([`Request::lets_run`]) is denied when that request is. One under
+    /// the job root ([`job`]) is denied whatever is granted.
     fn evaluate(
         &self,
         c: &Connection,
@@ -1459,6 +1462,9 @@ impl Broker {
             );
         if revalidated.ok().as_ref() != Some(req) {
             log::error!(target: "pidroid::broker", "request not normalized; denied");
+            return Ok((Mode::Deny, None));
+        }
+        if under_job_root(req) {
             return Ok((Mode::Deny, None));
         }
         let default = default_mode(req, &self.defaults);

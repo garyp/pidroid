@@ -16,6 +16,7 @@ use super::path::{normalize_lexical, DISK_MOUNTS};
 use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, Vfs};
 use crate::boundary::Bufs;
 use crate::broker::capability::{FsOp, Mount};
+use crate::broker::JOB_ROOT;
 use crate::host_args::{lenient, safe_uint};
 use crate::rename::rename_no_replace;
 
@@ -95,6 +96,10 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             continue;
         };
         let path = format!("{}/{name}", r.vfs);
+        // The job root is closed to callers, so a walk built on listings does not meet it.
+        if path == JOB_ROOT {
+            continue;
+        }
         match std::fs::symlink_metadata(entry.path()) {
             // Removed since it was listed, or of an unsupported kind: not part of the listing.
             Ok(meta) => out.extend(file_info(&path, &meta).ok().map(|v| (name, v))),

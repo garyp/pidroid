@@ -3,6 +3,12 @@
 //! a card, and no allow grant widens it, so whatever the runtime does with the lease stays inside
 //! what the user typed. A deny the user saved still refuses it. The lease ends when the
 //! [`UserJob`] is dropped.
+//!
+//! **The job root.** [`JOB_ROOT`] holds folders that only their own job may touch: what a job
+//! leaves there for the user to see on a trusted screen cannot be changed by anything else
+//! before the user acts on it, and stays closed after the job ends. Under it the broker refuses
+//! every request ([`under_job_root`]) but one a job's scope names inside its own folder, so no
+//! grant counts there.
 
 use std::sync::Arc;
 
@@ -11,6 +17,20 @@ use super::{Authorized, Broker, DenyReason, Leases, LiveCall, Mode, Request};
 
 /// The tool name a job's lease carries.
 pub const USER_JOB_TOOL: &str = "user:job";
+
+/// The folder that holds user jobs' own folders.
+pub const JOB_ROOT: &str = "/workspace/.jobs";
+
+/// Whether the VFS path `vfs` is [`JOB_ROOT`] or below it.
+pub(crate) fn in_job_root(vfs: &str) -> bool {
+    vfs.strip_prefix(JOB_ROOT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether `req` is an `fs` request on [`JOB_ROOT`] or below it.
+pub(super) fn under_job_root(req: &Request) -> bool {
+    req.path().vfs_path().is_some_and(in_job_root)
+}
 
 /// What a user job may do: the page requests named, and anything under one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +70,18 @@ impl JobScope {
                 let folder = self.folder.to_string();
                 let folder = folder.trim_end_matches('/');
                 let at = req.path().to_string();
-                at == folder || at.starts_with(&format!("{folder}/"))
+                (at == folder || at.starts_with(&format!("{folder}/")))
+                    && (!under_job_root(req) || self.owns_a_job_folder())
             }
             _ => false,
         }
+    }
+
+    /// Whether the job's folder is one below [`JOB_ROOT`]: a folder that holds the root does
+    /// not reach into it.
+    fn owns_a_job_folder(&self) -> bool {
+        let below = |f: &str| f != JOB_ROOT && in_job_root(f);
+        self.folder.vfs_path().is_some_and(below)
     }
 
     pub(crate) fn local(&self) -> bool {
@@ -110,7 +138,8 @@ impl Broker {
         })
     }
 
-    /// The decision on `req` of a user job: its scope, then the user's saved denies.
+    /// The decision on `req` of a user job: its scope, then the user's saved denies (none
+    /// counts under [`JOB_ROOT`], where the scope alone decides).
     pub(super) fn decide_job(
         &self,
         job: &JobScope,
@@ -118,6 +147,10 @@ impl Broker {
     ) -> Result<Authorized, DenyReason> {
         if !job.allows(req) {
             return Err(DenyReason::Default);
+        }
+        // [`Broker::evaluate`] refuses everyone under the root.
+        if under_job_root(req) {
+            return Ok(Authorized { grant_id: None });
         }
         match self
             .policy
@@ -231,6 +264,84 @@ mod tests {
             conversation: None,
             label: None,
         }
+    }
+
+    #[test]
+    fn only_a_jobs_own_lease_reaches_its_folder() {
+        let (_dir, b) = broker();
+        let ws = Request::fs(path::Verb::Write, "/workspace").unwrap();
+        for verb in [path::Verb::Read, path::Verb::Write] {
+            let mut allow = grant(&ws, crate::broker::Mode::Allow);
+            allow.verb = verb;
+            allow.matching = path::Match::Prefix;
+            b.admin().set(allow).unwrap();
+        }
+        let inside = |verb, p: &str| Request::fs(verb, p).unwrap();
+        let mine = format!("{JOB_ROOT}/1/a");
+        let job_in = |folder: &str| JobScope::new(&[], folder, false).unwrap();
+        let refused = |lease: Option<&str>| {
+            for verb in [path::Verb::Read, path::Verb::Write] {
+                assert!(b.authorize(&inside(verb, &mine), None, lease).is_err());
+                assert_eq!(
+                    b.check(&inside(verb, &mine), lease),
+                    crate::broker::Mode::Deny
+                );
+                let held = Request::fs_contents(verb, &format!("{JOB_ROOT}/1")).unwrap();
+                assert!(b.authorize(&held, None, lease).is_err());
+            }
+            let root = inside(path::Verb::Read, JOB_ROOT);
+            assert!(b.authorize(&root, None, lease).is_err());
+            let taken = Request::fs_contents(path::Verb::Write, JOB_ROOT).unwrap();
+            assert!(b.authorize(&taken, None, lease).is_err());
+            let spelled = inside(path::Verb::Read, "/workspace/x/..//./.jobs/1/a");
+            assert!(b.authorize(&spelled, None, lease).is_err());
+        };
+        let first = b.user_job(job_in(&format!("{JOB_ROOT}/1"))).unwrap();
+        let other = b.user_job(job_in(&format!("{JOB_ROOT}/2"))).unwrap();
+        let may = |lease: &str| {
+            b.authorize(&inside(path::Verb::Write, &mine), None, Some(lease))
+                .is_ok()
+        };
+        assert!(may(first.lease()));
+        refused(None);
+        refused(Some(other.lease()));
+        // A job's folder above another's reaches nothing under the root.
+        for above in ["/workspace", JOB_ROOT] {
+            let wide = b.user_job(job_in(above)).unwrap();
+            refused(Some(wide.lease()));
+        }
+        let lease = first.lease().to_owned();
+        drop(first);
+        // Between the first job's end and a second job over the same folder.
+        refused(None);
+        refused(Some(&lease));
+        let second = b.user_job(job_in(&format!("{JOB_ROOT}/1"))).unwrap();
+        assert!(may(second.lease()));
+        assert!(b
+            .authorize(&inside(path::Verb::Write, "/workspace/a"), None, None)
+            .is_ok());
+        // Only that folder name is reserved.
+        assert!(b
+            .authorize(
+                &inside(path::Verb::Write, "/workspace/.jobs2/a"),
+                None,
+                None
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn the_gate_refuses_the_job_root_without_a_card() {
+        let (_dir, b) = broker();
+        let req = Request::fs(path::Verb::Write, &format!("{JOB_ROOT}/1/a")).unwrap();
+        let verdict = b
+            .gate("t1", None, None, "write", std::slice::from_ref(&req), None)
+            .unwrap();
+        assert!(
+            matches!(verdict, crate::broker::GateVerdict::Deny { .. }),
+            "{verdict:?}"
+        );
+        assert!(b.pending().unwrap().is_empty());
     }
 
     #[test]
