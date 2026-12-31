@@ -1,6 +1,6 @@
 ---
 id: pid-v8co
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T16:44:28Z
@@ -31,3 +31,7 @@ A plan in docs/superpowers/plans reviewed by the software architect, with one ti
 **2026-12-31T17:02:40Z**
 
 2026-12-31: a fresh reviewer checked the plan: ready with fixes. All findings held against the code and are in the plan and in pid-rgmu, pid-6lfw and pid-6uf2. One decision changed since the architect's review: an event that lost three tries runs alone (decision 5), because up to 100 cards may wait at once and sixteen overlapping tries would refuse calls. Broker::check gets an unavailable result, and the HopPin event is dropped.
+
+**2026-12-31T17:03:32Z**
+
+Plan written and reviewed by the software architect and a fresh reviewer; their findings are in it. One ticket per task.
