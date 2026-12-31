@@ -2171,7 +2171,7 @@ mod tests {
             let card = b.pending().unwrap().remove(0);
             assert_eq!(
                 card.what,
-                "propose_extension wants to look up packages on npm"
+                "propose_extension wants to look up packages on npm (registry.npmjs.org)"
             );
             assert!(
                 !card.site_allowed && card.domain.is_none(),

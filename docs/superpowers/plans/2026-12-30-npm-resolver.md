@@ -418,7 +418,7 @@ Order in `look_up`:
    (both skipped for `latest`), else step 3.
 3. Network is needed when there is no lock yet or an entry is not stored. Then `broker.ask_watching` for
    `Request::package_look_up()`, ext `package-store`, note below, once; the card's line is
-   "propose_extension wants to look up packages on npm". Then `resolve_registry` if there is no lock, then
+   "propose_extension wants to look up packages on npm (registry.npmjs.org)". Then `resolve_registry` if there is no lock, then
    `registry_facts` for the unstored entries, each under its own user jobs, so a long look-up raises no second card.
    All of it in one `select!` with the call's abort (`broker.watch_abort`, registered again after the ask); an abort
    drops the work.
