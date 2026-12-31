@@ -13,7 +13,7 @@ use crate::ext::proposal::{clean, diffed, sides, CardRow, ProposalCard, NOT_STOR
 use crate::ext::review::{card_has_packages, rebuild, Extensions, Standing};
 use crate::ext::ExtensionStore;
 use crate::jsbuild::card::{CardFile, FileStatus};
-use crate::jsbuild::packages::PackagesSummary;
+use crate::jsbuild::packages::{PackagesSummary, RECENT_DAYS};
 use crate::jsbuild::proposal_recovery::proposal_sides;
 use crate::jsbuild::{history, InstallError, SourceCard, StagedSource};
 use crate::review::diff::{self, memory_budget, Spool};
@@ -96,9 +96,13 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// The most lines of one kind about single packages that the card lists without a tap.
+const LISTED_PACKAGES: usize = 3;
+
 /// What the card says of the packages an extension brings: what it asks for, how much more that is, and where a
-/// shared package is not the one asked for. The other packages are folded away.
-fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
+/// shared package is not the one asked for. The other packages are folded away. More than [`LISTED_PACKAGES`]
+/// new or undated packages are each counted in one line that opens to them, in a section of its own.
+fn packages_sections(packages: &PackagesSummary) -> Vec<UiReviewSection> {
     let mut lines: Vec<UiReviewLine> = packages.asked.iter().map(line).collect();
     // The line that stands for the other packages follows the asked ones.
     let folded_at = lines.len() as u32;
@@ -139,14 +143,50 @@ fn packages_section(packages: &PackagesSummary) -> UiReviewSection {
         }
     }
     lines.extend(packages.warnings.iter().map(line));
-    lines.push(line(
+    let mut counted = Vec::new();
+    for (key, list, summary) in [
+        (
+            "recent",
+            &packages.recent,
+            format!(
+                "{} of these packages were published in the last {RECENT_DAYS} days",
+                packages.recent.len()
+            ),
+        ),
+        (
+            "undated",
+            &packages.undated,
+            format!(
+                "The publish date of {} of these packages is unknown",
+                packages.undated.len()
+            ),
+        ),
+    ] {
+        let listed = list.iter().map(line);
+        if list.len() <= LISTED_PACKAGES {
+            lines.extend(listed);
+        } else {
+            counted.push(UiReviewSection {
+                summary: Some(summary),
+                ..section(key, None, listed.collect())
+            });
+        }
+    }
+    let end = line(
         "This code runs as part of the extension, with the extension's permissions and no more.",
-    ));
-    UiReviewSection {
+    );
+    let end = if counted.is_empty() {
+        lines.push(end);
+        None
+    } else {
+        Some(section("packages-end", None, vec![end]))
+    };
+    let first = UiReviewSection {
         folded: others.iter().map(line).collect(),
         folded_at,
         ..section("packages", Some("Packages"), lines)
-    }
+    };
+    [first].into_iter().chain(counted).chain(end).collect()
 }
 
 /// The card of extension review `review`, whose stored card is `card`; `secrets` gives its secret entries' lines.
@@ -192,7 +232,7 @@ pub(crate) fn extension_card(
     }
     sections.push(section("capabilities", Some("Capabilities"), capabilities));
     if let Some(packages) = &card.packages {
-        sections.push(packages_section(packages));
+        sections.extend(packages_sections(packages));
     }
     if !card.providers.is_empty() {
         let lines = entries(card.providers.iter().map(|p| p.lines.as_slice()));
@@ -1254,7 +1294,7 @@ mod packages_tests {
 
     #[test]
     fn the_packages_section_says_what_the_user_needs_and_folds_the_rest() {
-        let section = packages_section(&PackagesSummary {
+        let section = &packages_sections(&PackagesSummary {
             asked: strings(&["+ extra 1.0.0", "lib 1.0.0 → 2.0.0", "same 1.0.0"]),
             others: strings(&["+ a 1.0.0", "b 1.0.0", "− c 1.0.0"]),
             stored_bytes: 1_234_567,
@@ -1262,7 +1302,7 @@ mod packages_tests {
             warnings: strings(&["Made for x ^2, PiDroid has 1.0.0."]),
             unsized_count: 2,
             ..Default::default()
-        });
+        })[0];
         assert_eq!(section.title.as_deref(), Some("Packages"));
         assert_eq!(
             texts(&section.lines),
@@ -1287,33 +1327,33 @@ mod packages_tests {
 
     #[test]
     fn packages_that_only_go_away_are_stood_for_by_a_line() {
-        let section = packages_section(&PackagesSummary {
+        let section = &packages_sections(&PackagesSummary {
             asked: strings(&["lib 1.0.0"]),
             others: strings(&["− c 1.0.0"]),
             ..Default::default()
-        });
+        })[0];
         assert_eq!(texts(&section.lines)[1], "and 1 no longer needed");
         assert_eq!(section.folded_at, 1);
     }
 
     #[test]
     fn a_download_that_is_sized_says_how_large() {
-        let section = packages_section(&PackagesSummary {
+        let section = &packages_sections(&PackagesSummary {
             asked: strings(&["lib 1.0.0"]),
             to_download: 3,
             download_bytes: 1_234_567,
             ..Default::default()
-        });
+        })[0];
         assert_eq!(texts(&section.lines)[2], "Download size: 1.2 MB.");
     }
 
     #[test]
     fn packages_already_on_the_phone_are_sized() {
-        let section = packages_section(&PackagesSummary {
+        let section = &packages_sections(&PackagesSummary {
             asked: strings(&["lib 1.0.0"]),
             stored_bytes: 1_500,
             ..Default::default()
-        });
+        })[0];
         assert_eq!(
             texts(&section.lines),
             [
@@ -1324,5 +1364,46 @@ mod packages_tests {
             ]
         );
         assert!(section.folded.is_empty());
+    }
+
+    #[test]
+    fn many_new_or_undated_packages_fold_into_one_line_each() {
+        let lines = |n: usize, what: &str| -> Vec<String> {
+            (0..n).map(|i| format!("p{i} {what}")).collect()
+        };
+        let card = |n| {
+            packages_sections(&PackagesSummary {
+                asked: strings(&["lib 1.0.0"]),
+                recent: lines(n, "new"),
+                undated: lines(n, "undated"),
+                ..Default::default()
+            })
+        };
+        let few = card(3);
+        assert_eq!(few.len(), 1);
+        let shown = texts(&few[0].lines);
+        for line in lines(3, "new").iter().chain(&lines(3, "undated")) {
+            assert!(shown.contains(&line.as_str()), "{line}: {shown:?}");
+        }
+
+        let many = card(4);
+        let keys: Vec<&str> = many.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, ["packages", "recent", "undated", "packages-end"]);
+        assert!(!texts(&many[0].lines).contains(&"p0 new"));
+        assert_eq!(
+            many[1].summary.as_deref(),
+            Some("4 of these packages were published in the last 7 days")
+        );
+        assert_eq!(texts(&many[1].lines), lines(4, "new"));
+        assert_eq!(
+            many[2].summary.as_deref(),
+            Some("The publish date of 4 of these packages is unknown")
+        );
+        assert_eq!(texts(&many[2].lines), lines(4, "undated"));
+        // What the card says of all of them stays last.
+        assert_eq!(
+            texts(&many[3].lines),
+            ["This code runs as part of the extension, with the extension's permissions and no more."]
+        );
     }
 }

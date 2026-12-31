@@ -183,7 +183,10 @@ impl From<Reason> for ResolveError {
     fn from(reason: Reason) -> Self {
         match reason {
             Reason::Blocked => Self::Blocked,
-            Reason::Offline(why) => Self::Offline(why),
+            Reason::Offline(why) => {
+                log::warn!(target: "pidroid::packages", "npm could not be reached: {why}");
+                Self::Offline("no connection".into())
+            }
             Reason::Stalled => Self::Offline("it stopped answering".into()),
             Reason::StorageFull => Self::StorageFull,
             Reason::Stopped => Self::Stopped,

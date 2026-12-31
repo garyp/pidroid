@@ -556,6 +556,41 @@ void main() {
     foldedAt: 1,
   );
 
+  testWidgets('three_new_packages_are_listed_and_more_fold_into_a_line', (
+    tester,
+  ) async {
+    List<UiReviewLine> published(int n) => [
+      for (var i = 0; i < n; i++)
+        reviewLine('dep-$i 1.0.0 was published about 2 days ago.'),
+    ];
+    final three = UiReviewSection(
+      key: 'packages',
+      title: 'Packages',
+      lines: published(3),
+      folded: const [],
+      foldedAt: 0,
+    );
+    await pumpCard(tester, updateProposal(packages: three), FakeGateway());
+    expect(find.textContaining('was published'), findsNWidgets(3));
+
+    const summary = '4 of these packages were published in the last 7 days';
+    final four = UiReviewSection(
+      key: 'recent',
+      summary: summary,
+      lines: published(4),
+      folded: const [],
+      foldedAt: 0,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await pumpCard(tester, updateProposal(packages: four), FakeGateway());
+    expect(find.text(summary), findsOneWidget);
+    expect(find.textContaining('was published'), findsNothing);
+    await tester.ensureVisible(find.text(summary));
+    await tester.tap(find.text(summary));
+    await tester.pump();
+    expect(find.textContaining('was published'), findsNWidgets(4));
+  });
+
   testWidgets('the_other_packages_open_on_a_tap', (tester) async {
     await pumpCard(tester, updateProposal(packages: packages()), FakeGateway());
     // What the user has to see needs no tap.

@@ -178,9 +178,14 @@ enum Need<'a> {
     Lock { package: Option<&'a str> },
 }
 
-/// What a proposal is told when npm could not be reached for `need`. `stored`: the names on the
-/// phone.
-fn unreachable(need: Need<'_>, declared: &Declared, stored: &BTreeSet<String>) -> String {
+/// What a proposal is told when npm could not be reached for `need`, `why` in a few words.
+/// `stored`: the names on the phone.
+fn unreachable(
+    why: &str,
+    need: Need<'_>,
+    declared: &Declared,
+    stored: &BTreeSet<String>,
+) -> String {
     let mut missing = BTreeSet::new();
     let mut unfit = None;
     match need {
@@ -209,16 +214,16 @@ fn unreachable(need: Need<'_>, declared: &Declared, stored: &BTreeSet<String>) -
     let names: Vec<String> = missing.iter().map(|n| clean(n)).collect();
     let what = match (names.len(), unfit) {
         (0, Some(name)) => format!(
-            "The version of {} that is needed is not on this phone and npm could not be reached.",
+            "The version of {} that is needed is not on this phone and npm could not be reached ({why}).",
             clean(name)
         ),
-        (0, None) => "npm could not be reached.".to_string(),
+        (0, None) => format!("npm could not be reached ({why})."),
         (1, _) => format!(
-            "{} is not on this phone and npm could not be reached.",
+            "{} is not on this phone and npm could not be reached ({why}).",
             listed(&names)
         ),
         _ => format!(
-            "{} are not on this phone and npm could not be reached.",
+            "{} are not on this phone and npm could not be reached ({why}).",
             listed(&names)
         ),
     };
@@ -234,10 +239,7 @@ fn refusal(
 ) -> String {
     match why {
         ResolveError::Refused(why) => format!("These packages cannot be used: {why}"),
-        ResolveError::Offline(why) => {
-            log::warn!(target: "pidroid::packages", "npm could not be reached: {why}");
-            unreachable(need, declared, stored)
-        }
+        ResolveError::Offline(why) => unreachable(&why, need, declared, stored),
         ResolveError::Stopped => STOPPED.into(),
         other => format!(
             "The packages could not be looked up right now ({}); propose again.",

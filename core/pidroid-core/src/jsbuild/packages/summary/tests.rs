@@ -242,8 +242,9 @@ fn what_is_not_stored_is_sized_and_what_is_new_is_said() {
         (s.to_download, s.download_bytes, s.unsized_count),
         (4, 4123, 0)
     );
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
     assert_eq!(
-        s.warnings,
+        s.recent,
         [
             "new 1.0.0 was published about 2 days ago.",
             "today 1.0.0 was published today.",
@@ -263,7 +264,7 @@ fn what_is_not_stored_is_sized_and_what_is_new_is_said() {
     .into();
     let dateless = summarize(&declared, &lock, None, &store, &running(), &undated, now);
     assert_eq!(
-        dateless.warnings,
+        dateless.undated,
         ["The publish date of new 1.0.0 is unknown."]
     );
 

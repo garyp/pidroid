@@ -22,9 +22,15 @@ pub struct PackagesSummary {
     pub stored_bytes: u64,
     /// How many packages are not stored.
     pub to_download: usize,
-    /// Lines the user must see: shared version mismatches, new packages, what is left out and
-    /// what has an install script.
+    /// Lines the user must see: shared version mismatches, what is left out and what has an
+    /// install script.
     pub warnings: Vec<String>,
+    /// A line for each package to download that was published in the last [`RECENT_DAYS`] days.
+    #[serde(default)]
+    pub recent: Vec<String>,
+    /// A line for each package to download whose publish date the registry did not give.
+    #[serde(default)]
+    pub undated: Vec<String>,
     /// What the registry said of the packages that were not stored when they were looked up.
     #[serde(default)]
     pub registry: Facts,
@@ -124,7 +130,7 @@ pub fn summarize(
     let mut to_download = 0;
     let (mut download_bytes, mut unsized_count) = (0u64, 0);
     let mut registry = Facts::new();
-    let mut recent = Vec::new();
+    let (mut recent, mut undated) = (Vec::new(), Vec::new());
     for entry in lock.entries() {
         let package = format!("{}@{}", entry.name, entry.version);
         let fact = facts.get(&package);
@@ -145,7 +151,7 @@ pub fn summarize(
                 };
                 download_bytes = download_bytes.saturating_add(fact.bytes);
                 let Some(at) = fact.modified_ms else {
-                    recent.push(format!(
+                    undated.push(format!(
                         "The publish date of {} {} is unknown.",
                         entry.name, entry.version
                     ));
@@ -196,7 +202,7 @@ pub fn summarize(
     }
 
     recent.sort();
-    warnings.extend(recent);
+    undated.sort();
     warnings.extend(
         lock.left_out
             .iter()
@@ -223,6 +229,8 @@ pub fn summarize(
         stored_bytes,
         to_download,
         warnings,
+        recent,
+        undated,
         registry,
         download_bytes,
         unsized_count,

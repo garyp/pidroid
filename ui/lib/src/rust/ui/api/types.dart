@@ -3581,7 +3581,8 @@ class UiReviewLine {
 
 /// A titled group of lines on a review card.
 class UiReviewSection {
-  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `recent`,
+  /// `undated`, `packages-end`, `secrets`,
   /// `files`, `skills`, `checks`, `applies`.
   final String key;
   final String? title;

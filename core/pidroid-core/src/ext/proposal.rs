@@ -370,6 +370,8 @@ fn packages_of(
         .iter_mut()
         .chain(&mut summary.others)
         .chain(&mut summary.warnings)
+        .chain(&mut summary.recent)
+        .chain(&mut summary.undated)
     {
         *line = clean(line);
     }

@@ -1474,7 +1474,7 @@ async fn offline_names_the_package_and_keeps_the_draft() {
     allow_look_up(&app, GrantScope::Once).await;
     let result = told(&app).await;
     assert!(
-        result.contains("lib is not on this phone and npm could not be reached"),
+        result.contains("lib is not on this phone and npm could not be reached (no connection)."),
         "{result}"
     );
     assert!(result.contains("The draft is kept"), "{result}");
@@ -1702,14 +1702,14 @@ async fn offline_names_what_is_missing_wherever_it_is_needed() {
     let lib = package_at("lib", "1.0.0", json!({"dependencies": {"dep": "^1"}}));
     let stored: &[(&str, &[u8])] = &[("lib", &lib)];
     for (dependencies, said) in [
-        (json!({"lib": "^1"}), "dep is not on this phone and npm"),
+        (json!({"lib": "^1"}), "dep is not on this phone and npm could not be reached (no connection)."),
         (
             json!({"lib": "^2"}),
-            "The version of lib that is needed is not on this phone and npm",
+            "The version of lib that is needed is not on this phone and npm could not be reached (no connection).",
         ),
         (
             json!({"a": "1", "lib": "^1", "b": "1", "c": "npm:d@1"}),
-            "a, b and d are not on this phone and npm",
+            "a, b and d are not on this phone and npm could not be reached (no connection).",
         ),
     ] {
         let result = told_offline(stored, dependencies).await;

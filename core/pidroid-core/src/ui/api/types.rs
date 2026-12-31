@@ -1035,7 +1035,8 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `recent`,
+    /// `undated`, `packages-end`, `secrets`,
     /// `files`, `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,
