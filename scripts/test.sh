@@ -482,6 +482,8 @@ elif section android; then
     "$ROOT/scripts/release-publish-test.sh"
     # What a later commit makes a release run again, and the journeys a failed run reruns.
     "$ROOT/scripts/release-retest-test.sh"
+    # Which jobs scripts/pr-checks.sh picks, and the lines a watcher of its run waits for.
+    "$ROOT/scripts/pr-checks-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

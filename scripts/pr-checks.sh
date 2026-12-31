@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILTERS="$ROOT/.github/ci-filters.yml"
 # The local jobs, and the steps of them that ci.yml and the rust-tests action call one by one.
 JOBS="rustfmt rust rust-affected runtime-js flutter kotlin"
-STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-quick-tier flutter-catalogs flutter-checks kotlin-setup kotlin-tests"
+STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-quick-tier rust-no-hooks flutter-catalogs flutter-checks kotlin-setup kotlin-tests"
 
 usage() {
   printf '%s\n' \
@@ -15,7 +15,9 @@ usage() {
     "       scripts/pr-checks.sh --list          print those jobs without running them" \
     "       scripts/pr-checks.sh --filters PATH... print each path, a tab, and the ci-filters.yml filters it matches" \
     "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
-    "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks"
+    "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks" \
+    "A run of checks prints a timestamped line at the start of each job and step, and its time at the end of each" \
+    "that passes. Its last line is PR_CHECKS_EXIT=<status>, on success and failure."
 }
 
 # The patterns of filter $1, aliases expanded.
@@ -132,12 +134,21 @@ affected_tests() {
   if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" | sort -u; fi
 }
 
+# Whether the changed files $1 include a runtime-js source file other than a test. pidroid-core's `jsbuild`
+# unit tests build, edit and read that source.
+js_source_changed() {
+  grep -E '^runtime-js/src/' <<<"$1" | grep -v '\.test\.ts$' >/dev/null
+}
+
 # The jobs ci.yml's `if:` conditions pick (`--self-check` pins those conditions), and rust-affected,
 # which only a local run has.
 select_jobs() {
   local out=()
   if [ -n "$core" ]; then out+=(rustfmt rust); fi
-  if [ -n "$(affected_tests "${files-}")" ]; then out+=(rust-affected); fi
+  # With a core change, `rust` already runs the `jsbuild` unit tests.
+  if [ -n "$(affected_tests "${files-}")" ] || { [ -z "$core" ] && js_source_changed "${files-}"; }; then
+    out+=(rust-affected)
+  fi
   if [ -n "$js" ] && [ -z "$core" ]; then out+=(runtime-js); fi
   if [ -n "$ui" ] || [ -n "$js" ]; then out+=(flutter); fi
   if [ -n "$android" ]; then out+=(kotlin); fi
@@ -247,7 +258,7 @@ report_apk() {
   if [ "$APK_RC" != 0 ]; then
     tail -n 40 "$APK_LOG" >&2
     echo "FAIL: the debug APK build failed: $APK_LOG" >&2
-    exit 1
+    return 1
   fi
   echo "===== debug APK built: ui/android/app/build/outputs/apk/debug/app-debug.apk ====="
 }
@@ -255,7 +266,8 @@ report_apk() {
 # Runs one job or step. Each body is a subshell, so its directory and variables stay in it; `set -e`
 # holds inside as long as no caller tests the result.
 run() {
-  echo "===== $1: $(git -C "$ROOT" rev-parse --short HEAD) ====="
+  local started=$SECONDS
+  echo "===== $1: $(git -C "$ROOT" rev-parse --short HEAD) $(date +%H:%M:%S) ====="
   case "$1" in
     rustfmt) (rust_env; "$ROOT/scripts/test.sh" --only format --skip-flutter) ;;
     rust-runtime-js) (
@@ -284,6 +296,15 @@ run() {
     # Every test binary, including those the quick tier does not run, so none fails to compile.
     rust-build-tests) (rust_env; cd "$ROOT/core"; cargo nextest run --no-run --workspace --features pidroid-core/test-hooks) ;;
     rust-quick-tier) (rust_env; "$ROOT/scripts/test.sh" --only workspace --skip-flutter --quick) ;;
+    # The lib's unit tests without test hooks, which the release's `no-hooks` section runs: a test that
+    # relies on a hook fails only there. CI's Rust job does not run this.
+    rust-no-hooks) (
+      rust_env
+      cd "$ROOT/core"
+      cargo build -p pidroid-codemode --bins
+      cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
+      cargo nextest run --no-fail-fast -p pidroid-core --lib
+    ) ;;
     rust)
       run rust-runtime-js
       # CI runs these in the Rust job when runtime-js is affected too; a job named by hand runs them.
@@ -292,11 +313,15 @@ run() {
       run rust-build
       run rust-build-tests
       run rust-quick-tier
+      run rust-no-hooks
       ;;
     rust-affected) (
       files="$(changed_files)"
       tests="$(affected_tests "$files")"
-      if [ -z "$tests" ]; then echo "no affected tests"; exit 0; fi
+      lib=""
+      if [ -z "${core-}" ] && js_source_changed "$files"; then lib=1; fi
+      if [ -z "$tests$lib" ]; then echo "no affected tests"; exit 0; fi
+      echo "${lib:+jsbuild:: (lib unit tests)}"
       echo "$tests"
       # `rust` builds the runtime-js tree; without a core change nothing has yet.
       if [ -z "${core-}" ]; then run rust-runtime-js; fi
@@ -311,7 +336,12 @@ run() {
       cd "$ROOT/core"
       cargo build -p pidroid-codemode --bins
       cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
-      cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks --test integration -E "$filter"
+      if [ -n "$lib" ]; then
+        cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks --lib -E 'test(/^jsbuild::/)'
+      fi
+      if [ -n "$tests" ]; then
+        cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks --test integration -E "$filter"
+      fi
     ) ;;
     runtime-js) (
       # For a runtime-js change that leaves core alone (else `rust` covers it).
@@ -375,6 +405,16 @@ run() {
       exit 1
       ;;
   esac
+  # Reached only on success: `set -e` ends the run at a failed step.
+  echo "===== $1: done in $((SECONDS - started))s ====="
+}
+
+# The last line of a run, on success and failure: what a watcher of a background run waits for.
+finish() {
+  local status=$?
+  report_apk || status=1
+  echo "PR_CHECKS_EXIT=$status"
+  exit "$status"
 }
 
 LIST=0
@@ -416,15 +456,27 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${PIDROID_PR_CHECKS_IN_MISE:-}" ] && [ 
   if command -v mise >/dev/null; then
     export MISE_AUTO_INSTALL=0 MISE_EXEC_AUTO_INSTALL=0 CI=true PIDROID_PR_CHECKS_IN_MISE=1
     cd "$ROOT"
+    # The run inside mise prints the exit line; a mise that cannot start one has it printed here.
+    if [ "$LIST" = 0 ] && ! mise exec -- true; then
+      echo "PR_CHECKS_EXIT=1"
+      exit 1
+    fi
     exec mise exec -- "$ROOT/scripts/pr-checks.sh" ${APK:+--apk} "$@"
   fi
 fi
 
+# A signal ends the run with its own status; without these, the EXIT trap could report success.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [ $# -gt 0 ] && [ "$LIST" = 0 ]; then
+  trap finish EXIT
   for name in "$@"; do run "$name"; done
   exit 0
 fi
 
+if [ "$LIST" = 0 ]; then trap finish EXIT; fi
 files="$(changed_files)"
 apply_filters "$files"
 jobs="$(select_jobs)"
@@ -438,7 +490,6 @@ fi
 [ "$LIST" = 1 ] && exit 0
 if ! git -C "$ROOT" diff --quiet HEAD; then echo "NOTE: uncommitted changes are included"; fi
 self_check
-trap report_apk EXIT
 for name in $jobs; do run "$name"; done
 echo "===== PR checks passed: ${jobs:-none needed} ($(git -C "$ROOT" rev-parse --short HEAD)) ====="
 if [ -n "$APK" ] && [ -z "$APK_PID" ]; then start_apk; fi
