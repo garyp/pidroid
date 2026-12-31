@@ -503,6 +503,20 @@ test("pull_merges_what_went_two_ways", async () => {
   assert.equal(files(dir).mine + files(dir).theirs, "mt");
 });
 
+test("a_pull_that_cannot_merge_a_file_says_to_merge_what_it_fetched", async () => {
+  const dir = fresh();
+  await good("clone", dir, { url });
+  write(dir, { both: "\0ours" });
+  await good("add", dir, { filepath: "both" });
+  await good("commit", dir, { message: "ours" });
+  const oid = await upstream({ both: "\0theirs" });
+  const said = (await run("pull", dir, { url, ref: "main" })).text;
+  assert.ok(said.includes(`Nothing was changed. To write the conflicts out, run merge {theirs: "${oid}", abortOnConflict: false}`), said);
+  assert.doesNotMatch(said, /checkout \{/);
+  assert.match((await run("merge", dir, { theirs: oid, abortOnConflict: false })).text, /checkout \{/);
+  assert.equal(fs.readFileSync(path.join(dir, "both"), "utf8"), "\0ours");
+});
+
 test("a_new_branch_from_a_remote_one", async () => {
   const from = fresh();
   await good("clone", from, { url });

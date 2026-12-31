@@ -32,7 +32,7 @@ import { pack, packObjects } from "./pack-write.ts";
 import { fetchTurns, largeJob, Pace, repoTurns, WAITING } from "./pace.ts";
 import { receivePack, type Base, type Progress } from "./receive.ts";
 import { checkFiles, checkMerged, checkTree, newObjects, pathOf, tooLargeToWrite, treeAt, treeOfIndex } from "./trees.ts";
-import { mergeTree, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
+import { mergeTree, type Advice, type Conflicted, type MergeArgs, type MergeFile } from "./merge.ts";
 import { apply, blockedError, plan, type SwitchOptions } from "./switch.ts";
 import { Changes, MOVES_LAST } from "./stopped.ts";
 import { listPaths, Page, resetPaths, statusRows, type Row } from "./status.ts";
@@ -880,7 +880,9 @@ async function pull(repo: Repo, base: IsoBase, options: Record<string, any>, rep
   const { url, remote, remoteRef, singleBranch, headers, prune, pruneTags, fastForward, fastForwardOnly, author, committer, signingKey } = options;
   const fetch = () => git.fetch({ ...base, ref, url, remote, remoteRef, singleBranch, headers, prune, pruneTags } as any);
   const { fetchHead, fetchHeadDescription } = await fetchTurns.run(gitdir, repo.pace.signal, fetch, () => report(WAITING, 0));
-  const { hook } = merging(repo);
+  const away = options.ref && options.ref !== (await git.currentBranch({ fs, dir })) ? `check out ${ref}, then ` : "";
+  const { hook } = merging(repo, false, notWritten(theirs =>
+    converts ? NO_WRITING : `To write the conflicts out, ${away}run merge {theirs: "${theirs}", abortOnConflict: false}.`));
   const merged = await git.merge({
     ...base,
     fs: withoutIndex(fs, gitdir, hook(fs)),
@@ -891,18 +893,31 @@ async function pull(repo: Repo, base: IsoBase, options: Record<string, any>, rep
   return left;
 }
 
+const NO_WRITING = "Here abortOnConflict: false cannot write the conflicts out, as the repository's git settings have core.autocrlf.";
+
+/** The advice of a merge that wrote nothing: `next` says how to have the conflicts written. */
+const notWritten = (next: (theirs: string) => string): Advice => theirs =>
+  `Their version of each is in ${theirs} (readBlob {oid, filepath}). Nothing was changed. ${next(theirs)}`;
+
+/** The advice of a merge whose conflicts are written out, where a file not merged as text holds our version. */
+const written = (op: "merge" | "cherryPick"): Advice => theirs =>
+  `Their version of each is in ${theirs}: readBlob {oid, filepath} reads it, and checkout {ref: oid, filepaths, force: true, noUpdateHead: true} ` +
+  "puts it in place of ours, which discards our changes to that file." +
+  (op === "cherryPick" ? " Their whole file also holds their changes that this cherryPick did not pick." : "") +
+  " Take in what you want of theirs before add and commit.";
+
 /**
  * The hook for `mergeTree`, and what it says of a merge with conflicts that is to be written out, as with `writes`.
  * isomorphic-git is not told of that, as it would write them itself.
  */
-function merging(repo: Repo, writes = false): { hook(fs: IsoBase["fs"]): object; conflicted: Conflicted | undefined } {
+function merging(repo: Repo, writes: boolean, advice: Advice): { hook(fs: IsoBase["fs"]): object; conflicted: Conflicted | undefined } {
   const of = {
     conflicted: undefined as Conflicted | undefined,
     hook: ({ objects }: IsoBase["fs"]) => ({
       read: (oid: string) => objects.read(oid),
       has: (oid: string) => objects.has(oid),
       expand: (prefix: string) => objects.expand(prefix),
-      mergeTree: (args: MergeArgs, mergeFile: MergeFile) => mergeTree(repo, { ...args, abortOnConflict: !writes }, mergeFile, merge => (of.conflicted = merge)),
+      mergeTree: (args: MergeArgs, mergeFile: MergeFile) => mergeTree(repo, { ...args, abortOnConflict: !writes }, mergeFile, advice, merge => (of.conflicted = merge)),
     }),
   };
   return of;
@@ -920,7 +935,8 @@ async function commitMerged<T>(
   // Of a branch that is not checked out, the conflicts have no place to go.
   const writes = options.abortOnConflict === false && ref !== undefined && !options.dryRun;
   if (writes && converts) throw new Error("args.abortOnConflict: false does not work in a repository whose git settings have core.autocrlf.");
-  const of = merging(repo, writes);
+  const again = `${ref === undefined ? `check out ${options.ours}, then ` : ""}run this ${op} again ${options.dryRun ? "without dryRun and " : ""}with abortOnConflict: false`;
+  const of = merging(repo, writes, writes ? written(op) : notWritten(() => (converts ? NO_WRITING : `To write the conflicts out, ${again}.`)));
   let made: T;
   try {
     made = await make({ ...base, ...options, fs: withoutIndex(fs, gitdir, of.hook(fs)), abortOnConflict: true, ...(ref === undefined ? {} : { noUpdateBranch: true }) });

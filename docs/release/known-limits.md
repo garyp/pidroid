@@ -74,8 +74,8 @@ surprise you.
   cannot be listed, or its repository checked. With more than 10,000 files, or more than 3,000 in one folder, the AI
   cannot stash changes, and in a repository set to rewrite line endings (`core.autocrlf`) it also cannot check what
   changed, switch branches, pull or merge. When both sides changed a text and many of its lines differ (some
-  hundreds), or it is very large, a merge does not combine it. It names the file, which, if the conflicts are written
-  out, holds only your branch's version, without conflict markers.
+  hundreds), or it is very large, a merge does not combine it. It names the file. If it then writes the conflicts out, that
+  file holds only your branch's version, without conflict markers.
 - **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
   `/workspace/recovered`, where the AI can read it without asking, until you or the AI delete it. Ask the AI to copy it
   back.

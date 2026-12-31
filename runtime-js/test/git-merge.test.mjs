@@ -156,9 +156,9 @@ test("a_text_past_the_limit_is_a_conflict", async () => {
     const dir = diverged({ f: base, k: "k" }, { f: ours, k: "k" }, { f: theirs, k: "K" });
     const at = Date.now();
     const r = await run("merge", dir, { theirs: "other" });
-    assert.match(r.text, /^Automatic merge failed .*: f\./, what);
+    assert.match(r.text, /Automatic merge failed .*: f\./, what);
     assert.ok(Date.now() - at < 5000, what);
-    assert.match((await run("merge", dir, { theirs: "other", abortOnConflict: false })).text, /^Automatic merge failed/);
+    assert.match((await run("merge", dir, { theirs: "other", abortOnConflict: false })).text, /Automatic merge failed/);
     // Ours is there, the rest is merged, and git shows both sides.
     assert.ok(fs.readFileSync(path.join(dir, "f")).equals(Buffer.from(ours)), what);
     assert.equal(fs.readFileSync(path.join(dir, "k"), "utf8"), "K");
@@ -357,31 +357,68 @@ test("trees_that_git_would_not_write", async () => {
   assert.equal(text(dir, "status", "--porcelain"), "");
 });
 
-test("a_merge_names_the_files_it_did_not_merge_as_text", async () => {
-  const data = side => Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`d/${1000 + i}`, `\0${side}`]));
-  const dir = diverged({ ...data("base"), a: "a\n" }, { ...data("ours"), a: "1\n" }, { ...data("theirs"), a: "2\n" });
+/** A file that cannot be merged as text, as each side has it. */
+const binary = side => `\0${side}`;
+const many = (side, count, name = i => `d/${1000 + i}`) => Object.fromEntries(Array.from({ length: count }, (_, i) => [name(i), binary(side)]));
+
+test("a_refused_merge_says_how_to_get_the_conflicts_written", async () => {
+  const dir = diverged({ d: binary("base") }, { d: binary("ours") }, { d: binary("theirs") });
   const theirs = text(dir, "rev-parse", "other").trim();
-  // Refused: nothing is written, so no file is said to hold anything.
-  const refused = (await run("merge", dir, { theirs: "other" })).text;
-  assert.match(refused, new RegExp(` Not merged as text: d/1000, .*, d/1099\\. Their version of each is in ${theirs}`));
-  assert.match(refused, /101 files were not merged as text; these are the first 100\./);
-  assert.equal(text(dir, "status", "--porcelain"), "");
-  const written = (await run("merge", dir, { theirs: "other", abortOnConflict: false })).text;
-  // `a` has conflict markers, so it is not among them.
-  assert.match(written, new RegExp(`hold only our version, with no conflict markers: d/1000, .*, d/1099\\. Their version of each is in ${theirs}`));
-  assert.equal(fs.readFileSync(path.join(dir, "d/1000"), "utf8"), "\0ours");
-  // As the message says.
-  await good("checkout", dir, { ref: theirs, filepaths: ["d/1000"], force: true, noUpdateHead: true });
-  assert.equal(fs.readFileSync(path.join(dir, "d/1000"), "utf8"), "\0theirs");
-  assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+  const said = (await run("merge", dir, { theirs: "other" })).text;
+  assert.match(said, /Nothing was changed\. .*this merge again with abortOnConflict: false/);
+  assert.match(said, new RegExp(`Not merged as text: d\\. Their version of each is in ${theirs}`));
+  // To put their file in place now would stage it, outside of any merge.
+  assert.doesNotMatch(said, /checkout \{/);
+  assert.match((await run("merge", dir, { theirs: "other", abortOnConflict: false })).text, /checkout \{[^}]*\}.*discards our changes/);
+});
+
+test("a_merge_of_a_branch_that_is_not_checked_out_says_to_check_it_out", async () => {
+  const dir = diverged({ d: binary("base") }, { d: binary("ours") }, { d: binary("theirs") });
+  git(dir, ["checkout", "-q", "base"]);
+  const said = (await run("merge", dir, { ours: "main", theirs: "other", abortOnConflict: false })).text;
+  assert.match(said, /check out main, then run .*abortOnConflict: false/);
+  assert.doesNotMatch(said, /checkout \{/);
 });
 
 test("a_cherry_pick_says_where_their_version_is", async () => {
-  const dir = diverged({ d: "\0base" }, { d: "\0ours" }, { d: "\0theirs" });
+  const dir = diverged({ d: binary("base") }, { d: binary("ours") }, { d: binary("theirs") });
   const oid = text(dir, "rev-parse", "other").trim();
+  assert.match((await run("cherryPick", dir, { oid })).text, /Nothing was changed\. .*this cherryPick again with abortOnConflict: false/);
   const written = (await run("cherryPick", dir, { oid, abortOnConflict: false })).text;
-  const [, at] = written.match(/conflict markers: d\. Their version of each is in ([0-9a-f]{40})/);
+  assert.match(written, /discards our changes.*also holds their changes that this cherryPick did not pick/);
+  const [, at] = written.match(/Their version of each is in ([0-9a-f]{40})/);
   await good("checkout", dir, { ref: at, filepaths: ["d"], force: true, noUpdateHead: true });
-  assert.equal(fs.readFileSync(path.join(dir, "d"), "utf8"), "\0theirs");
+  assert.equal(fs.readFileSync(path.join(dir, "d"), "utf8"), binary("theirs"));
   assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+});
+
+test("a_written_merge_names_every_file_without_markers", async () => {
+  // More of each than isomorphic-git's message lists: `a` has markers, `d/` cannot be merged, and `e/` we delete.
+  const e = to => Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`e/${1000 + i}`, to]));
+  const dir = diverged({ ...many("base", 101), ...e("base"), a: "a\n" }, { ...many("ours", 101), a: "1\n" }, { ...many("theirs", 101), ...e("theirs"), a: "2\n" });
+  const theirs = text(dir, "rev-parse", "other").trim();
+  const written = (await run("merge", dir, { theirs: "other", abortOnConflict: false })).text;
+  const named = written.slice(0, written.indexOf("Automatic merge failed"));
+  for (const name of ["d/1000", "d/1100", "e/1000", "e/1100"]) assert.match(named, new RegExp(`[ :]${name}[,.]`), name);
+  assert.doesNotMatch(named, /[ :]a[,.]/);
+  assert.equal(fs.readFileSync(path.join(dir, "d/1100"), "utf8"), binary("ours"));
+  // As the message says.
+  await good("checkout", dir, { ref: theirs, filepaths: ["d/1000"], force: true, noUpdateHead: true });
+  assert.equal(fs.readFileSync(path.join(dir, "d/1000"), "utf8"), binary("theirs"));
+  assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+});
+
+test("a_merge_with_more_files_than_it_can_name_writes_nothing", async () => {
+  // Names of 36 KB together, where one result holds 50 KB.
+  const long = i => `${"n".repeat(196)}${1000 + i}`;
+  const dir = diverged(many("base", 180, long), many("ours", 180, long), many("theirs", 180, long));
+  const before = [stages(dir), text(dir, "rev-parse", "main")];
+  const said = (await run("merge", dir, { theirs: "other", abortOnConflict: false })).text;
+  assert.match(said, /Nothing was changed\..*180 files would hold only one side's version.*cannot all be named/);
+  assert.deepEqual([stages(dir), text(dir, "rev-parse", "main")], before);
+  assert.equal(text(dir, "status", "--porcelain"), "");
+  // As the message says: with some of them theirs already, the rest can all be named.
+  git(dir, ["checkout", "other", "--", ...Array.from({ length: 60 }, (_, i) => long(i))]);
+  git(dir, [...who, "commit", "-qm", "theirs for some"]);
+  assert.match((await run("merge", dir, { theirs: "other", abortOnConflict: false })).text, new RegExp(long(179)));
 });
