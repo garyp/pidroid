@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T00:58:16Z
 type: bug
 priority: 1
-tags: [runtime-js, review]
+tags: [runtime-js, review, release-2-6]
 ---
 # git merge: say which files it did not text-merge, and stop refusing small files
 
@@ -20,3 +20,9 @@ Do: (1) name the files not text-merged, say they hold only our version and where
 
 A merge never leaves a file with only one side without saying so by name, and the 1,000-line case merges.
 
+
+## Notes
+
+**2026-12-31T01:05:09Z**
+
+2026-12-31, product manager: P1 for 2.6.0. It is new since 2.5.0 and can lose the other side's changes, so it holds the release.
