@@ -86,11 +86,9 @@ impl Records {
                 write_resolve_record(&mut bytes, &record)?;
                 Box::new(io::Cursor::new(bytes))
             }
-            Item::Document { name, path } => {
-                Self::with_file(&path, |header, length| {
-                    write_resolve_header(header, ResolveKind::Document, &name, length)
-                })?
-            }
+            Item::Document { name, path } => Self::with_file(&path, |header, length| {
+                write_resolve_header(header, ResolveKind::Document, &name, length)
+            })?,
             Item::Stored(package) => {
                 Self::with_file(&package.files.join("package.json"), |header, length| {
                     let integrity = package.integrity.sri();
