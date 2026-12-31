@@ -8,13 +8,16 @@ import { boundOutput } from "@earendil-works/chord/output";
 import { commitAll, git, repository } from "./packs.mjs";
 import { fresh, m, run } from "./git-harness.mjs";
 
+// Pi Durable's own figures, which the package does not export.
+const { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } = await import("../node_modules/@earendil-works/pi-durable/dist/truncate.js");
+
 const bytes = text => Buffer.byteLength(text);
 
 /** A call by the model, whose text is checked to reach it whole behind the frame. */
 async function asModel(op, dir, args) {
   const r = await run(op, dir, args, { caller: "model" });
   assert.ok(bytes(r.text) <= 48 << 10, `${bytes(r.text)} bytes`);
-  const bounded = boundOutput(m.UNTRUSTED_FRAME("git") + r.text, { maxBytes: 50 * 1024, maxLines: 2000, retain: "head" });
+  const bounded = boundOutput(m.UNTRUSTED_FRAME("git") + r.text, { maxBytes: DEFAULT_MAX_BYTES, maxLines: DEFAULT_MAX_LINES, retain: "head" });
   assert.equal(bounded.droppedBytes, 0);
   assert.ok(!r.text.includes("\ufffd"), "no character is cut in two");
   return r;

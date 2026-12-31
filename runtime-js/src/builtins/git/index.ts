@@ -61,9 +61,10 @@ const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
 /** The most a script gets as `result`, and the most result text a call that is not the model's returns. */
 const MAX_OUTPUT_BYTES = 256 * 1024;
 /**
- * The most bytes of a result or an error that the model reads, notes included. It protects the model's context. Pi
- * Durable also cuts what it passes on at 50 KB, back to the last newline: the result is one line behind the untrusted
- * frame's blank one, so over that the model reads none of it. The 2 KiB between are for that frame.
+ * The most bytes of a result or an error that the model reads, notes included. It protects the model's context, and
+ * stands under Pi Durable's cut of a tool's output (`DEFAULT_MAX_BYTES`, 50 KB, which it does not export), which goes
+ * back to the last newline: a result is one line behind the untrusted frame's blank one, so over that the model reads
+ * none of it. The 2 KiB between are for the frame, of under 200 bytes (`UNTRUSTED_FRAME`), with room to spare.
  */
 const MODEL_BYTES = 48 * 1024;
 /** How much of the end of an error too long for the model is kept, as the advice is often there. */
@@ -71,7 +72,8 @@ const ERROR_END_BYTES = 2 * 1024;
 /**
  * The most bytes of a list's entries in one page, as JSON, for the model and for a script: what `MODEL_BYTES` and
  * `MAX_OUTPUT_BYTES` leave after the notes, so that the text never cuts a page and its next one skips nothing. A note
- * names a path, of up to 4,096 bytes and twice that when escaped.
+ * names a path, of up to 4,096 bytes and twice that when escaped. So the model's figure is Pi Durable's 50 KB less the
+ * 2 KiB for the frame and 10 KiB for the note.
  */
 const MODEL_PAGE_BYTES = 38 << 10;
 const SCRIPT_PAGE_BYTES = 240 << 10;
