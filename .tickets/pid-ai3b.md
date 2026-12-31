@@ -1,6 +1,6 @@
 ---
 id: pid-ai3b
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-31T02:48:46Z
@@ -16,3 +16,9 @@ In a 4-core cloud container (2026-12-31) it took 105 to 110 s with the machine i
 
 It passes on a loaded 4-core machine, or is with the scale tests that pr-checks.sh leaves to the full suite.
 
+
+## Notes
+
+**2026-12-31T05:31:21Z**
+
+Duplicate of pid-gpnx, which holds this test; #490 gives it all CPUs under nextest. Closed without work here.
