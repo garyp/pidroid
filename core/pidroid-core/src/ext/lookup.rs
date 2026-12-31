@@ -12,8 +12,8 @@ use std::sync::Arc;
 use super::bundle::{shared_packages, BuildDeps};
 use super::proposal::{clean, running_versions};
 use super::snapshot::{Snapshot, MAX_FILES, MAX_TOTAL_BYTES};
-use crate::broker::{AbortWatch, Broker, CapabilityError, CardExtras, Request};
 use crate::broker::path::Verb;
+use crate::broker::{AbortWatch, Broker, CapabilityError, CardExtras, Request};
 use crate::egress::{Egress, PACKAGE_STORE_EXT};
 use crate::jsbuild::packages::{
     made_from, registry_facts, resolve_registry, resolve_stored, CheckedEntry, Declared, Facts,
@@ -38,8 +38,7 @@ pub(crate) struct Asked {
 }
 
 const STOPPED: &str = "Stopped.";
-const DENIED: &str =
-    "The user did not allow looking up packages on npm, so nothing was proposed.";
+const DENIED: &str = "The user did not allow looking up packages on npm, so nothing was proposed.";
 
 /// The words of the look-up's card. `asked`: each package's name and range.
 fn note(extension: &str, asked: &BTreeMap<&str, &str>) -> Vec<String> {

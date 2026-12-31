@@ -248,7 +248,13 @@ mod tests {
         let integrity = Integrity::of([0xa7; 64]);
         assert_eq!(Integrity::from_hex(&integrity.hex()), Some(integrity));
         assert_eq!(Integrity::parse(&integrity.sri()), Some(integrity));
-        for hex in ["", "a7", &"g".repeat(128), &"A7".repeat(64), &"é".repeat(64)] {
+        for hex in [
+            "",
+            "a7",
+            &"g".repeat(128),
+            &"A7".repeat(64),
+            &"é".repeat(64),
+        ] {
             assert_eq!(Integrity::from_hex(hex), None, "{hex}");
         }
     }

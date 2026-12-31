@@ -999,7 +999,10 @@ pub(crate) fn package_at(name: &str, version: &str, more: Value) -> Vec<u8> {
     let gz = GzEncoder::new(Vec::new(), Compression::fast());
     Tgz(tar::Builder::new(gz))
         .file("package/package.json", manifest.to_string().as_bytes())
-        .file("package/index.js", b"export const greeting = 'hi'; export default 1;")
+        .file(
+            "package/index.js",
+            b"export const greeting = 'hi'; export default 1;",
+        )
         .build()
 }
 
@@ -1041,7 +1044,10 @@ async fn the_stored_packages_give_a_lock_that_builds() {
     let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
     let places: Vec<&str> = lock.packages.iter().map(|p| p.place.as_str()).collect();
     assert_eq!(places, ["node_modules/dep", "node_modules/lib"]);
-    assert_eq!(lock.packages[1].entry.integrity, entry("lib", &lib).integrity);
+    assert_eq!(
+        lock.packages[1].entry.integrity,
+        entry("lib", &lib).integrity
+    );
 
     let extension = Extension {
         files: [(
@@ -1059,7 +1065,11 @@ async fn the_stored_packages_give_a_lock_that_builds() {
 async fn stored_packages_that_are_not_enough_give_no_lock() {
     let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
     let (fixture, _mock) = holding(&[("lib", &lib)]).await;
-    for dependencies in [json!({"other": "1"}), json!({"lib": "^1"}), json!({"lib": "^2"})] {
+    for dependencies in [
+        json!({"other": "1"}),
+        json!({"lib": "^1"}),
+        json!({"lib": "^2"}),
+    ] {
         let got = from_store(
             &fixture,
             &json!({"dependencies": dependencies}),
@@ -1105,7 +1115,10 @@ pub(crate) fn document(name: &str, versions: &[(&str, Value, &[u8])]) -> (String
     }
     let latest = versions.last().unwrap().0;
     let body = json!({"name": name, "dist-tags": {"latest": latest}, "versions": listed});
-    (format!("/{name}"), Served::Ok(body.to_string().into_bytes()))
+    (
+        format!("/{name}"),
+        Served::Ok(body.to_string().into_bytes()),
+    )
 }
 
 async fn from_registry(fixture: &Fixture, dependencies: Value) -> Result<String, ResolveError> {
@@ -1137,7 +1150,10 @@ fn deny_registry(broker: &Arc<Broker>) {
 async fn the_registry_is_asked_a_level_at_a_time() {
     let tgz = package("x", json!({}));
     let mock = MockRegistry::start(vec![
-        document("lib", &[("1.0.0", json!({"dependencies": {"@s/n": "^1"}}), &tgz)]),
+        document(
+            "lib",
+            &[("1.0.0", json!({"dependencies": {"@s/n": "^1"}}), &tgz)],
+        ),
         document("@s/n", &[("1.2.0", json!({}), &tgz)]),
     ])
     .await;
@@ -1248,7 +1264,10 @@ async fn a_size_and_a_date_are_asked_of_each_file() {
         }
     );
     let missing = registry_facts(&fixture.env, &[entry("gone", b"c")]).await;
-    assert!(matches!(missing, Err(ResolveError::Failed(_))), "{missing:?}");
+    assert!(
+        matches!(missing, Err(ResolveError::Failed(_))),
+        "{missing:?}"
+    );
     deny_registry(&fixture.env.broker);
     let blocked = registry_facts(&fixture.env, &entries).await;
     assert_eq!(blocked, Err(ResolveError::Blocked));

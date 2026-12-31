@@ -563,15 +563,24 @@ pub(crate) fn resolve(
         inner: input,
         seen: seen.clone(),
     });
-    let out = Watched::open(converter, Op::Resolve { memory }, input, stall, None, Some(stop))
-        .map_err(|e| gone(bundle_error(e)))?;
+    let out = Watched::open(
+        converter,
+        Op::Resolve { memory },
+        input,
+        stall,
+        None,
+        Some(stop),
+    )
+    .map_err(|e| gone(bundle_error(e)))?;
     let mut answer = Vec::new();
     let read = out
         .take(RESOLVE_MAX_OUTPUT as u64 + 2)
         .read_to_end(&mut answer);
     // A converter that was given a cut input says nothing about the packages.
     if let Some(e) = &seen.lock().unwrap_or_else(|e| e.into_inner()).failed {
-        return Err(failed(format!("the converter's input could not be read: {e}")));
+        return Err(failed(format!(
+            "the converter's input could not be read: {e}"
+        )));
     }
     read.map_err(|e| gone(read_error(e)))?;
     decode_resolved(answer).map_err(|e| match e {

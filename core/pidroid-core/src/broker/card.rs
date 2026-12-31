@@ -477,7 +477,12 @@ pub fn grant_sentence(g: &Grant) -> String {
         }
         // What the package look-up's card mints ([`is_package_look_up`]): it covers no page, and lets the look-up
         // run without asking (`ext::lookup`).
-        Root::Net if exact && g.verb == Verb::Read && g.args_pin.is_some() && is_registry_origin(path) => {
+        Root::Net
+            if exact
+                && g.verb == Verb::Read
+                && g.args_pin.is_some()
+                && is_registry_origin(path) =>
+        {
             "Look up packages on npm".into()
         }
         Root::Net => {

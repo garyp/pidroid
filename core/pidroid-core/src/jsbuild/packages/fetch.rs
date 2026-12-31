@@ -132,13 +132,18 @@ async fn document_within(
     disk: &DiskSpace,
     stall: Duration,
 ) -> Result<bool, Reason> {
-    let accept = ("accept".into(), "application/vnd.npm.install-v1+json".into());
+    let accept = (
+        "accept".into(),
+        "application/vnd.npm.install-v1+json".into(),
+    );
     let head = fetch
         .open_package(lease, &document_url(name), vec![accept])
         .await?;
     let _body = Body { fetch, id: head.id };
     match head.status {
-        200 => save(fetch, &head, to, disk, stall, |_| {}).await.map(|()| true),
+        200 => save(fetch, &head, to, disk, stall, |_| {})
+            .await
+            .map(|()| true),
         404 => Ok(false),
         status => Err(Reason::Status(status)),
     }

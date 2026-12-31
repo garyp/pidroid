@@ -155,11 +155,7 @@ fn round(
     stop: &AtomicBool,
 ) -> Result<Resolved, ResolveError> {
     let records = Records {
-        items: Box::new(
-            items
-                .into_iter()
-                .chain([Item::Record(ResolveRecord::End)]),
-        ),
+        items: Box::new(items.into_iter().chain([Item::Record(ResolveRecord::End)])),
         now: Box::new(io::empty()),
     };
     convert::resolve(converter, Box::new(records), QUIET, stop)
@@ -187,8 +183,7 @@ pub(super) fn get_job(env: &FetchEnv, urls: &[String]) -> Result<UserJob, Resolv
         .collect::<Result<Vec<_>, url::ParseError>>()
         .map_err(|e| failed(e.to_string()))?;
     // A job names a folder; nothing is written to this one.
-    let scope =
-        JobScope::new(&pages, "/workspace/.package-job", false).map_err(|e| failed(e.0))?;
+    let scope = JobScope::new(&pages, "/workspace/.package-job", false).map_err(|e| failed(e.0))?;
     env.broker
         .user_job(scope)
         .map_err(|e| failed(e.to_string()))
@@ -264,16 +259,16 @@ pub async fn resolve_registry(
     let mut documents = BTreeMap::new();
     loop {
         let mut items = asked(wanted);
-        items.extend(documents.iter().map(|(name, path): (&String, &Option<PathBuf>)| {
-            match path {
+        items.extend(documents.iter().map(
+            |(name, path): (&String, &Option<PathBuf>)| match path {
                 Some(path) => Item::File {
                     kind: ResolveKind::Document,
                     name: name.clone(),
                     path: path.clone(),
                 },
                 None => Item::Record(ResolveRecord::NotFound { name: name.clone() }),
-            }
-        }));
+            },
+        ));
         let (converter, stopped) = (env.converter.clone(), stop.flag());
         let answer = tokio::task::spawn_blocking(move || round(&*converter, items, &stopped))
             .await

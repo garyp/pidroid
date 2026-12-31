@@ -532,7 +532,11 @@ mod lock_cap_tests {
         fs::write(dir.path().join(LOCK_FILE), &large).unwrap();
         let read = read_with(dir.path(), &EXTENSION_WALK_RULES).unwrap();
         assert_eq!(read.files[LOCK_FILE], large);
-        fs::write(dir.path().join(LOCK_FILE), vec![b' '; MAX_TOTAL_BYTES as usize + 1]).unwrap();
+        fs::write(
+            dir.path().join(LOCK_FILE),
+            vec![b' '; MAX_TOTAL_BYTES as usize + 1],
+        )
+        .unwrap();
         assert!(read_with(dir.path(), &EXTENSION_WALK_RULES).is_err());
         fs::remove_file(dir.path().join(LOCK_FILE)).unwrap();
         fs::write(dir.path().join("a.json"), &large).unwrap();
