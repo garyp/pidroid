@@ -178,6 +178,9 @@ pub fn write_branch(
     let name = parts.pop().ok_or_else(refused)?;
     parts.insert(0, "heads");
     let mut at = fetched.join("refs");
+    if !repo::is_real_dir(&at) {
+        return Err(odd());
+    }
     for part in &parts {
         at.push(part);
         if !repo::ensure_real_dir(&at).map_err(failed(WRITE))? {
@@ -484,6 +487,16 @@ mod tests {
         git(&fetched, &["branch", "mine", "HEAD"]);
         assert!(write_branch(&fetched, &f.scratch(), &r, "mine").is_err());
         assert_eq!(git(&fetched, &["rev-parse", "mine"]), f.upstream_tip());
+    }
+
+    #[test]
+    fn a_symlinked_refs_directory_is_not_written_through() {
+        let (f, fetched, r) = rebased();
+        let outside = f.dir.path().join("outside");
+        std::fs::rename(fetched.join("refs"), &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, fetched.join("refs")).unwrap();
+        assert!(write_branch(&fetched, &f.scratch(), &r, "mine").is_err());
+        assert!(!outside.join("heads/mine").exists());
     }
 
     #[test]
