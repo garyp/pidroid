@@ -16,3 +16,9 @@ A server's tools are all kept, with no count cap. Each tools/list page is bounde
 
 A list of many maximum-size pages is refused with a message, and the app keeps running.
 
+
+## Notes
+
+**2026-12-31T00:58:16Z**
+
+pid-bqtr re-review (2026-12-31): #451 removed 2.5.0's 256-tools-per-server cap in the core before this bound exists. No release tag; 2.6.0 ships without a bound unless this is taken.
