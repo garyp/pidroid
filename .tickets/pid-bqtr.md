@@ -1,6 +1,6 @@
 ---
 id: pid-bqtr
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T00:52:29Z
@@ -16,3 +16,9 @@ Owner request (2026-12-31): large changes that take many hours sometimes end up 
 
 Each area has a verdict with places, and findings worth fixing are ticketed with a 2.6.0 or later call.
 
+
+## Notes
+
+**2026-12-31T00:58:16Z**
+
+Reviewed npm packages (#435, #466, resolver branch), git/files (#448, #471), review cards and diffs, waiting-on-you, history and limits, tooling, and smaller slow changes. Verdict: about right overall; one shortcut with consequences (pid-9wnb). Tickets: pid-9wnb pid-cpwh pid-cas3 pid-7n5i; notes on pid-wous, pid-w5oz, pid-g9js. Resolver finding sent to the npm thread.
