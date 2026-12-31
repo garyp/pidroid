@@ -2604,7 +2604,7 @@ void journeys() {
     await waitFor(tester, install, timeout: const Duration(seconds: 30));
     for (final text in [
       'trip-notes: Keep notes for a trip',
-      'Installing adds these skills. Their files are shown above.',
+      'Installing adds these skills. Their files are in the changes above.',
     ]) {
       await waitFor(
         tester,
@@ -6350,9 +6350,23 @@ describe("$name", () => {
     final committed = RegExp(r'[0-9a-f]{40}')
         .firstMatch(toolOutput('git'))
         ?.group(0);
-    await git('readBlob', {'oid': committed, 'filepath': 'runtime-js/$file'});
-    if (!toolOutput('git').contains('shared from this phone')) {
-      throw StateError('the commit does not hold the edit');
+    // The commit holds the edit: the work tree has it, and the file does not differ from the commit. The file is longer
+    // than a tool's output may be (pid-fe05), so it is not read back whole.
+    await callAllowing(tester, 'grep', {
+      'pattern': 'shared from this phone',
+      'path': '$repo/runtime-js/$file',
+    });
+    final found = toolOutput('grep');
+    await git('statusMatrix', {
+      'filepaths': ['runtime-js/$file'],
+    });
+    final changed = toolOutput('git');
+    if (committed == null ||
+        !found.contains('shared from this phone') ||
+        !changed.trimRight().endsWith('[]')) {
+      throw StateError(
+        'the commit does not hold the edit: $committed, $found, $changed',
+      );
     }
 
     final push = <String, Object?>{'url': url, 'ref': branch, 'remoteRef': ref};
