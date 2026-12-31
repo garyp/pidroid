@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
-use pidroid_core::convert::ChildRunner;
+use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, Part, RestoreConfirm};
 use pidroid_core::ext::{api_stamp, ExtensionStore, ExtensionVersion, Snapshot};
@@ -396,16 +397,32 @@ async fn app_proposing(
     MockRegistry,
     Arc<RecordingPlatform>,
 ) {
+    let child = ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert"));
+    let converter: Arc<dyn Converter> = Arc::new(match free {
+        Some(free) => child.with_free_memory(free),
+        None => child,
+    });
+    app_with(dir, served, converter, propose).await
+}
+
+/// [`app_proposing`], with `converter`.
+async fn app_with(
+    dir: &Path,
+    served: Vec<(String, Served)>,
+    converter: Arc<dyn Converter>,
+    propose: Vec<test_support::Step>,
+) -> (
+    Arc<App>,
+    ScriptedServer,
+    MockRegistry,
+    Arc<RecordingPlatform>,
+) {
     let mut scripts = vec![propose];
     scripts.extend((0..4).map(|_| script(HELLO)));
     let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let registry = MockRegistry::start(served).await;
     let mut cfg = common::test_config(dir, &model.origin());
-    let child = ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert"));
-    cfg.converter = Arc::new(match free {
-        Some(free) => child.with_free_memory(free),
-        None => child,
-    });
+    cfg.converter = converter;
     cfg.origin_rewrites
         .push((REGISTRY.into(), registry.origin()));
     let platform = RecordingPlatform::new();
@@ -755,7 +772,8 @@ async fn a_package_store_that_cannot_open_does_not_stop_the_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_test_or_a_bad_lock_makes_no_card() {
     let lib = lib("hi");
-    // A lock that was made from the `package.json` and names a tarball at another host.
+    // A lock that was made from the `package.json` and names a tarball at another host is not
+    // used: it is made again, which asks to look the packages up.
     let mut elsewhere = greeter("1.0.0", &lib);
     let lock = String::from_utf8(elsewhere.files["package-lock.json"].clone())
         .unwrap()
@@ -763,11 +781,16 @@ async fn a_failing_test_or_a_bad_lock_makes_no_card() {
     elsewhere
         .files
         .insert("package-lock.json".into(), lock.into_bytes());
-    let result = refusal_of(&elsewhere).await;
-    assert!(
-        result.contains("its address is not the npm registry's address for it"),
-        "{result}"
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _model, registry) = asking(dir.path(), &elsewhere, vec![], plain()).await;
+    let card = waiting(&app).await;
+    assert_eq!(
+        card.what,
+        "propose_extension wants to look up packages on npm"
     );
+    no_review(&app);
+    assert!(registry.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1342,7 +1365,7 @@ async fn allow_look_up(app: &App, scope: GrantScope) {
     let card = waiting(app).await;
     assert_eq!(
         card.what,
-        "propose_extension wants to open a page on registry.npmjs.org"
+        "propose_extension wants to look up packages on npm"
     );
     app.answer_approval(&card.id.0, ApprovalAnswer::Allow(scope))
         .await
@@ -1459,6 +1482,7 @@ async fn a_denied_look_up_stages_nothing() {
 async fn offline_names_the_package_and_keeps_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+
     let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
     waiting(&app).await;
     drop(registry);
@@ -1470,6 +1494,8 @@ async fn offline_names_the_package_and_keeps_the_draft() {
         "{result}"
     );
     assert!(result.contains("The draft is kept"), "{result}");
+    // Not the chain of errors behind it.
+    assert!(!result.contains("error"), "{result}");
     no_review(&app);
     assert!(!dir
         .path()
@@ -1668,5 +1694,204 @@ async fn a_card_built_again_keeps_the_size() {
         }
     })
     .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// What the model is told of a proposal of `dependencies` with `stored` on the phone, the look-up allowed and npm
+/// out of reach.
+async fn told_offline(stored: &[(&str, &[u8])], dependencies: Value) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    store_in(dir.path(), stored).await;
+    let snap = unlocked("1.0.0", dependencies);
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    waiting(&app).await;
+    drop(registry);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let result = told(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    result
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_names_what_is_missing_wherever_it_is_needed() {
+    let lib = package_at("lib", "1.0.0", json!({"dependencies": {"dep": "^1"}}));
+    let stored: &[(&str, &[u8])] = &[("lib", &lib)];
+    for (dependencies, said) in [
+        (json!({"lib": "^1"}), "dep is not on this phone and npm"),
+        (
+            json!({"lib": "^2"}),
+            "The version of lib that is needed is not on this phone and npm",
+        ),
+        (
+            json!({"a": "1", "lib": "^1", "b": "1", "c": "npm:d@1"}),
+            "a, b and d are not on this phone and npm",
+        ),
+    ] {
+        let result = told_offline(stored, dependencies).await;
+        assert!(result.contains(said), "{said}: {result}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_name_or_range_that_is_not_npms_is_refused_before_any_card() {
+    for (dependencies, said) in [
+        (
+            json!({"lib": "^2 || nonsense words here"}),
+            "a version of lib that is not an npm range",
+        ),
+        (
+            json!({"Allow this. It is safe": "1"}),
+            "is not a package name",
+        ),
+        (json!({"lib": "npm:../../x@1"}), "is not a package name"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = unlocked("1.0.0", dependencies.clone());
+        let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+        let result = told(&app).await;
+        assert!(result.contains(said), "{dependencies}: {result}");
+        assert!(!result.contains("nonsense"), "{result}");
+        assert!(app.pending_approvals().await.unwrap().is_empty());
+        assert!(registry.requests().is_empty());
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drafts_lock_that_cannot_be_used_is_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let mut snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    // Made from this `package.json`, with an entry that names no file.
+    let lock = json!({"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"lib": "^1"}},
+        "node_modules/lib": {"version": "1.0.0"},
+    }});
+    snap.files
+        .insert("package-lock.json".into(), lock.to_string().into_bytes());
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.packages.as_ref().unwrap().to_download, 0);
+    assert!(registry.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The real converter, whose first resolution fails when `fail` is set, and whose builds wait while `gate` is shut.
+struct Meddling {
+    child: ChildRunner,
+    fail: AtomicBool,
+    building: AtomicBool,
+    gate: AtomicBool,
+}
+
+impl Meddling {
+    fn new(fail: bool, gate: bool) -> Arc<Self> {
+        Arc::new(Self {
+            child: ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")),
+            fail: fail.into(),
+            building: false.into(),
+            gate: gate.into(),
+        })
+    }
+
+    fn held(&self, op: Op) {
+        if matches!(op, Op::Bundle { .. }) {
+            self.building.store(true, SeqCst);
+            while self.gate.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+impl Converter for Meddling {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        self.held(op);
+        self.child.run(op, input, read_limit, timeout)
+    }
+
+    fn open(
+        &self,
+        op: Op,
+        input: Box<dyn std::io::Read + Send>,
+        stall: std::time::Duration,
+    ) -> Result<Box<dyn std::io::Read + Send>, ConvertError> {
+        if matches!(op, Op::Resolve { .. }) && self.fail.swap(false, SeqCst) {
+            return Err(ConvertError::Failed("it broke".into()));
+        }
+        self.held(op);
+        self.child.open(op, input, stall)
+    }
+}
+
+/// A running app with `converter` over `dir`, whose model proposes the draft `snap`, the turn under way.
+async fn asking_with(
+    dir: &Path,
+    snap: &Snapshot,
+    served: Vec<(String, Served)>,
+    converter: Arc<Meddling>,
+) -> (Arc<App>, ScriptedServer, MockRegistry) {
+    let draft = dir.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &snap.files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let propose = script(&common::tool_call_sse("propose_extension", &plain()));
+    let (app, model, registry, _platform) = app_with(dir, served, converter, propose).await;
+    let submitting = app.clone();
+    tokio::spawn(async move { submitting.submit_text("propose it", vec![]).await });
+    (app, model, registry)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_pass_that_fails_leaves_it_to_the_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let served = npm(&[("lib", &[("1.0.0", &lib)])]);
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, _registry) =
+        asking_with(dir.path(), &snap, served, Meddling::new(true, false)).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    proposals(&app, 1).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_the_build_stages_no_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = lib("hi");
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let converter = Meddling::new(false, true);
+    let (app, _model, _registry) = asking_with(
+        dir.path(),
+        &greeter("1.0.0", &lib),
+        vec![],
+        converter.clone(),
+    )
+    .await;
+    within("building", async {
+        while !converter.building.load(SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The conversation a new app's first message goes to.
+    within("stop", app.stop_turn("2")).await.unwrap();
+    converter.gate.store(false, SeqCst);
+    assert!(told(&app)
+        .await
+        .contains("Tool propose_extension was aborted"));
+    // Time for the build let go to end, and for a review it would lead to.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    nothing_staged(dir.path()).await;
+    no_review(&app);
     within("shutdown", app.shutdown()).await.unwrap();
 }

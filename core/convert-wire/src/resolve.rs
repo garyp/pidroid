@@ -42,8 +42,11 @@ pub enum ResolveRecord {
     Document { name: String, body: Vec<u8> },
     /// The registry has no package of this name.
     NotFound { name: String },
-    /// A package on the phone: its integrity (`sha512-…`) and its `package.json`.
+    /// A package on the phone: what it was stored as, its integrity (`sha512-…`) and its
+    /// `package.json`, whose own `name` and `version` are not read.
     Stored {
+        name: String,
+        version: String,
         integrity: String,
         package_json: Vec<u8>,
     },
@@ -61,6 +64,8 @@ pub enum Resolved {
     Lock(String),
     /// The names whose documents are needed.
     Missing(Vec<String>),
+    /// Why `package` cannot be had: there is none of the name, or no version that is asked for.
+    Unmet { package: String, why: String },
     /// Why the packages cannot be used.
     Refused(String),
 }
@@ -85,6 +90,24 @@ pub fn write_resolve_header(
     w.write_all(&len.to_le_bytes())
 }
 
+/// Writes a [`ResolveRecord::Stored`] up to its `package.json`: the caller writes the `len` bytes
+/// of it next. `version` holds no line break, as no version does.
+pub fn write_stored_header(
+    w: &mut impl Write,
+    name: &str,
+    version: &str,
+    integrity: &str,
+    len: u64,
+) -> io::Result<()> {
+    if name.contains('\n') || version.contains('\n') {
+        return Err(invalid("a line break in a package's name or version"));
+    }
+    let of = format!("{name}\n{version}\n");
+    let len = len.saturating_add(of.len() as u64);
+    write_resolve_header(w, ResolveKind::Stored, integrity, len)?;
+    w.write_all(of.as_bytes())
+}
+
 /// Writes `r` whole.
 pub fn write_resolve_record(w: &mut impl Write, r: &ResolveRecord) -> io::Result<()> {
     use ResolveKind as Kind;
@@ -96,9 +119,14 @@ pub fn write_resolve_record(w: &mut impl Write, r: &ResolveRecord) -> io::Result
         R::Document { name, body } => (Kind::Document, name, body),
         R::NotFound { name } => (Kind::NotFound, name, &[]),
         R::Stored {
+            name,
+            version,
             integrity,
             package_json,
-        } => (Kind::Stored, integrity, package_json),
+        } => {
+            write_stored_header(w, name, version, integrity, package_json.len() as u64)?;
+            return w.write_all(package_json);
+        }
         R::Held { integrity } => (Kind::Held, integrity, &[]),
         R::End => (Kind::End, "", &[]),
     };
@@ -135,10 +163,25 @@ pub fn read_resolve_record(r: &mut impl Read) -> io::Result<ResolveRecord> {
         3 => ResolveRecord::Previous(body),
         4 => ResolveRecord::Document { name, body },
         5 => ResolveRecord::NotFound { name },
-        6 => ResolveRecord::Stored {
-            integrity: name,
-            package_json: body,
-        },
+        6 => {
+            let mut parts = body.splitn(3, |b| *b == b'\n');
+            let mut text = || {
+                let part = parts.next().and_then(|p| std::str::from_utf8(p).ok());
+                part.map(str::to_owned)
+                    .ok_or_else(|| invalid("a stored package is not said"))
+            };
+            let (stored_name, version) = (text()?, text()?);
+            let package_json = parts
+                .next()
+                .ok_or_else(|| invalid("a stored package is not said"))?
+                .to_vec();
+            ResolveRecord::Stored {
+                name: stored_name,
+                version,
+                integrity: name,
+                package_json,
+            }
+        }
         7 => ResolveRecord::End,
         8 => ResolveRecord::Held { integrity: name },
         _ => return Err(invalid("an unknown record")),
@@ -188,8 +231,10 @@ mod tests {
                 name: "gone".into(),
             },
             ResolveRecord::Stored {
+                name: "@s/n".into(),
+                version: "1.0.0".into(),
                 integrity: "sha512-abc".into(),
-                package_json: Vec::new(),
+                package_json: b"{\n}".to_vec(),
             },
             ResolveRecord::Held {
                 integrity: "sha512-def".into(),
@@ -260,6 +305,10 @@ mod tests {
             Resolved::Lock("{}".into()),
             Resolved::Missing(vec!["yaml".into()]),
             Resolved::Refused("why".into()),
+            Resolved::Unmet {
+                package: "a".into(),
+                why: "why".into(),
+            },
         ] {
             let wire = encode_resolved(&answer);
             assert_eq!(wire.last(), Some(&COMPLETE));

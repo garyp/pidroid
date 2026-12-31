@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
-use deno_npm::registry::NpmPackageInfo;
+use deno_npm::registry::{NpmPackageInfo, NpmRegistryPackageInfoLoadError};
 use deno_npm::resolution::{
-    AddPkgReqsOptions, NpmOverrides, NpmResolutionSnapshot, NpmVersionResolver,
-    ValidSerializedNpmResolutionSnapshot,
+    AddPkgReqsOptions, NpmOverrides, NpmPackageVersionResolutionError, NpmResolutionError,
+    NpmResolutionSnapshot, NpmVersionResolver, ValidSerializedNpmResolutionSnapshot,
 };
 use deno_semver::package::{PackageName, PackageNv, PackageReq};
 use deno_semver::VersionReq;
@@ -61,9 +61,11 @@ pub fn resolve(mut input: impl Read, out: &mut impl Write) -> io::Result<()> {
             }
             ResolveRecord::NotFound { name } => registry.not_found(name),
             ResolveRecord::Stored {
+                name,
+                version,
                 integrity,
                 package_json,
-            } => registry.stored(&integrity, &package_json),
+            } => registry.stored(&name, &version, &integrity, &package_json),
             ResolveRecord::Held { integrity } => registry.held(integrity),
             ResolveRecord::End => break,
         }
@@ -90,15 +92,25 @@ struct Wanted {
     optional: bool,
 }
 
-/// The package and range a dependency `alias: spec` asks for.
-fn requirement(alias: &str, spec: &str) -> Result<PackageReq, String> {
-    let (name, range) = match spec.strip_prefix("npm:") {
+/// The name and range `alias: spec` names.
+fn split<'a>(alias: &'a str, spec: &'a str) -> (&'a str, &'a str) {
+    match spec.strip_prefix("npm:") {
         Some(rest) => match rest.char_indices().skip(1).find(|(_, c)| *c == '@') {
             Some((at, _)) => (&rest[..at], &rest[at + 1..]),
             None => (rest, "*"),
         },
         None => (alias, spec),
-    };
+    }
+}
+
+/// The package a dependency `alias: spec` asks for.
+fn target<'a>(alias: &'a str, spec: &'a str) -> &'a str {
+    split(alias, spec).0
+}
+
+/// The package and range a dependency `alias: spec` asks for.
+fn requirement(alias: &str, spec: &str) -> Result<PackageReq, String> {
+    let (name, range) = split(alias, spec);
     let version_req = VersionReq::parse_from_npm(range).map_err(|_| {
         format!(
             "{} asks for a version that is not an npm range: {}",
@@ -133,6 +145,12 @@ fn wanted(root: &Map<String, Value>) -> Result<Vec<Wanted>, String> {
                 format!("`package.json`'s `{field}` has a range that is not text.")
             })?;
             if seen.insert(alias.clone()) {
+                let optional = optional
+                    || root
+                        .get("peerDependenciesMeta")
+                        .filter(|_| field == "peerDependencies")
+                        .and_then(|meta| meta.get(alias)?.get("optional")?.as_bool())
+                        == Some(true);
                 out.push(Wanted {
                     alias: alias.clone(),
                     req: requirement(alias, spec)?,
@@ -163,14 +181,19 @@ fn answer(
         .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .ok_or("`package.json` is not a JSON object.")?;
     let wanted = wanted(&root)?;
-    let mut reqs: Vec<PackageReq> = wanted.iter().map(|w| w.req.clone()).collect();
+    let mut reqs: Vec<PackageReq> = wanted
+        .iter()
+        .filter(|w| !(w.optional && registry.is_not_found(&w.req.name)))
+        .map(|w| w.req.clone())
+        .collect();
     for (name, version) in shared {
         registry.shared(name, version)?;
         reqs.push(requirement(name, version)?);
     }
     reqs.sort();
     reqs.dedup();
-    let start = previous.and_then(|lock| lock::start(lock, &wanted, shared));
+    let start = previous
+        .and_then(|lock| lock::start(lock, &wanted, shared, &|name| registry.is_not_found(name)));
     let locked: Vec<&PackageNv> = start
         .iter()
         .flat_map(|start| &start.snapshot.as_serialized().packages)
@@ -218,10 +241,31 @@ fn answer(
         below(&registry, &version_resolver, &reqs, &mut missing);
         return Ok(Resolved::Missing(missing.into_iter().collect()));
     }
-    let snapshot = result.map_err(|e| match registry.first_not_found() {
-        Some(name) => format!("{} is not on npm.", shown(&name)),
-        None => shown(&e.to_string()),
-    })?;
+    let snapshot = match result {
+        Ok(snapshot) => snapshot,
+        Err(NpmResolutionError::Registry(NpmRegistryPackageInfoLoadError::PackageNotExists {
+            package_name,
+        })) => {
+            return Ok(Resolved::Unmet {
+                why: format!("{} is not on npm.", shown(&package_name)),
+                package: package_name,
+            })
+        }
+        Err(NpmResolutionError::Resolution(
+            e @ NpmPackageVersionResolutionError::VersionReqNotMatched { .. },
+        )) => {
+            let why = shown(&e.to_string());
+            let NpmPackageVersionResolutionError::VersionReqNotMatched { package_name, .. } = e
+            else {
+                return Err(why);
+            };
+            return Ok(Resolved::Unmet {
+                package: package_name.to_string(),
+                why,
+            });
+        }
+        Err(e) => return Err(shown(&e.to_string())),
+    };
     for package in snapshot.all_packages_for_every_system() {
         let nv = &package.id.nv;
         if registry.bundles(&nv.name, &nv.version.to_string()) {

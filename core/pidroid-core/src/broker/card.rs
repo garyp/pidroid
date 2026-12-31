@@ -220,6 +220,10 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
 /// line, and its path is on no card.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
+    // The look-up's grant opens no page.
+    if is_package_look_up(req) {
+        return ("look up packages on npm".into(), None);
+    }
     if req.path().root() == Root::Schedules {
         let what = if req.target() == req.path() {
             "schedule a reminder for later in this conversation"

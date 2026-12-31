@@ -629,19 +629,19 @@ impl Broker {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: Some(reason),
-                        });
+                        })
                     }
                     Planned::NoneAllowed(_) => {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: Some(DenyReason::Default),
-                        });
+                        })
                     }
                     Planned::New { .. } if picker.is_none() && items_request(req).is_some() => {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
                             denied: None,
-                        });
+                        })
                     }
                     plan => plans.push((req, plan, picker)),
                 }
@@ -817,7 +817,7 @@ impl Broker {
             (Mode::Allow, _) if !local => return Ok(Planned::Runs),
             (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
             (Mode::Deny, Some(g)) if g.is_lease() => {
-                return Ok(Planned::Denied(DenyReason::Answer));
+                return Ok(Planned::Denied(DenyReason::Answer))
             }
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
             _ => {}
@@ -1151,7 +1151,7 @@ impl Broker {
                         return Ok(Err(BrokerError::InvalidGrant(format!(
                             "approval {} cannot be allowed for its site and subdomains",
                             id.0
-                        ))));
+                        ))))
                     }
                 }
             } else if site {
@@ -1167,7 +1167,7 @@ impl Broker {
                         return Ok(Err(BrokerError::InvalidGrant(format!(
                             "approval {}: {why}",
                             id.0
-                        ))));
+                        ))))
                     }
                 }
             };
@@ -1898,7 +1898,7 @@ impl Broker {
                     return Ok(json!({
                         "verdict": "invalid",
                         "detail": "agent text contains control or format characters",
-                    }));
+                    }))
                 }
             }
         }
@@ -1918,7 +1918,7 @@ impl Broker {
                     return Ok(json!({
                         "verdict": "invalid",
                         "detail": format!("invalid capability request: {detail}"),
-                    }));
+                    }))
                 }
             }
         }
@@ -2039,7 +2039,7 @@ impl Broker {
                     }
                 }
                 Planned::NoneAllowed(items) => {
-                    return Ok(Err(crate::device::DeviceError::NoneAllowed { items }));
+                    return Ok(Err(crate::device::DeviceError::NoneAllowed { items }))
                 }
                 _ => out.push(GatePick::None),
             }
@@ -2171,7 +2171,7 @@ mod tests {
             let card = b.pending().unwrap().remove(0);
             assert_eq!(
                 card.what,
-                "propose_extension wants to open a page on registry.npmjs.org"
+                "propose_extension wants to look up packages on npm"
             );
             assert!(
                 !card.site_allowed && card.domain.is_none(),

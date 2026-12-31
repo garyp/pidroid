@@ -70,8 +70,8 @@ pub struct Grant {
     pub path: ResourcePath,
     pub matching: Match,
     /// The [`Request::args_text`] of the only requests the grant covers: on a Once lease, its
-    /// card's (B1); on a lasting grant of the package look-up, that of a request with none, so
-    /// that it covers no page.
+    /// card's (B1); on a lasting grant of the package look-up, the look-up's own (its `heldBy`),
+    /// so that it covers no page.
     pub args_pin: Option<String>,
     pub mode: Mode,
     pub scope: GrantScope,

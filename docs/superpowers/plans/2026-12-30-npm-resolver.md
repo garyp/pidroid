@@ -126,7 +126,7 @@ headers; `Op::Bundle` carries a tar with caps and returns built files, so resolv
 **Files:** modify `pidroid-core/src/broker/card.rs` (`grant_line`, the `Root::Net` arm); tests in `tests/approvals.rs`.
 
 - [ ] **Step 1: failing tests**
-  - `an_allowed_look_up_covers_no_package`: file `Request::net_origin(Verb::Read, "https://registry.npmjs.org")` on a
+  - `an_allowed_look_up_covers_no_package`: file `Request::package_look_up()` on a
     live call; for each of `Once`, `Conversation`, `Always`, `Allow`; then `Request::net("GET", ".../yaml")` and a
     tarball address are not allowed under that call or a later one, and the look-up's request is (by the lasting
     scopes, in a later call).
@@ -417,8 +417,8 @@ Order in `look_up`:
 2. The draft's lock is used when `!latest && made_from`. Else `resolve_stored` with the draft's lock as `previous`
    (both skipped for `latest`), else step 3.
 3. Network is needed when there is no lock yet or an entry is not stored. Then `broker.ask_watching` for
-   `Request::net_origin(Verb::Read, REGISTRY)`, ext `package-store`, note below, once; the card's line is
-   "propose_extension wants to open a page on registry.npmjs.org". Then `resolve_registry` if there is no lock, then
+   `Request::package_look_up()`, ext `package-store`, note below, once; the card's line is
+   "propose_extension wants to look up packages on npm". Then `resolve_registry` if there is no lock, then
    `registry_facts` for the unstored entries, each under its own user jobs, so a long look-up raises no second card.
    All of it in one `select!` with the call's abort (`broker.watch_abort`, registered again after the ask); an abort
    drops the work.
