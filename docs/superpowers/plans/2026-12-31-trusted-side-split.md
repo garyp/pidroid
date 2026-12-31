@@ -18,9 +18,9 @@ Read at 4f54459a. Nothing was run. Paths without a root are under `core/pidroid-
 
 1. **Two new crates.** `core/trusted-iface` (`pidroid-trusted-iface`: messages, normalized paths and their matching; depends on serde and serde_json only) and `core/trusted` (`pidroid-trusted`: the trusted side; depends on the first, serde, serde_json and sha2, for card ids). `pidroid-core` depends on both and calls the second through one trait. Neither depends on `pidroid-core`; `tests/crate_rules.rs` proves it.
 2. **Reads and writes are SQL statements with parameters**, not a typed function per query. The trusted side is trusted, so a list of allowed queries would defend against nothing (design section 5), and with statements a later change to the trusted code needs no kernel change. An SQLite authorizer, in every build, keeps the kernel's schema and transaction out of reach of a mistake: a read may select, read and call functions; a write may also insert, update and delete rows, but not in SQLite's own `sqlite_*` tables. Everything else is refused (`COMMIT`, `SAVEPOINT`, `ATTACH`, `PRAGMA`, `CREATE`, `DROP`, …). A read must also be read-only by SQLite's own check, because `VACUUM` never reaches an authorizer; as a write it fails inside the commit's transaction. Nearest existing mechanism: the `sql_*` host functions (`storage/mod.rs`); not reused, because they serve the untrusted side's own databases and refuse `policy.db` by design.
-3. **`asks`, `audit` and `notices` stay the kernel's.** A reply names what to add ("file this card", "add this notice") and the kernel does it in the commit with its existing code. `asks` serves dialogs and reviews too, so one owner is simpler than an owner for each kind.
+3. **`asks`, `audit` and `notices` stay the kernel's.** A reply names what to add ("file this card", "add this notice") and the kernel does it with its existing code: cards and notices in the commit, audit rows right after it, where one that fails is logged, as today. An audit row can be tied to a once-a-day notice, and is then written only if the notice was added. `asks` serves dialogs and reviews too, so one owner is simpler than an owner for each kind.
 4. **The revision is raised by SQLite's update hook** on `grants` and `approvals`, so no write can forget it. The hook misses a `DELETE` without `WHERE` (SQLite's truncate optimization), so the authorizer answers "ignore" to a delete on these two tables, which SQLite documents as turning that optimization off. The hook's other gaps do not matter here: a replace still reports the row it writes, and both tables have rowids. The facts counter is raised by the setters listed in Task 2.
-5. **A reply is asked again at most 15 times (16 tries), then refused as "not available".** In each round of overlapping replies at least one commits, so a try is lost only to another write. Sixteen covers 16 calls that file cards at once. It protects time, and a test runs that case. The lists Android gave for a picker are kept for the later tries of the same event.
+5. **An event that lost three tries runs alone.** Every commit of a reply takes a lock shared; from its fourth try an event holds that lock alone from reading the counters to its commit, so no other reply can overtake it. Up to 100 cards may wait at once (`MAX_PENDING`), so a fixed number of overlapping tries would refuse calls that get a card today. A list Android gave for a picker is kept for the later tries, and is never fetched alone: an event that needs one it does not have gives the lock back, fetches it and tries again. So a slow picker holds nobody. The kernel's own writes (a call's end, a rebind) never wait for the lock and can still cost a try; after 16 tries in all the answer is "not available", which protects time. No event happens inside another in this plan. Task 6 and pid-grnp, which may bring that, must first say how an inner event passes the lock.
 6. **Events block their caller.** They are called from the blocking pool, never with a kernel lock held. Task 4 moves the few calls egress makes directly on an async thread.
 7. **Main has one decider at a time.** The JavaScript is written and checked against the recordings without being used, then one pull request switches to it and deletes the Rust. There is no fallback from one to the other: two live copies of an approval rule would drift.
 
@@ -29,7 +29,7 @@ Read at 4f54459a. Nothing was run. Paths without a root are under `core/pidroid-
 | Question | Taken | Not taken, and what it would give |
 |---|---|---|
 | How rows are read and written | Statements (decision 2) | A typed function per query: checked by the compiler, but about 20 kernel functions now and a new one for each new rule. Rows sent with each event: no calls back, but the kernel would have to know what each decision reads |
-| How overlapping decisions are kept right | A revision and asking again, as the design says, up to 16 tries | Two or three tries, then the event alone with the others held back: never refuses under load, but one slow picker holds every approval, and it locks up once an event can happen inside another |
+| How overlapping decisions are kept right | A revision and asking again, as the design says; alone after three lost tries (decision 5) | Asking again only, up to a fixed number: no lock, but it refuses calls once more of them overlap than the number, and with 100 the work grows with the square. One lock around every event: simpler, but a slow event holds every approval from the first try |
 | How JavaScript arrives | Written unused, then one switch (decision 7) | A switch per event kind: smaller steps, but design section 6 keeps a request, its answer and its end together. A build flag with both: two deciders to keep equal |
 
 **Where I think the design asks for more than is needed**
@@ -115,15 +115,14 @@ The owner is who writes; both may read. "Trusted" columns are written only by st
 | `Decide {asked, call?, quiet, hop?}` | `check`, `allows` (quiet); `authorize`; `covered_by` (`hop.used`: the grant already used, even if expired) (`broker/mod.rs`) | grants, approvals | allow with its grant, ask, or deny with a reason. Not quiet: an audit row and an Inbox notice for a refusal | refused, "not available" |
 | `Items {asked, call?, listed}` | `items_pass`, `items_now`, `covered_items`, `picked_items` | grants, approvals, `Choices` | the items to run on, a picker card to file, or refused | the same |
 | `Ask {asked, call, pin?, may_file, answered?, note, says}` | `ask_pass`, `file_approval`, the lease that `wait_answer` opens (`answered`), `denied_now` | grants, approvals, `Choices` | allow, wait on a card (filed or found), refused, too many cards | the same |
-| `Gate {call, asked[], says}` | `gate_with`, `gate_pickers` | the same | run (opens the call's leases; stand-ins to remember), wait, deny, required. Several cards: all or none | the same |
-| `HopPin {call, asked}` | `stored_hop_pin` | approvals | the stored address, as text the kernel wrote and parses | the same |
+| `Gate {call, asked[], owner_gone, says}` | `gate_with`, `gate_pickers`, and `check_json`'s rule for what `request_grant` may ask for | the same | run (opens the call's leases; stand-ins to remember), wait, deny, required, invalid with its text (`request_grant`, before any list is fetched). Several cards: all or none | the same |
 | `Answer {id, answer, picked?}` | `answer_card` | approvals, `Parse` | the answer and its grants, or why not | the card stays; the screen says it did not work |
 | `Cards {}` | `pending`, `approval_view`, `approval_whole_text` | approvals, `Parse` | the cards, with their text | the screen keeps its list and asks again |
 | `Grants {}`, `SetGrant`, `Revoke {id, thread or extension}` | `GrantAdmin` (`broker/grants.rs`) | grants | the list, or the change | the screen is told it failed; deleting an extension stops |
 | `GrantFromNotice {notice, scope}` | `grant_from_notice` | notices, grants, `Parse` | a grant and the notice dismissed, or why not | the screen is told it failed |
 | `SpendingReached {metric, percent, cap, day}`, `SetLimits` | `warn`, `cap_reached`, `set_limits` (`gateway.rs`) | none | notice and audit row; the settings row | the notice is lost and logged; the limit is unchanged. Limits that cannot be read are the defaults, as today |
 
-**The kernel's own, no event:** ending a call (`cancel_task`); the input a call is bound to (`bind_input`); aborts, their order and waiting; a wait abandoned with "others wait" and "closing" (`abandon`); lease tokens; an extension run's route; undelivered answers; the removal of an extension's cards, which stays the kernel's sequence of `Cards`, `Answer` and `Revoke` (`agent.rs`, `forget_permissions`).
+**The kernel's own, no event:** ending a call (`cancel_task`); the input a call is bound to (`bind_input`) and whether a reply still belongs to it; the address a redirect was pinned to (`stored_hop_pin`: a lookup of what the kernel wrote); aborts, their order and waiting; a wait abandoned with "others wait" and "closing" (`abandon`); lease tokens; an extension run's route; undelivered answers; the removal of an extension's cards, which stays the kernel's sequence of `Cards`, `Answer` and `Revoke` (`agent.rs`, `forget_permissions`).
 
 **With Task 6:** a review ready, answered, applied or failed, and the reviews left half way at a start (`review/mod.rs`, `resume`).
 
@@ -146,7 +145,7 @@ The owner is who writes; both may read. "Trusted" columns are written only by st
 
 ## Review Focus
 
-- Sixteen tool calls that each need a card arrive together: every one gets its card (Task 4).
+- A hundred tool calls that each need a card arrive together: every one gets its card (Task 4).
 - The user removes a lasting permission, or deletes the extension, while a decision that rests on it is on its way: it is not used (Task 4).
 - A card waiting when the app updates from 2.6.0: it shows the same and its answer takes effect once (Task 5).
 - A number above 2^53, an emoji before the host, or a name that reads right to left: the card shows what is sent, with the bold part in the right place (Tasks 3 and 8).
@@ -172,7 +171,7 @@ pub struct Event { pub now_ms: u64, pub local_day: String, pub utc_offset_secs: 
 pub struct Statement { pub sql: String, pub params: Vec<serde_json::Value> }
 pub enum Service { Query(Statement) }                       // Parse: Task 3; Choices: Task 4
 pub enum Served { Rows(Vec<Vec<serde_json::Value>>), Failed(String) }
-pub struct Reply { pub verdict: Verdict, pub writes: Vec<Statement>, pub audit: Vec<Audit>, pub notices: Vec<NoticeChange> }
+pub struct Reply { pub verdict: Verdict, pub writes: Vec<Statement>, pub audit: Vec<Audit>, pub notices: Vec<NoticeChange> }  // NoticeChange::AddOnceADay holds an Option<Audit>, written only if the notice was added
 pub struct Audit { pub ext: Option<String>, pub kind: String, pub detail: serde_json::Value }
 pub trait Kernel { fn serve(&self, call: Service) -> Served; }
 pub trait Trusted: Send + Sync { fn handle(&self, event: Event, kernel: &dyn Kernel) -> Result<Reply, Unavailable>; }
@@ -183,15 +182,16 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 ```
 
 - [ ] Write failing tests in `trusted/mod.rs`, with a scripted `Trusted`:
-  - `a_reply_commits_its_writes_notices_and_audit`
+  - `a_reply_commits_its_writes_and_notices_then_its_audit`
+  - `the_same_notice_twice_in_a_day_leaves_one_audit_row`
   - `a_failed_write_commits_nothing` (second statement invalid: no row, no notice, no audit row, `Unavailable`)
   - `a_read_may_only_read`: refused are an insert, `COMMIT`, `SAVEPOINT a`, `ATTACH`, `PRAGMA user_version`, `VACUUM`; a recursive `SELECT` and one over `json_each` run
   - `a_write_may_only_change_rows`: refused, with nothing committed, are `COMMIT`, `CREATE TABLE`, `DROP TABLE settings`, `ALTER TABLE`, `PRAGMA user_version = 1`, `ATTACH`, `VACUUM`; an upsert and an insert with `RETURNING` run
   - `the_kernel_is_not_limited_after_a_trusted_statement` (one that fails included)
   - `messages_survive_encoding` (each variant, with `9007199254740993` inside a text field)
 - [ ] Add `trusted_crates_never_depend_on_core` to `crate_rules.rs`, sharing the walk of `runtime_crate_never_depends_on_core`.
-- [ ] Implement the crates and the seam. The commit runs in one `PolicyStore::with_tx`; audit rows are written after it, and one that fails is logged, as today.
-- [ ] The authorizer (decision 2): a connection has only one, and setting it makes SQLite prepare every cached statement again. So install it once in `PolicyStore::open`, after `open_schema`, with a mode (kernel, read, write) that a guard sets around both preparing and running a trusted statement, and resets on every way out. Trusted statements use `prepare`, never `prepare_cached`: a statement the kernel prepared earlier would skip the check.
+- [ ] Implement the crates and the seam. The commit runs in one `PolicyStore::with_tx`; the audit rows follow it (decision 3).
+- [ ] The authorizer (decision 2): a connection has only one, and setting it makes SQLite prepare every cached statement again. So install it once in `PolicyStore::open_conn`, after `open_schema`, with a mode (kernel, read, write) that a guard sets around both preparing and running a trusted statement, and resets on every way out. Trusted statements use `prepare`, never `prepare_cached`: a statement the kernel prepared earlier would skip the check. `open_conn` serves both `open` and `in_data_dir`, which the agent uses; the tests of this and of Task 2's hook open the store with `in_data_dir`.
 - [ ] Write the harness: with `PIDROID_EXCHANGES=<dir>` in a `test-hooks` build the seam writes each exchange there. `tests/exchanges.rs` runs named scenarios with a `ManualClock` and compares them with the committed file; `PIDROID_EXCHANGES_UPDATE=1` rewrites it. `replay.rs` answers services from the exchange and compares whole replies.
 - [ ] Record: 80% of requests, 80% of bytes, the limit, the same mark twice in a day, limits set, limits removed.
 - [ ] Move `warn`, `cap_reached` and `set_limits` to `spending.rs`. Counting and comparing stay in `ModelBudget`, which reads the new limit after the commit.
@@ -207,12 +207,14 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
   - `a_reply_for_an_ended_call_is_dropped`
   - `a_write_to_grants_or_approvals_moves_the_revision`; `audit_and_usage_rows_do_not`
   - `every_kind_of_write_moves_the_revision`, on both tables: insert, update, `INSERT OR REPLACE`, a delete with `WHERE`; and `a_delete_of_every_grant_moves_the_revision` (`DELETE FROM grants`, no `WHERE`), the same for `approvals`
-  - `each_fact_moves_the_facts_counter`: `set_mcp_read_only`, `forget_mcp`, `set_model_providers`, `set_ext_tools`, `set_key_notes`, `forgetting_extension`
+  - `each_fact_moves_the_facts_counter`: `set_mcp_read_only`, `forget_mcp`, `set_model_providers`, `set_key_notes`, `forgetting_extension`. Each changes its value first and raises the counter after: the other way round, an event could read the new count with the old value. (`set_ext_tools` is no fact of an event: the owner of a tool is looked up before it, and `forgets` covers a removal, Task 4)
   - `a_reply_is_asked_again_when_the_revision_moved` and `…_when_a_fact_moved`, a plain allow included; `it_is_refused_after_sixteen_tries`
+  - `an_event_that_lost_three_tries_runs_alone`; `a_kernel_write_does_not_wait_for_an_event_running_alone`
+  - `a_gate_overtaken_by_another_input_files_nothing`: gate A binds input 1, gate B binds the same call to input 2, then A's reply comes, once with a card to file and once with leave to run. A gets `Changed`, no card holds either digest because of A, and B's input is not marked as let run
   - `ending_a_call_needs_no_trusted_side` (a `Trusted` that always fails: leases used up, cards cancelled, input cleared, run removed)
 - [ ] Implement. Add `Connection::update_hook` on `policy.db` (rusqlite's `hooks` feature is on). In the authorizer of Task 1, a delete on `grants` or `approvals` answers `Authorization::Ignore` in every mode. It must be installed after the migrations have run: with that answer SQLite skips a `DROP TABLE` of the same table without an error. `Seam::ask` reads both counters before `build` runs and compares them inside the commit's transaction.
 - [ ] List in the PR every connection that can write `policy.db` while a broker lives. Read on 4f54459a, only `PolicyStore`'s own can: the others open it read-only, and a restore works on a staged copy under the data directory's lock, which it does not get while an agent runs. The next agent starts with a new store and new counters, so a restore needs no revision test.
-- [ ] `bind_input` becomes a kernel step before the event, in its own transaction. If the event then fails, the old card stays cancelled, which is right: its input is gone.
+- [ ] `bind_input` becomes a kernel step before the event, in its own transaction. Today it shares one with the filing, so nothing can come between; afterwards a second gate of the same call can. A rebind that cancels no card does not move the revision, so the counters do not catch it. The kernel therefore keeps the bound digest with the event (the trusted side does not see it) and checks in the commit that the call is still bound to it; if not, nothing is written and the gate answers `Changed`. A filed card takes that digest, not the one bound at the time, and the input is marked as let run inside the commit. If the event fails, a card the bind cancelled stays cancelled, which is right: its input is gone.
 - [ ] Run `cargo nextest run -p pidroid-core --features test-hooks broker approvals approved_input ui_runs policy`; expect a pass. Commit.
 
 ### Task 3: Plain requests, and approval card text in the trusted crate (pid-qzmw; medium, about 1,800 lines, half of them moved)
@@ -231,23 +233,28 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 
 ### Task 4: Requests decided across the seam (pid-6uf2; large, about 3,000 lines, two thirds moved)
 
-**Files:** Create `core/trusted/src/{decide.rs,file.rs,items.rs,grants.rs}`, `core/trusted/tests/exchanges/requests.json`. Modify `broker/{mod,approvals,grants,job,capability}.rs`, `egress/mod.rs`, `agent.rs` (where the broker is made), `runtime-js/src/approvals.ts` (`DENY_TEXT`), its test.
+**Files:** Create `core/trusted/src/{decide.rs,file.rs,items.rs,grants.rs}`, `core/trusted/tests/exchanges/requests.json`. Modify `broker/{mod,approvals,grants,job,capability}.rs`, `egress/mod.rs`, `agent.rs` (where the broker is made), `ui/app.rs` (`open_link`), `agent/skill_fetch.rs`, `vfs/{mod,writers}.rs`, `runtime-js/src/approvals.ts` (`DENY_TEXT`), its test.
 
-**Interfaces produced:** the events `Decide`, `Items`, `Ask`, `Gate`, `HopPin` of section 5; `Service::Choices(source)`; `Reply.asks: Vec<AskChange>` (`Filed {approval}`, `Answered {approval}`) and `Reply.stand_ins`; `DenyReason::Unavailable` (`"unavailable"`). `Broker`'s public functions keep their signatures.
+**Interfaces produced:** the events `Decide`, `Items`, `Ask`, `Gate` of section 5; `Service::Choices(source)`; `Reply.asks: Vec<AskChange>` (`Filed {approval}`, `Answered {approval}`) and `Reply.stand_ins`; `DenyReason::Unavailable` (`"unavailable"`). `Broker`'s public functions keep their signatures, except `check`, which returns `Result<Mode, Unavailable>`.
 
 - [ ] Write failing tests:
-  - `sixteen_gates_at_once_each_get_a_card`
-  - `sixteen_gates_get_their_cards_while_other_calls_end`: sixteen other calls, each with a used permission and an answered card, end during the gates. Ending a call writes `grants.consumed` and `approvals.input_digest`, so each end moves the revision. If this fails, stop and take it to the architect. The update hook reports a table and a row, not a column, so counting only the columns a decision reads would need another hook. The likely way out is not to count the writes of a call's end, if it is shown that no other call's decision reads those rows
+  - `a_hundred_gates_at_once_each_get_a_card` (`MAX_PENDING`; one more gets `Required`, none "not available"), and the same while sixteen other calls, each with a used permission and an answered card, end. Ending a call writes `grants.consumed` and `approvals.input_digest`, so each end moves the revision. If the second fails, stop and take it to the architect. The update hook reports a table and a row, not a column, so counting only the columns a decision reads would need another hook. The likely way out is not to count the writes of a call's end, if it is shown that no other call's decision reads those rows
   - `a_permission_removed_during_a_decision_is_not_used` (the scripted service removes it between the read and the reply)
   - `a_read_only_tool_withdrawn_during_a_decision_asks`
-  - `an_extension_deleted_during_its_gate_files_no_card`
+  - `an_extension_deleted_before_or_during_its_gate_files_no_card`: `forgetting_extension` runs after the tool's owner was looked up and before the event, and again between a read and the reply. Both are denied, however many tries follow
+  - `request_grant_cannot_ask_for_what_is_never_lasting`: an extension's own path, a share, a schedule, each with today's text and no list fetched
+  - `a_choices_list_is_never_fetched_alone`
+  - `no_answer_is_not_a_block`: with a trusted side that fails, a skill fetch says it could not check, not "You have blocked …", and `open_link` returns an error, not "denied"
   - `a_choices_list_is_read_once_for_all_tries_of_an_event`
   - `a_full_disk_refuses_and_leaves_no_card`
   - `an_abort_wins_over_an_answer_at_the_same_moment` and `an_abort_before_its_request_ends_the_wait`, through the seam
   - `no_answer_is_unavailable_never_denied_by_the_user`, in Rust and in `approvals.ts`
 - [ ] Move `evaluate*`, `covered_*`, `decide_item`, `plan_request`, `default_mode`, the planning of a picker, filing, and `JobScope::allows`. Reads become `Query` with today's SQL. The event decides and opens a lease in one pass, where today opening and deciding are two transactions.
-- [ ] Call `covered_by` and `stored_hop_pin` from the blocking pool in `egress/mod.rs`. Check every other caller in the same way and list them in the PR.
-- [ ] Record: every row of section 5's first five events; allowed by each scope; denied by a grant, a default and an answer; a second try of a call answered while stopped; a redirect to a local address; a job inside and outside its scope; each hostile address of Task 3.
+- [ ] Asking again must not undo the denial for a deleted extension. `check_json` keeps reading `forgets` once, before it looks up the tool's owner, and every try compares that first value with `forgets` as it is then: `owner_gone`, on which the trusted side denies the extension's own requests. Taking a new value for each try would accept the old owner.
+- [ ] `check` answers `Unavailable` apart from `Deny`. `skill_fetch.rs` and `open_link` (its `check` and its `gate`) report the text of the Global Constraints as an error. `vfs/writers.rs` treats it as not allowed. `authorize_taking` (`vfs/mod.rs`) treats it as a deny, which leads to the full check of the folder's contents.
+- [ ] `lasting_offered` and `always_offered` move here, once, for `request_grant`, for answers and for what a card offers. Until Task 5, the answers, cards and `grant_from_notice` still in the kernel call them, `default_mode` and `decide` as public functions of `pidroid-trusted`, on an `Asked`. That is the only time the kernel calls a rule directly, and Task 5 makes them private.
+- [ ] Call `covered_by` from the blocking pool in `egress/mod.rs`. Check every other caller in the same way and list them in the PR.
+- [ ] Record: every row of section 5's first four events; allowed by each scope; denied by a grant, a default and an answer; a second try of a call answered while stopped; a redirect to a local address; a job inside and outside its scope; each hostile address of Task 3.
 - [ ] Measure the change in one `authorize` and one `gate` on the desktop and give both in the PR (no limit; a figure to compare with the process).
 - [ ] Run `cargo nextest run -p pidroid-trusted -p pidroid-core --features pidroid-core/test-hooks` and `npm test`; the whole suite, since every host call passes here. Expect a pass with no assertion changed. Commit.
 
@@ -262,7 +269,7 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
   - `two_answers_at_once_one_wins` (the second gets `AlreadyAnswered`)
   - `an_answer_with_no_reply_leaves_the_card`; `a_revoke_with_no_reply_is_an_error`; `an_extension_stays_when_its_permissions_cannot_be_removed`
   - in `backup.rs`, on the 2.6.0 fixture with a waiting card and a lasting answer added by the test: `a_card_waiting_in_2_6_0_is_answered_once_after_the_update`
-- [ ] Move `answer_card`, `picked_specs`, `lasting_grant`, `pending`, `validate_spec`, `GrantAdmin`'s SQL and `grant_from_notice`. A stored request is read with `Parse`. The restore keeps calling `validate_spec`, as a plain function of `pidroid-trusted`.
+- [ ] Move `answer_card`, `picked_specs`, `lasting_grant`, `pending`, `validate_spec`, `GrantAdmin`'s SQL and `grant_from_notice`. A stored request is read with `Parse`. The functions Task 4 left public become private. The restore keeps calling `validate_spec`, as a plain function of `pidroid-trusted`.
 - [ ] Record: every button on every kind of card, each refusal in `answer_card`, a pick of none, some and too many items, a revoke of each kind, a notice allowed twice.
 - [ ] Run the whole suite as in Task 4 and `scripts/pr-checks.sh`. On an emulator: answer an approval in the app and one from the notification, pick calendars, remove a permission, restart with a card waiting. Commit.
 
@@ -324,7 +331,7 @@ Design section 8. Before each release that ships tasks 4 or 5, or the process. I
 ## Risks and what is not verified
 
 - **Nothing was compiled or run for this plan.** Sizes are estimates from line counts of today's code without its tests.
-- **Asking again under load.** Sixteen tries rest on reasoning, not on a measurement. Task 4 tests the case; a try takes longer in the process, so Task 11 repeats it there.
+- **Asking again under load.** Three tries before running alone, and sixteen in all, rest on reasoning, not on a measurement. Task 4 tests a hundred calls at once; a try takes longer in the process, so Task 11 repeats it there. If the process hangs while an event runs alone, other replies wait for its time limit and one restart (Task 7).
 - **Test time after Task 10.** Thousands of tests may start an engine. Task 7 measures before anything depends on it.
 - **SQL text is part of an exchange,** so the JavaScript has to use the same queries until Task 10. Accepted: it also proves that it reads the same rows.
 - **Cost of a decision.** Each file or network call asks once, with one to four reads. At 0.3 ms a message on the emulator that is one to two milliseconds. A phone is not measured. Ten thousand file calls would add 10 to 20 seconds; Task 7 measures it before Task 9 is planned.

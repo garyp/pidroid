@@ -27,3 +27,7 @@ A plan in docs/superpowers/plans reviewed by the software architect, with one ti
 **2026-12-31T16:58:25Z**
 
 2026-12-31: the software architect reviewed the plan: yes with changes, and yes on the new surface. The changes are in the plan and in pid-rgmu, pid-6lfw, pid-6uf2, pid-h224, pid-6bfk, pid-s3hr, pid-aubq and pid-alfp. The architect wrote the design, so AGENTS.md (Architecture) still asks for a fresh reviewer to check the plan against docs/architecture.md before this ticket closes.
+
+**2026-12-31T17:02:40Z**
+
+2026-12-31: a fresh reviewer checked the plan: ready with fixes. All findings held against the code and are in the plan and in pid-rgmu, pid-6lfw and pid-6uf2. One decision changed since the architect's review: an event that lost three tries runs alone (decision 5), because up to 100 cards may wait at once and sixteen overlapping tries would refuse calls. Broker::check gets an unavailable result, and the HopPin event is dropped.

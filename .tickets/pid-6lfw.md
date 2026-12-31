@@ -15,5 +15,5 @@ Task 2 of docs/superpowers/plans/2026-12-31-trusted-side-split.md (design 4.3, 4
 
 ## Acceptance Criteria
 
-The existing broker, approvals, approved_input and ui_runs tests pass without an assertion changed; a reply for a call that has ended is dropped; every write to grants and approvals moves the revision, a DELETE without WHERE included.
+The existing broker, approvals, approved_input and ui_runs tests pass without an assertion changed; a reply for a call that has ended is dropped; every write to grants and approvals moves the revision, a DELETE without WHERE included; a gate whose call was meanwhile bound to another input files no card and lets nothing run.
 

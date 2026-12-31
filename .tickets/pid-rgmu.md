@@ -15,5 +15,5 @@ Task 1 of docs/superpowers/plans/2026-12-31-trusted-side-split.md. Adds the crat
 
 ## Acceptance Criteria
 
-The spending notices, audit rows and limits behave as before; the committed spending exchanges replay; a trusted statement can only read rows, or in a reply change rows (no transaction control, schema change, PRAGMA, ATTACH or VACUUM), in every build; a crate test keeps pidroid-core out of both crates' dependencies.
+The spending notices, audit rows and limits behave as before; the committed spending exchanges replay; a trusted statement can only read rows, or in a reply change rows (no transaction control, schema change, PRAGMA, ATTACH or VACUUM), in every build, on the store the agent opens (PolicyStore::in_data_dir); a crate test keeps pidroid-core out of both crates' dependencies.
 

@@ -15,5 +15,5 @@ Task 4 of docs/superpowers/plans/2026-12-31-trusted-side-split.md (design 4.1, 4
 
 ## Acceptance Criteria
 
-The existing decision tests pass without an assertion changed; a permission removed, or an extension deleted, while a decision is on its way is not used; sixteen calls that file cards at once all get theirs, also while other calls end.
+The existing decision tests pass without an assertion changed; a permission removed, or an extension deleted, while a decision is on its way is not used; a hundred calls that file cards at once (MAX_PENDING) all get theirs, also while other calls end; when the trusted side gives no answer, no caller says that the user blocked or denied it.
 
