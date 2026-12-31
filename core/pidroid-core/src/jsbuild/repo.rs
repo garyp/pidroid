@@ -348,7 +348,12 @@ fn rename_new(tmp: &Path, to: &Path) -> io::Result<()> {
 
 /// Writes the ref `refs/<dir>/<name>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
 /// `refs/<dir>` must already be real directories. Never overwrites. Returns whether it was written.
-pub(super) fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Result<bool> {
+pub(super) fn add_ref(
+    git_dir: &Path,
+    dir: &[&str],
+    name: &str,
+    commit: ObjectId,
+) -> io::Result<bool> {
     let mut parent = git_dir.join("refs");
     for part in dir {
         parent.push(part);

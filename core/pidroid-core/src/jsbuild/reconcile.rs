@@ -319,9 +319,7 @@ pub(super) fn pick_chain(
                 at = new;
             }
             Ok(Picked::Empty) => picks.push((*c, None)),
-            Ok(Picked::Conflict { paths }) => {
-                return Err(PickStop::Conflict { commit: *c, paths })
-            }
+            Ok(Picked::Conflict { paths }) => return Err(PickStop::Conflict { commit: *c, paths }),
             Err(GitError::MergeCommit(id)) => return Err(PickStop::Merge(id)),
             Err(e) => return Err(PickStop::Git(e)),
         }
@@ -371,7 +369,9 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
             return conflict_of(&store, commit, Some(paths))
         }
         Err(PickStop::Merge(id)) => return conflict_of(&store, id, None),
-        Err(PickStop::Git(e)) => return replay_error("PiDroid could not carry your commits over", e),
+        Err(PickStop::Git(e)) => {
+            return replay_error("PiDroid could not carry your commits over", e)
+        }
     };
     if commits.is_empty() {
         return Replay::Nothing;
@@ -384,15 +384,16 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
         }
     }
     messages.reverse();
-    let (overlay, outside_src) = match commit_overlay(&store, onto, commits[commits.len() - 1], &manifest.files) {
-        Ok(o) => o,
-        Err(OverlayFailure::Git { error, .. }) => {
-            return replay_error("PiDroid could not read the carried-over code", error)
-        }
-        Err(OverlayFailure::Refused(why)) => {
-            return Replay::Failed(format!("the carried-over code cannot be installed: {why}"))
-        }
-    };
+    let (overlay, outside_src) =
+        match commit_overlay(&store, onto, commits[commits.len() - 1], &manifest.files) {
+            Ok(o) => o,
+            Err(OverlayFailure::Git { error, .. }) => {
+                return replay_error("PiDroid could not read the carried-over code", error)
+            }
+            Err(OverlayFailure::Refused(why)) => {
+                return Replay::Failed(format!("the carried-over code cannot be installed: {why}"))
+            }
+        };
     if let Err(e) = overlay.validate(manifest) {
         return Replay::Failed(format!("the carried-over code cannot be installed: {e}"));
     }

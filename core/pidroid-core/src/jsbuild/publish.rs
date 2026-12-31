@@ -53,7 +53,11 @@ fn failed<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
 }
 
 /// Copies what `into` lacks of `commits` (their trees and blobs, not their parents) from `from`, as loose objects.
-fn copy(from: &gix::Repository, into: &gix::Repository, commits: &[ObjectId]) -> Result<(), GitError> {
+fn copy(
+    from: &gix::Repository,
+    into: &gix::Repository,
+    commits: &[ObjectId],
+) -> Result<(), GitError> {
     let has = |id: ObjectId| into.has_object(id);
     for (_, kind, data) in git::missing_objects(from, &has, commits, ImportCaps::default())? {
         into.write_buf(kind, &data)
@@ -72,9 +76,7 @@ fn conflict(
     let read = git::read_commit(store, commit).map_err(failed(OURS))?;
     let paths = match (paths, read.parents.first()) {
         (Some(p), _) => p,
-        (None, Some(parent)) => {
-            git::changed_paths(store, *parent, commit).map_err(failed(OURS))?
-        }
+        (None, Some(parent)) => git::changed_paths(store, *parent, commit).map_err(failed(OURS))?,
         (None, None) => Vec::new(),
     };
     Ok(Rebase::Conflict {
@@ -94,9 +96,7 @@ pub fn rebase(
     fetched: &Path,
     scratch: &Path,
 ) -> Result<Rebase, String> {
-    let id = |hex: &str, what: &str| {
-        ObjectId::from_hex(hex.as_bytes()).map_err(failed(what))
-    };
+    let id = |hex: &str, what: &str| ObjectId::from_hex(hex.as_bytes()).map_err(failed(what));
     let (base, tip) = (id(base, OURS)?, id(tip, OURS)?);
     repo::own_store(fetched).map_err(failed(THEIRS))?;
     let theirs = git::open_isolated(fetched).map_err(failed(THEIRS))?;
@@ -117,9 +117,7 @@ pub fn rebase(
     copy(&theirs, &work, &[onto]).map_err(failed(THEIRS))?;
     let Picks { commits, picks } = match pick_chain(&work, &chain, onto) {
         Ok(p) => p,
-        Err(PickStop::Conflict { commit, paths }) => {
-            return conflict(&work, commit, Some(paths))
-        }
+        Err(PickStop::Conflict { commit, paths }) => return conflict(&work, commit, Some(paths)),
         Err(PickStop::Merge(merge)) => return conflict(&work, merge, None),
         Err(PickStop::Git(e)) => return Err(failed(PICK)(e)),
     };
@@ -202,7 +200,10 @@ mod tests {
     use crate::jsbuild::reconcile::test_git;
 
     const BASE: [(&str, &str); 2] = [
-        ("a.ts", "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"),
+        (
+            "a.ts",
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n",
+        ),
         ("b.ts", "bee\n"),
     ];
 
@@ -227,7 +228,9 @@ mod tests {
 
     /// `a.ts` as the base has it, with `line` replaced by `text`.
     fn edited(line: &str, text: &str) -> String {
-        BASE[0].1.replace(&format!("{line}\n"), &format!("{text}\n"))
+        BASE[0]
+            .1
+            .replace(&format!("{line}\n"), &format!("{text}\n"))
     }
 
     struct Fixture {
@@ -264,7 +267,10 @@ mod tests {
                 &["clone", "-q", "--bare", "--depth", "1", &url, "fetched"],
             );
             let fetched = self.dir.path().join("fetched");
-            git(&fetched, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            git(
+                &fetched,
+                &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            );
             fetched
         }
 
@@ -303,10 +309,7 @@ mod tests {
         assert!(r.dropped.is_empty());
         assert_eq!(r.onto, id(&f.upstream_tip()));
         let parent = format!("{}^", r.commits[0]);
-        assert_eq!(
-            git(&f.scratch(), &["rev-parse", &parent]),
-            f.upstream_tip()
-        );
+        assert_eq!(git(&f.scratch(), &["rev-parse", &parent]), f.upstream_tip());
     }
 
     #[test]
@@ -384,7 +387,10 @@ mod tests {
         commit(&f.store, &[("s.ts", "side\n")], "side");
         git(&f.store, &["checkout", "-q", "main"]);
         commit(&f.store, &[("b.ts", "bee!\n")], "mine");
-        git(&f.store, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+        git(
+            &f.store,
+            &["merge", "-q", "--no-ff", "-m", "merged", "side"],
+        );
         let tip = git(&f.store, &["rev-parse", "HEAD"]);
         let fetched = f.fetch();
         let Ok(Rebase::Conflict { commit, .. }) = f.rebase(&tip, &fetched) else {
@@ -430,7 +436,10 @@ mod tests {
         let loose = |id: &str| fetched.join("objects").join(&id[..2]).join(&id[2..]);
         std::fs::remove_file(loose(&a)).unwrap();
         std::fs::copy(loose(&b), loose(&a)).unwrap();
-        git(&fetched, &["update-ref", "--no-deref", "refs/remotes/origin/main", &b]);
+        git(
+            &fetched,
+            &["update-ref", "--no-deref", "refs/remotes/origin/main", &b],
+        );
         std::fs::write(fetched.join("refs/remotes/origin/main"), format!("{a}\n")).unwrap();
         let why = f.rebase(&tip, &fetched).err().expect("a wrong object");
         assert!(why.contains("hash"), "{why}");
@@ -477,7 +486,10 @@ mod tests {
             git(&fetched, &["log", "--format=%s", branch]),
             "mine\ntheirs"
         );
-        git(&fetched, &["fsck", "--connectivity-only", "--no-dangling", &tip]);
+        git(
+            &fetched,
+            &["fsck", "--connectivity-only", "--no-dangling", &tip],
+        );
         write_branch(&fetched, &f.scratch(), &r, branch).unwrap();
     }
 
@@ -510,6 +522,11 @@ mod tests {
             );
         }
         assert_eq!(git(&fetched, &["count-objects", "-v"]), before);
-        assert_eq!(git(&fetched, &["for-each-ref", "refs/heads"]).lines().count(), 1);
+        assert_eq!(
+            git(&fetched, &["for-each-ref", "refs/heads"])
+                .lines()
+                .count(),
+            1
+        );
     }
 }
