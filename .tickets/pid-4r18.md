@@ -1,6 +1,6 @@
 ---
 id: pid-4r18
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T15:57:05Z
@@ -16,3 +16,9 @@ tags: [tooling, tests, release-2-7]
 
 A journey that fails leaving a card does not fail the next one.
 
+
+## Notes
+
+**2026-12-31T17:02:30Z**
+
+2026-12-31: every journey now ends by stopping waiting or running turns and denying or dismissing pending cards, dialogs, reviews and skill proposals (clearPending in app_test.dart). Checked on a run.cloud emulator: with approval_inline_allow_once forced to fail while its card showed, render_ui_inline_and_pin failed without the cleanup and passed with it; a 15-journey subset then passed. Notices are not dismissed.
