@@ -131,8 +131,8 @@ fn id_of(hex: &str) -> Result<ObjectId, String> {
         .map_err(|_| "This version's record does not name a commit.".into())
 }
 
-struct Source {
-    store: gix::Repository,
+pub(super) struct Source {
+    pub(super) store: gix::Repository,
 }
 
 /// A commit's change to one path: the entry before and after.
@@ -225,7 +225,7 @@ impl Source {
     /// The files that commits `a` and `b` do not change in the same way: the same kind of change and modes, and the
     /// same removed and added lines in the same order (a binary file: the same result). Line numbers and the
     /// surrounding lines do not count. A file only one of them changes is one.
-    fn differing(&self, a: ObjectId, b: ObjectId) -> Result<Vec<String>, String> {
+    pub(super) fn differing(&self, a: ObjectId, b: ObjectId) -> Result<Vec<String>, String> {
         let (pa, pb) = (self.parent(a)?, self.parent(b)?);
         let in_a: BTreeSet<String> = self.paths(pa, a)?.into_iter().collect();
         let in_b: BTreeSet<String> = self.paths(pb, b)?.into_iter().collect();

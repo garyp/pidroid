@@ -238,7 +238,7 @@ fn config_text(bare: bool) -> String {
 }
 
 /// The directories of a git directory at `dir` (bare or the `.git` of a working copy), with `HEAD` on the branch.
-fn skeleton(dir: &Path, bare: bool) -> io::Result<()> {
+pub(super) fn skeleton(dir: &Path, bare: bool) -> io::Result<()> {
     for sub in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
         fs::create_dir_all(dir.join(sub))?;
     }
@@ -348,7 +348,7 @@ fn rename_new(tmp: &Path, to: &Path) -> io::Result<()> {
 
 /// Writes the ref `refs/<dir>/<name>` at `commit` unless the repository (`git_dir`) already has a ref of that name.
 /// `refs/<dir>` must already be real directories. Never overwrites. Returns whether it was written.
-fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Result<bool> {
+pub(super) fn add_ref(git_dir: &Path, dir: &[&str], name: &str, commit: ObjectId) -> io::Result<bool> {
     let mut parent = git_dir.join("refs");
     for part in dir {
         parent.push(part);
@@ -440,7 +440,7 @@ pub(super) fn ensure_real_dir(dir: &Path) -> io::Result<bool> {
 /// Writes one object as a loose object of the git directory `git_dir`, unless it is there already. `objects` must be
 /// a real directory; its fan-out directory is created when missing and must be a real directory too (`Ok(false)`
 /// otherwise, nothing written).
-fn add_loose_object(
+pub(super) fn add_loose_object(
     git_dir: &Path,
     id: ObjectId,
     kind: gix::objs::Kind,

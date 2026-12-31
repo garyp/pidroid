@@ -20,6 +20,7 @@ pub mod prefill;
 pub mod proposal;
 pub(crate) mod proposal_recovery;
 pub(crate) mod proposal_store;
+pub mod publish;
 pub mod reconcile;
 pub mod repo;
 mod retry;
