@@ -60,6 +60,13 @@ class ToolRow extends StatefulWidget {
   State<ToolRow> createState() => _ToolRowState();
 }
 
+/// The `progress` line of [detailsJson], if it is one.
+String? _progress(String? detailsJson) {
+  final details = decodeOrNull(detailsJson);
+  final progress = details is Map ? details['progress'] : null;
+  return progress is String && progress.isNotEmpty ? oneLine(progress) : null;
+}
+
 /// What a call's line says: its view's icon, if it has a view, the name and the one-line
 /// summary. All of it is what the runtime reported.
 ({IconData? icon, String name, String summary, String tail}) callHeading(
@@ -71,11 +78,16 @@ class ToolRow extends StatefulWidget {
   final name = tool?.name ?? slot?.name ?? '';
   final view = rowView(row, views);
   if (view == null) {
+    // What a call under way says it is doing: with no view's summary to say it in, it ends
+    // the line.
+    final progress = callStatus(row) == 'running'
+        ? _progress(slot?.detailsJson)
+        : null;
     return (
       icon: null,
       name: name,
       summary: argsSummary(tool?.argsJson),
-      tail: '',
+      tail: progress ?? '',
     );
   }
   final parts = summaryParts(
@@ -169,6 +181,8 @@ class _ToolRowState extends State<ToolRow> with AutomaticKeepAliveClientMixin {
     final facts = detailsFacts(
       details,
       skip: {
+        // What the call was doing while it ran, not a fact about its result.
+        if (view == null && _progress(details) != null) 'progress',
         if (view != null)
           for (final m in RegExp(
             r'\{details\.([^{}]*)\}',

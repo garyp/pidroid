@@ -75,11 +75,12 @@ fn texts(value: Option<&Value>) -> impl Iterator<Item = &str> {
 }
 
 /// What `previous`, a lock's text, gives to start from. `None` for one that cannot be read or
-/// gives nothing.
+/// gives nothing. An optional package `absent` says there is none of is left out.
 pub(super) fn start(
     previous: &[u8],
     wanted: &[Wanted],
     shared: &BTreeMap<String, String>,
+    absent: &dyn Fn(&str) -> bool,
 ) -> Option<Start> {
     let lock: Value = serde_json::from_slice(previous).ok()?;
     let packages = lock.get("packages")?.as_object()?;
@@ -118,6 +119,8 @@ pub(super) fn start(
         }
         if let Some(id) = shared_ids.get(want.req.name.as_str()) {
             root_packages.insert(want.req.clone(), id.clone());
+        } else if want.optional && absent(&want.req.name) {
+            continue;
         } else if let Some((place, entry)) = found(packages, "", &want.alias) {
             root_packages.insert(want.req.clone(), id_of(entry, &want.alias)?);
             queue.push((place, entry, want.alias.clone()));
@@ -152,10 +155,16 @@ pub(super) fn start(
         for needed in DECLARED.iter().flat_map(|field| texts(entry.get(field))) {
             if let Some(id) = shared_ids.get(needed) {
                 new.dependencies.insert(needed.into(), id.clone());
-            } else if let Some((place, entry)) = found(packages, place, needed) {
+            } else if let Some((place, target)) = found(packages, place, needed) {
+                let name = target.get("name").and_then(Value::as_str).unwrap_or(needed);
+                let optional = texts(entry.get("optionalDependencies")).any(|n| n == needed)
+                    || new.optional_peer_dependencies.contains(needed);
+                if optional && absent(name) {
+                    continue;
+                }
                 new.dependencies
-                    .insert(needed.into(), id_of(entry, needed)?);
-                queue.push((place, entry, needed.to_string()));
+                    .insert(needed.into(), id_of(target, needed)?);
+                queue.push((place, target, needed.to_string()));
             }
         }
         // One package at several places is the one first read.
@@ -172,6 +181,27 @@ pub(super) fn start(
         snapshot: snapshot.into_valid().ok()?,
         names,
     })
+}
+
+/// `dependencies` in the order they are placed in: each after the siblings it takes as peers, so
+/// that their places are known when its own is chosen. A circle of peers is broken at its first
+/// name.
+fn peers_first<'d>(mut left: Vec<(&'d str, &'d NpmPackageId)>) -> Vec<(&'d str, &'d NpmPackageId)> {
+    left.sort_by(|a, b| a.0.cmp(b.0));
+    let mut ordered = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let names: BTreeSet<&str> = left.iter().map(|(_, id)| id.nv.name.as_str()).collect();
+        let next = left
+            .iter()
+            .position(|(_, id)| {
+                !id.peer_dependencies
+                    .iter()
+                    .any(|peer| names.contains(peer.nv.name.as_str()))
+            })
+            .unwrap_or(0);
+        ordered.push(left.remove(next));
+    }
+    ordered
 }
 
 struct Placed<'a> {
@@ -209,6 +239,35 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// The highest place that can hold `id` for the dependent at `from` so that each of its
+    /// peers resolves from it to the copy `from` sees: `None` for the top of `node_modules`.
+    fn holder(&self, from: Option<&str>, id: &NpmPackageId) -> Option<String> {
+        let copies: Vec<(&str, String)> = id
+            .peer_dependencies
+            .iter()
+            .filter_map(|peer| {
+                let name = peer.nv.name.as_str();
+                let copy = self.find(from, name)?;
+                (self.places[&copy].package.id.nv == peer.nv).then_some((name, copy))
+            })
+            .collect();
+        let mut holders = vec![from];
+        while let Some(at) = holders.last().copied().flatten() {
+            holders.push(self.places.get(at).and_then(|p| p.within.as_deref()));
+        }
+        // From the top down; the dependent's own sees what it sees.
+        holders
+            .into_iter()
+            .rev()
+            .find(|at| {
+                copies
+                    .iter()
+                    .all(|(name, copy)| self.find(*at, name).as_ref() == Some(copy))
+            })
+            .flatten()
+            .map(str::to_owned)
+    }
+
     /// The place `from`'s dependency `alias` of `id` comes from, putting the package there when
     /// Node would find none or another. `None` for a shared package, which has no place.
     fn place(
@@ -234,7 +293,14 @@ impl<'a> Layout<'a> {
                 ),
                 None => return Err(format!("{} is asked for twice.", shown(alias))),
             },
-            None => (None, format!("node_modules/{alias}")),
+            None => {
+                let within = self.holder(from, id);
+                let place = match &within {
+                    Some(at) => format!("{at}/node_modules/{alias}"),
+                    None => format!("node_modules/{alias}"),
+                };
+                (within, place)
+            }
         };
         let mut held = 0;
         let mut at = within.as_deref();
@@ -268,11 +334,16 @@ impl<'a> Layout<'a> {
     fn fill(&mut self) -> Result<(), String> {
         while let Some(from) = self.queue.pop_front() {
             let package = self.places[&from].package;
-            let mut dependencies: Vec<_> = package.dependencies.iter().collect();
-            dependencies.sort_by(|a, b| a.0.cmp(b.0));
+            let dependencies = peers_first(
+                package
+                    .dependencies
+                    .iter()
+                    .map(|(alias, id)| (alias.as_str(), id))
+                    .collect(),
+            );
             let mut needs = Vec::with_capacity(dependencies.len());
             for (alias, id) in dependencies {
-                let optional = package.optional_dependencies.contains(alias);
+                let optional = package.optional_dependencies.iter().any(|a| *a == *alias);
                 if let Some(place) = self.place(Some(&from), alias, id)? {
                     needs.push((place, optional));
                 }

@@ -12,7 +12,7 @@ use deno_semver::package::{PackageName, PackageNv};
 use deno_semver::Version;
 use serde_json::{json, Map, Value};
 
-use super::shown;
+use super::{shown, target};
 
 /// The registry whose canonical tarball addresses a stored package is given.
 const REGISTRY: &str = "https://registry.npmjs.org";
@@ -29,7 +29,7 @@ const STORED_FIELDS: [&str; 8] = [
     "bundledDependencies",
 ];
 
-/// What the registry said of one version that `deno_npm` keeps no trace of.
+/// The packages there are to resolve from, and the names asked for that there is nothing of.
 #[derive(Default)]
 pub(super) struct Registry {
     documents: HashMap<String, Arc<NpmPackageInfo>>,
@@ -43,8 +43,9 @@ pub(super) struct Registry {
     /// The integrity each document lists for each of its versions.
     listed: HashMap<String, Vec<(Version, String)>>,
     merged: RefCell<HashMap<String, Arc<NpmPackageInfo>>>,
+    /// The documents as resolution reads them ([`Self::without_absent`]).
+    resolvable: RefCell<HashMap<String, Arc<NpmPackageInfo>>>,
     missing: RefCell<BTreeSet<String>>,
-    asked_not_found: RefCell<BTreeSet<String>>,
 }
 
 /// Whether `value`, a version's entry, says it carries packages inside it.
@@ -56,6 +57,10 @@ fn bundled(value: &Value) -> bool {
             Some(Value::Array(names)) => !names.is_empty(),
             _ => false,
         })
+}
+
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
 /// Whether a `^` range takes both.
@@ -125,9 +130,9 @@ impl Registry {
                 })
                 .filter_map(|(version, _)| info.versions.get(version));
             for version in here {
-                out.entry(name.as_str().into())
-                    .or_default()
-                    .push(version.clone());
+                let mut version = version.clone();
+                self.drop_absent(&mut version);
+                out.entry(name.as_str().into()).or_default().push(version);
             }
         }
         out
@@ -137,14 +142,16 @@ impl Registry {
         self.not_found.insert(name);
     }
 
-    /// Takes the `package.json` of a package on the phone. One that does not say what it is is
-    /// left out.
-    pub(super) fn stored(&mut self, integrity: &str, package_json: &[u8]) {
-        let Ok(Value::Object(manifest)) = serde_json::from_slice(package_json) else {
-            return;
-        };
-        let text = |key: &str| manifest.get(key).and_then(Value::as_str);
-        let (Some(name), Some(version)) = (text("name"), text("version")) else {
+    /// Takes a package on the phone, stored as `name` `version`. One whose `package.json` cannot
+    /// be read is left out.
+    pub(super) fn stored(
+        &mut self,
+        name: &str,
+        version: &str,
+        integrity: &str,
+        package_json: &[u8],
+    ) {
+        let Ok(Value::Object(manifest)) = serde_json::from_slice(without_bom(package_json)) else {
             return;
         };
         let Ok(parsed) = Version::parse_from_npm(version) else {
@@ -219,17 +226,56 @@ impl Registry {
         Some(info)
     }
 
+    /// Takes from `version` the optional dependencies there is no package of: `deno_npm` would
+    /// not resolve without them, and npm installs none it cannot get.
+    fn drop_absent(&self, version: &mut NpmPackageVersionInfo) {
+        let absent: Vec<_> = version
+            .optional_dependencies
+            .iter()
+            .filter(|(alias, spec)| self.is_not_found(target(alias, spec)))
+            .map(|(alias, _)| alias.clone())
+            .collect();
+        for alias in absent {
+            version.optional_dependencies.remove(&alias);
+            version.dependencies.remove(&alias);
+        }
+    }
+
+    /// `info`, its versions without their absent optional dependencies.
+    fn without_absent(&self, name: &str, info: Arc<NpmPackageInfo>) -> Arc<NpmPackageInfo> {
+        if self.not_found.is_empty() {
+            return info;
+        }
+        if let Some(info) = self.resolvable.borrow().get(name) {
+            return info.clone();
+        }
+        let versions: HashMap<Version, NpmPackageVersionInfo> = info
+            .versions
+            .values()
+            .map(|version| {
+                let mut version = version.clone();
+                self.drop_absent(&mut version);
+                (version.version.clone(), version)
+            })
+            .collect();
+        let info = Arc::new(NpmPackageInfo {
+            name: info.name.clone(),
+            versions: versions.into(),
+            dist_tags: info.dist_tags.clone(),
+            time: info.time.clone(),
+        });
+        self.resolvable
+            .borrow_mut()
+            .insert(name.to_string(), info.clone());
+        info
+    }
+
     pub(super) fn is_not_found(&self, name: &str) -> bool {
         self.not_found.contains(name)
     }
 
     pub(super) fn take_missing(&self) -> BTreeSet<String> {
         self.missing.take()
-    }
-
-    /// A name resolution asked for that the registry does not have.
-    pub(super) fn first_not_found(&self) -> Option<String> {
-        self.asked_not_found.borrow().first().cloned()
     }
 
     /// Whether this version carries copies of other packages.
@@ -255,11 +301,9 @@ impl NpmRegistryApi for Registry {
         name: &str,
     ) -> Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError> {
         if let Some(info) = self.info(name) {
-            return Ok(info);
+            return Ok(self.without_absent(name, info));
         }
-        if self.not_found.contains(name) {
-            self.asked_not_found.borrow_mut().insert(name.to_string());
-        } else {
+        if !self.not_found.contains(name) {
             self.missing.borrow_mut().insert(name.to_string());
         }
         Err(NpmRegistryPackageInfoLoadError::PackageNotExists {

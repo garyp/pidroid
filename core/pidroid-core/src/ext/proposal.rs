@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::bundle::{locked, needs_packages, test_proposal, BuildDeps, BuildFail, Tested};
-use super::lookup::{look_up, Asked, LookUp};
+use super::lookup::{look_up, unless_aborted, Asked, LookUp, STOPPED};
 use super::manifest::is_name;
 use super::providers::ExtProviderDecl;
 use super::secrets::{secret_entries, SecretCardEntry};
@@ -956,10 +956,16 @@ pub(crate) fn host_fn(
             let check = store.clone();
             let (mut snap, anchor, asked) =
                 blocking(move || read(&vfs, &check, &caller, &json)).await?;
+            let abort = asked.abort.clone();
             let facts = look_up(&packages, &mut snap, asked).await?;
-            let built = test_proposal(&tests, store.builds(), builds, snap.clone()).await;
+            // The call's Stop holds until the review is staged.
+            let mut aborted = packages.broker.watch_abort(abort.as_deref());
+            let built = test_proposal(&tests, store.builds(), builds, snap.clone());
+            let built = unless_aborted(&mut aborted, built).await?;
             let run = match built {
-                Ok(Tested::Files) => Some(tests.run(&snap).await),
+                Ok(Tested::Files) => {
+                    Some(unless_aborted(&mut aborted, tests.run(&snap)).await?)
+                }
                 Ok(Tested::Built(run)) => Some(run),
                 Ok(Tested::AfterDownload) => None,
                 Err(BuildFail::Version(e)) => return Err(e),
@@ -988,6 +994,9 @@ pub(crate) fn host_fn(
                     report.card_text()
                 }
             };
+            if aborted.is_aborted() {
+                return Err(STOPPED.into());
+            }
             let (id, card) =
                 blocking(move || stage_proposal(&store, &snap, line, &facts, anchor)).await?;
             Ok(

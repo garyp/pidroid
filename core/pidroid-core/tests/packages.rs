@@ -22,7 +22,7 @@ use pidroid_core::jsbuild::packages::{
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
 use pidroid_core::jsbuild::packages::{
-    registry_facts, resolve_registry, resolve_stored, RegistryFact, ResolveError, Wanted,
+    registry_facts, resolve_registry, resolve_stored, FromStore, RegistryFact, ResolveError, Wanted,
 };
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
@@ -1028,7 +1028,122 @@ fn from_store(
         previous: None,
         latest: false,
     };
-    resolve_stored(&fixture.store, converter, &wanted, &AtomicBool::new(stop))
+    let got = resolve_stored(&fixture.store, converter, &wanted, &AtomicBool::new(stop))?;
+    Ok(match got {
+        FromStore::Lock(lock) => Some(lock),
+        FromStore::Short { .. } => None,
+    })
+}
+
+/// The package the stored ones fall short of for `dependencies`.
+fn short_of(fixture: &Fixture, dependencies: Value) -> Option<String> {
+    let package_json = json!({"dependencies": dependencies}).to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+        latest: false,
+    };
+    let converter = ChildRunner::new(CHILD);
+    match resolve_stored(&fixture.store, &converter, &wanted, &AtomicBool::new(false)) {
+        Ok(FromStore::Short { package }) => package,
+        other => panic!("not short: {other:?}"),
+    }
+}
+
+/// The real converter, keeping what it is given.
+struct Reading(ChildRunner, Arc<Mutex<Vec<u8>>>);
+
+struct Kept(Box<dyn Read + Send>, Arc<Mutex<Vec<u8>>>);
+
+impl Read for Kept {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buf)?;
+        self.1.lock().unwrap().extend_from_slice(&buf[..read]);
+        Ok(read)
+    }
+}
+
+impl Converter for Reading {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        self.0.run(op, input, read_limit, timeout)
+    }
+
+    fn open(
+        &self,
+        op: Op,
+        input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        self.0
+            .open(op, Box::new(Kept(input, self.1.clone())), stall)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_stored_packages_that_are_needed_are_read() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let dep = package("dep", json!({}));
+    let other = package("other", json!({"description": "UNRELATED"}));
+    let (fixture, _mock) = holding(&[("lib", &lib), ("dep", &dep), ("other", &other)]).await;
+    let sent = Arc::default();
+    let converter = Reading(ChildRunner::new(CHILD), Arc::clone(&sent));
+    let manifest = json!({"dependencies": {"lib": "^1"}});
+    assert!(from_store(&fixture, &manifest, &converter, false)
+        .unwrap()
+        .is_some());
+    let sent = String::from_utf8_lossy(&sent.lock().unwrap()).into_owned();
+    assert!(sent.contains("\"dep\":\"^1\""), "{sent}");
+    assert!(!sent.contains("UNRELATED"), "{sent}");
+}
+
+/// `ws` names an optional peer and `chokidar` an optional dependency that are not on the phone, as
+/// a native build for another system never is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_package_that_is_not_stored_is_done_without() {
+    let ws = package(
+        "ws",
+        json!({
+            "peerDependencies": {"bufferutil": "^4"},
+            "peerDependenciesMeta": {"bufferutil": {"optional": true}},
+        }),
+    );
+    let chokidar = package(
+        "chokidar",
+        json!({"optionalDependencies": {"fsevents": "~2"}}),
+    );
+    let (fixture, mock) = holding(&[("ws", &ws), ("chokidar", &chokidar)]).await;
+    let asked = mock.requests().len();
+    for name in ["ws", "chokidar"] {
+        let manifest = json!({"dependencies": {name: "^1"}});
+        let lock = from_store(&fixture, &manifest, &ChildRunner::new(CHILD), false)
+            .unwrap()
+            .expect("a lock");
+        let declared = Declared::parse(manifest.to_string().as_bytes()).unwrap();
+        let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+        assert_eq!(lock.packages.len(), 1, "{name}");
+    }
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_stored_packages_fall_short_of_is_named() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    assert_eq!(
+        short_of(&fixture, json!({"lib": "^1"})).as_deref(),
+        Some("dep")
+    );
+    assert_eq!(
+        short_of(&fixture, json!({"lib": "^2"})).as_deref(),
+        Some("lib")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1120,6 +1235,23 @@ pub(crate) fn document(name: &str, versions: &[(&str, Value, &[u8])]) -> (String
         format!("/{name}"),
         Served::Ok(body.to_string().into_bytes()),
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_dependency_npm_does_not_have_is_done_without() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![document(
+        "lib",
+        &[(
+            "1.0.0",
+            json!({"optionalDependencies": {"gone": "^1"}}),
+            &tgz,
+        )],
+    )])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let lock = from_registry(&fixture, json!({"lib": "^1"})).await.unwrap();
+    assert!(!lock.contains("node_modules/gone"), "{lock}");
 }
 
 async fn from_registry(fixture: &Fixture, dependencies: Value) -> Result<String, ResolveError> {

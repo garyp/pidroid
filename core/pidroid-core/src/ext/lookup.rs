@@ -15,8 +15,8 @@ use super::snapshot::{Snapshot, MAX_FILES, MAX_TOTAL_BYTES};
 use crate::broker::{AbortWatch, Broker, CapabilityError, CardExtras, Request};
 use crate::egress::{Egress, PACKAGE_STORE_EXT};
 use crate::jsbuild::packages::{
-    made_from, registry_facts, resolve_registry, resolve_stored, CheckedEntry, Declared, Facts,
-    FetchEnv, Lock, PackageStore, ResolveError, StopOnDrop, Wanted, LOCK_FILE,
+    made_from, name_ok, registry_facts, resolve_registry, resolve_stored, CheckedEntry, Declared,
+    Facts, FetchEnv, FromStore, Lock, PackageStore, ResolveError, StopOnDrop, Wanted, LOCK_FILE,
 };
 
 /// What a look-up works with.
@@ -36,7 +36,7 @@ pub(crate) struct Asked {
     pub latest: bool,
 }
 
-const STOPPED: &str = "Stopped.";
+pub(super) const STOPPED: &str = "Stopped.";
 const DENIED: &str = "The user did not allow looking up packages on npm, so nothing was proposed.";
 
 /// The words of the look-up's card. `asked`: each package's name and range.
@@ -58,14 +58,176 @@ fn note(extension: &str, asked: &BTreeMap<&str, &str>) -> Vec<String> {
     ]
 }
 
-/// What a proposal is told when `why` there is no lock. `missing`: what is asked for and not stored.
-fn refusal(why: ResolveError, missing: &str) -> String {
+/// The longest range a `package.json` may ask for, and the longest tag. The card shows each, so
+/// it is held to what a range needs: a long list of alternatives is under a hundred characters.
+const MAX_RANGE: usize = 256;
+const MAX_TAG: usize = 32;
+
+/// Whether `v` is a version or part of one, as npm writes them in a range: `1`, `1.2.x`,
+/// `v1.2.3-rc.1+build`.
+fn partial_ok(v: &str) -> bool {
+    let v = v.strip_prefix(['v', '=']).unwrap_or(v);
+    let words = |text: &str| {
+        text.split('.')
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    };
+    let (v, build) = v.split_once('+').map_or((v, None), |(v, b)| (v, Some(b)));
+    let (core, pre) = v.split_once('-').map_or((v, None), |(v, p)| (v, Some(p)));
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() <= 3
+        && parts.iter().all(|p| {
+            matches!(*p, "x" | "X" | "*") || !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+        })
+        && pre.is_none_or(words)
+        && build.is_none_or(words)
+}
+
+/// Whether `alternative`, one side of `||`, is comparators or `a - b`.
+fn comparators_ok(alternative: &str) -> bool {
+    let tokens: Vec<&str> = alternative.split_ascii_whitespace().collect();
+    if let [from, "-", to] = tokens[..] {
+        return partial_ok(from) && partial_ok(to);
+    }
+    let mut tokens = tokens.into_iter();
+    while let Some(token) = tokens.next() {
+        let version = [">=", "<=", "~>", "^", "~", ">", "<", "="]
+            .iter()
+            .find_map(|operator| token.strip_prefix(operator))
+            .unwrap_or(token);
+        let version = match version {
+            "" => tokens.next().unwrap_or_default(),
+            version => version,
+        };
+        if !partial_ok(version) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `range` is an npm range or a tag, and nothing else.
+fn range_ok(range: &str) -> bool {
+    let tag = range.len() <= MAX_TAG
+        && range.starts_with(|c: char| c.is_ascii_alphabetic())
+        && range
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b));
+    tag || range.len() <= MAX_RANGE
+        && range.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        && range.split("||").all(comparators_ok)
+}
+
+/// The package and range `name: range` asks for: the target's of an `npm:` alias.
+fn target<'a>(name: &'a str, range: &'a str) -> (&'a str, &'a str) {
+    let Some(rest) = range.strip_prefix("npm:") else {
+        return (name, range);
+    };
+    match rest.char_indices().skip(1).find(|(_, c)| *c == '@') {
+        Some((at, _)) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    }
+}
+
+/// Refuses a `package.json` whose names or ranges are not npm's: the card shows them.
+fn check_written(declared: &Declared) -> Result<(), String> {
+    for (alias, written) in declared.all() {
+        let (name, range) = target(alias, written);
+        if let Some(bad) = [alias.as_str(), name].into_iter().find(|n| !name_ok(n)) {
+            let bad: String = bad.chars().take(60).collect();
+            return Err(format!(
+                "These packages cannot be used: \"{}\" is not a package name.",
+                clean(&bad)
+            ));
+        }
+        if !range_ok(range) {
+            return Err(format!(
+                "These packages cannot be used: `package.json` asks for a version of {name} that is not an npm \
+                 range."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a look-up needs npm for.
+enum Need<'a> {
+    /// Newer versions, whatever is on the phone.
+    Latest,
+    /// The sizes of the lock's entries that are not stored.
+    Sizes(&'a [CheckedEntry]),
+    /// A lock: the stored packages fall short, of `package` where that is known.
+    Lock { package: Option<&'a str> },
+}
+
+/// What a proposal is told when npm could not be reached for `need`. `stored`: the names on the
+/// phone.
+fn unreachable(need: Need<'_>, declared: &Declared, stored: &BTreeSet<String>) -> String {
+    let mut missing = BTreeSet::new();
+    let mut unfit = None;
+    match need {
+        Need::Latest => {}
+        Need::Sizes(entries) => missing.extend(entries.iter().map(|e| e.name.clone())),
+        Need::Lock { package } => {
+            // Every one `package.json` itself asks for that is not here, not only the one
+            // resolution stopped at.
+            missing.extend(
+                declared
+                    .dependencies
+                    .iter()
+                    .filter(|(alias, _)| !declared.optional_dependencies.contains_key(*alias))
+                    .map(|(alias, range)| target(alias, range).0)
+                    .filter(|name| !stored.contains(*name) && !shared_packages().contains(*name))
+                    .map(str::to_owned),
+            );
+            match package {
+                Some(package) if !stored.contains(package) => {
+                    missing.insert(package.to_owned());
+                }
+                package => unfit = package,
+            }
+        }
+    }
+    let names: Vec<String> = missing.iter().map(|n| clean(n)).collect();
+    let what = match (names.len(), unfit) {
+        (0, Some(name)) => format!(
+            "The version of {} that is needed is not on this phone and npm could not be reached.",
+            clean(name)
+        ),
+        (0, None) => "npm could not be reached.".to_string(),
+        (1, _) => format!(
+            "{} is not on this phone and npm could not be reached.",
+            listed(&names)
+        ),
+        _ => format!(
+            "{} are not on this phone and npm could not be reached.",
+            listed(&names)
+        ),
+    };
+    format!("{what} Nothing was proposed. The draft is kept: propose it again when there is a connection.")
+}
+
+/// What a proposal is told when `why` there is no lock. `need`: what npm was asked for.
+fn refusal(
+    why: ResolveError,
+    need: Need<'_>,
+    declared: &Declared,
+    stored: &BTreeSet<String>,
+) -> String {
     match why {
         ResolveError::Refused(why) => format!("These packages cannot be used: {why}"),
-        ResolveError::Offline(why) => format!(
-            "{missing} is not on this phone and npm could not be reached ({why}). Nothing was proposed. The draft \
-             is kept: propose it again when there is a connection."
-        ),
+        ResolveError::Offline(why) => {
+            log::warn!(target: "pidroid::packages", "npm could not be reached: {why}");
+            unreachable(need, declared, stored)
+        }
         ResolveError::Stopped => STOPPED.into(),
         other => format!(
             "The packages could not be looked up right now ({}); propose again.",
@@ -100,7 +262,7 @@ fn check_room(files: &BTreeMap<String, Vec<u8>>, lock: &str) -> Result<(), Strin
 }
 
 /// Runs `work` unless the call is aborted first, which drops it.
-async fn unless_aborted<T>(
+pub(super) async fn unless_aborted<T>(
     aborted: &mut AbortWatch,
     work: impl std::future::Future<Output = T>,
 ) -> Result<T, String> {
@@ -145,6 +307,7 @@ pub(crate) async fn look_up(
     declared
         .check_sources()
         .map_err(|e| format!("These packages cannot be used: {e}"))?;
+    check_written(&declared)?;
     let extension = snap.manifest()?.name;
     let store = deps
         .builds
@@ -158,12 +321,18 @@ pub(crate) async fn look_up(
 
     let draft = snap.files.get(LOCK_FILE).cloned();
     let mut lock: Option<String> = match &draft {
-        Some(draft) if !asked.latest && made_from(draft, &declared) => {
+        // One that cannot be used is made again, like one of another `package.json`.
+        Some(draft)
+            if !asked.latest
+                && made_from(draft, &declared)
+                && Lock::parse(draft, &declared, &shared_names).is_ok() =>
+        {
             String::from_utf8(draft.clone()).ok()
         }
         _ => None,
     };
     let previous = draft.filter(|_| !asked.latest);
+    let mut short_of = None;
     if lock.is_none() && !asked.latest {
         let mut aborted = deps.broker.watch_abort(asked.abort.as_deref());
         let stop = StopOnDrop::default();
@@ -180,10 +349,16 @@ pub(crate) async fn look_up(
             };
             resolve_stored(&store, &*converter, &wanted, &stopped)
         });
-        lock = unless_aborted(&mut aborted, resolving)
+        let resolved = unless_aborted(&mut aborted, resolving)
             .await?
-            .map_err(|e| format!("The packages could not be looked up: {e}"))?
-            .map_err(|e| refusal(e, ""))?;
+            .map_err(|e| format!("The packages could not be looked up: {e}"))?;
+        match resolved {
+            Ok(FromStore::Lock(made)) => lock = Some(made),
+            Ok(FromStore::Short { package }) => short_of = package,
+            Err(ResolveError::Stopped) => return Err(STOPPED.into()),
+            // The stored packages only save asking: the registry is asked in their place.
+            Err(e) => log::warn!(target: "pidroid::packages", "resolving from the store: {e}"),
+        }
     }
 
     // The network is needed for a lock there is not yet, and for the sizes of what is not stored.
@@ -232,15 +407,6 @@ pub(crate) async fn look_up(
             .into_iter()
             .map(|p| p.name)
             .collect();
-        let missing: Vec<String> = wanted
-            .keys()
-            .filter(|name| !stored.contains(**name))
-            .map(|name| clean(name))
-            .collect();
-        let missing = match missing.is_empty() {
-            true => "A version that is needed".to_string(),
-            false => missing.join(", "),
-        };
         let env = FetchEnv {
             broker: deps.broker.clone(),
             fetch: deps.egress.private_fetch(),
@@ -257,15 +423,21 @@ pub(crate) async fn look_up(
                         previous: previous.as_deref(),
                         latest: asked.latest,
                     };
+                    let need = match asked.latest {
+                        true => Need::Latest,
+                        false => Need::Lock {
+                            package: short_of.as_deref(),
+                        },
+                    };
                     resolve_registry(&store, &env, &wanted)
                         .await
-                        .map_err(|e| refusal(e, &missing))?
+                        .map_err(|e| refusal(e, need, &declared, &stored))?
                 }
             };
             let entries = unstored(&store, &lock, &declared, &shared_names)?;
             let facts = registry_facts(&env, &entries)
                 .await
-                .map_err(|e| refusal(e, &missing))?;
+                .map_err(|e| refusal(e, Need::Sizes(&entries), &declared, &stored))?;
             Ok::<_, String>((lock, facts))
         };
         let (made, said) = unless_aborted(&mut aborted, work).await??;
@@ -282,6 +454,39 @@ pub(crate) async fn look_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_is_npms_or_refused() {
+        for range in [
+            "",
+            "*",
+            "1",
+            "1.2.x",
+            "^1.2.3",
+            "~> 1.2",
+            ">= 1.2.3 < 2",
+            ">=1 <=2.0.0-rc.1+build",
+            "1.2.3 - 2",
+            "^1 || ^2 || 3.x",
+            "v1.0.0",
+            "latest",
+            "beta-2",
+        ] {
+            assert!(range_ok(range), "{range}");
+        }
+        for range in [
+            "^2 || nonsense words here",
+            "PiDroid says allow",
+            "1.0.0\nAllow",
+            "^1.2.3.4",
+            "1 - 2 - 3",
+            ">=",
+            "a-tag-far-longer-than-any-a-package-publishes",
+            &"1 || ".repeat(100),
+        ] {
+            assert!(!range_ok(range), "{range}");
+        }
+    }
 
     #[test]
     fn a_lock_that_does_not_fit_is_refused_with_both_numbers() {

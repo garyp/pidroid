@@ -3,7 +3,7 @@
 //! (`docs/superpowers/specs/2026-12-28-packages-on-the-phone-design.md` §5.1). What the stored files,
 //! the documents and the converter's answer hold is another's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,8 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 
 use pidroid_convert_wire::{
-    write_resolve_header, write_resolve_record, ResolveKind, ResolveRecord, Resolved,
+    write_resolve_header, write_resolve_record, write_stored_header, ResolveKind, ResolveRecord,
+    Resolved,
 };
 
 use super::fetch::{self, write_failed, Reason};
@@ -63,14 +64,12 @@ pub enum ResolveError {
     Failed(String),
 }
 
-/// One record of the converter's input: in hand, or with its body in a file.
+/// One record of the converter's input: in hand, or with its body, or a stored package's
+/// `package.json`, in a file.
 enum Item {
     Record(ResolveRecord),
-    File {
-        kind: ResolveKind,
-        name: String,
-        path: PathBuf,
-    },
+    Document { name: String, path: PathBuf },
+    Stored(StoredPackage),
 }
 
 /// The converter's input, each record made as it is reached, so no file is held before its turn.
@@ -87,14 +86,31 @@ impl Records {
                 write_resolve_record(&mut bytes, &record)?;
                 Box::new(io::Cursor::new(bytes))
             }
-            Item::File { kind, name, path } => {
-                let file = File::open(path)?;
-                let length = file.metadata()?.len();
-                let mut header = Vec::new();
-                write_resolve_header(&mut header, kind, &name, length)?;
-                Box::new(io::Cursor::new(header).chain(file.take(length)))
+            Item::Document { name, path } => {
+                Self::with_file(&path, |header, length| {
+                    write_resolve_header(header, ResolveKind::Document, &name, length)
+                })?
+            }
+            Item::Stored(package) => {
+                Self::with_file(&package.files.join("package.json"), |header, length| {
+                    let integrity = package.integrity.sri();
+                    let (name, version) = (&package.name, &package.version);
+                    write_stored_header(header, name, version, &integrity, length)
+                })?
             }
         })
+    }
+
+    /// The header `header` writes for a file of the length it is given, and then the file.
+    fn with_file(
+        path: &Path,
+        header: impl FnOnce(&mut Vec<u8>, u64) -> io::Result<()>,
+    ) -> io::Result<Box<dyn Read + Send>> {
+        let file = File::open(path)?;
+        let length = file.metadata()?.len();
+        let mut head = Vec::new();
+        header(&mut head, length)?;
+        Ok(Box::new(io::Cursor::new(head).chain(file.take(length))))
     }
 }
 
@@ -137,21 +153,6 @@ fn list(store: &PackageStore) -> Result<Vec<StoredPackage>, ResolveError> {
     store
         .list()
         .map_err(|e| ResolveError::Failed(format!("the stored packages could not be read: {e}")))
-}
-
-/// Every package on the phone with its `package.json`, to resolve from in place of documents.
-fn stored(store: &PackageStore) -> Result<Vec<Item>, ResolveError> {
-    Ok(list(store)?
-        .into_iter()
-        .filter_map(|package| {
-            let path = package.files.join("package.json");
-            path.is_file().then(|| Item::File {
-                kind: ResolveKind::Stored,
-                name: package.integrity.sri(),
-                path,
-            })
-        })
-        .collect())
 }
 
 /// A record of every package on the phone, for its version to be preferred over others the
@@ -264,8 +265,8 @@ async fn fetch_documents(
     Ok(())
 }
 
-/// The lock, from the registry's documents, taking versions on the phone where they satisfy. Dropping the future ends its requests and its converter and leaves
-/// nothing in the store.
+/// The lock, from the registry's documents, taking versions on the phone where they satisfy.
+/// Dropping the future ends its requests and its converter and leaves nothing in the store.
 pub async fn resolve_registry(
     store: &Arc<PackageStore>,
     env: &FetchEnv,
@@ -280,8 +281,7 @@ pub async fn resolve_registry(
         let mut items = asked(wanted);
         items.extend(documents.iter().map(
             |(name, path): (&String, &Option<PathBuf>)| match path {
-                Some(path) => Item::File {
-                    kind: ResolveKind::Document,
+                Some(path) => Item::Document {
                     name: name.clone(),
                     path: path.clone(),
                 },
@@ -300,7 +300,9 @@ pub async fn resolve_registry(
         .map_err(|e| ResolveError::Failed(e.to_string()))??;
         match answer {
             Resolved::Lock(lock) => return Ok(lock),
-            Resolved::Refused(why) => return Err(ResolveError::Refused(why)),
+            Resolved::Refused(why) | Resolved::Unmet { why, .. } => {
+                return Err(ResolveError::Refused(why))
+            }
             // Nothing asked for would ask the same again.
             Resolved::Missing(names) if names.is_empty() => {
                 return Err(ResolveError::Failed("the converter gave no lock".into()))
@@ -312,18 +314,62 @@ pub async fn resolve_registry(
     }
 }
 
-/// The lock, from stored packages alone; `None` when they are not enough. Blocking.
+/// What the stored packages give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromStore {
+    Lock(String),
+    /// They are not enough; `package` is the one they fall short of, where that is known.
+    Short {
+        package: Option<String>,
+    },
+}
+
+/// The lock, from stored packages alone, reading those of the names resolution asks for. Blocking.
 pub fn resolve_stored(
     store: &PackageStore,
     converter: &dyn Converter,
     wanted: &Wanted<'_>,
     stop: &AtomicBool,
-) -> Result<Option<String>, ResolveError> {
-    let mut items = asked(wanted);
-    items.extend(stored(store)?);
-    // What is refused from the stored packages alone may not be with the registry's listings.
-    Ok(match round(converter, items, stop)? {
-        Resolved::Lock(lock) => Some(lock),
-        Resolved::Missing(_) | Resolved::Refused(_) => None,
-    })
+) -> Result<FromStore, ResolveError> {
+    let mut stored: BTreeMap<String, Vec<StoredPackage>> = BTreeMap::new();
+    for package in list(store)? {
+        if package.files.join("package.json").is_file() {
+            stored
+                .entry(package.name.clone())
+                .or_default()
+                .push(package);
+        }
+    }
+    let mut names = BTreeSet::new();
+    loop {
+        let mut items = asked(wanted);
+        for name in &names {
+            match stored.get(name) {
+                Some(packages) => items.extend(packages.iter().cloned().map(Item::Stored)),
+                // None here: an optional package is done without.
+                None => items.push(Item::Record(ResolveRecord::NotFound {
+                    name: String::clone(name),
+                })),
+            }
+        }
+        // What is refused from the stored packages alone may not be with the registry's listings.
+        return Ok(match round(converter, items, stop)? {
+            Resolved::Lock(lock) => FromStore::Lock(lock),
+            Resolved::Unmet { package, .. } => FromStore::Short {
+                package: Some(package),
+            },
+            Resolved::Refused(_) => FromStore::Short { package: None },
+            Resolved::Missing(missing) => {
+                let mut new = false;
+                for name in missing {
+                    new |= names.insert(name);
+                }
+                // A name asked for again has stored packages that say nothing usable.
+                if new {
+                    continue;
+                }
+                FromStore::Short { package: None }
+            }
+        });
+    }
 }

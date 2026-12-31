@@ -35,7 +35,8 @@ mod resolve;
 
 pub use resolve::{
     decode_resolved, encode_resolved, read_resolve_record, write_resolve_header,
-    write_resolve_record, ResolveKind, ResolveRecord, Resolved, RESOLVE_MAX_OUTPUT,
+    write_resolve_record, write_stored_header, ResolveKind, ResolveRecord, Resolved,
+    RESOLVE_MAX_OUTPUT,
 };
 
 /// The last byte of a conversion whose text is all there.

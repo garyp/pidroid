@@ -44,9 +44,16 @@ fn document(name: &str, versions: &[(&str, Value)]) -> ResolveRecord {
 fn stored(package_json: Value) -> ResolveRecord {
     let name = package_json["name"].as_str().unwrap_or("x").to_string();
     let version = package_json["version"].as_str().unwrap_or("0").to_string();
+    stored_as(&name, &version, package_json.to_string().into_bytes())
+}
+
+/// A package on the phone stored as `name` `version`, whatever its `package.json` says.
+fn stored_as(name: &str, version: &str, package_json: Vec<u8>) -> ResolveRecord {
     ResolveRecord::Stored {
+        name: name.into(),
+        version: version.into(),
         integrity: format!("sha512-{name}-{version}"),
-        package_json: package_json.to_string().into_bytes(),
+        package_json,
     }
 }
 
@@ -95,7 +102,7 @@ fn missing(records: &[ResolveRecord]) -> Vec<String> {
 
 fn refused(records: &[ResolveRecord]) -> String {
     match resolve(records) {
-        Resolved::Refused(why) => why,
+        Resolved::Refused(why) | Resolved::Unmet { why, .. } => why,
         other => panic!("not refused: {other:?}"),
     }
 }
@@ -436,10 +443,32 @@ fn a_peer_is_the_copy_its_dependents_parent_sees() {
         ),
         document("p", &[("1.0.0", json!({})), ("2.0.0", json!({}))]),
     ]);
-    places(&lock);
     let plugin = found_from(&lock, "node_modules/host", "plugin").unwrap();
     let p = found_from(&lock, &plugin, "p").unwrap();
     assert_eq!(lock["packages"][&p]["version"], "2.0.0");
+    // The one copy its host has, not a second of the same version.
+    assert_eq!(Some(p), found_from(&lock, "node_modules/host", "p"));
+    assert_eq!(places(&lock).len(), 4);
+}
+
+/// The package between the host and the plugin needs the peer only through the plugin.
+#[test]
+fn a_peer_needed_from_further_down_is_the_same_copy() {
+    let lock = lock(&[
+        root(json!({"host": "^1", "p": "^1"})),
+        document("host", &[("1.0.0", needs(json!({"mid": "^1", "p": "^2"})))]),
+        document("mid", &[("1.0.0", needs(json!({"plugin": "^1"})))]),
+        document(
+            "plugin",
+            &[("1.0.0", json!({"peerDependencies": {"p": "^2"}}))],
+        ),
+        document("p", &[("1.0.0", json!({})), ("2.0.0", json!({}))]),
+    ]);
+    let mid = found_from(&lock, "node_modules/host", "mid").unwrap();
+    let plugin = found_from(&lock, &mid, "plugin").unwrap();
+    let p = found_from(&lock, &plugin, "p");
+    assert_eq!(p, found_from(&lock, "node_modules/host", "p"));
+    assert_eq!(places(&lock).len(), 5);
 }
 
 #[test]
@@ -757,5 +786,156 @@ fn a_raised_range_takes_a_held_version() {
     assert_eq!(
         lock(&records)["packages"]["node_modules/b"]["version"],
         "2.0.0"
+    );
+}
+
+/// The places of the lock's entries.
+fn entries(lock: &Value) -> Vec<String> {
+    lock["packages"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// A `package.json` entry of `ws`, whose peer `bufferutil` may be left out.
+fn optional_peer() -> Value {
+    json!({
+        "peerDependencies": {"bufferutil": "^4"},
+        "peerDependenciesMeta": {"bufferutil": {"optional": true}},
+    })
+}
+
+#[test]
+fn an_optional_peer_there_is_none_of_is_left_out() {
+    let mut ws = optional_peer();
+    ws["name"] = json!("ws");
+    ws["version"] = json!("8.0.0");
+    let records = [
+        root(json!({"ws": "^8"})),
+        stored(ws),
+        not_found("bufferutil"),
+    ];
+    assert_eq!(entries(&lock(&records)), ["", "node_modules/ws"]);
+    // As a root peer too.
+    let records = [package_json(optional_peer()), not_found("bufferutil")];
+    assert_eq!(entries(&lock(&records)), [""]);
+}
+
+#[test]
+fn an_optional_dependency_there_is_none_of_is_left_out() {
+    let records = [
+        root(json!({"chokidar": "^3"})),
+        stored(json!({
+            "name": "chokidar",
+            "version": "3.0.0",
+            "optionalDependencies": {"fsevents": "~2"},
+        })),
+        not_found("fsevents"),
+    ];
+    let lock_of = lock(&records);
+    assert_eq!(entries(&lock_of), ["", "node_modules/chokidar"]);
+    // The entry still says what its package declares.
+    assert_eq!(
+        lock_of["packages"]["node_modules/chokidar"]["optionalDependencies"],
+        json!({"fsevents": "~2"})
+    );
+    // As the registry lists it, and asked for by the root itself.
+    let records = [
+        package_json(json!({
+            "dependencies": {"a": "^1"},
+            "optionalDependencies": {"gone": "^1"},
+        })),
+        document(
+            "a",
+            &[(
+                "1.0.0",
+                json!({"dependencies": {"x": "^1"}, "optionalDependencies": {"x": "^1"}}),
+            )],
+        ),
+        not_found("gone"),
+        not_found("x"),
+    ];
+    assert_eq!(entries(&lock(&records)), ["", "node_modules/a"]);
+}
+
+#[test]
+fn a_required_dependency_there_is_none_of_is_named() {
+    let records = [
+        root(json!({"a": "^1"})),
+        document("a", &[("1.0.0", needs(json!({"gone": "^1"})))]),
+        not_found("gone"),
+    ];
+    match resolve(&records) {
+        Resolved::Unmet { package, why } => {
+            assert_eq!(package, "gone");
+            assert!(why.contains("gone is not on npm"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A previous lock that holds an optional package there is none of now still gives its versions.
+#[test]
+fn a_previous_lock_keeps_its_versions_without_its_optional_package() {
+    let a = |version: &str| {
+        (
+            version.to_string(),
+            json!({"optionalDependencies": {"fsevents": "~2"}}),
+        )
+    };
+    let previous = match resolve(&[
+        root(json!({"a": "^1"})),
+        document("a", &[("1.0.0", a("1.0.0").1)]),
+        document("fsevents", &[("2.0.0", json!({"os": ["darwin"]}))]),
+    ]) {
+        Resolved::Lock(text) => text,
+        other => panic!("{other:?}"),
+    };
+    let stored_a = |version: &str| {
+        stored(json!({
+            "name": "a",
+            "version": version,
+            "optionalDependencies": {"fsevents": "~2"},
+        }))
+    };
+    let records = [
+        root(json!({"a": "^1"})),
+        ResolveRecord::Previous(previous.into_bytes()),
+        stored_a("1.0.0"),
+        stored_a("1.1.0"),
+        not_found("fsevents"),
+    ];
+    let locked = lock(&records);
+    assert_eq!(entries(&locked), ["", "node_modules/a"]);
+    assert_eq!(locked["packages"]["node_modules/a"]["version"], "1.0.0");
+}
+
+#[test]
+fn a_stored_package_is_the_one_it_was_stored_as() {
+    let claim = json!({"name": "other", "version": "9.9.9"});
+    let records = [
+        root(json!({"lib": "^1"})),
+        stored_as("lib", "1.0.0", claim.to_string().into_bytes()),
+    ];
+    assert_eq!(places(&lock(&records)), ["node_modules/lib 1.0.0"]);
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_a_package_json() {
+    let text = json!({"dependencies": {"dep": "^1"}}).to_string();
+    let records = [
+        root(json!({"lib": "^1"})),
+        stored_as(
+            "lib",
+            "1.0.0",
+            [&b"\xef\xbb\xbf"[..], text.as_bytes()].concat(),
+        ),
+        stored(json!({"name": "dep", "version": "1.0.0"})),
+    ];
+    assert_eq!(
+        places(&lock(&records)),
+        ["node_modules/dep 1.0.0", "node_modules/lib 1.0.0"]
     );
 }

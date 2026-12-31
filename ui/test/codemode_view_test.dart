@@ -180,6 +180,42 @@ void main() {
     }
   });
 
+  testWidgets('a_running_call_with_no_view_shows_its_progress', (tester) async {
+    Future<void> pump(String status) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ToolRow(
+              key: ValueKey(status),
+              row: ChatRow(
+                slot: UiSlot(
+                  callId: 'p1',
+                  taskId: '10',
+                  nestedTaskIds: const [],
+                  name: 'propose_extension',
+                  status: status,
+                  detailsJson: jsonEncode({
+                    'progress': 'Checking the packages',
+                  }),
+                  truncatedBytes: 0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    await pump('running');
+    expect(find.text('Checking the packages'), findsOneWidget);
+    // Once it has ended it is not under way.
+    await pump('done');
+    expect(find.textContaining('Checking the packages'), findsNothing);
+    final expand = find.byTooltip('Show output');
+    if (expand.evaluate().isNotEmpty) await tap(tester, expand);
+    expect(find.textContaining('Checking the packages'), findsNothing);
+  });
+
   testWidgets('a_direct_call_keeps_its_progress_whole_too', (tester) async {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;

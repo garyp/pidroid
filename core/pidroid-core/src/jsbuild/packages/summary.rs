@@ -143,10 +143,15 @@ pub fn summarize(
                     continue;
                 };
                 download_bytes = download_bytes.saturating_add(fact.bytes);
-                let days = fact
-                    .modified_ms
-                    .map(|at| now_ms.saturating_sub(at) / DAY_MS);
-                if let Some(days) = days.filter(|days| *days <= RECENT_DAYS) {
+                let Some(at) = fact.modified_ms else {
+                    recent.push(format!(
+                        "The publish date of {} {} is unknown.",
+                        entry.name, entry.version
+                    ));
+                    continue;
+                };
+                let days = now_ms.saturating_sub(at) / DAY_MS;
+                if days <= RECENT_DAYS {
                     let when = match days {
                         0 => "today".to_string(),
                         1 => "about 1 day ago".to_string(),

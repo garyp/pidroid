@@ -252,6 +252,21 @@ fn what_is_not_stored_is_sized_and_what_is_new_is_said() {
     );
     assert_eq!(s.registry, facts);
 
+    // With no date, that it has none is said.
+    let undated: Facts = [(
+        "new@1.0.0".to_string(),
+        RegistryFact {
+            bytes: 100,
+            modified_ms: None,
+        },
+    )]
+    .into();
+    let dateless = summarize(&declared, &lock, None, &store, &running(), &undated, now);
+    assert_eq!(
+        dateless.warnings,
+        ["The publish date of new 1.0.0 is unknown."]
+    );
+
     let s = summarize(
         &declared,
         &lock,
