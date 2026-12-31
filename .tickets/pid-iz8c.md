@@ -1,6 +1,6 @@
 ---
 id: pid-iz8c
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-30T03:14:45Z
@@ -16,3 +16,9 @@ cargo deny check advisories fails on main: html2text 0.17.4 (pinned '=0.17.4' fo
 
 cargo deny check advisories passes.
 
+
+## Notes
+
+**2026-12-31T00:52:27Z**
+
+Updated html2text to 0.17.5 (also fixes panics on hostile markup and keeps whitespace-only anchors). PiDroid never enabled footnotes: core/convert/src/html.rs sets link_footnotes(false). cargo deny passes.
