@@ -6363,7 +6363,7 @@ describe("$name", () => {
     final changed = toolOutput('git');
     if (committed == null ||
         !found.contains('shared from this phone') ||
-        !changed.trimRight().endsWith('[]')) {
+        !changed.contains('1 files checked, none changed.')) {
       throw StateError(
         'the commit does not hold the edit: $committed, $found, $changed',
       );
