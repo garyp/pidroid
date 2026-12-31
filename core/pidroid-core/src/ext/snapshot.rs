@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::manifest::{parse_installed_manifest, parse_manifest, Manifest};
+use crate::jsbuild::packages::LOCK_FILE;
 
 /// Most files in a snapshot.
 pub const MAX_FILES: usize = 128;
@@ -43,6 +44,8 @@ pub struct Rules {
     pub file_types: Option<&'static [&'static str]>,
     /// Whether every file must be UTF-8 text.
     pub utf8_only: bool,
+    /// A file, by path, held to the total alone and not to the cap on one file.
+    pub whole_only: Option<&'static str>,
 }
 
 /// An extension's snapshot ([`read_draft`], [`read_installed`]): the caps above, the types in
@@ -54,6 +57,8 @@ pub const EXTENSION_RULES: Rules = Rules {
     max_depth: MAX_DEPTH,
     file_types: Some(&FILE_TYPES),
     utf8_only: true,
+    // Never transpiled, which is what the cap on a file is for, and as long as its packages are many.
+    whole_only: Some(LOCK_FILE),
 };
 
 /// The walk of an extension's directory ([`read_draft`], [`read_installed`]): the caps of
@@ -128,6 +133,7 @@ pub fn read_with(dir: &Path, rules: &Rules) -> Result<Snapshot, ReadError> {
         max_depth,
         file_types,
         utf8_only,
+        whole_only,
     } = *rules;
     let rule = ReadError::Rules;
     let meta = fs::symlink_metadata(dir).map_err(|e| read_error(dir.display(), &e))?;
@@ -180,6 +186,11 @@ pub fn read_with(dir: &Path, rules: &Rules) -> Result<Snapshot, ReadError> {
                 None => rule(format!("{rel}: {e}")),
             })?
             .len();
+        let max_file_bytes = if whole_only == Some(rel.as_str()) {
+            max_total_bytes
+        } else {
+            max_file_bytes
+        };
         if len > max_file_bytes {
             return Err(rule(format!(
                 "{rel}: {len} bytes; a file may have at most {max_file_bytes}"
@@ -507,5 +518,24 @@ mod tests {
         }
         let custom = std::io::Error::other("only regular files are allowed (no symlinks)");
         assert!(matches!(read_error("f", &custom), ReadError::Rules(_)));
+    }
+}
+
+#[cfg(test)]
+mod lock_cap_tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_alone_may_be_larger_than_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = vec![b' '; MAX_FILE_BYTES as usize + 1];
+        fs::write(dir.path().join(LOCK_FILE), &large).unwrap();
+        let read = read_with(dir.path(), &EXTENSION_WALK_RULES).unwrap();
+        assert_eq!(read.files[LOCK_FILE], large);
+        fs::write(dir.path().join(LOCK_FILE), vec![b' '; MAX_TOTAL_BYTES as usize + 1]).unwrap();
+        assert!(read_with(dir.path(), &EXTENSION_WALK_RULES).is_err());
+        fs::remove_file(dir.path().join(LOCK_FILE)).unwrap();
+        fs::write(dir.path().join("a.json"), &large).unwrap();
+        assert!(read_with(dir.path(), &EXTENSION_WALK_RULES).is_err());
     }
 }

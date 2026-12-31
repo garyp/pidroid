@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::bundle::{locked, needs_packages, test_proposal, BuildDeps, BuildFail, Tested};
+use super::lookup::{look_up, Asked, LookUp};
 use super::manifest::is_name;
 use super::providers::ExtProviderDecl;
 use super::secrets::{secret_entries, SecretCardEntry};
@@ -29,6 +30,7 @@ use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, FsOp, Mode};
 use crate::broker::card::template_line;
 use crate::broker::Broker;
+use crate::egress::Egress;
 use crate::ext::manifest::Template;
 use crate::ext::{attributed_ext, ExtTools, KnownExtensions};
 use crate::jsbuild::packages::{summarize, Facts, PackagesSummary, LOCK_FILE};
@@ -330,7 +332,7 @@ pub(crate) fn diffed<'a>(
 }
 
 /// The versions of the packages PiDroid provides, from the API stamp's `<package>@<version>` words.
-fn running_versions() -> BTreeMap<String, String> {
+pub(crate) fn running_versions() -> BTreeMap<String, String> {
     super::api_stamp()
         .split_whitespace()
         .filter_map(|word| word.rsplit_once('@'))
@@ -882,6 +884,19 @@ struct ProposeArgs {
     )]
     tool_call_id: Option<String>,
     name: String,
+    /// Choose the packages' versions anew from the registry.
+    #[serde(
+        default,
+        rename = "latestPackages",
+        deserialize_with = "crate::host_args::lenient"
+    )]
+    latest_packages: Option<bool>,
+    #[serde(
+        default,
+        rename = "abortId",
+        deserialize_with = "crate::host_args::lenient"
+    )]
+    abort_id: Option<String>,
 }
 
 /// How `ext_propose` and `ext_edit` tell who calls: the lease of `call` names the extension
@@ -910,29 +925,38 @@ impl Caller {
     }
 }
 
-/// Host function `ext_propose {ext, call, name}` -> `{proposalId, version, digest}` (the
+/// Host function `ext_propose {ext, call, name, latestPackages?, abortId?}` -> `{proposalId, version, digest}` (the
 /// digest's first 12 hex digits): proposes the draft `/workspace/ext-drafts/<name>`. Only
 /// [`PROPOSER`] may call it. The draft is resolved with the VFS's own [`Vfs::resolve`], which
 /// authorizes `fs:/workspace:read` for tool call `call` (its lease counts), so a revoked read
 /// blocks proposals too. It stages a proposal and never installs: only the user's answer does.
 ///
-/// In order: the draft is snapshotted, its manifest and the store's limits checked, its tests
-/// run in the sandbox (`tests`, holding no lock meanwhile), and only a passing suite is staged
-/// with its card.
+/// In order: the draft is snapshotted, its manifest and the store's limits checked, the lock of
+/// its packages put into the snapshot ([`look_up`]), its tests run in the sandbox (`tests`,
+/// holding no lock meanwhile), and only a passing suite is staged with its card. The draft is
+/// left as it is.
 pub(crate) fn host_fn(
     vfs: Arc<Vfs>,
     store: Arc<ExtensionStore>,
     tests: Arc<ExtTests>,
     builds: BuildDeps,
     caller: Caller,
+    egress: Arc<Egress>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store, tests) = (vfs.clone(), store.clone(), tests.clone());
         let builds = builds.clone();
         let caller = caller.clone();
+        let packages = LookUp {
+            broker: caller.broker.clone(),
+            egress: egress.clone(),
+            builds: builds.clone(),
+        };
         async move {
             let check = store.clone();
-            let (snap, anchor) = blocking(move || read(&vfs, &check, &caller, &json)).await?;
+            let (mut snap, anchor, asked) =
+                blocking(move || read(&vfs, &check, &caller, &json)).await?;
+            let facts = look_up(&packages, &mut snap, asked).await?;
             let built = test_proposal(&tests, store.builds(), builds, snap.clone()).await;
             let run = match built {
                 Ok(Tested::Files) => Some(tests.run(&snap).await),
@@ -965,7 +989,7 @@ pub(crate) fn host_fn(
                 }
             };
             let (id, card) =
-                blocking(move || stage_proposal(&store, &snap, line, &Facts::new(), anchor)).await?;
+                blocking(move || stage_proposal(&store, &snap, line, &facts, anchor)).await?;
             Ok(
                 json!({"proposalId": id, "version": card.version, "digest": card.digest12})
                     .to_string(),
@@ -1189,7 +1213,7 @@ fn read(
     store: &ExtensionStore,
     caller: &Caller,
     json: &str,
-) -> Result<(Snapshot, Option<ProposalAnchor>), String> {
+) -> Result<(Snapshot, Option<ProposalAnchor>, Asked), String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)
@@ -1220,6 +1244,11 @@ fn read(
         .map_err(|e| e.to_string())?;
     crate::providers::extension::check_provider_clash(store, &m.name, &m.providers)?;
     super::secrets::check_secret_clash(store, &m.name, &m.secrets)?;
+    let asked = Asked {
+        call: args.call.clone(),
+        abort: args.abort_id,
+        latest: args.latest_packages == Some(true),
+    };
     let origin = proposal_origin(&caller.broker, args.call.as_deref(), args.tool_call_id);
     let anchor = origin
         .conversation
@@ -1228,7 +1257,7 @@ fn read(
             conversation_id,
             call_id,
         });
-    Ok((snap, anchor))
+    Ok((snap, anchor, asked))
 }
 
 /// Where a proposal comes from: the conversation of the tool call leased as `call`, and the tool call id the runtime

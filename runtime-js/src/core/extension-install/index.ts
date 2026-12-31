@@ -16,7 +16,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { validatePayload } from "@a2ui/agent";
 import { callOf, declareCapabilities, fsRequest } from "../../approvals.ts";
-import { hostCall } from "../../host.ts";
+import { hostCall, hostCallUntil } from "../../host.ts";
 import { runtimeCatalog } from "../a2ui/compile.ts";
 
 /** Where the agent drafts extension `<name>`. */
@@ -76,6 +76,16 @@ export function toolViewError(packageJson: string): string | undefined {
   return undefined;
 }
 
+/** Whether `packageJson` lists any `dependencies`. One that does not parse is left to Rust. */
+export function asksForPackages(packageJson: string): boolean {
+  try {
+    const { dependencies } = JSON.parse(packageJson) as { dependencies?: unknown };
+    return typeof dependencies === "object" && dependencies !== null && Object.keys(dependencies).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 const proposeTool = defineTool({
   name: "propose_extension",
   description:
@@ -83,9 +93,15 @@ const proposeTool = defineTool({
     "PiDroid takes a snapshot of the draft now and shows the user an install card with its files, capabilities and " +
     "changes; later edits to the draft are not part of this proposal (propose again with a new version). Nothing is " +
     "installed until the user approves. PiDroid first runs its tests (`pidroid.test`) in a sandbox; if any fails, " +
-    "there is no card and the result lists the failures.",
+    "there is no card and the result lists the failures. " +
+    "Packages listed in package.json `dependencies` are locked for you: write no package-lock.json. npm is only " +
+    "contacted once the user allows it, and not at all for packages already on the phone. Their versions stay as they " +
+    "are unless latestPackages is true, which is how to update them.",
   parameters: obj({
     name: str({ description: `The extension's name: its directory under ${DRAFTS} and its package.json name.` }),
+    latestPackages: opt(
+      bool({ description: "Take the newest versions the ranges allow from npm, to update packages." }),
+    ),
   }),
   replay: "unsafe",
   execute: async (args, api, context: Context) => {
@@ -100,12 +116,19 @@ const proposeTool = defineTool({
     const call = callOf(context);
     let proposed: { proposalId: string; version: string; digest: string };
     try {
-      proposed = await hostCall("ext_propose", {
-        ext: "extension-install",
-        ...(call === undefined ? {} : { call }),
-        toolCallId: api.callId,
-        name: args.name,
-      });
+      // A host call reports no progress of its own, and looking packages up can take a while.
+      if (pkg.ok && asksForPackages(pkg.value)) await api.details({ progress: "Checking the packages" }, context);
+      proposed = await hostCallUntil(
+        "ext_propose",
+        {
+          ext: "extension-install",
+          ...(call === undefined ? {} : { call }),
+          toolCallId: api.callId,
+          name: args.name,
+          ...(args.latestPackages === true ? { latestPackages: true } : {}),
+        },
+        context.abortSignal,
+      );
     } catch (e) {
       return failure(e instanceof Error ? e.message : String(e));
     }

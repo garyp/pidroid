@@ -110,7 +110,8 @@ impl Declared {
         Self::of(object, "`package.json`")
     }
 
-    fn all(&self) -> impl Iterator<Item = (&String, &String)> {
+    /// Every name asked for with its range.
+    pub fn all(&self) -> impl Iterator<Item = (&String, &String)> {
         self.dependencies
             .iter()
             .chain(&self.peer_dependencies)
@@ -138,7 +139,7 @@ impl Declared {
     }
 
     /// Refuses a dependency that names something other than a version in the registry.
-    fn check_sources(&self) -> Result<(), NpmLockError> {
+    pub fn check_sources(&self) -> Result<(), NpmLockError> {
         const ELSEWHERE: [&str; 6] = ["file:", "link:", "git", "http", "github:", "workspace:"];
         match self
             .all()
