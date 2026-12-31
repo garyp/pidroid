@@ -1,6 +1,6 @@
 ---
 id: pid-4lxn
-status: in_progress
+status: closed
 deps: [pid-vdfw]
 links: []
 created: 2026-12-30T16:28:35Z
@@ -16,3 +16,9 @@ Cut 2.6.0 (docs/release/checklist.md). Its dependencies are what the release can
 
 2.6.0 is published with every dependency of this ticket closed.
 
+
+## Notes
+
+**2026-12-31T16:06:28Z**
+
+2.6.0 is published (tag v2.6.0, commit 5562a9ec64e891b79f1c9f5473c9f1f175622d46). Its data-dir fixture is core/pidroid-core/tests/fixtures/datadir-2.6.0/.

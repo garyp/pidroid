@@ -16,3 +16,9 @@ capture_release_fixture (core/pidroid-core/tests/backup.rs), run by scripts/capt
 
 The capture writes a cached model list and the permission and card states the current formats hold, before the next release is captured.
 
+
+## Notes
+
+**2026-12-31**
+
+The 2.6.0 fixture has the same gap for what 2.6.0 adds: no archived conversation, answered question, card note or extension with downloaded npm packages (review of the PR adding it). Extend the capture before 2.7.0 is captured.
