@@ -67,7 +67,7 @@ questions. Both are folded in; see "Answers" at the end.
 
 | # | Question | Decision |
 |---|---|---|
-| R1 | What does the look-up's card grant? An Allow of a request on a whole origin mints an exact grant on the origin path, which covers no document. | Kept as it is, which narrows the grant to the look-up: only `ext::lookup` takes that Allow as permission to look up packages, and it fetches under user jobs over exactly the addresses it asks for. Anything else gains the registry's front page and nothing more (Task 1). |
+| R1 | What does the look-up's card grant? An Allow of a request on a whole origin mints an exact grant on the origin path, which covers no document. | The look-up files a request of its own, held under `package-store`, which only Rust can make. Its grant is pinned to that request, so it covers no page; only `ext::lookup` takes it as permission, and fetches under user jobs over exactly the addresses it asks for (Task 1). |
 | R2 | Where does the look-up card say what it looks up? | A list of Rust-written lines on the approval, `note`, a new column of `approvals` (Task 2). |
 | R3 | How is the converter given documents? | `Op::Resolve`, streamed records in, one JSON answer out. Each round sends all documents again; the converter parses one at a time and keeps only the parsed fields, so nothing is re-sent to the core or held raw. |
 | R4 | When is a draft's lock used as it is? | When its root entry asks for what `package.json` asks. Otherwise it is resolved again, starting from that lock. |
@@ -84,13 +84,17 @@ questions. Both are folded in; see "Answers" at the end.
 For the PR description ("New surface" heading) and the project chat; the architect answers yes or no before the
 merge.
 
-- **Meaning of a grant:** an exact `read` on `/net/https/org.npmjs.registry/` also lets the package look-up run
-  unasked. Settings lists it as "Look up packages on npm".
+- **A permission of the look-up's own:** `Request::package_look_up`, a `read` on `/net/https/org.npmjs.registry/`
+  held under `package-store` (argument `heldBy`), which only Rust can make. Its grant covers no page, and an exact
+  grant of that path from a page's card or a tool's does not permit a look-up; a grant of the whole registry does.
+  Settings lists it as "Look up packages on npm".
+- **Audit:** kind `PackageLookUp` (grant, approval, conversation, thread), one row for each permitted look-up.
 - **Extension files:** `package-lock.json` at an extension's root may be over 512 KiB.
 - **Stored formats:** `approvals.note` (JSON list of strings), `policy.db` schema version 23 (the next free number if
   another branch takes it); `registry` in the stored `ProposalCard`'s `packages`; registry documents as files under
   `packages/staging/`.
-- **Converter:** op 6, `Resolve`; its records and `Resolved` answer in `pidroid-convert-wire`.
+- **Converter:** op 6, `Resolve`; its records and `Resolved` answer in `pidroid-convert-wire`. A `Held` record names
+  a package on the phone, whose version is preferred where the registry lists it with the same hash.
 - **Network:** `GET /net/https/org.npmjs.registry/<name>` and ranged `GET` of tarballs under user jobs, after the
   permission; audit `ext: "package-store"`. A saved deny of the registry still refuses them.
 - **Assistant tool:** `propose_extension` takes `latestPackages`.

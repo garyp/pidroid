@@ -127,6 +127,15 @@ impl Grant {
         if pinned && self.matching == Match::Prefix && self.path.is_domain_form() {
             return false;
         }
+        // The package look-up is allowed by its own grant or one of the whole site. An exact grant of the registry's
+        // front page, from a page's card or a tool's, is not its permission.
+        if self.mode == Mode::Allow
+            && self.matching == Match::Exact
+            && self.args_pin.is_none()
+            && super::card::is_package_look_up(req)
+        {
+            return false;
+        }
         if self.conversation.is_some() && self.conversation.as_deref() != thread {
             return false;
         }

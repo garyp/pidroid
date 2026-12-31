@@ -1026,6 +1026,7 @@ fn from_store(
         package_json: package_json.as_bytes(),
         shared: &BTreeMap::new(),
         previous: None,
+        latest: false,
     };
     resolve_stored(&fixture.store, converter, &wanted, &AtomicBool::new(stop))
 }
@@ -1127,6 +1128,7 @@ async fn from_registry(fixture: &Fixture, dependencies: Value) -> Result<String,
         package_json: package_json.as_bytes(),
         shared: &BTreeMap::new(),
         previous: None,
+        latest: false,
     };
     resolve_registry(&fixture.store, &fixture.env, &wanted).await
 }

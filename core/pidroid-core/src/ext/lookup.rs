@@ -3,8 +3,8 @@
 //! lock, else from the stored packages, else from npm's registry once the user allows the look-up.
 //! It names no extension: what it is given is a snapshot and the call that asks.
 //!
-//! The look-up's permission is a read of the registry's origin, which covers no page: what is
-//! fetched is fetched under user jobs over exactly its addresses.
+//! The look-up's permission is its own request ([`Request::package_look_up`]), which covers no
+//! page: what is fetched is fetched under user jobs over exactly its addresses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,12 +12,11 @@ use std::sync::Arc;
 use super::bundle::{shared_packages, BuildDeps};
 use super::proposal::{clean, running_versions};
 use super::snapshot::{Snapshot, MAX_FILES, MAX_TOTAL_BYTES};
-use crate::broker::path::Verb;
 use crate::broker::{AbortWatch, Broker, CapabilityError, CardExtras, Request};
 use crate::egress::{Egress, PACKAGE_STORE_EXT};
 use crate::jsbuild::packages::{
     made_from, registry_facts, resolve_registry, resolve_stored, CheckedEntry, Declared, Facts,
-    FetchEnv, Lock, PackageStore, ResolveError, StopOnDrop, Wanted, LOCK_FILE, REGISTRY,
+    FetchEnv, Lock, PackageStore, ResolveError, StopOnDrop, Wanted, LOCK_FILE,
 };
 
 /// What a look-up works with.
@@ -177,6 +176,7 @@ pub(crate) async fn look_up(
                 package_json: &package_json,
                 shared: &shared,
                 previous: previous.as_deref(),
+                latest: false,
             };
             resolve_stored(&store, &*converter, &wanted, &stopped)
         });
@@ -198,15 +198,15 @@ pub(crate) async fn look_up(
             .filter(|(name, _)| !shared_names.contains(*name))
             .map(|(name, range)| (name.as_str(), range.as_str()))
             .collect();
-        let origin = Request::net_origin(Verb::Read, REGISTRY).map_err(|e| e.0)?;
         let extras = CardExtras {
             note: note(&extension, &wanted),
             ..CardExtras::default()
         };
         let aborted = deps.broker.watch_abort(asked.abort.as_deref());
-        deps.broker
+        let permitted = deps
+            .broker
             .ask_watching(
-                &origin,
+                &Request::package_look_up(),
                 Some(PACKAGE_STORE_EXT),
                 asked.call.as_deref(),
                 None,
@@ -220,6 +220,9 @@ pub(crate) async fn look_up(
                     format!("The packages could not be looked up right now ({why}); propose again.")
                 }
             })?;
+        deps.broker
+            .audit_look_up(&permitted, asked.call.as_deref())
+            .map_err(|e| format!("The packages could not be looked up right now ({e}); propose again."))?;
 
         let stored: BTreeSet<String> = store
             .list()
@@ -250,6 +253,7 @@ pub(crate) async fn look_up(
                         package_json: &package_json,
                         shared: &shared,
                         previous: previous.as_deref(),
+                        latest: asked.latest,
                     };
                     resolve_registry(&store, &env, &wanted)
                         .await

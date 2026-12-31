@@ -94,13 +94,13 @@ pub(crate) fn check(store: &ExtensionStore, review: &Review) -> Result<Standing,
     Ok(Standing::Rebuild)
 }
 
-/// Builds the card of `review`'s staged files again, keeping the test line `tests`. It compares files: call it on a
-/// blocking thread.
 /// The card `review` holds, if it reads.
 fn card_on(review: &Review) -> Option<ProposalCard> {
     serde_json::from_str(review.card_json.as_deref()?).ok()
 }
 
+/// Builds the card of `review`'s staged files again, keeping the test line `tests`. It compares files: call it on a
+/// blocking thread.
 fn build_card(store: &ExtensionStore, review: &Review, tests: String) -> Result<String, String> {
     let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
     // What only the proposal could ask the registry is carried over.

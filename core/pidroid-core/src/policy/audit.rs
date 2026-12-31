@@ -54,6 +54,14 @@ pub enum AuditKind {
         conversation: Option<String>,
         thread: Option<String>,
     },
+    /// npm's registry was looked up for a proposal's packages: under grant `grant`, which the answer to approval
+    /// `approval` minted (`None` for one set in Settings).
+    PackageLookUp {
+        grant: Option<i64>,
+        approval: Option<String>,
+        conversation: Option<String>,
+        thread: Option<String>,
+    },
     /// A grant was stored; `conversation` is the thread root id of a `conversation` grant.
     GrantSet {
         verb: String,
