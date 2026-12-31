@@ -8,8 +8,9 @@
   to propose it again. Waiting extension installs and updates are kept and tested again. (pid-c5au, pid-qabj, #379,
   #453)
 - 2.5.0 could fail a git step ("incorrect header check" or "The repository's data is damaged") when two ran at once,
-  and could leave a branch half switched or pulled. This is fixed. If a step failed for you, check the branch out again,
-  without force, before you commit: that keeps your uncommitted edits. Two fetches at once could also damage the
+  and could leave a branch half switched or pulled. This is fixed. If a step failed for you, don't commit yet: ask the
+  assistant what differs from the last commit and to restore the files you didn't change yourself. Two fetches at
+  once could also damage the
   history of a shallow clone. (pid-0xor, #445)
 
 **Extensions with npm packages**
@@ -60,9 +61,10 @@
 - When the phone's storage is full, PiDroid says so plainly, and a file it failed to write keeps its old content.
   PiDroid keeps 128 MB free for its own data. Stopping a checkout or pull says what was already changed. (pid-awkn,
   pid-rc6y, pid-ijob, #448, #469, #474, #480)
-- Applying a git stash that PiDroid cannot restore in full is now refused and the stash kept. Before, part or all of it
+- Applying a stash made outside PiDroid that it cannot restore in full is now refused and the stash kept. Before, part or all of it
   could be lost. (pid-m0sq, #479)
-- Applying a git stash or switching branches no longer overwrites or drops uncommitted or staged changes. (pid-rgqp,
+- Applying a git stash or switching branches no longer overwrites or drops uncommitted or staged changes, except in
+  repositories set to rewrite line endings. (pid-rgqp,
   pid-h54s, #489)
 - A git merge now says which files it did not merge line by line. (pid-9wnb, #488)
 

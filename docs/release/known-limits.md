@@ -82,7 +82,8 @@ surprise you.
   hundreds), or it is very large, a merge does not combine it. It names the file. If it then writes the conflicts out, that
   file holds only your branch's version, without conflict markers.
 - **The AI's git steps can lose work that is not committed.** Stashing can lose changes to ignored files that git
-  tracks, and a file's executable setting.
+  tracks, and a file's executable setting. In a repository set to rewrite line endings, switching
+  branches can also replace a staged change.
 - **Deleting an extension keeps its downloaded packages.** They stay on the phone until a later release.
 - **A crash or power cut can cut off a file being saved in a shared folder.** PiDroid then keeps the whole new content in
   `/workspace/recovered`, where the AI can read it without asking, until you or the AI delete it. Ask the AI to copy it
