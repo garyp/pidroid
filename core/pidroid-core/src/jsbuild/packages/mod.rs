@@ -32,7 +32,9 @@ pub use facts::{registry_facts, Facts, RegistryFact, RECENT_DAYS};
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use memory::{recorded_builds, BuildMemory, BuildOutcome};
-pub use npm_lock::{made_from, package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
+pub use npm_lock::{
+    made_from, package_of, target, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE,
+};
 pub use resolve::{resolve_registry, resolve_stored, FromStore, ResolveError, Wanted, FETCHES};
 pub(crate) use store::tarball_in;
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};

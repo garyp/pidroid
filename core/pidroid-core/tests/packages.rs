@@ -1046,7 +1046,7 @@ fn short_of(fixture: &Fixture, dependencies: Value) -> Option<String> {
     };
     let converter = ChildRunner::new(CHILD);
     match resolve_stored(&fixture.store, &converter, &wanted, &AtomicBool::new(false)) {
-        Ok(FromStore::Short { package }) => package,
+        Ok(FromStore::Short { package, .. }) => package,
         other => panic!("not short: {other:?}"),
     }
 }

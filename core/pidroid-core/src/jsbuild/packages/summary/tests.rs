@@ -305,3 +305,32 @@ fn what_is_left_out_and_what_has_an_install_script_is_said() {
         ]
     );
 }
+
+#[test]
+fn an_optional_dependency_with_no_entry_is_said_to_be_left_out() {
+    let (_dir, store) = store();
+    let lock = Lock {
+        packages: vec![locked("node_modules/a", "a", "1.0.0", &[])],
+        left_out: vec!["fsevents".into()],
+    };
+    let s = summarize(
+        &declared(
+            r#"{"dependencies":{"a":"1"},
+                "optionalDependencies":{"a":"1","fsevents":"2","opt":"1",
+                    "@earendil-works/pi-durable":"*"}}"#,
+        ),
+        &lock,
+        None,
+        &store,
+        &running(),
+        &Facts::new(),
+        0,
+    );
+    assert_eq!(
+        s.warnings,
+        [
+            "Left out: fsevents, a native build for another system.",
+            "Left out: opt, an optional package PiDroid could not get.",
+        ]
+    );
+}
