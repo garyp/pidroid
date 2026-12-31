@@ -138,7 +138,15 @@
 - Run tests and emulator runs in the session itself rather than triggering CI jobs by hand: it is much faster and
   costs no CI minutes (owner, 2026-12-24).
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
-  Flutter tests).
+  Flutter tests). Implementer subagents run no other checks.
+- Before committing, format with `scripts/format.sh`.
+- Run the whole of `scripts/pr-checks.sh` once, on the final commit, after review fixes are in. Its result holds for
+  that commit only: after a later commit or a rebase, run it again.
+- Run long commands in the background and wait on their end marker (`PR_CHECKS_EXIT=` for the PR checks) with polls
+  under 5 minutes; check and merge agents run in the background, on Sonnet, with a small fresh context
+  (`docs/agent-memory/long-commands.md`).
+- Before merging, check the PR's "Skills used" list against the session's `Skill` calls
+  (`docs/agent-memory/skills-used-check.md`).
 - Before a merge, run only the usual PR CI checks (`.github/workflows/ci.yml`) that the changed files need, locally:
   `scripts/pr-checks.sh` picks and runs them (`--list` shows which).
   The full `scripts/test.sh`, the emulator journeys and the upgrade (update) check are for the release

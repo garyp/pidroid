@@ -16,3 +16,9 @@ tags: [tooling, tests, owner, release-2-7]
 
 Testing cadence says when a run can be reused; a clean rebase onto an unrelated change does not rerun unaffected jobs.
 
+
+## Notes
+
+**2026-12-31T16:44:51Z**
+
+Done: implementers run focused tests, format first, one full pr-checks.sh run on the final commit, start time and duration per job. AGENTS.md says a result holds for its commit only. Open: whether a run may be reused across a rebase (owner).

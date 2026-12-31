@@ -16,3 +16,9 @@ tags: [tooling, docs, release-2-7]
 
 A described check exists and has been run on at least one merged PR.
 
+
+## Notes
+
+**2026-12-31T16:44:51Z**
+
+The check is described in docs/agent-memory/skills-used-check.md. Open: run it on a merged PR, and see whether list_events includes subagents' tool calls.

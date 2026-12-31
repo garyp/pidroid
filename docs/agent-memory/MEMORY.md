@@ -20,7 +20,9 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Adding an npm dependency](npm-deps-notices.md): the APK build generates the notices; test.sh holds the audit ignore list
 - [Journey subsets](journey-subsets.md): a change to text, layout or approval cards runs the journeys that look for it; UI_ONLY needs dependencies
 - [Android refuses hard links](android-hard-links.md): link(2) is EACCES on device; fall back to rename_no_replace; KEEP_LOGCAT for core logs
-- [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; run rustfmt on the module files
+- [rustfmt and frb_hidden modules](rustfmt-hidden-modules.md): cargo fmt skips them; format with scripts/format.sh
+- [Long commands and check agents](long-commands.md): background, poll for PR_CHECKS_EXIT= under 5 minutes; check and merge agents in the background on Sonnet
+- [Checking the Skills used list](skills-used-check.md): before merging, compare it with the session's Skill calls
 - [Prefilled base cache after a dist rebuild](prefilled-base-cache.md): npm run build makes base-cache stale; run pidroid-prefill before Rust tests that count base builds
 - [A refused frb watch is an unhandled Dart error](frb-stream-errors.md): a `watch_*` that returns Err reaches Dart as an unhandled error, not onError; never call one with input it refuses
 - [Threads under RLIMIT_AS](rlimit-as-threads.md): malloc arenas eat an address-space cap and later thread spawns fail with EAGAIN; start threads first
