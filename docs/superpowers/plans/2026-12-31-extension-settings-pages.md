@@ -33,7 +33,7 @@ a2ui_flutter 0.8.0, flutter_rust_bridge 2.13. No new dependency.
 
 | # | Point | What the code does | Choice |
 |---|---|---|---|
-| 1 | Idle suspension (section 11) | `App::suspend_locked` needs `agent.try_write()`, and a page call holds the read side. So suspension never kills a page call. But a page call that waits on a card, with the app in the background, makes suspension answer `Busy` and retry for ever, with the wakelock held. | A page call does not keep the phone awake. When a suspension is due, live page calls are cancelled first, and the page says so and offers Retry. Fetches the user starts (pid-oe8z, pid-ye08) take `awake.hold()` instead. |
+| 1 | Idle suspension (section 11) | `App::suspend_locked` needs `agent.try_write()`, and a page call holds the read side. So suspension never kills a page call. But a page call that waits on a card, with the app in the background, makes suspension answer `Busy` and retry for ever, with the wakelock held. | A page call does not keep the phone awake. When a suspension is due, page calls **waiting on an unanswered card** are cancelled first; the card and its notification go with them, and the page says "This stopped because PiDroid went to the background. Try again." with Retry. A call whose card was answered is not cancelled: suspension waits for it. Fetches the user starts (pid-oe8z, pid-ye08) take `awake.hold()` instead. |
 | 2 | Typed text across a data update (section 11) | It is lost: `SurfaceView.didUpdateWidget` unloads and reloads whenever `surface` changes. | When only the data changed, send `updateDataModel` for the paths that changed. The text stays unless the extension writes that field's own path. |
 | 3 | A card with no conversation (section 11) | It works: `ui-open:` approvals already have none, show in the Inbox, and offer once or always. | Reuse `ApprovalCard` on the page and in the Inbox as they are. |
 | 4 | One name for the lease and the card (5.2) | The waiting-on-you design, written later, gives each handler run its own task id. | Task id `settings:<16 random hex digits>`, tool name `settings:<extension>`. The page finds its cards by the tool name. |
@@ -108,6 +108,19 @@ An extension is untrusted, so what it may store and send needs a bound (owner de
 4. **Typing in a field while a slow `onOpen` keeps updating the list** below it. Test in Task 2.
 5. **Deleting an extension with its settings, then installing one of the same name before the cleanup ran.** The new
    one must start clean, and must not lose what it then saves. Test in Task 3.
+
+---
+
+## Product conditions (2026-12-31)
+
+- Suspension cancels only a page call with an unanswered card. Its card and notification are removed, and the page
+  shows "This stopped because PiDroid went to the background. Try again." with Retry. An action answered before the
+  app was left is not lost. Tests: Task 1 (an answered call survives a suspension attempt), Task 2 (the line).
+- When saved settings cannot be removed at once, the delete result says "Its saved settings will be removed the next
+  time PiDroid starts." (Task 4). Installing the same extension before that restart starts it without the old
+  settings, and the next start does not remove what it then saved (Task 3).
+- Acceptance shots (Task 5): a page, an action with its approval, the cancelled action with Retry, and the delete with
+  "Also delete its saved settings" removed at once and removed at the next start.
 
 ---
 
