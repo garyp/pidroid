@@ -18,7 +18,7 @@ use pidroid_convert_wire::{
 };
 
 use super::fetch::{self, write_failed, Reason};
-use super::{name_ok, FetchEnv, PackageStore, StopOnDrop};
+use super::{name_ok, FetchEnv, PackageStore, StopOnDrop, StoredPackage};
 use crate::broker::{JobScope, UserJob};
 use crate::convert::{self, Converter};
 use crate::egress::PrivateFetch;
@@ -27,7 +27,8 @@ use crate::egress::PrivateFetch;
 /// written; unmeasured.
 pub const FETCHES: usize = 8;
 
-/// The longest the converter may give no answer.
+/// The longest the converter may give no answer, which is how long one round may take: it answers at the round's
+/// end. It keeps a converter that hangs from holding the one-build turn and the proposing call. Unmeasured.
 const QUIET: Duration = Duration::from_secs(120);
 
 /// What a lock is made for.
@@ -37,6 +38,8 @@ pub struct Wanted<'a> {
     pub shared: &'a BTreeMap<String, String>,
     /// A lock to start from.
     pub previous: Option<&'a [u8]>,
+    /// Choose the registry's newest versions, whatever is on the phone.
+    pub latest: bool,
 }
 
 /// Why there is no lock.
@@ -130,12 +133,15 @@ fn asked(wanted: &Wanted<'_>) -> Vec<Item> {
     items.into_iter().map(Item::Record).collect()
 }
 
-/// A record of every package on the phone.
-fn stored(store: &PackageStore) -> Result<Vec<Item>, ResolveError> {
-    let packages = store
+fn list(store: &PackageStore) -> Result<Vec<StoredPackage>, ResolveError> {
+    store
         .list()
-        .map_err(|e| ResolveError::Failed(format!("the stored packages could not be read: {e}")))?;
-    Ok(packages
+        .map_err(|e| ResolveError::Failed(format!("the stored packages could not be read: {e}")))
+}
+
+/// Every package on the phone with its `package.json`, to resolve from in place of documents.
+fn stored(store: &PackageStore) -> Result<Vec<Item>, ResolveError> {
+    Ok(list(store)?
         .into_iter()
         .filter_map(|package| {
             let path = package.files.join("package.json");
@@ -143,6 +149,19 @@ fn stored(store: &PackageStore) -> Result<Vec<Item>, ResolveError> {
                 kind: ResolveKind::Stored,
                 name: package.integrity.sri(),
                 path,
+            })
+        })
+        .collect())
+}
+
+/// A record of every package on the phone, for its version to be preferred over others the
+/// registry lists.
+fn held(store: &PackageStore) -> Result<Vec<Item>, ResolveError> {
+    Ok(list(store)?
+        .into_iter()
+        .map(|package| {
+            Item::Record(ResolveRecord::Held {
+                integrity: package.integrity.sri(),
             })
         })
         .collect())
@@ -245,7 +264,7 @@ async fn fetch_documents(
     Ok(())
 }
 
-/// The lock, from the registry's documents. Dropping the future ends its requests and its converter and leaves
+/// The lock, from the registry's documents, taking versions on the phone where they satisfy. Dropping the future ends its requests and its converter and leaves
 /// nothing in the store.
 pub async fn resolve_registry(
     store: &Arc<PackageStore>,
@@ -270,9 +289,15 @@ pub async fn resolve_registry(
             },
         ));
         let (converter, stopped) = (env.converter.clone(), stop.flag());
-        let answer = tokio::task::spawn_blocking(move || round(&*converter, items, &stopped))
-            .await
-            .map_err(|e| ResolveError::Failed(e.to_string()))??;
+        let on_phone = (!wanted.latest).then(|| store.clone());
+        let answer = tokio::task::spawn_blocking(move || {
+            if let Some(store) = on_phone {
+                items.extend(held(&store)?);
+            }
+            round(&*converter, items, &stopped)
+        })
+        .await
+        .map_err(|e| ResolveError::Failed(e.to_string()))??;
         match answer {
             Resolved::Lock(lock) => return Ok(lock),
             Resolved::Refused(why) => return Err(ResolveError::Refused(why)),

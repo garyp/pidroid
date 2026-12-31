@@ -24,6 +24,8 @@
 //! normalized and its method uppercased here, and a request that does not survive validation
 //! unchanged is refused where it is decided ([`super::Broker`]'s `evaluate`).
 
+use crate::egress::PACKAGE_STORE_EXT;
+use crate::jsbuild::packages::REGISTRY;
 use std::fmt;
 
 use serde_json::value::RawValue;
@@ -35,6 +37,9 @@ use super::path::{self, ResourcePath, Root, Verb};
 use super::wire;
 use crate::device::decl;
 use crate::device::kinds::{self, TextRule};
+
+/// The argument that names whose a [`Request::package_look_up`] is.
+const HELD_BY: &str = "heldBy";
 
 /// A validated request. Built only by [`Request::new`] and the builders that call it.
 #[derive(Debug, Clone, PartialEq)]
@@ -570,6 +575,24 @@ impl Request {
         Self::new(verb, path, None)
     }
 
+    /// The package look-up's request: a read of the npm registry's origin, held under the reserved name
+    /// `package-store`. Only Rust makes it, here and from its stored form: [`Request::new`] takes no such argument,
+    /// so no tool's or extension's declaration is it, and what the user allows on its card is the look-up's alone.
+    pub fn package_look_up() -> Self {
+        let url = url::Url::parse(REGISTRY).expect("the registry's address is a URL");
+        let path = path::net_origin(&url).expect("the registry's address has an origin path");
+        let holder = Value::String(PACKAGE_STORE_EXT.to_owned());
+        let args: Map<String, Value> = [(HELD_BY.to_owned(), holder)].into_iter().collect();
+        Self {
+            verb: Verb::Read,
+            target: path.clone(),
+            path,
+            args_text: serde_json::to_string(&args).expect("a map serializes"),
+            args,
+            removes: false,
+        }
+    }
+
     /// `call /model/<provider>`.
     pub fn model(provider: &str) -> Result<Self, RequestError> {
         if !is_identifier(provider) {
@@ -706,6 +729,10 @@ impl Request {
         };
         if path.root() == Root::Mcp {
             return Self::mcp_checked(verb, path, args, text.to_owned());
+        }
+        let look_up = Self::package_look_up();
+        if look_up.verb == verb && look_up.path == path && look_up.args == args {
+            return Ok(look_up);
         }
         Self::new(verb, path, Some(Value::Object(args)))
     }

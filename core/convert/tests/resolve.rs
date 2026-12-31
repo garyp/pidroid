@@ -57,6 +57,13 @@ fn shared(name: &str, version: &str) -> ResolveRecord {
     }
 }
 
+/// The package on the phone that is `document`'s `version` of `name`.
+fn held(name: &str, version: &str) -> ResolveRecord {
+    ResolveRecord::Held {
+        integrity: format!("sha512-{name}-{version}"),
+    }
+}
+
 fn not_found(name: &str) -> ResolveRecord {
     ResolveRecord::NotFound { name: name.into() }
 }
@@ -663,4 +670,92 @@ fn a_previous_lock_that_gives_nothing_is_left_aside() {
             "{previous}"
         );
     }
+}
+
+/// The version of `yaml` a lock for `range` holds, with `versions` listed and `held` on the phone.
+fn yaml_of(range: &str, versions: &[&str], on_phone: &[ResolveRecord]) -> String {
+    let versions: Vec<(&str, Value)> = versions.iter().map(|v| (*v, json!({}))).collect();
+    let mut records = vec![root(json!({"yaml": range})), document("yaml", &versions)];
+    records.extend_from_slice(on_phone);
+    let lock = lock(&records);
+    lock["packages"]["node_modules/yaml"]["version"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_held_version_that_satisfies_is_taken_before_a_newer_one() {
+    let listed = ["1.0.0", "2.9.1", "2.10.0"];
+    assert_eq!(yaml_of("^2", &listed, &[held("yaml", "2.9.1")]), "2.9.1");
+    let two = [held("yaml", "2.9.1"), held("yaml", "2.10.0")];
+    assert_eq!(yaml_of("^2", &listed, &two), "2.10.0");
+    assert_eq!(yaml_of("^2", &listed, &[held("yaml", "1.0.0")]), "2.10.0");
+    assert_eq!(yaml_of("^2", &listed, &[held("yaml", "9.9.9")]), "2.10.0");
+}
+
+/// A range takes no prerelease it does not name, held or not.
+#[test]
+fn a_held_prerelease_is_not_preferred() {
+    let listed = ["2.0.0", "2.1.0-rc.1"];
+    assert_eq!(
+        yaml_of("^2", &listed, &[held("yaml", "2.1.0-rc.1")]),
+        "2.0.0"
+    );
+}
+
+/// The preference reaches the packages below the root's own.
+#[test]
+fn a_held_version_is_preferred_below_the_root_too() {
+    let records = [
+        root(json!({"a": "1"})),
+        document("a", &[("1.0.0", json!({"dependencies": {"b": "^1"}}))]),
+        document("b", &[("1.0.0", json!({})), ("1.1.0", json!({}))]),
+        held("b", "1.0.0"),
+    ];
+    assert_eq!(
+        lock(&records)["packages"]["node_modules/b"]["version"],
+        "1.0.0"
+    );
+}
+
+/// A locked version is kept before one that is merely on the phone, also for a new dependent of
+/// that package.
+#[test]
+fn a_locked_version_is_kept_before_a_held_one() {
+    let listed = [("1.0.0", json!({})), ("1.1.0", json!({}))];
+    let first = lock(&[root(json!({"b": "^1"})), document("b", &listed[..1])]);
+    let records = [
+        root(json!({"b": "^1", "a": "1"})),
+        ResolveRecord::Previous(first.to_string().into_bytes()),
+        document("a", &[("1.0.0", json!({"dependencies": {"b": "^1"}}))]),
+        document("b", &listed),
+        held("b", "1.1.0"),
+    ];
+    let next = lock(&records);
+    assert_eq!(next["packages"]["node_modules/b"]["version"], "1.0.0");
+    assert!(next["packages"]
+        .get("node_modules/a/node_modules/b")
+        .is_none());
+}
+
+/// A range raised past what the lock holds takes what is on the phone.
+#[test]
+fn a_raised_range_takes_a_held_version() {
+    let listed = [
+        ("1.0.0", json!({})),
+        ("2.0.0", json!({})),
+        ("2.1.0", json!({})),
+    ];
+    let first = lock(&[root(json!({"b": "^1"})), document("b", &listed[..1])]);
+    let records = [
+        root(json!({"b": "^2"})),
+        ResolveRecord::Previous(first.to_string().into_bytes()),
+        document("b", &listed),
+        held("b", "2.0.0"),
+    ];
+    assert_eq!(
+        lock(&records)["packages"]["node_modules/b"]["version"],
+        "2.0.0"
+    );
 }

@@ -57,7 +57,7 @@ use path::{Match, Root};
 pub use request::{Request, RequestError};
 
 use crate::device::decl;
-use crate::egress::EgressError;
+use crate::egress::{EgressError, PACKAGE_STORE_EXT};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
 /// A host call's permission.
@@ -692,6 +692,33 @@ impl Broker {
             }
         }
         Ok(None)
+    }
+
+    /// Records the audit row of a package look-up that `auth` permitted, naming the grant it rests on and the
+    /// approval whose answer minted that grant.
+    pub(crate) fn audit_look_up(
+        &self,
+        auth: &Authorized,
+        call: Option<&str>,
+    ) -> Result<(), PolicyError> {
+        let grant = match auth.grant_id {
+            Some(id) => self.grant_by_id(id)?,
+            None => None,
+        };
+        let at = call
+            .and_then(|token| self.lease_call(token))
+            .map(|live| live.attribution())
+            .unwrap_or_default();
+        self.audit(AuditEvent {
+            ext: Some(PACKAGE_STORE_EXT.to_owned()),
+            kind: AuditKind::PackageLookUp {
+                grant: auth.grant_id,
+                approval: grant.and_then(|g| g.approval).map(|id| id.0),
+                conversation: at.conversation,
+                thread: at.thread,
+            },
+        });
+        Ok(())
     }
 
     /// [`Broker::authorize`] that asks (owner answer 4): a host call of the tool call lease

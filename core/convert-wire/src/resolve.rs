@@ -26,6 +26,7 @@ pub enum ResolveKind {
     NotFound = 5,
     Stored = 6,
     End = 7,
+    Held = 8,
 }
 
 /// One record of `Op::Resolve`'s input.
@@ -46,6 +47,9 @@ pub enum ResolveRecord {
         integrity: String,
         package_json: Vec<u8>,
     },
+    /// The integrity of a package on the phone. Where a [`Self::Document`] lists a version with
+    /// it, that version is taken before any other that satisfies a range.
+    Held { integrity: String },
     /// Nothing follows.
     End,
 }
@@ -95,6 +99,7 @@ pub fn write_resolve_record(w: &mut impl Write, r: &ResolveRecord) -> io::Result
             integrity,
             package_json,
         } => (Kind::Stored, integrity, package_json),
+        R::Held { integrity } => (Kind::Held, integrity, &[]),
         R::End => (Kind::End, "", &[]),
     };
     write_resolve_header(w, kind, name, body.len() as u64)?;
@@ -135,6 +140,7 @@ pub fn read_resolve_record(r: &mut impl Read) -> io::Result<ResolveRecord> {
             package_json: body,
         },
         7 => ResolveRecord::End,
+        8 => ResolveRecord::Held { integrity: name },
         _ => return Err(invalid("an unknown record")),
     })
 }
@@ -184,6 +190,9 @@ mod tests {
             ResolveRecord::Stored {
                 integrity: "sha512-abc".into(),
                 package_json: Vec::new(),
+            },
+            ResolveRecord::Held {
+                integrity: "sha512-def".into(),
             },
             ResolveRecord::End,
         ]

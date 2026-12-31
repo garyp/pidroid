@@ -14,7 +14,7 @@ use deno_npm::resolution::{
     AddPkgReqsOptions, NpmOverrides, NpmResolutionSnapshot, NpmVersionResolver,
     ValidSerializedNpmResolutionSnapshot,
 };
-use deno_semver::package::{PackageName, PackageReq};
+use deno_semver::package::{PackageName, PackageNv, PackageReq};
 use deno_semver::VersionReq;
 use pidroid_convert_wire::{
     encode_resolved, read_resolve_record, ResolveRecord, Resolved, RESOLVE_MAX_OUTPUT,
@@ -64,6 +64,7 @@ pub fn resolve(mut input: impl Read, out: &mut impl Write) -> io::Result<()> {
                 integrity,
                 package_json,
             } => registry.stored(&integrity, &package_json),
+            ResolveRecord::Held { integrity } => registry.held(integrity),
             ResolveRecord::End => break,
         }
     }
@@ -169,7 +170,15 @@ fn answer(
     }
     reqs.sort();
     reqs.dedup();
+    let start = previous.and_then(|lock| lock::start(lock, &wanted, shared));
+    let locked: Vec<&PackageNv> = start
+        .iter()
+        .flat_map(|start| &start.snapshot.as_serialized().packages)
+        .map(|package| &package.id.nv)
+        .collect();
     let version_resolver = NpmVersionResolver {
+        // `deno_npm` takes a linked version before any other that satisfies a range.
+        link_packages: Arc::new(registry.on_phone(&locked)),
         overrides: Arc::new(overrides(shared)?),
         ..Default::default()
     };
@@ -185,7 +194,6 @@ fn answer(
         ))
         .dep_graph_result
     };
-    let start = previous.and_then(|lock| lock::start(lock, &wanted, shared));
     // Resolving from a previous lock reads each of its packages' documents, and stops at the
     // first one that is not there: they are asked for together instead.
     let unlisted: BTreeSet<String> = start

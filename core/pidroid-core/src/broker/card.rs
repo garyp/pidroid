@@ -17,7 +17,6 @@ use super::request::Request;
 use crate::device::decl;
 use crate::device::kinds::{card_text_whole, cut_for_card, CARD_TEXT_CHARS};
 use crate::ext::manifest::{Template, TemplateTarget};
-use crate::jsbuild::packages::REGISTRY;
 
 /// The card's one line ([`card_what`]) and where its parts are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,15 +442,10 @@ fn permission(g: &Grant, ext: &str) -> String {
     format!("{ext}: {}{at}", quoted(&what))
 }
 
-/// Whether `path` is the origin path of the npm registry.
-fn is_registry_origin(path: &ResourcePath) -> bool {
-    path_url(path).is_some_and(|url| url.strip_suffix('/').unwrap_or(&url) == REGISTRY)
-}
-
-/// Whether `req` is the package look-up's: a read of the npm registry's origin that names no page. A lasting Allow
-/// of it is pinned to that, so it lets no page of the registry be read, its root page included.
+/// Whether `req` is the package look-up's ([`Request::package_look_up`]). A lasting Allow of it is pinned to that,
+/// so it lets no page of the registry be read, its root page included.
 pub(super) fn is_package_look_up(req: &Request) -> bool {
-    req.verb() == Verb::Read && req.args().is_empty() && is_registry_origin(req.target())
+    *req == Request::package_look_up()
 }
 
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
@@ -476,12 +470,10 @@ pub fn grant_sentence(g: &Grant) -> String {
             }
         }
         // What the package look-up's card mints ([`is_package_look_up`]): it covers no page, and lets the look-up
-        // run without asking (`ext::lookup`).
+        // run without asking (`ext::lookup`). Its pin names whose it is.
         Root::Net
             if exact
-                && g.verb == Verb::Read
-                && g.args_pin.is_some()
-                && is_registry_origin(path) =>
+                && g.args_pin.as_deref() == Some(Request::package_look_up().args_text()) =>
         {
             "Look up packages on npm".into()
         }

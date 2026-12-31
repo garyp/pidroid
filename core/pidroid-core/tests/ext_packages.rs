@@ -849,6 +849,8 @@ async fn an_install_without_memory_says_what_to_do_on_the_card() {
         "This can't be installed right now. Its packages need about 9 MB of memory to build, and 1 MB is free. \
          Close other apps and try again, or ask the assistant to use smaller packages."
     );
+    let card = reviewed(&app).await;
+    assert!(card.ui.can_retry && !card.ui.blocked, "{:?}", card.ui);
     assert!(versions(&app).await.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -1377,6 +1379,7 @@ async fn a_new_dependency_takes_two_answers() {
     let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
 
     let card = waiting(&app).await;
+    let approval = card.id.0.clone();
     assert_eq!(
         card.note,
         [
@@ -1400,6 +1403,8 @@ async fn a_new_dependency_takes_two_answers() {
         .path()
         .join("vfs/workspace/ext-drafts/greeter/package-lock.json")
         .exists());
+    // The look-up asked for the documents and for the size of each file, and nothing else.
+    assert_eq!(registry.requests(), ["/lib", "/lib/-/lib-1.0.0.tgz"]);
 
     answer(&app, &card.id, true).await.unwrap();
     assert!(app.pending_approvals().await.unwrap().is_empty());
@@ -1410,6 +1415,12 @@ async fn a_new_dependency_takes_two_answers() {
         .is_file());
     assert_eq!(load_error(&app).await, None);
     within("shutdown", app.shutdown()).await.unwrap();
+    // The look-up's audit line names the card it rests on, and that card's grant.
+    let rows = common::exfil::audit(dir.path(), "PackageLookUp");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].ext.as_deref(), Some("package-store"));
+    assert_eq!(rows[0].detail["approval"], json!(approval));
+    assert!(rows[0].detail["grant"].as_i64().is_some(), "{rows:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1558,6 +1569,32 @@ async fn latest_packages_takes_the_newer_version() {
     allow_look_up(&app, GrantScope::Once).await;
     let card = proposals(&app, 1).await.remove(0);
     assert_eq!(card.packages.as_ref().unwrap().asked, ["lib 1.1.0"]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// One package is stored and one is not: the registry is asked, the stored version that satisfies its range is kept
+/// though there is a newer one, and only the other package's file is looked at.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_package_beside_a_stored_one_keeps_the_stored_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = package_at("lib", "1.0.0", json!({}));
+    let new = package_at("lib", "1.1.0", json!({}));
+    let extra = package_at("extra", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &old)]).await;
+    let served = npm(&[
+        ("lib", &[("1.0.0", &old), ("1.1.0", &new)]),
+        ("extra", &[("1.0.0", &extra)]),
+    ]);
+    let snap = unlocked("1.0.0", json!({"lib": "^1", "extra": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    let packages = card.packages.as_ref().unwrap();
+    assert_eq!(packages.asked, ["extra 1.0.0", "lib 1.0.0"]);
+    assert_eq!(packages.download_bytes, extra.len() as u64);
+    let mut requests = registry.requests();
+    requests.sort();
+    assert_eq!(requests, ["/extra", "/extra/-/extra-1.0.0.tgz", "/lib"]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

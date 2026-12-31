@@ -5,7 +5,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use deno_npm::registry::{NpmPackageInfo, NpmRegistryApi, NpmRegistryPackageInfoLoadError};
+use deno_npm::registry::{
+    NpmPackageInfo, NpmPackageVersionInfo, NpmRegistryApi, NpmRegistryPackageInfoLoadError,
+};
+use deno_semver::package::{PackageName, PackageNv};
 use deno_semver::Version;
 use serde_json::{json, Map, Value};
 
@@ -35,6 +38,10 @@ pub(super) struct Registry {
     /// The stored packages' versions, by name, until a document of the name is asked for.
     stored: HashMap<String, BTreeMap<Version, Value>>,
     not_found: HashSet<String>,
+    /// The integrities of the packages on the phone.
+    held: HashSet<String>,
+    /// The integrity each document lists for each of its versions.
+    listed: HashMap<String, Vec<(Version, String)>>,
     merged: RefCell<HashMap<String, Arc<NpmPackageInfo>>>,
     missing: RefCell<BTreeSet<String>>,
     asked_not_found: RefCell<BTreeSet<String>>,
@@ -51,6 +58,11 @@ fn bundled(value: &Value) -> bool {
         })
 }
 
+/// Whether a `^` range takes both.
+fn compatible(a: &Version, b: &Version) -> bool {
+    a.major == b.major && (a.major > 0 || a.minor == b.minor)
+}
+
 fn unreadable(name: &str) -> String {
     format!("npm's listing of {} cannot be read.", shown(name))
 }
@@ -64,6 +76,15 @@ impl Registry {
                 if bundled(entry) {
                     self.bundling.insert((name.to_string(), version.clone()));
                 }
+                let integrity = entry.pointer("/dist/integrity").and_then(Value::as_str);
+                if let (Some(integrity), Ok(version)) =
+                    (integrity, Version::parse_from_npm(version))
+                {
+                    self.listed
+                        .entry(name.to_string())
+                        .or_default()
+                        .push((version, integrity.to_string()));
+                }
             }
         }
         let info: NpmPackageInfo = serde_json::from_value(value).map_err(|_| unreadable(name))?;
@@ -72,6 +93,44 @@ impl Registry {
         }
         self.documents.insert(name.to_string(), Arc::new(info));
         Ok(())
+    }
+
+    /// Takes the integrity of a package on the phone.
+    pub(super) fn held(&mut self, integrity: String) {
+        self.held.insert(integrity);
+    }
+
+    /// The versions a document lists that are on the phone, by name. A prerelease is left out: a
+    /// range takes none it does not name. So is one compatible with a `locked` version of its
+    /// name, which is not to move for it.
+    pub(super) fn on_phone(
+        &self,
+        locked: &[&PackageNv],
+    ) -> HashMap<PackageName, Vec<NpmPackageVersionInfo>> {
+        let mut out: HashMap<PackageName, Vec<NpmPackageVersionInfo>> = HashMap::new();
+        for (name, versions) in &self.listed {
+            let Some(info) = self.documents.get(name) else {
+                continue;
+            };
+            let here = versions
+                .iter()
+                .filter(|(version, integrity)| {
+                    version.pre.is_empty()
+                        && self.held.contains(integrity)
+                        && !locked.iter().any(|nv| {
+                            nv.name.as_str() == name
+                                && nv.version != *version
+                                && compatible(&nv.version, version)
+                        })
+                })
+                .filter_map(|(version, _)| info.versions.get(version));
+            for version in here {
+                out.entry(name.as_str().into())
+                    .or_default()
+                    .push(version.clone());
+            }
+        }
+        out
     }
 
     pub(super) fn not_found(&mut self, name: String) {
