@@ -17,9 +17,9 @@ Read at 4f54459a. Nothing was run. Paths without a root are under `core/pidroid-
 **What is built**
 
 1. **Two new crates.** `core/trusted-iface` (`pidroid-trusted-iface`: messages, normalized paths and their matching; depends on serde and serde_json only) and `core/trusted` (`pidroid-trusted`: the trusted side; depends on the first, serde, serde_json and sha2, for card ids). `pidroid-core` depends on both and calls the second through one trait. Neither depends on `pidroid-core`; `tests/crate_rules.rs` proves it.
-2. **Reads and writes are SQL statements with parameters**, not a typed function per query. The trusted side is trusted, so a list of allowed queries would defend against nothing (design section 5), and with statements a later change to the trusted code needs no kernel change. The kernel runs a read only if SQLite says the statement is read-only. Nearest existing mechanism: the `sql_*` host functions (`storage/mod.rs`); not reused, because they serve the untrusted side's own databases and refuse `policy.db` by design.
+2. **Reads and writes are SQL statements with parameters**, not a typed function per query. The trusted side is trusted, so a list of allowed queries would defend against nothing (design section 5), and with statements a later change to the trusted code needs no kernel change. An SQLite authorizer, in every build, keeps the kernel's schema and transaction out of reach of a mistake: a read may select, read and call functions; a write may also insert, update and delete rows, but not in SQLite's own `sqlite_*` tables. Everything else is refused (`COMMIT`, `SAVEPOINT`, `ATTACH`, `PRAGMA`, `CREATE`, `DROP`, …). A read must also be read-only by SQLite's own check, because `VACUUM` never reaches an authorizer; as a write it fails inside the commit's transaction. Nearest existing mechanism: the `sql_*` host functions (`storage/mod.rs`); not reused, because they serve the untrusted side's own databases and refuse `policy.db` by design.
 3. **`asks`, `audit` and `notices` stay the kernel's.** A reply names what to add ("file this card", "add this notice") and the kernel does it in the commit with its existing code. `asks` serves dialogs and reviews too, so one owner is simpler than an owner for each kind.
-4. **The revision is raised by SQLite's update hook** on `grants` and `approvals`, so no write can forget it. The facts counter is raised by the setters listed in Task 2.
+4. **The revision is raised by SQLite's update hook** on `grants` and `approvals`, so no write can forget it. The hook misses a `DELETE` without `WHERE` (SQLite's truncate optimization), so the authorizer answers "ignore" to a delete on these two tables, which SQLite documents as turning that optimization off. The hook's other gaps do not matter here: a replace still reports the row it writes, and both tables have rowids. The facts counter is raised by the setters listed in Task 2.
 5. **A reply is asked again at most 15 times (16 tries), then refused as "not available".** In each round of overlapping replies at least one commits, so a try is lost only to another write. Sixteen covers 16 calls that file cards at once. It protects time, and a test runs that case. The lists Android gave for a picker are kept for the later tries of the same event.
 6. **Events block their caller.** They are called from the blocking pool, never with a kernel lock held. Task 4 moves the few calls egress makes directly on an async thread.
 7. **Main has one decider at a time.** The JavaScript is written and checked against the recordings without being used, then one pull request switches to it and deletes the Rust. There is no fallback from one to the other: two live copies of an approval rule would drift.
@@ -66,6 +66,7 @@ Read at 4f54459a. Nothing was run. Paths without a root are under `core/pidroid-
 | pid-1m5w, pid-cpwh | `review/`, `ui/review.rs`, `skills.rs` | Before Task 6 |
 | Git and send fixes (pid-iupx, pid-lwqw, pid-jkol, …) | none in Rust's `broker/` | None |
 
+- **Why the work is split across releases.** Nothing in 2.7.0 waits for it, and each part ships when it is safe by itself. Tasks 1 to 3 change no decision. Tasks 4 and 5 move every permission decision, so a release with them needs a second, adversarial review. The JavaScript process also needs the stop tests and the owner's check on his phone.
 - **Each pull request leaves main releasable.** No stored format changes in any task.
 - **A release that ships tasks 4 or 5 needs Task 12 first** (adversarial review and update check, design section 8). So that nothing holds 2.7.0: tasks 1 to 3 merge when ready. Tasks 4 and 5 merge only while Task 12 can still finish before the cut; otherwise they wait on their branch until 2.7.0 is cut.
 - **Expected:** tasks 1 to 3 fit 2.7.0. Tasks 4 and 5 may. Tasks 6 to 12 belong in 2.8.0: they need a process in release builds, a second review and the owner's test on his phone (pid-alfp).
@@ -184,10 +185,13 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 - [ ] Write failing tests in `trusted/mod.rs`, with a scripted `Trusted`:
   - `a_reply_commits_its_writes_notices_and_audit`
   - `a_failed_write_commits_nothing` (second statement invalid: no row, no notice, no audit row, `Unavailable`)
-  - `a_service_statement_that_writes_is_refused`
+  - `a_read_may_only_read`: refused are an insert, `COMMIT`, `SAVEPOINT a`, `ATTACH`, `PRAGMA user_version`, `VACUUM`; a recursive `SELECT` and one over `json_each` run
+  - `a_write_may_only_change_rows`: refused, with nothing committed, are `COMMIT`, `CREATE TABLE`, `DROP TABLE settings`, `ALTER TABLE`, `PRAGMA user_version = 1`, `ATTACH`, `VACUUM`; an upsert and an insert with `RETURNING` run
+  - `the_kernel_is_not_limited_after_a_trusted_statement` (one that fails included)
   - `messages_survive_encoding` (each variant, with `9007199254740993` inside a text field)
 - [ ] Add `trusted_crates_never_depend_on_core` to `crate_rules.rs`, sharing the walk of `runtime_crate_never_depends_on_core`.
 - [ ] Implement the crates and the seam. The commit runs in one `PolicyStore::with_tx`; audit rows are written after it, and one that fails is logged, as today.
+- [ ] The authorizer (decision 2): a connection has only one, and setting it makes SQLite prepare every cached statement again. So install it once in `PolicyStore::open`, after `open_schema`, with a mode (kernel, read, write) that a guard sets around both preparing and running a trusted statement, and resets on every way out. Trusted statements use `prepare`, never `prepare_cached`: a statement the kernel prepared earlier would skip the check.
 - [ ] Write the harness: with `PIDROID_EXCHANGES=<dir>` in a `test-hooks` build the seam writes each exchange there. `tests/exchanges.rs` runs named scenarios with a `ManualClock` and compares them with the committed file; `PIDROID_EXCHANGES_UPDATE=1` rewrites it. `replay.rs` answers services from the exchange and compares whole replies.
 - [ ] Record: 80% of requests, 80% of bytes, the limit, the same mark twice in a day, limits set, limits removed.
 - [ ] Move `warn`, `cap_reached` and `set_limits` to `spending.rs`. Counting and comparing stay in `ModelBudget`, which reads the new limit after the commit.
@@ -202,10 +206,12 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 - [ ] Write failing tests:
   - `a_reply_for_an_ended_call_is_dropped`
   - `a_write_to_grants_or_approvals_moves_the_revision`; `audit_and_usage_rows_do_not`
+  - `every_kind_of_write_moves_the_revision`, on both tables: insert, update, `INSERT OR REPLACE`, a delete with `WHERE`; and `a_delete_of_every_grant_moves_the_revision` (`DELETE FROM grants`, no `WHERE`), the same for `approvals`
   - `each_fact_moves_the_facts_counter`: `set_mcp_read_only`, `forget_mcp`, `set_model_providers`, `set_ext_tools`, `set_key_notes`, `forgetting_extension`
   - `a_reply_is_asked_again_when_the_revision_moved` and `…_when_a_fact_moved`, a plain allow included; `it_is_refused_after_sixteen_tries`
   - `ending_a_call_needs_no_trusted_side` (a `Trusted` that always fails: leases used up, cards cancelled, input cleared, run removed)
-- [ ] Implement. Add `Connection::update_hook` on `policy.db` (rusqlite's `hooks` feature is on). `Seam::ask` reads both counters before `build` runs and compares them inside the commit's transaction.
+- [ ] Implement. Add `Connection::update_hook` on `policy.db` (rusqlite's `hooks` feature is on). In the authorizer of Task 1, a delete on `grants` or `approvals` answers `Authorization::Ignore` in every mode. It must be installed after the migrations have run: with that answer SQLite skips a `DROP TABLE` of the same table without an error. `Seam::ask` reads both counters before `build` runs and compares them inside the commit's transaction.
+- [ ] List in the PR every connection that can write `policy.db` while a broker lives. Read on 4f54459a, only `PolicyStore`'s own can: the others open it read-only, and a restore works on a staged copy under the data directory's lock, which it does not get while an agent runs. The next agent starts with a new store and new counters, so a restore needs no revision test.
 - [ ] `bind_input` becomes a kernel step before the event, in its own transaction. If the event then fails, the old card stays cancelled, which is right: its input is gone.
 - [ ] Run `cargo nextest run -p pidroid-core --features test-hooks broker approvals approved_input ui_runs policy`; expect a pass. Commit.
 
@@ -231,6 +237,7 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 
 - [ ] Write failing tests:
   - `sixteen_gates_at_once_each_get_a_card`
+  - `sixteen_gates_get_their_cards_while_other_calls_end`: sixteen other calls, each with a used permission and an answered card, end during the gates. Ending a call writes `grants.consumed` and `approvals.input_digest`, so each end moves the revision. If this fails, stop and take it to the architect. The update hook reports a table and a row, not a column, so counting only the columns a decision reads would need another hook. The likely way out is not to count the writes of a call's end, if it is shown that no other call's decision reads those rows
   - `a_permission_removed_during_a_decision_is_not_used` (the scripted service removes it between the read and the reply)
   - `a_read_only_tool_withdrawn_during_a_decision_asks`
   - `an_extension_deleted_during_its_gate_files_no_card`
@@ -251,7 +258,7 @@ pub(crate) struct Committed { pub verdict: Verdict, pub row_ids: Vec<i64> }  // 
 **Interfaces produced:** the events `Answer`, `Cards`, `Grants`, `SetGrant`, `Revoke`, `GrantFromNotice`. `ApprovalChannel` and `GrantAdmin` keep their signatures.
 
 - [ ] Write failing tests:
-  - `each_side_writes_only_what_it_owns`: `Connection::authorizer`, in test builds, sorts each write by table and column against section 4 while a call is asked, answered, run and ended. In release builds nothing checks this: it would guard against trusted code.
+  - `each_side_writes_only_what_it_owns`: the authorizer of Task 1 (a connection has only one), in test builds, also sorts each write by table and column against section 4 while a call is asked, answered, run and ended. In release builds nobody checks who owns a table or column: that would guard against trusted code.
   - `two_answers_at_once_one_wins` (the second gets `AlreadyAnswered`)
   - `an_answer_with_no_reply_leaves_the_card`; `a_revoke_with_no_reply_is_an_error`; `an_extension_stays_when_its_permissions_cannot_be_removed`
   - in `backup.rs`, on the 2.6.0 fixture with a waiting card and a lasting answer added by the test: `a_card_waiting_in_2_6_0_is_answered_once_after_the_update`
@@ -273,9 +280,10 @@ Must hold: `applying` is committed before the install starts; a second tap loses
 
 - Frames, version 2: event, service call, served, reply, cancel, each with the event's id, several at once. `Ready` carries the interface's version, and a mismatch refuses to start with both numbers in the log.
 - `trusted_supervisor` becomes the connection: it implements `Trusted`, starts the process again and asks once more, then answers `Unavailable`. Its freeze detection restarts an event's time.
-- An event has 5 seconds of the process's own time, not counting services. It protects a waiting call from a hung process. The basis: 50 times the slowest cold start measured (104 ms, `spikes/2026-12-28-trusted-process-cost.md`), as a phone is slower than the emulator. Task 11 measures again.
+- An event has 5 seconds of the process's own time, not counting services. It protects a waiting call from a hung process. The basis: 50 times the slowest cold start measured (104 ms, `spikes/2026-12-28-trusted-process-cost.md`), as a phone is slower than the emulator. Task 11 measures again; until then the row in `docs/superpowers/specs/2026-12-29-limits-from-the-environment.md` says so.
 - `runtime-js/trusted/` becomes TypeScript, bundled by `runtime-js/build.mjs` to one file that `core/runtime/build.rs` compiles. The replay of exchanges runs in QuickJS.
 - A desktop test build may run the bundle in process, one engine for each `Broker`, started at its first event. **Measure it first:** 32 places make a broker and each test is its own process. If the start takes over 20 ms, tell the architect before Task 8.
+- **Measure work with many file calls, before Task 9 is planned.** Every file call will ask the process once. Time a clone of a repository with a few thousand files, and a large `listFiles`, on the emulator, with and without the process. No decision is in JavaScript yet, so a test handler answers each call's event after the reads a real decision makes (one to four). Give both figures. If the added time is over 10% of the job, take it to the architect before planning Task 9; build no remedy on a guess. The candidate is that the kernel uses a quiet "allow" again for the same request and call while neither counter has moved.
 - Closes pid-lul8 (a bundle that does not load fails loudly) and pid-i84h.
 
 ### Task 8: Card text and spending in JavaScript (pid-b0tj; medium)
@@ -284,13 +292,15 @@ Passes the `cards` and `spending` exchanges. Watch: string lengths and cuts coun
 
 ### Task 9: Permission decisions and answers in JavaScript (pid-s3hr; large)
 
+Its plan waits for Task 7's measurement of work with many file calls.
+
 One slice, since a request, its answer and its end read each other's rows. Passes the committed exchanges and every exchange recorded while the whole Rust suite runs (`PIDROID_EXCHANGES` on a full run, not committed). A card's id stays the SHA-256 it is today, through the runtime's WebCrypto. Not used by the app yet.
 
 ### Task 10: Switch, and delete the Rust (pid-aubq; medium, mostly deletions; waits for pid-94ud)
 
 - Every build starts the process, before the agent: making the agent already saves a permission (`agent.rs`, `jsbuild::repo::ensure_grant`). The features `trusted-process` and `trusted-filler` go, and `scripts/release-check.sh` follows.
 - Spending events are sent from the blocking pool and not waited for, so a model's stream never waits for the process.
-- The moved Rust is deleted. What stays in `core/trusted`: reading and checking a backup's permissions for a restore (`query_grants`, `validate_spec`), and reviews if Task 6 has landed. The JavaScript has its own `validate_spec`, so that rule exists twice until pid-hubs. It is the one exception to decision 7; a test gives both the same cases.
+- The moved Rust is deleted. What stays in `core/trusted`: reading and checking a backup's permissions for a restore (`query_grants`, `validate_spec`), and reviews if Task 6 has landed. The JavaScript has its own `validate_spec`, so that rule exists twice until pid-hubs. It is the one exception to decision 7; a test gives both the same cases, and a comment there cites this section.
 - The recorded exchanges become the JavaScript's own tests: from here a wanted change of a rule updates them.
 - `docs/architecture.md` "Trust" and owner decision 38 say that the first bullet no longer holds (design appendix A). `docs/release/known-limits.md` is checked.
 - Measured on the emulator and written in the design: time from launch to the first decision, one decision, memory (13.7 MB with the bytecode loaded before; limit 20).
@@ -317,5 +327,5 @@ Design section 8. Before each release that ships tasks 4 or 5, or the process. I
 - **Asking again under load.** Sixteen tries rest on reasoning, not on a measurement. Task 4 tests the case; a try takes longer in the process, so Task 11 repeats it there.
 - **Test time after Task 10.** Thousands of tests may start an engine. Task 7 measures before anything depends on it.
 - **SQL text is part of an exchange,** so the JavaScript has to use the same queries until Task 10. Accepted: it also proves that it reads the same rows.
-- **Cost of a decision.** Each file or network call asks once, with one to four reads. At 0.3 ms a message on the emulator that is one to two milliseconds. A phone is not measured.
-- **`broker_check` reports a new reason.** A user's own older copy of `approvals.ts` would show it without words until the update's rebase brings the text.
+- **Cost of a decision.** Each file or network call asks once, with one to four reads. At 0.3 ms a message on the emulator that is one to two milliseconds. A phone is not measured. Ten thousand file calls would add 10 to 20 seconds; Task 7 measures it before Task 9 is planned.
+- **`broker_check` reports a new reason.** A user's own older copy of `approvals.ts` does not know it, refuses the call and says "unknown gate verdict", until the update's rebase brings the text. No change here can reach an older copy.

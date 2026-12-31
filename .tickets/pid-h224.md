@@ -15,5 +15,5 @@ Task 5 of docs/superpowers/plans/2026-12-31-trusted-side-split.md (design 4.4, 4
 
 ## Acceptance Criteria
 
-A test with SQLite's authorizer proves each side writes only the tables and columns the plan gives it; a card waiting in 2.6.0 data is answered after the update and takes effect once.
+A test with SQLite's authorizer (the one task 1 installs, since a connection has only one) proves each side writes only the tables and columns the plan gives it; a card waiting in 2.6.0 data is answered after the update and takes effect once.
 

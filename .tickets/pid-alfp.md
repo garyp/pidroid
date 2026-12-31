@@ -58,3 +58,7 @@ From pid-kmjn: also measure the trusted process's start time and memory on the p
 **2026-12-30T09:04:35Z**
 
 2026-12-30: rewritten. Trial build and phone visit dropped on the owner's point; replaced by emulator stop tests in 2.7.0, stop counts in Diagnostics, and a two-minute script when the owner tries the 2.7.0 draft. Agreed by the architect and the product manager. Moved to 2.7.0.
+
+**2026-12-31T16:58:25Z**
+
+2026-12-31: also measure how long an event takes in the trusted process, to confirm or change its 5 second limit (docs/superpowers/plans/2026-12-31-trusted-side-split.md, Task 7; the row in docs/superpowers/specs/2026-12-29-limits-from-the-environment.md).

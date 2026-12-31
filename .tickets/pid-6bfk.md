@@ -15,5 +15,5 @@ Task 7 of docs/superpowers/plans/2026-12-31-trusted-side-split.md (design step 2
 
 ## Acceptance Criteria
 
-Against the real child process: overlapping events, a nested service, a cancel, a kill and a hang each end as the plan's table says; a bundle that does not load fails loudly.
+Against the real child process: overlapping events, a nested service, a cancel, a kill and a hang each end as the plan's table says; a bundle that does not load fails loudly. The time the process adds to a clone of a few thousand files and to a large listFiles is measured on the emulator before task 9 (pid-s3hr) is planned; over 10% of the job goes to the software architect.
 
