@@ -69,3 +69,7 @@ Owner, 2026-12-29: "for the refactor of trusted Rust to trusted JavaScript, the 
 **2026-12-31T16:44:05Z**
 
 Owner, 2026-12-31: "Yes to all 3", in answer to three questions from the coordinator, of which the first was: "Can 2.7.0 ship without moving trusted code to JavaScript, if that isn't ready? You wanted that project to take fewer releases, and this could push it to 2.8.0." So the split and the first trusted slices (design step 2, with pid-alfp) start now, and 2.7.0 ships without them if they are not ready; they then go in 2.8.0. The question in the note above is answered.
+
+**2026-12-31T16:44:28Z**
+
+2026-12-31, the owner answered yes: 2.7.0 can ship without moving trusted code to JavaScript if that is not ready; it then moves to 2.8.0.
