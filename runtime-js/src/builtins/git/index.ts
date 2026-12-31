@@ -58,10 +58,43 @@ const IDENTITY: Record<string, readonly string[]> = {
 /** Arguments the tool supplies itself; a caller may not. */
 const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth", "corsProxy"];
 const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
-/** The most result text returned, and the most of it a script gets as `result`. */
+/** The most a script gets as `result`, and the most result text a call that is not the model's returns. */
 const MAX_OUTPUT_BYTES = 256 * 1024;
+/**
+ * The most bytes of a result or an error that the model reads, notes included. It protects the model's context. Pi
+ * Durable also cuts what it passes on at 50 KB, back to the last newline: the result is one line behind the untrusted
+ * frame's blank one, so over that the model reads none of it. The 2 KiB between are for that frame.
+ */
+const MODEL_BYTES = 48 * 1024;
+/** How much of the end of an error too long for the model is kept, as the advice is often there. */
+const ERROR_END_BYTES = 2 * 1024;
+/**
+ * The most bytes of a list's entries in one page, as JSON, for the model and for a script: what `MODEL_BYTES` and
+ * `MAX_OUTPUT_BYTES` leave after the notes, so that the text never cuts a page and its next one skips nothing. A note
+ * names a path, of up to 4,096 bytes and twice that when escaped.
+ */
+const MODEL_PAGE_BYTES = 38 << 10;
+const SCRIPT_PAGE_BYTES = 240 << 10;
 
 class Refused extends Error {}
+
+const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
+
+/** The start of `bytes`, at most `length` of it, without a character cut in two. */
+const utf8Start = (bytes: Uint8Array, length: number): string =>
+  new TextDecoder().decode(bytes.subarray(0, length), { stream: length < bytes.length });
+
+/** `result`, an error, with the middle of a text that is too long for the model left out. */
+function errorForModel<T extends ReturnType<typeof failure>>(result: T): T {
+  const bytes = new TextEncoder().encode(result.output.map(o => o.text).join(""));
+  if (bytes.length <= MODEL_BYTES) return result;
+  const mark = `\n[truncated: the message is ${bytes.length} bytes; its middle is left out.]\n`;
+  let end = bytes.length - ERROR_END_BYTES;
+  // Past the rest of a character.
+  while ((bytes[end]! & 0xc0) === 0x80) end++;
+  const text = utf8Start(bytes, MODEL_BYTES - ERROR_END_BYTES - utf8Length(mark)) + mark + new TextDecoder().decode(bytes.subarray(end));
+  return { ...result, output: [{ type: "text" as const, text }] };
+}
 
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
@@ -260,26 +293,33 @@ const NARROW = new Map([
 ]);
 
 /**
- * `value` as JSON, and its text cut with a note before it past `MAX_OUTPUT_BYTES`. `json` is absent when it was cut.
- * Pi Durable keeps the head of a long output, so a note stays when it comes first. It also cuts back to the last
- * newline, and the JSON is one line, so a note is separated from it by a space.
+ * `value` as JSON for a caller. `json` is what a script gets as `result`, absent when over `MAX_OUTPUT_BYTES`. `text` is
+ * whole when it is at most `most` bytes, else a note and its start, together at most `most` for the model. `absent` says
+ * why there is no `json`.
  */
-function render(op: string, value: unknown): { text: string; json?: unknown } {
+function render(op: string, value: unknown, forModel: boolean, before: number): { text: string; json?: unknown; absent?: string } {
   const text = JSON.stringify(jsonSafe(value)) ?? "null";
   // Read back from the text, so it is plain JSON: a number JSON lacks (a malformed commit's NaN timestamp) is null.
   const json: unknown = JSON.parse(text);
   const bytes = new TextEncoder().encode(text);
   const file = longestBytes(value);
-  if (bytes.length <= MAX_OUTPUT_BYTES && file <= MAX_OUTPUT_BYTES) return { text, json };
-  const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/\ufffd$/, "");
-  const whole = file > MAX_OUTPUT_BYTES ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
+  const fits = bytes.length <= MAX_OUTPUT_BYTES && file <= MAX_OUTPUT_BYTES;
+  const whole = file > 0 ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
   const narrow = NARROW.get(op) ?? "Call with arguments that return less.";
-  return { text: `[truncated: ${whole}; only the first ${MAX_OUTPUT_BYTES} are shown. ${narrow}] ${head}` };
+  const absent = fits ? {} : { absent: `\`result\` is absent: ${whole}, and \`result\` holds at most ${MAX_OUTPUT_BYTES}. ${narrow}` };
+  const result = fits ? { json } : absent;
+  const most = forModel ? MODEL_BYTES - before : MAX_OUTPUT_BYTES;
+  if (bytes.length <= most && file <= MAX_OUTPUT_BYTES) return { text, ...result };
+  const cut = (shown: number): string => `[truncated: ${whole}; only the first ${shown} bytes of the result are shown. ${narrow}] `;
+  // The note counts against the model's limit. Its number has no more digits than `most`.
+  const shown = forModel ? most - utf8Length(cut(most)) : most;
+  return { text: cut(shown) + utf8Start(bytes, shown), ...result };
 }
 
 const resultSchema = obj({
   result: opt(unknown({ description: "The command's return value (bytes as {text} or {base64}; null when it returns nothing). Absent when over 256 KiB." })),
   truncated: bool({ description: "Something is left out: `result` as a whole, or all but some entries of a list in it. Narrow the request, or ask for the next page where the command has pages." }),
+  note: opt(str({ description: "Why `result` is absent: its size, and how to ask for less." })),
   total: opt(num({ description: "statusMatrix and listFiles: how many entries the whole list has. For the next page pass `after`, the path of the last entry here." })),
   checked: opt(num({ description: "statusMatrix: how many files were checked. Those that did not change are not listed." })),
 });
@@ -288,12 +328,14 @@ const resultSchema = obj({
  * A successful call's result: the model reads `value` as JSON text, after `note`, and a script gets it as `result`.
  * `capped` says that `value` already holds only part of a list.
  */
-function success(op: string, value: unknown, { note, capped = false, counts }: { note?: string; capped?: boolean; counts?: { total: number; checked?: number } } = {}) {
-  const { text, json } = render(op, value);
-  const structuredOutput: Static<typeof resultSchema> & { result?: any } = json === undefined ? { truncated: true } : { result: json, truncated: capped, ...counts };
+function success(op: string, forModel: boolean, value: unknown, { note, capped = false, counts }: { note?: string; capped?: boolean; counts?: { total: number; checked?: number } } = {}) {
+  const before = note === undefined ? "" : `${note} `;
+  const { text, json, absent } = render(op, value, forModel, utf8Length(before));
+  const structuredOutput: Static<typeof resultSchema> & { result?: any } =
+    absent === undefined ? { result: json, truncated: capped, ...counts } : { truncated: true, note: absent };
   return {
-    // The note first, so that it stays when the text is cut; no newline after it (see `render`).
-    output: [...(note === undefined ? [] : [{ type: "text" as const, text: `${note} ` }]), { type: "text" as const, text }],
+    // The note first, and no newline after it, as the JSON is one line.
+    output: [...(before === "" ? [] : [{ type: "text" as const, text: before }]), { type: "text" as const, text }],
     structuredOutput,
     ...(json === undefined || json === null ? {} : { details: json as any }),
   };
@@ -473,7 +515,7 @@ async function* fileBytes(env: ExecutionEnv, context: Context, path: string): As
   }
 }
 
-const tool = defineTool({
+const commands = defineTool({
   name: "git",
   subject: ({ op, dir }) => ({ op, dir }),
   description:
@@ -483,9 +525,9 @@ const tool = defineTool({
     "push, log, listBranches, resolveRef, readBlob, init, tag. `args` are that command's options as JSON, for example " +
     "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
     "passed. `fs`, `http`, `dir`, `gitdir`, `onAuth` and `corsProxy` are supplied by the tool and refused if given. The result is the " +
-    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `log` gives the newest 1,000 " +
+    "command's return value as JSON (file contents as {text} or {base64}). Outside code mode you read at most 48 KiB: a longer result shows its start after a `[truncated: ...]` note that says how to ask for less. In code mode, no `result` with `truncated: true` means it was too big: ask for less. `result` holds up to 256 KiB, and a `note` says why it is absent. `log` gives the newest 1,000 " +
     "commits unless `depth` asks for more, up to 10,000. `statusMatrix` lists only the files that changed, not every file: one it leaves out is " +
-    "unchanged. `clone` needs `url`, " +
+    "unchanged. `statusMatrix` and `listFiles` give a long list in pages: pass `after`, the last path you got, for the next. `clone` needs `url`, " +
     "refuses a folder that already has files, and defaults to one branch and depth 1. `depth: 0` clones the whole history: for a large repository that takes far longer and " +
     "far more storage, up to hours, and starts again from nothing when it is interrupted, so ask for it only when the history is needed. `fetch` with `depth: 0` gets the rest of the history of a shallow clone, at the same cost. `merge`, `pull` and `cherryPick` also change the files and the index, before the " +
     "branch moves, and one that was stopped can be run again; with `abortOnConflict: false` `merge` and `cherryPick` write conflicts out, " +
@@ -509,6 +551,8 @@ const tool = defineTool({
   replay: "unsafe",
   execute: async (input, api, context: Context) => {
     const op = input.op;
+    const forModel = api.caller === "model";
+    const pageBytes = forModel ? MODEL_PAGE_BYTES : SCRIPT_PAGE_BYTES;
     const elsewhere = pullRequestRefusal(op, input.args);
     if (elsewhere !== undefined) return failure(elsewhere);
     if (!isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
@@ -583,7 +627,7 @@ const tool = defineTool({
           return leftOut(await largeJob(signal, () => checkoutNew(env, context, objects, dir, gitdir, commit.tree, pace, tell), waiting)) ?? null;
         };
         const result = await repoTurns.run(gitdir, signal, () => intoNewFolder(env, context, dir, clone));
-        return success(op, result, { capped: isCapped(result) });
+        return success(op, forModel, result, { capped: isCapped(result) });
       }
       if (await isUnfinished(env, context, gitdir)) {
         // One that is still under way ends first.
@@ -594,8 +638,8 @@ const tool = defineTool({
       const own = LEAVES_LINE_ENDINGS.has(op) && (await convertsLines(fs, dir)) ? undefined : OWN.get(op);
       const repo: Repo = { env, context, dir, gitdir, store: objects, pace, changes };
       if (own !== undefined) {
-        const result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell));
-        return result instanceof Listed ? listed(op, result) : success(op, result, { capped: isCapped(result) });
+        const result = await repoTurns.run(gitdir, signal, () => own(repo, base, options, tell, pageBytes));
+        return result instanceof Listed ? listed(op, forModel, result) : success(op, forModel, result, { capped: isCapped(result) });
       }
       if (LOADS_INDEX.has(op)) await checkLoaded(repo, fs, op, options);
       if (op === "indexPack") {
@@ -603,12 +647,12 @@ const tool = defineTool({
         const pack = fileBytes(env, context, posix.resolve(dir, options.filepath));
         const made = await largeJob(signal, () => receive(pack).finally(() => pack.return(undefined)), waiting);
         const result = { packfile: made === undefined ? null : `${made.path.slice(gitdir.length + 1)}.pack`, objects: made?.objects ?? 0 };
-        return success(op, result);
+        return success(op, forModel, result);
       }
       if (op === "packObjects") {
         if (!Array.isArray(options.oids)) return failure("packObjects needs args.oids, a list of object ids.");
         const saving: Progress = (phase, loaded, total) => tell(phase === "Writing objects" ? "Compressing objects" : phase, loaded, total);
-        return success(op, await packObjects(env, context, gitdir, pack(objects, options.oids.map(String), pace, saving), options.write === true));
+        return success(op, forModel, await packObjects(env, context, gitdir, pack(objects, options.oids.map(String), pace, saving), options.write === true));
       }
       let note: string | undefined;
       let result: unknown;
@@ -661,13 +705,13 @@ const tool = defineTool({
       if (op === "statusMatrix") {
         // As PiDroid's own gives it.
         const rows = result as Row[];
-        const page = new Page<Row>(options.after);
+        const page = new Page<Row>(options.after, pageBytes);
         const changed = rows.filter(([, ...has]) => has.some(n => n !== 1)).map(row => ({ row, path: new TextEncoder().encode(row[0]) }));
         for (const { row, path } of changed.sort((a, b) => compareBytes(a.path, 0, a.path.length, b.path))) page.add(path, () => row);
-        return listed(op, statusList(page, rows.length));
+        return listed(op, forModel, statusList(page, rows.length));
       }
       // A note here always says that the list in `result` is capped.
-      return success(op, result, { note, capped: note !== undefined });
+      return success(op, forModel, result, { note, capped: note !== undefined });
     } catch (e) {
       if (signal.aborted) throw e;
       // Several files at once fail in one error of isomorphic-git's.
@@ -683,6 +727,14 @@ const tool = defineTool({
     }
   },
 });
+
+const tool: typeof commands = {
+  ...commands,
+  execute: async (input, api, context) => {
+    const result = await commands.execute(input, api, context);
+    return api.caller === "model" && "isError" in result && result.isError ? errorForModel(result as ReturnType<typeof failure>) : result;
+  },
+};
 
 /** What isomorphic-git's commands are given. */
 interface IsoBase {
@@ -702,9 +754,9 @@ class Listed {
 }
 
 /** The successful result of a call that gives a list. */
-function listed(op: string, { page, says, checked }: Listed) {
+function listed(op: string, forModel: boolean, { page, says, checked }: Listed) {
   const note = [says, page.next].filter(Boolean).join(" ") || undefined;
-  return success(op, page.entries, { note, capped: page.next !== undefined, counts: { total: page.total, ...(checked === undefined ? {} : { checked }) } });
+  return success(op, forModel, page.entries, { note, capped: page.next !== undefined, counts: { total: page.total, ...(checked === undefined ? {} : { checked }) } });
 }
 
 const statusList = (page: Page<Row>, checked: number): Listed =>
@@ -732,7 +784,7 @@ const pathsInTree = (dir: string, v: unknown): string[] => list(v).map(p => path
 const grouped = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
 
 /** The commands on an index of any size, in place of isomorphic-git's or around it. Each runs in a turn on the repository. */
-const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress) => Promise<unknown>>([
+const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, any>, report: Progress, pageBytes: number) => Promise<unknown>>([
   ["add", async (repo, base, options, report) => {
     if (await convertsLines(base.fs, repo.dir)) return addKeepingSymlinks(git, { ...base, ...options, parallel: false });
     await addPaths(repo, base.fs.promises, list(options.filepath), { force: options.force === true }, report);
@@ -750,17 +802,18 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     // "*": the work tree has what is not staged.
     return changed ? `*${status}` : status;
   }],
-  ["statusMatrix", async (repo, { fs }, options, report) => {
+  ["statusMatrix", async (repo, { fs }, options, report, pageBytes) => {
     const { page, checked } = await statusRows(repo, fs.promises, await treeFor(fs, repo.dir, options.ref), {
       filepaths: options.filepaths && pathsInTree(repo.dir, options.filepaths),
       ignored: options.ignored === true,
       refresh: options.refresh !== false,
       after: options.after,
+      pageBytes,
     }, report);
     return statusList(page, checked);
   }],
-  ["listFiles", async (repo, { fs }, options) =>
-    new Listed(await listPaths(repo, options.ref === undefined ? undefined : (await treeFor(fs, repo.dir, options.ref)) ?? EMPTY_TREE, options.after))],
+  ["listFiles", async (repo, { fs }, options, _report, pageBytes) =>
+    new Listed(await listPaths(repo, options.ref === undefined ? undefined : (await treeFor(fs, repo.dir, options.ref)) ?? EMPTY_TREE, options.after, pageBytes))],
   ["checkout", async (repo, base, options, report) => {
     const { fs } = base;
     const { dir } = repo;
