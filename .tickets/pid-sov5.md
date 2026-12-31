@@ -65,3 +65,7 @@ Owner, 2026-12-29: "for the refactor of trusted Rust to trusted JavaScript, the 
 **2026-12-31T16:01:07Z**
 
 2026-12-31, product manager: 2.7.0 scope. The split and the first trusted slices (design step 2, with pid-alfp) start now in their own thread, split into steps. They ship in 2.7.0 only if finished when the release's small groups are; otherwise 2.8.0, without holding 2.7.0. Whether 2.7.0 should wait for them is a question put to the owner, not yet answered.
+
+**2026-12-31T16:44:05Z**
+
+Owner, 2026-12-31: "Yes to all 3", in answer to three questions from the coordinator, of which the first was: "Can 2.7.0 ship without moving trusted code to JavaScript, if that isn't ready? You wanted that project to take fewer releases, and this could push it to 2.8.0." So the split and the first trusted slices (design step 2, with pid-alfp) start now, and 2.7.0 ships without them if they are not ready; they then go in 2.8.0. The question in the note above is answered.
