@@ -518,6 +518,31 @@ test("what_the_server_says_ends_the_fetch", async () => {
   }
 });
 
+test("many_short_lines_let_other_work_run_and_can_be_stopped", async () => {
+  const pkt = s => Buffer.concat([Buffer.from((s.length + 4).toString(16).padStart(4, "0")), Buffer.from(s, "latin1")]);
+  const many = line => Buffer.concat(Array(200_000).fill(pkt(line)));
+  // One piece each, so that reading them waits for nothing.
+  const answer = async (pieces, controller = new AbortController()) => {
+    const http = { request: async () => ({ statusCode: 200, headers: {}, body: (async function* () { yield* pieces; })() }) };
+    const wrapped = m.uploadPackHttp(http, async pack => { while (!(await pack.next()).done); }, () => {}, controller.signal);
+    await wrapped.request({ url: "http://h/r/git-upload-pack", method: "POST" });
+  };
+  // Before the pack, and among its pieces.
+  const cases = [
+    [many("NAK\n"), pkt("\x01PACK"), Buffer.from("0000")],
+    [pkt("NAK\n"), pkt("\x01PACK"), many("\x02.\n"), Buffer.from("0000")],
+  ];
+  for (const pieces of cases) {
+    let ran = false;
+    setTimeout(() => { ran = true; }, 0);
+    await answer(pieces);
+    assert.ok(ran, "nothing else ran while the lines were read");
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("stopped")), 0);
+    await assert.rejects(answer(pieces, controller), { message: "stopped" });
+  }
+});
+
 test("a_fetch_in_shared", async () => {
   const on = withShared(env, fresh());
   assert.equal((await on.createDir("/shared", { recursive: true }, m.BACKGROUND_CONTEXT)).ok, true);

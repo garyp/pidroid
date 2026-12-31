@@ -83,7 +83,7 @@ filter = '''
   | test(=git_tool::a_clone_and_a_large_push_at_once) | test(=git_tool::status_of_100_000_files)
   | test(=git_tool::switch_and_pull_100_000_files) | test(=git_tool::merge_and_abort_100_000_files)
   | test(=git_tool::whole_tree_commands_on_the_widest_folders)
-  | test(=git_tool::clones_three_million_objects)
+  | test(=git_tool::clones_three_million_objects) | test(=git_tool::a_pack_of_many_objects_leaves_the_heap_room)
 '''
 slow-timeout = { period = "120s", terminate-after = 15 }
 threads-required = "num-cpus"

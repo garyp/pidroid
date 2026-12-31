@@ -12,3 +12,7 @@ tags: [flaky, tests]
 
 core/pidroid-core/tests/git_tool.rs: its one turn clones 1,500,000 objects and failed with 'submit did not finish within 120 s' (tests/common/mod.rs) in the rust-affected job of scripts/pr-checks.sh on 2026-12-31 (pid-9wnb branch, shared machine, load about 7). It passed alone right after, in 121 s for the whole test, so it has little margin under that limit.
 
+
+**2026-12-31T05:20:00Z**
+
+Given all CPUs (threads-required in core/.config/nextest.toml), so nothing runs beside it. It takes about 106 s alone on a 4-core container, still close to the 120 s limit, so this stays open.

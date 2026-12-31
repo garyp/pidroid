@@ -1,6 +1,6 @@
 ---
 id: pid-fixt
-status: in_progress
+status: closed
 deps: []
 links: [pid-qabj, pid-jrvy, pid-eiwy]
 created: 2026-12-28T10:34:21Z
@@ -34,3 +34,7 @@ Part 4 (one Inbox list and the names, design 5.1 and 5.6) is on claude/project-t
 **2026-12-30T06:17:47Z**
 
 2026-12-30: pid-jrvy is done. Only the by-hand update check from 2.5.0 is left.
+
+**2026-12-31T03:20:00Z**
+
+By-hand update check from 2.5.0 (release build of main, both debug APKs re-signed with one throwaway key, run.cloud): passed. A waiting approval, question and extension install proposal were all there after the update, notified and answerable, and the Approvals channel's sound was kept. 2.5.0 did not notify the proposal; 2.6.0 does. Screenshots: project files release-2.6.0/fixt-check/.
