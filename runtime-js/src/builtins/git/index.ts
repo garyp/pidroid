@@ -772,9 +772,9 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     if (tree === undefined) return move();
     const filepaths = options.filepaths && pathsInTree(dir, options.filepaths);
     const restores = options.ref === undefined && filepaths?.length > 0;
-    // With the last commit's tree, what is staged is kept. Without an index nothing is, and every file is to be written,
-    // also those the last commit has.
-    const staged = !restores && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
+    // With the last commit's tree, a change of branch keeps what is staged. Files that are named are to be replaced, as by
+    // git, and without an index nothing is staged and every file is to be written, also those the last commit has.
+    const staged = !filepaths && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
     const head = staged ? (await headTree(fs, dir)) ?? EMPTY_TREE : undefined;
     const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head };
     const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);

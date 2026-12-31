@@ -41,8 +41,10 @@ export async function stashRefusal(repo: Repo, fs: { promises: NodeFsPromises },
     const more = lost.length > MAX_LISTED ? ` and ${lost.length - MAX_LISTED} more` : "";
     return (
       `\`stash ${op}\` would overwrite uncommitted changes to these files: ${lost.slice(0, MAX_LISTED).join(", ")}${more}. ` +
-      `Nothing was changed and the stash is kept. Commit these changes or move the files elsewhere, then run it again. ` +
-      `It writes each file as the stash has it, without merging it with a commit, so compare first: ` +
+      `Nothing was changed and the stash is kept. Commit these changes, or set them aside with \`stash push\` and then run ` +
+      `\`stash ${op}\` with {refIdx: ${Number(refIdx) + 1}}; move an untracked file elsewhere instead. To discard changes that ` +
+      `are not wanted, run checkout with {ref: "HEAD", filepaths, force: true, noUpdateHead: true}. ` +
+      `\`stash ${op}\` writes each file as the stash has it, without merging it with a commit, so compare first: ` +
       `readBlob with {oid: "${oid}", filepath} reads the stash's.`
     );
   }

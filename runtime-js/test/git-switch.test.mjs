@@ -740,3 +740,24 @@ test("checkout_refuses_to_leave_a_conflict_that_is_not_resolved", async () => {
   assert.match(r.text, /: a\. If/);
   assert.deepEqual(state(dir), before);
 });
+
+/** Ways a staged change to `a` can be there, which a restore of `a` from a commit replaces, as real git does. */
+const RESTORED = {
+  a_staged_edit: dir => {
+    write(dir, { a: "mine" });
+    git(dir, ["add", "a"]);
+  },
+  a_staged_removal: dir => git(dir, ["rm", "-q", "a"]),
+};
+
+for (const [name, change] of Object.entries(RESTORED)) {
+  for (const [ref, content] of [["HEAD", "one"], ["next", "two"]]) {
+    test(`checkout_of_a_file_from_${ref}_replaces_${name}`, async () => {
+      const dir = twoBranches();
+      change(dir);
+      await good("checkout", dir, { ref, filepaths: ["a"], noUpdateHead: true });
+      assert.equal(files(dir).a, content);
+      assert.equal(text(dir, "show", ":a"), content);
+    });
+  }
+}

@@ -30,8 +30,8 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const env = new m.NodeExecutionEnv({ cwd: tmp });
 let n = 0;
 
-async function run(dir, args) {
-  const res = await tool.execute({ op: "stash", dir, args }, { env, details: async () => {} }, {});
+async function run(dir, args, op = "stash") {
+  const res = await tool.execute({ op, dir, args }, { env, details: async () => {} }, {});
   return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
 }
 
@@ -352,4 +352,56 @@ test("a_pop_after_an_apply_has_nothing_to_overwrite", async () => {
     assert.equal(r.isError, false, `${op}: ${r.text}`);
   }
   assert.deepEqual(["a.txt", "b.txt", "new.txt"].map(f => read(dir, f)), ["then changed\n", undefined, "new\n"]);
+});
+
+/**
+ * The ways out that the refusal names, each by the tool's own commands. `untracked` files are for `move` and `discard`:
+ * a stash does not take them, and a committed file cannot become a folder.
+ */
+const WAYS_OUT = {
+  commit: async (dir, file) => {
+    const gone = read(dir, file) === undefined;
+    assert.equal((await run(dir, { filepath: file }, gone ? "remove" : "add")).isError, false);
+    const r = await run(dir, { message: "mine" }, "commit");
+    assert.equal(r.isError, false, r.text);
+  },
+  stash: async dir => {
+    const r = await run(dir, { op: "push" });
+    assert.equal(r.isError, false, r.text);
+    return { refIdx: 1 };
+  },
+  discard: async (dir, file) => {
+    const r = await run(dir, { ref: "HEAD", filepaths: [file], force: true, noUpdateHead: true }, "checkout");
+    assert.equal(r.isError, false, r.text);
+    assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD"), "main\n");
+  },
+  move: async (dir, file) => fs.renameSync(path.join(dir, file), path.join(tmp, `moved${n++}`)),
+};
+
+for (const [name, [stashed, mine, file]] of Object.entries(IN_THE_WAY)) {
+  for (const way of name.startsWith("an_untracked") ? ["move", "discard"] : ["commit", "stash", "discard"]) {
+    test(`after_${way}_a_pop_refused_over_${name}_runs`, async () => {
+      const dir = repo();
+      stashed(dir);
+      assert.equal((await run(dir, { op: "push" })).isError, false);
+      mine(dir);
+      const refused = await run(dir, { op: "pop" });
+      assert.equal(refused.isError, true, refused.text);
+      const more = await WAYS_OUT[way](dir, file);
+      const r = await run(dir, { op: "pop", ...more });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(stashes(dir), way === "stash" ? 1 : 0);
+    });
+  }
+}
+
+test("the_refusal_names_the_ways_out", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "stashed\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  write(dir, "a.txt", "mine\n");
+  const { text } = await run(dir, { op: "pop" });
+  for (const way of ["Commit", "`stash push`", "{refIdx: 1}", '{ref: "HEAD", filepaths, force: true, noUpdateHead: true}', "untracked file elsewhere"]) {
+    assert.ok(text.includes(way), `${way}: ${text}`);
+  }
 });
