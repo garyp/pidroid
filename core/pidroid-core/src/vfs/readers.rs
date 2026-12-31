@@ -40,7 +40,6 @@ pub(crate) enum Handle {
 
 #[derive(Default)]
 pub(crate) struct Handles {
-    next: u64,
     pub(super) map: HashMap<u64, Handle>,
     /// Snapshot entries held by all watches together (at most `MAX_WATCH_ENTRIES`).
     pub(super) watch_entries: usize,
@@ -52,13 +51,31 @@ enum Open {
     Writer(Arc<Writer>),
 }
 
+/// An id for a new handle: the low 53 bits of `draw`, drawn again while that is zero or a handle's.
+/// Ids are random because whoever holds one uses the handle, and every extension shares one
+/// JavaScript realm: an id must not be guessed from another.
+fn free_id<T>(
+    taken: &HashMap<u64, T>,
+    mut draw: impl FnMut() -> Result<u64, FsError>,
+) -> Result<u64, FsError> {
+    loop {
+        // `Number.MAX_SAFE_INTEGER`: the id passes through JavaScript.
+        let id = draw()? & ((1 << 53) - 1);
+        if id != 0 && !taken.contains_key(&id) {
+            return Ok(id);
+        }
+    }
+}
+
 impl Handles {
     /// Adds `h` and returns its id; at the cap, `invalid` with `LimitExceeded`.
     pub(crate) fn insert(&mut self, h: Handle) -> Result<u64, FsError> {
         self.handle_room()?;
-        self.next += 1;
-        self.map.insert(self.next, h);
-        Ok(self.next)
+        let id = free_id(&self.map, || {
+            getrandom::u64().map_err(|e| FsError::new("unknown", format!("random: {e}")))
+        })?;
+        self.map.insert(id, h);
+        Ok(id)
     }
 
     /// `invalid` with `LimitExceeded` at the handle cap.
@@ -203,4 +220,17 @@ pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         handles.map.remove(&id);
     }
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_id_is_a_free_nonzero_safe_integer() {
+        let taken = HashMap::from([(7, ())]);
+        let mut drawn = [0, 7, 1 << 53, (1 << 53) | 7, 9].into_iter();
+        // Only the low 53 bits count: 2^53 reads as 0, and 2^53 + 7 as the taken 7.
+        assert_eq!(free_id(&taken, || Ok(drawn.next().unwrap())).unwrap(), 9);
+    }
 }

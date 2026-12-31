@@ -75,6 +75,7 @@ use readers::Handles;
 pub use shared::DirSharedFs;
 use shared::SharedAt;
 pub use shared::{Prepared, SharedEntry, SharedFs, SharedKind, SharedStat};
+pub(crate) use staging::sweep_job_root;
 pub use watch::MAX_WATCH_ENTRIES;
 
 /// Whether `name` can name a `/shared` tree: one VFS path segment (no `/`, not `.` or `..`, no

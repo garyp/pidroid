@@ -1811,11 +1811,7 @@ impl Agent {
                 .join(skill_fetch::FETCH_DIR.trim_start_matches('/')),
         );
         // So did a user job.
-        let _ = std::fs::remove_dir_all(
-            data_dir
-                .vfs_root()
-                .join(crate::broker::JOB_ROOT.trim_start_matches('/')),
-        );
+        crate::vfs::sweep_job_root(&data_dir.vfs_root());
         let secrets = Arc::new(SecretStore::open(
             data_dir.secrets_file(),
             cfg.cipher,
