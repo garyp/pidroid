@@ -350,7 +350,7 @@ const res = await fetch(url, { method: "PUT", body, duplex: "half", signal: cont
 
 ### npm packages
 
-An extension can use packages from the npm registry. List them in `dependencies` and put the lock npm writes, `package-lock.json` with `lockfileVersion` 3, beside `package.json` (`npm install` writes it; `npm install --package-lock-only` writes it without downloading the packages). The lock is what is installed: nothing is resolved on the phone, so a `package.json` that asks for packages without a lock, or with a lock made from other `dependencies`, is refused. You have no shell to run npm: take the lock from the extension's repository or from the user, and never write one by hand, since it holds each package file's hash.
+An extension can use packages from the npm registry. List them in `dependencies` and write no `package-lock.json`: `propose_extension` makes it. The user is asked once before npm is contacted, then once to install. Packages already on the phone need no connection. Versions stay as they are, those in the draft's lock or else those already on the phone; `propose_extension` with `latestPackages: true` takes the newest the ranges allow from npm, which is how to update packages. After you change `dependencies`, leave the old lock in place: it is made again. With no connection, a package that is not on the phone cannot be added; the draft stays, so propose it again later.
 
 ```json
 {
@@ -363,7 +363,7 @@ An extension can use packages from the npm registry. List them in `dependencies`
 ```
 
 - The packages in the table above are PiDroid's own: put them in `peerDependencies`. They are never downloaded or bundled, and the card warns when a version range does not match PiDroid's.
-- The install card lists the packages. After the user allows it, PiDroid downloads them from `https://registry.npmjs.org` only, checks each against the lock's hash, and builds them with the extension. Install scripts never run, `devDependencies` are not installed, and `file:`, `git`, `http:`, `link:` and `workspace:` dependencies are refused.
+- The install card lists the packages. After the user allows it, PiDroid downloads them from `https://registry.npmjs.org` only, checks each against the lock's hash, and builds them with the extension. Install scripts never run, `devDependencies` are not installed, and `file:`, `git`, `http:`, `link:` and `workspace:` or URL dependencies are refused, as is a package that carries its own bundled copies of others. A package that needs a native add-on does not work.
 - If a package still has to be downloaded, the tests run after the user allows the install, and nothing is installed if they fail.
 - A package runs as part of the extension, with its permissions and no more. It can import other packages of the lock, PiDroid's own, and these Node modules: `child_process`, `crypto`, `fs`, `os`, `path`, `process`, `readline`, `stream` and `util`, most of which are stand-ins that do little or throw. It cannot import any other Node module or `pidroid:*`, and has no native addons or WebAssembly. The `pidroid:*` rule is not a security rule, since a package already has the extension's permissions: no package needs those modules yet, and allowing them later breaks nothing. Your own code can import only `node:path` of the Node modules.
 - A build needs memory in proportion to the size of the packages. If the phone has too little free, the install says so with both numbers and can be tried again.
