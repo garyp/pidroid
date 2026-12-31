@@ -20,3 +20,9 @@ Found by the re-review of the slow 2.6.0 work (pid-bqtr, 2026-12-31), by reading
 6. Scale tests (500,000 files and clones, pack past 2 GiB) are 'by hand for a release' but no checklist or script names them.
 7. scripts/pr-checks.sh affected_tests selects nothing for a changed core/pidroid-core/tests module, core/runtime/src/child.rs or runtime-js/src/vfs-env.ts (see pid-gci3); the isomorphic_gits exclusion cites the closed pid-pvfa.
 
+
+## Notes
+
+**2026-12-31T01:07:02Z**
+
+Code review of #437 (2026-12-31), two minor items. (a) agent.rs tell_dialog: a JS error while redelivering a stored dialog answer is only logged, so the dialog stays hidden until another start or Stop; reopen_input as the live path does. (b) ui_runs.rs is_shown with agent.rs: a second tap while an answer is in flight gets 'That dialog is not showing any more' for a visible dialog; return success when the ask is already answered.
