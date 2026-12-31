@@ -17,3 +17,9 @@ Minor findings from the review of the on-phone resolver (pid-vdfw).
 - The look-up card, capped at 20 listed packages, can still reach about 9 KB, from long names and ranges (ext/lookup.rs, note).
 - core/pidroid-core/src/jsbuild/packages/summary.rs imports shared_packages from ext::bundle, so the packages module depends on the extension module.
 
+
+## Notes
+
+**2026-12-31T07:53:42Z**
+
+Every EgressError::Network is shown as "(no connection)", including refusals that happen while online (jsbuild/packages/resolve.rs). The install card's download failure (ext/install.rs) still shows the raw network error; check after the pid-gci3 wording work.
