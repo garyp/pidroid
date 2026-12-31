@@ -6,7 +6,7 @@ links: [pid-pqqz]
 created: 2026-12-29T23:41:23Z
 type: bug
 priority: 2
-tags: [runtime-js, release-2-7]
+tags: [runtime-js, release-2-6]
 ---
 # Keep staged changes when git checkout switches branches
 
@@ -18,3 +18,9 @@ The same is true of a new file that was staged and never committed: `checkout ne
 
 A checkout that would lose a staged change names the file and changes nothing; force still replaces it. A new file that was staged and never committed stays, and stays staged.
 
+
+## Notes
+
+**2026-12-31T00:51:17Z**
+
+2026-12-31, product manager: moved to 2.6.0, taken together with pid-rgqp. It meets the same bar: uncommitted work is replaced or deleted without a word where git refuses. It is not new in 2.6.0, so it does not hold the release on its own: if the fix is more than the small change it looks like (checkout giving the plan the last commit's tree, as pull and merge do), it goes back to 2.7.0 and the release goes without it.
