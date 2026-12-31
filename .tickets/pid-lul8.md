@@ -1,7 +1,7 @@
 ---
 id: pid-lul8
 status: open
-deps: []
+deps: [pid-6bfk]
 links: []
 created: 2026-12-29T23:58:49Z
 type: chore
