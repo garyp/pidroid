@@ -598,7 +598,7 @@ the core modules in `runtime-js/src/core`, the built-ins in `runtime-js/src/buil
   `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`. Then
   Settings → Extensions → the delete icon on `skill-pack` → **Delete**.
 - **Expected:** the card lists `trip-notes: Keep notes for a trip…` and `Installing adds these
-  skills. Their files are shown above.`; after Install the card is gone and the probe answers
+  skills. Their files are in the changes above.`; after Install the card is gone and the probe answers
   `Probe found`. Reading the installed files (no card), the refused write (`CapabilityDenied`, no
   card) and the Skills row (`From extension skill-pack 1.0.0`, no Delete) are desktop `ext_skills.rs`
   and `skills_page_test.dart` since the journey audit of 2026-12-07. The mock searches the request as JSON text with `/` written
