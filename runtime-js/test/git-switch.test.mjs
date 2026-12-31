@@ -298,6 +298,34 @@ test("a_restore_from_the_index_has_its_new_files_where_line_endings_are_rewritte
   assert.equal(files(dir)["d/new"], "new\n");
 });
 
+for (const autocrlf of [false, true]) {
+  const where = autocrlf ? "_where_line_endings_are_rewritten" : "";
+  test(`a_checkout_with_filepaths_leaves_head_where_it_is${where}`, async () => {
+    const dir = repo({ a: "a", b: "b" });
+    branch(dir, "next", { a: "A", b: "B" });
+    if (autocrlf) git(dir, ["config", "core.autocrlf", "true"]);
+    await tick();
+    const next = text(dir, "rev-parse", "next").trim();
+    for (const args of [{ ref: "HEAD" }, { ref: "next" }, { ref: next }, { ref: "next", noUpdateHead: false }, { ref: "next", noCheckout: true }, {}]) {
+      const other = twin(dir);
+      await good("checkout", dir, { ...args, filepaths: ["a"], force: true });
+      if (!args.noCheckout) git(other, ["checkout", ...(args.ref ? [args.ref] : []), "--", "a"]);
+      assert.deepEqual(state(dir), state(other), JSON.stringify(args));
+    }
+  });
+}
+
+test("a_checkout_with_filepaths_from_a_remote_branch_makes_no_branch", async () => {
+  const dir = repo({ a: "a" });
+  branch(dir, "next", { a: "A" });
+  git(dir, ["update-ref", "refs/remotes/origin/next", "next"]);
+  git(dir, ["branch", "-qD", "next"]);
+  const before = state(dir);
+  await good("checkout", dir, { ref: "next", filepaths: ["a"] });
+  assert.equal(files(dir).a, "A");
+  assert.deepEqual([state(dir).head, state(dir).refs], [before.head, before.refs]);
+});
+
 test("dry_run_changes_nothing", async () => {
   const dir = repo({ a: "a" });
   branch(dir, "next", { a: "A" });

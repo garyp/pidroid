@@ -717,9 +717,13 @@ const commands = defineTool({
             const why = await stashRefusal(repo, fs, options.op, options.refIdx);
             if (why !== undefined) throw new Refused(why);
           }
-          // Restoring from the index, which is without a ref, removes nothing.
-          if (op === "checkout" && options.filepaths && !options.noCheckout && options.ref !== undefined) {
-            options.filepaths = await restorable(fs, dir, String(options.ref || "HEAD"), options.remote ?? "origin", options.filepaths);
+          if (op === "checkout" && options.filepaths) {
+            // As with git, a checkout that names files leaves HEAD where it is.
+            options.noUpdateHead = true;
+            // Restoring from the index, which is without a ref, removes nothing.
+            if (!options.noCheckout && options.ref !== undefined) {
+              options.filepaths = await restorable(fs, dir, String(options.ref || "HEAD"), options.remote ?? "origin", options.filepaths);
+            }
           }
           return (git as any)[op]({ ...base, ...options, fs: files });
         };
@@ -845,7 +849,9 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
   ["checkout", async (repo, base, options, report) => {
     const { fs } = base;
     const { dir } = repo;
-    const move = () => git.checkout({ ...base, ...options, filepaths: undefined, noCheckout: true, noUpdateHead: options.noUpdateHead ?? options.ref === undefined } as any);
+    // As with git, a checkout that names files leaves HEAD where it is.
+    const noUpdateHead = options.filepaths ? true : options.noUpdateHead ?? options.ref === undefined;
+    const move = () => git.checkout({ ...base, ...options, filepaths: undefined, noCheckout: true, noUpdateHead } as any);
     if (options.noCheckout) return move();
     const ref = String(options.ref || "HEAD");
     const tree = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${options.remote ?? "origin"}/${ref}`));
@@ -866,7 +872,7 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     const kind = restores ? "restore" : filepaths ? "overlay" : "switch";
     const how: SwitchOptions = { force: options.force === true, filepaths, kind, head, advice };
     const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
-    if (options.dryRun !== true) await move();
+    if (options.dryRun !== true && !options.filepaths) await move();
     return left;
   }],
   ["pull", (repo, base, options, report) => pull(repo, base, options, report)],
