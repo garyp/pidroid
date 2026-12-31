@@ -1,6 +1,6 @@
 ---
 id: pid-gci3
-status: open
+status: in_progress
 deps: []
 links: [pid-w425, pid-kisq]
 created: 2026-12-30T21:00:52Z

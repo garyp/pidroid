@@ -1,6 +1,6 @@
 ---
 id: pid-kisq
-status: open
+status: in_progress
 deps: []
 links: [pid-gci3]
 created: 2026-12-31T15:57:05Z
