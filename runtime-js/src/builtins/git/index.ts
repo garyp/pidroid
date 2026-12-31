@@ -776,7 +776,11 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     // git, and without an index nothing is staged and every file is to be written, also those the last commit has.
     const staged = !filepaths && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
     const head = staged ? (await headTree(fs, dir)) ?? EMPTY_TREE : undefined;
-    const advice = "Commit or stash your changes first, or pass force: true to replace them.";
+    // `force` reaches every file the checkout goes through, which is more than the ones a refusal names.
+    const reach = filepaths
+      ? "restores everything in filepaths, not only the files named here, and discards the changes it writes over."
+      : "discards all uncommitted changes to tracked and added files, not only to those named here.";
+    const advice = `Add and commit, or stash, your changes first. force: true ${reach}`;
     const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head, advice };
     const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
     if (options.dryRun !== true) await move();
