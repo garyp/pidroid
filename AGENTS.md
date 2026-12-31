@@ -163,6 +163,25 @@
   Decide open questions yourself, record each decision and the question behind it, and present them to the owner at
   the end of the phase.
 
+## Superpowers skills (owner, 2026-12-31)
+
+- Every agent, subagents included, uses the actual superpowers skills, not only their names or a remembered version
+  of the process. Invoke each with the Skill tool (`superpowers:<name>`). If the Skill tool answers "Unknown skill",
+  find the file with `find ~/.claude/plugins -path '*/skills/<name>/SKILL.md'`, read all of it and follow it.
+- Which skill, when:
+  - Before designing a feature or behaviour change: `brainstorming` (ask questions only where "Autonomy between
+    phases" and the other rules here leave them open).
+  - Before fixing a bug or test failure: `systematic-debugging`.
+  - For multi-step work: `writing-plans`, then `subagent-driven-development` or `executing-plans`.
+  - Before writing implementation code: `test-driven-development`.
+  - Before a merge: `requesting-code-review`; on getting a review: `receiving-code-review`.
+  - Before saying something works or is done: `verification-before-completion`.
+  - Before changing a skill or agent instructions: `writing-skills`.
+- A subagent starts without this process. Each subagent prompt names the skills that apply to its task, says to
+  invoke (or read) them as above before starting, and asks the report to list them.
+- Each PR description has a "Skills used" list: author and subagents, each skill marked "invoked" (Skill tool) or
+  "read" (SKILL.md).
+
 ## Advice from Fable in Phase 4 (owner, 2026-12-07)
 
 - During Phase 4 planning and review, consult a subagent on the `fable` model when it would help, especially to
