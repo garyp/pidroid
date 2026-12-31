@@ -33,6 +33,9 @@
 //! (`fs.inotify.max_user_instances`), fewer than [`MAX_VFS_HANDLES`]: watches past that limit
 //! (less any instances other code in the process holds) fail to start natively and poll.
 //!
+//! A watch of a folder that holds the job root ([`crate::broker::JOB_ROOT`]) records nothing
+//! in it and ignores events from there.
+//!
 //! **Lost events.** When the kernel queue overflows (`IN_Q_OVERFLOW`, an event that
 //! `need_rescan`), events were dropped, including the creation of directories inside a recursive
 //! target that notify would have watched. The next batch then removes and adds again every OS
@@ -72,6 +75,7 @@ use super::{
     parse_args, path::validated_path, FsError, IdArgs, Resolved, Vfs, WatchBackend, MAX_VFS_HANDLES,
 };
 use crate::broker::capability::{FsOp, Mount};
+use crate::broker::in_job_root;
 use crate::host_args::lenient;
 use crate::runtime::{json_host_fn, HostFn};
 
@@ -105,6 +109,12 @@ struct Target {
 impl Target {
     fn excluded(&self, name: &str) -> bool {
         (self.hidden && name.starts_with('.')) || self.names.iter().any(|n| n == name)
+    }
+
+    /// Whether `vfs` is in the job root and this target is not: a watch from outside sees
+    /// nothing there.
+    fn hides(&self, vfs: &str) -> bool {
+        in_job_root(vfs) && !in_job_root(&self.vfs)
     }
 }
 
@@ -201,10 +211,10 @@ fn walk(
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
-        if t.excluded(&name) {
+        let child = format!("{vfs}/{name}");
+        if t.excluded(&name) || t.hides(&child) {
             continue;
         }
-        let child = format!("{vfs}/{name}");
         if !snap.contains_key(&child) {
             new += 1;
             if snap.len() + new > limit {
@@ -276,7 +286,10 @@ fn covers(t: &Target, d: &str) -> bool {
     else {
         return false;
     };
-    t.recursive && d.len() <= MAX_DESCEND_PATH_BYTES && !rest.split('/').any(|n| t.excluded(n))
+    t.recursive
+        && !t.hides(d)
+        && d.len() <= MAX_DESCEND_PATH_BYTES
+        && !rest.split('/').any(|n| t.excluded(n))
 }
 
 /// What an event at VFS path `p` makes dirty.
@@ -360,10 +373,14 @@ fn rescan(
             let Ok(name) = e.file_name().into_string() else {
                 continue;
             };
-            if covering.iter().all(|t| t.excluded(&name)) {
+            let child = format!("{d}/{name}");
+            if covering
+                .iter()
+                .all(|t| t.excluded(&name) || t.hides(&child))
+            {
                 continue;
             }
-            listed.insert(format!("{d}/{name}"), e.path());
+            listed.insert(child, e.path());
         }
         // Only names some covering target lists: an entry every one of them excludes is in the
         // snapshot only as (or below) another target, which this listing says nothing about.
@@ -1019,6 +1036,42 @@ mod tests {
             diff(&new, &old),
             [json!({"kind": "paths", "paths": ["/w/s/a", "/w/s/a-x", "/w/s/x"]})]
         );
+    }
+
+    #[test]
+    fn a_watch_skips_the_job_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".jobs/1")).unwrap();
+        std::fs::write(dir.path().join(".jobs/1/secret"), "").unwrap();
+        std::fs::write(dir.path().join("a"), "").unwrap();
+        let ws = Target {
+            mount: Mount::Workspace,
+            vfs: "/workspace".into(),
+            mount_root: dir.path().to_path_buf(),
+            rel: String::new(),
+            recursive: true,
+            hidden: false,
+            names: Vec::new(),
+        };
+        let targets = [ws];
+        let paths = |s: &Snapshot| {
+            let mut p: Vec<String> = s.keys().cloned().collect();
+            p.sort();
+            p
+        };
+        let want = ["/workspace", "/workspace/a"];
+        let Ok(first) = snapshot(&targets, 100) else {
+            panic!("too many");
+        };
+        assert_eq!(paths(&first), want);
+        // Events from the OS watches inside the root change nothing.
+        for p in ["/workspace/.jobs/1", "/workspace/.jobs/1/secret"] {
+            assert!(matches!(mark(&targets, p), Mark::Ignore), "{p}");
+        }
+        let Ok(again) = rescan(&first, &targets, &dirty(&["/workspace"]), 100) else {
+            panic!("too many");
+        };
+        assert_eq!(paths(&again), want);
     }
 
     #[test]

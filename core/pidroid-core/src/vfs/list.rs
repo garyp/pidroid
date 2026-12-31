@@ -2,7 +2,7 @@
 //! below a directory (ruling R-a).
 //!
 //! The walk is depth first, parents before their entries, siblings in byte order of their names.
-//! `.git` is never listed. Symbolic links are listed as `symlink` and not followed; other kinds
+//! `.git` and the job root ([`crate::broker::JOB_ROOT`]) are never listed. Symbolic links are listed as `symlink` and not followed; other kinds
 //! are skipped. A directory the walk cannot go into because its path is too long makes the
 //! listing `truncated`. What could not be read, and names that are not UTF-8, are left out and
 //! reported as `notSearched` (the shape of `grep`'s, in the extensions guide).
@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 
 use super::ops::{is_root, open_nofollow};
 use super::{parse_args, FsError, PathArgs, Vfs};
-use crate::broker::capability::FsOp;
+use crate::broker::capability::{FsOp, Mount};
+use crate::broker::JOB_ROOT;
 use crate::host_args::opt_safe_uint;
 
 /// `ListFilesOptions` defaults (pi-durable 1.6.1).
@@ -162,6 +163,8 @@ fn ignored(frames: &[Frame], path: &Path, is_dir: bool) -> bool {
 }
 
 struct Walk<'a> {
+    /// The job root on disk ([`JOB_ROOT`]), which no walk from outside it enters.
+    skip: PathBuf,
     hidden: bool,
     exclude: &'a [String],
     max_entries: u64,
@@ -204,7 +207,8 @@ impl Walk<'_> {
                 return false;
             }
             let name = os_name.to_string_lossy();
-            if name == ".git"
+            if path == self.skip
+                || name == ".git"
                 || (!self.hidden && name.starts_with('.'))
                 || self.exclude.iter().any(|x| x.as_str() == name)
             {
@@ -332,6 +336,9 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         frames
     });
     let mut walk = Walk {
+        skip: vfs
+            .mount_root(Mount::Workspace)
+            .join(&JOB_ROOT["/workspace/".len()..]),
         hidden,
         exclude: &exclude,
         max_entries,
@@ -373,6 +380,7 @@ mod tests {
                 // SAFETY: changes only this thread's file system user, and the thread ends here.
                 unsafe { libc::setfsuid(65534) };
                 let mut walk = Walk {
+                    skip: PathBuf::new(),
                     hidden: true,
                     exclude: &[],
                     max_entries: DEFAULT_MAX_ENTRIES,
@@ -414,6 +422,27 @@ mod tests {
                 {"path": "shut", "reason": "unreadable"},
             ]})
         );
+    }
+
+    #[test]
+    fn a_recursive_list_skips_the_job_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = crate::broker::Broker::new(
+            crate::policy::PolicyStore::open(&dir.path().join("policy.db")).unwrap(),
+            crate::broker::capability::Defaults::default(),
+            std::sync::Arc::new(crate::broker::SystemClock),
+        );
+        let vfs = Vfs::new(
+            dir.path().join("vfs"),
+            broker,
+            crate::vfs::WatchBackend::Polling,
+        );
+        let ws = dir.path().join("vfs/workspace");
+        std::fs::create_dir_all(ws.join(".jobs/1")).unwrap();
+        std::fs::write(ws.join(".jobs/1/secret"), "").unwrap();
+        std::fs::write(ws.join("a"), "").unwrap();
+        let listed = list_files(&vfs, &json!({"path": "/workspace", "hidden": true})).unwrap();
+        assert_eq!(listed["entries"], json!([{"path": "a", "kind": "file"}]));
     }
 
     #[test]

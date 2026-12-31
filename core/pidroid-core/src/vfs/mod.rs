@@ -28,6 +28,9 @@
 //! | `vfs_writer_write`, `vfs_writer_close` with `commit`, `vfs_reader_read` of a writer | the writer's own, checked again without asking ([`writers`]) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
+//! The job root ([`crate::broker::JOB_ROOT`]) is closed to every call but its own job's, and
+//! listings, walks and watches of the folders above it leave it out.
+//!
 //! Removing, or moving away, what the call itself created on a disk mount is a plain `write`,
 //! so cleaning up after itself asks for nothing more than creating did (`broker::made`).
 //!
@@ -793,6 +796,109 @@ pub(crate) fn is_dir(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every way a conversation with an Always grant on `/workspace` has into the job root.
+    #[test]
+    fn a_grant_on_workspace_reaches_no_verb_under_the_job_root() {
+        use crate::broker::capability::Defaults;
+        use crate::broker::{path as grants, GrantScope, GrantSpec, SystemClock};
+        use crate::policy::PolicyStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
+        let vfs = Vfs::new(
+            dir.path().join("vfs"),
+            broker.clone(),
+            WatchBackend::Polling,
+        );
+        let secret = dir.path().join("vfs/workspace/.jobs/1/secret");
+        std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, "as shown").unwrap();
+        std::fs::write(dir.path().join("vfs/workspace/a"), "a").unwrap();
+        for op in [FsOp::Read, FsOp::Write] {
+            let ws = Request::fs(op.verb(), "/workspace").unwrap();
+            broker
+                .admin()
+                .set(GrantSpec {
+                    verb: ws.verb(),
+                    path: ws.path().clone(),
+                    matching: grants::Match::Prefix,
+                    mode: Mode::Allow,
+                    scope: GrantScope::Always,
+                    conversation: None,
+                    label: None,
+                })
+                .unwrap();
+        }
+        let refused = |what: &str, res: Result<Value, FsError>| match res {
+            Err(e) => assert_eq!(e.code, "permission_denied", "{what}: {}", e.message),
+            Ok(v) => panic!("{what}: {v}"),
+        };
+        type Op = fn(&Vfs, &Value) -> Result<Value, FsError>;
+        let on_path: [(&str, Op); 10] = [
+            ("info", ops::info),
+            ("list", ops::list),
+            ("list_files", list::list_files),
+            ("canonical", ops::canonical),
+            ("exists", ops::exists),
+            ("flush", ops::flush),
+            ("flush_dir", ops::flush_dir),
+            ("mkdir", ops::mkdir),
+            ("remove", ops::remove),
+            ("open_reader", readers::open),
+        ];
+        for path in [
+            "/workspace/.jobs",
+            "/workspace/.jobs/1",
+            "/workspace/.jobs/1/secret",
+            "/workspace/a/../.jobs/1/secret",
+        ] {
+            for (name, op) in on_path {
+                let args = json!({"path": path, "recursive": true, "force": true});
+                refused(&format!("{name} {path}"), op(&vfs, &args));
+            }
+            refused(
+                "truncate",
+                ops::truncate(&vfs, &json!({"path": path, "size": 0})),
+            );
+            refused(
+                "grep",
+                grep::grep_file(
+                    &vfs,
+                    &json!({"path": path, "pattern": "a", "maxMatches": 1}),
+                ),
+            );
+            refused(
+                "open_writer",
+                writers::open(&vfs, &json!({"path": path, "flag": "w"})),
+            );
+            for (name, op) in [("rename", ops::rename as Op), ("move", ops::move_entry)] {
+                refused(
+                    &format!("{name} from {path}"),
+                    op(&vfs, &json!({"from": path, "to": "/workspace/out"})),
+                );
+                refused(
+                    &format!("{name} to {path}"),
+                    op(&vfs, &json!({"from": "/workspace/a", "to": path})),
+                );
+            }
+        }
+        // The only folder above the root is a mount, which no grant takes away.
+        refused(
+            "remove /workspace",
+            ops::remove(&vfs, &json!({"path": "/workspace", "recursive": true})),
+        );
+        let names: Vec<String> = ops::list(&vfs, &json!({"path": "/workspace"}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["a"]);
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "as shown");
+    }
 
     #[test]
     fn a_full_disk_says_storage_is_full() {
