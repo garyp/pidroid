@@ -6,6 +6,7 @@ shared: &shared
   - .github/ci-filters.yml
   - scripts/pr-checks.sh
   - scripts/test.sh
+  - scripts/format.sh
 core:
   - *shared
   - .github/actions/rust-tests/**

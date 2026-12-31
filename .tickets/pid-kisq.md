@@ -1,6 +1,6 @@
 ---
 id: pid-kisq
-status: in_progress
+status: closed
 deps: []
 links: [pid-gci3]
 created: 2026-12-31T15:57:05Z
@@ -16,3 +16,9 @@ tags: [tooling, tests, release-2-7]
 
 Such a failure shows before the merge, or the ticket records why the cost is too high.
 
+
+## Notes
+
+**2026-12-31T16:39:09Z**
+
+Measured 2026-12-31 on a 4-core cloud container, after rust-runtime-js, rust-build and rust-build-tests (CARGO_PROFILE_DEV_DEBUG=0, CARGO_INCREMENTAL=0): 'cargo nextest run -p pidroid-core --lib' (no test-hooks) took 270s the first time (compile 182s, 889 tests 87s), and 189s after touching core/pidroid-core/src/app.rs (compile 108s, tests 80s). Under the 10 minute limit, so scripts/pr-checks.sh runs it in the rust job as the step rust-no-hooks. CI's Rust job is unchanged.

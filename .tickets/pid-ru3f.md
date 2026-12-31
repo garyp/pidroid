@@ -1,6 +1,6 @@
 ---
 id: pid-ru3f
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T15:57:04Z
@@ -16,3 +16,9 @@ tags: [tooling, release-2-7]
 
 One command leaves scripts/pr-checks.sh rustfmt passing.
 
+
+## Notes
+
+**2026-12-31T16:39:15Z**
+
+scripts/format.sh formats what the rustfmt and Dart format checks check; scripts/test.sh and scripts/pr-checks.sh check through it.

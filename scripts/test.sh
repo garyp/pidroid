@@ -143,32 +143,7 @@ if section runtime-js; then
 fi
 
 if section format; then
-  cd "$ROOT/core"
-  cargo fmt --all --check
-  # `cargo fmt` finds modules by their `mod` items, and those inside a macro call are not items to
-  # it: the `frb_hidden!` modules of pidroid-core (lib.rs, ui/mod.rs) are checked here, each file
-  # directly (rustfmt follows their own `mod` items; Anytype phase carry k, Phase 4b G4). The
-  # generated builtin_table.rs is `#[rustfmt::skip]`: its generator keeps its layout.
-  frb_hidden_files() {
-    local dir="$1" root="$1/lib.rs" mod
-    [ -f "$root" ] || root="$dir/mod.rs"
-    for mod in $(awk '/^frb_hidden! \{/ { inside = 1; next } inside && /^\}/ { inside = 0 } inside' "$root" |
-      grep -oE 'mod [a-z_0-9]+;' | awk '{ print $2 }' | tr -d ';'); do
-      if [ -f "$dir/$mod.rs" ]; then echo "$dir/$mod.rs"; elif [ -f "$dir/$mod/mod.rs" ]; then echo "$dir/$mod/mod.rs"; else
-        echo "FAIL: no file for frb_hidden module $mod in $dir" >&2
-        return 1
-      fi
-    done
-  }
-  core_src="$ROOT/core/pidroid-core/src"
-  hidden="$(frb_hidden_files "$core_src")" && hidden_ui="$(frb_hidden_files "$core_src/ui")" || exit 1
-  if [ "$(wc -l <<<"$hidden")" -lt 30 ] || [ "$(wc -l <<<"$hidden_ui")" -lt 5 ]; then
-    echo "FAIL: found only $(wc -l <<<"$hidden") + $(wc -l <<<"$hidden_ui") frb_hidden module files: the rustfmt check reads too little" >&2
-    exit 1
-  fi
-  edition="$(sed -n 's/^edition = "\([0-9]*\)"/\1/p' "$ROOT/core/Cargo.toml")"
-  # shellcheck disable=SC2086
-  rustfmt --check --edition "$edition" $hidden $hidden_ui
+  "$ROOT/scripts/format.sh" --check rust
 fi
 
 cd "$ROOT/core"
@@ -373,9 +348,7 @@ elif section ui; then
     "$ROOT/scripts/emulator-selftest.sh" --check-shards
     cd "$ROOT/ui"
     flutter pub get
-    # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).
-    find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
-      xargs -0 dart format --output=none --set-exit-if-changed
+    "$ROOT/scripts/format.sh" --check dart
     flutter analyze
     flutter test
 
@@ -482,6 +455,8 @@ elif section android; then
     "$ROOT/scripts/release-publish-test.sh"
     # What a later commit makes a release run again, and the journeys a failed run reruns.
     "$ROOT/scripts/release-retest-test.sh"
+    # Which jobs scripts/pr-checks.sh picks, and the lines a watcher of its run waits for.
+    "$ROOT/scripts/pr-checks-test.sh"
 
     so="$(mktemp)"
     rtl="$(mktemp)"

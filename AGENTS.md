@@ -138,7 +138,19 @@
 - Run tests and emulator runs in the session itself rather than triggering CI jobs by hand: it is much faster and
   costs no CI minutes (owner, 2026-12-24).
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
-  Flutter tests).
+  Flutter tests). Implementer subagents run no other checks.
+- Before committing, format with `scripts/format.sh`.
+- Run the whole of `scripts/pr-checks.sh` once, on the final commit, after review fixes are in. A later commit of
+  your own needs that full run again.
+- After a conflict-free rebase, run `scripts/pr-checks.sh --rebased <tested-commit>` instead, naming the commit the
+  checks last passed on, from before the rebase: it reruns only the jobs the incoming commits can affect, and all of
+  them when HEAD is not a clean rebase of that commit (owner, 2026-12-31). The script records the commit of each
+  passing run of all the jobs on a clean tree, and runs all of them for a commit it has no record of.
+- Run long commands in the background and wait on their end marker (`PR_CHECKS_EXIT=` for the PR checks) with polls
+  under 5 minutes; check and merge agents run in the background, on Sonnet, with a small fresh context
+  (`docs/agent-memory/long-commands.md`).
+- Before merging, check the PR's "Skills used" list against the session's `Skill` calls
+  (`docs/agent-memory/skills-used-check.md`).
 - Before a merge, run only the usual PR CI checks (`.github/workflows/ci.yml`) that the changed files need, locally:
   `scripts/pr-checks.sh` picks and runs them (`--list` shows which).
   The full `scripts/test.sh`, the emulator journeys and the upgrade (update) check are for the release
@@ -146,6 +158,11 @@
   2026-12-26).
 - A thread may merge its own reviewed PR, without waiting for CI, once those local checks, equivalent to CI's, have
   passed on its final commit (owner, 2026-12-27). CI still runs; if a failure reaches `main`, fix it at once.
+- The owner's standing approval for that merge, so it is not held up for a new one (owner, 2026-12-31): a thread may
+  squash-merge a pull request of `garyp/pidroid` that it is already allowed to merge, with
+  `gh api -X PUT repos/garyp/pidroid/pulls/<n>/merge -f merge_method=squash -f sha=<checked commit>`. It covers only merges these rules already
+  allow (reviewed, and the local checks passed on the final commit), and nothing else: not a release publish, a force
+  push or another repository.
 - CI also runs on each push to `main` (owner, 2026-12-28). The thread that merged checks the run for its merge and,
   if it fails, fixes or reverts it at once.
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /

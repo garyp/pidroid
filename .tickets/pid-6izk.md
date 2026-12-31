@@ -1,6 +1,6 @@
 ---
 id: pid-6izk
-status: in_progress
+status: closed
 deps: []
 links: [pid-yt4u]
 created: 2026-12-31T15:57:04Z
@@ -16,3 +16,13 @@ tags: [tooling, docs, release-2-7]
 
 A described check exists and has been run on at least one merged PR.
 
+
+## Notes
+
+**2026-12-31T16:44:51Z**
+
+The check is described in docs/agent-memory/skills-used-check.md. Open: run it on a merged PR, and see whether list_events includes subagents' tool calls.
+
+**2026-12-31T17:07:14Z**
+
+Check written in docs/agent-memory/skills-used-check.md and run on PR 500 (session of the release thread). Reviewer's two 'read' claims matched. Author's two did not: systematic-debugging was called, failed with Unknown skill, and was only partly read after the PR opened; verification-before-completion was read in the command that opened the PR. Every Agent prompt seen named skills. list_events does include subagents' calls.

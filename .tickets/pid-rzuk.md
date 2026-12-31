@@ -1,6 +1,6 @@
 ---
 id: pid-rzuk
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T15:57:04Z
@@ -16,3 +16,9 @@ tags: [tooling, docs, release-2-7]
 
 AGENTS.md or agent memory gives the waiting pattern, and pr-checks.sh makes completion easy to wait on.
 
+
+## Notes
+
+**2026-12-31T16:44:51Z**
+
+docs/agent-memory/long-commands.md and AGENTS.md (Testing cadence) give the waiting pattern; scripts/pr-checks.sh ends each run with PR_CHECKS_EXIT=<status>.

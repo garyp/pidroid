@@ -1,6 +1,6 @@
 ---
 id: pid-4h2v
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-31T15:57:05Z
@@ -16,3 +16,9 @@ tags: [tooling, owner, release-2-7]
 
 The owner has answered.
 
+
+## Notes
+
+**2026-12-31T17:07:14Z**
+
+Owner answered yes (2026-12-31), limited to merges a thread is already allowed to make. Claude Code docs (settings.md 'Settings in cloud sessions', claude-projects.md) say project cloud threads apply no .claude/settings.json permission rules and no user settings from the owner's machine, and project settings have no such rule, so there is nothing to set. The approval is written into AGENTS.md (Testing cadence), which auto mode reads; it may still not count it, and then the thread asks the coordinator, which passes on the approval.
