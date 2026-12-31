@@ -1132,6 +1132,33 @@ async fn an_optional_package_that_is_not_stored_is_done_without() {
     assert_eq!(mock.requests().len(), asked);
 }
 
+/// npm may have a version the range takes; without npm the lock does without.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_dependency_stored_at_another_version_is_short_of_it() {
+    let lib = package("lib", json!({}));
+    let opt = package("opt", json!({}));
+    let (fixture, _mock) = holding(&[("lib", &lib), ("opt", &opt)]).await;
+    let package_json =
+        json!({"dependencies": {"lib": "^1"}, "optionalDependencies": {"opt": "^2"}}).to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+        latest: false,
+    };
+    let converter = ChildRunner::new(CHILD);
+    match resolve_stored(&fixture.store, &converter, &wanted, &AtomicBool::new(false)) {
+        Ok(FromStore::Short {
+            package,
+            without: Some(lock),
+        }) => {
+            assert_eq!(package.as_deref(), Some("opt"));
+            assert!(!lock.contains("node_modules/opt"), "{lock}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_stored_packages_fall_short_of_is_named() {
     let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));

@@ -1914,6 +1914,29 @@ async fn an_optional_dependency_that_is_not_stored_is_asked_of_npm() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The stored version is not one the range takes, so npm is asked for one that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_dependency_stored_at_another_version_is_asked_of_npm() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let old = package_at("opt", "1.0.0", json!({}));
+    let opt = package_at("opt", "2.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &lib), ("opt", &old)]).await;
+    let served = npm(&[("lib", &[("1.0.0", &lib)]), ("opt", &[("2.0.0", &opt)])]);
+    let mut snap = with_an_optional_dependency();
+    let mut manifest: Value = serde_json::from_slice(&snap.files["package.json"]).unwrap();
+    manifest["optionalDependencies"] = json!({"opt": "^2"});
+    snap.files
+        .insert("package.json".into(), manifest.to_string().into_bytes());
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    let packages = card.packages.as_ref().unwrap();
+    assert_eq!(packages.to_download, 1);
+    assert!(registry.requests().iter().any(|r| r == "/opt"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_an_optional_dependency_that_is_not_stored_is_left_out_and_said() {
     let dir = tempfile::tempdir().unwrap();

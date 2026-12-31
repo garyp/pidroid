@@ -939,3 +939,141 @@ fn a_byte_order_mark_is_not_part_of_a_package_json() {
         ["node_modules/dep 1.0.0", "node_modules/lib 1.0.0"]
     );
 }
+
+fn optional(dependencies: Value) -> Value {
+    json!({"optionalDependencies": dependencies})
+}
+
+#[test]
+fn an_optional_dependency_no_version_satisfies_is_left_out() {
+    let records = [
+        package_json(json!({
+            "dependencies": {"a": "^1"},
+            "optionalDependencies": {"old": "^9"},
+        })),
+        document("a", &[("1.0.0", optional(json!({"old": "^2"})))]),
+        document("old", &[("1.0.0", json!({}))]),
+    ];
+    assert_eq!(entries(&lock(&records)), ["", "node_modules/a"]);
+}
+
+/// Nothing that only a left-out optional dependency reaches stays.
+#[test]
+fn an_optional_dependency_that_lacks_a_dependency_is_left_out_with_what_it_alone_needs() {
+    for (lacked, record) in [
+        ("gone", not_found("gone")),
+        ("old", document("old", &[("1.0.0", json!({}))])),
+    ] {
+        let mut deeper = serde_json::Map::new();
+        deeper.insert(lacked.into(), "^2".into());
+        let records = [
+            package_json(json!({
+                "dependencies": {"a": "^1"},
+                "optionalDependencies": {"opt": "^1"},
+            })),
+            document(
+                "a",
+                &[(
+                    "1.0.0",
+                    json!({"dependencies": {"both": "^1"}, "optionalDependencies": {"opt": "^1"}}),
+                )],
+            ),
+            document(
+                "opt",
+                &[("1.0.0", needs(json!({"both": "^1", "mid": "^1"})))],
+            ),
+            // The circle back to `opt` ends.
+            document(
+                "mid",
+                &[(
+                    "1.0.0",
+                    json!({"dependencies": {"opt": "^1"}, "peerDependencies": deeper}),
+                )],
+            ),
+            document("both", &[("1.0.0", json!({}))]),
+            record,
+        ];
+        let lock = lock(&records);
+        assert_eq!(
+            entries(&lock),
+            ["", "node_modules/a", "node_modules/both"],
+            "{lacked}"
+        );
+        assert!(lock["packages"]["node_modules/both"]
+            .get("optional")
+            .is_none());
+    }
+}
+
+/// A version on the phone is taken from a list of its own, which is judged the same.
+#[test]
+fn a_version_on_the_phone_loses_its_uninstallable_optional_dependency() {
+    let records = [
+        root(json!({"a": "^1"})),
+        document("a", &[("1.0.0", optional(json!({"old": "^2"})))]),
+        document("old", &[("1.0.0", json!({}))]),
+        held("a", "1.0.0"),
+    ];
+    assert_eq!(entries(&lock(&records)), ["", "node_modules/a"]);
+}
+
+/// Each level of the tree is asked for before an optional dependency is judged.
+#[test]
+fn what_an_optional_dependency_needs_is_asked_for() {
+    let records = [
+        package_json(json!({"optionalDependencies": {"opt": "^1"}})),
+        document("opt", &[("1.0.0", needs(json!({"deep": "^1"})))]),
+    ];
+    assert_eq!(missing(&records), ["deep"]);
+}
+
+#[test]
+fn a_required_path_to_what_cannot_be_had_still_fails() {
+    let records = [
+        package_json(json!({
+            "dependencies": {"a": "^1"},
+            "optionalDependencies": {"opt": "^1"},
+        })),
+        document("a", &[("1.0.0", needs(json!({"opt": "^1"})))]),
+        document("opt", &[("1.0.0", needs(json!({"old": "^2"})))]),
+        document("old", &[("1.0.0", json!({}))]),
+    ];
+    assert!(refused(&records).contains("old"));
+}
+
+/// `node_modules` at the top would give the root another version than it asks for.
+#[test]
+fn another_version_of_a_left_out_root_dependency_stays_below_its_dependent() {
+    let records = [
+        package_json(json!({
+            "dependencies": {"a": "^1"},
+            "optionalDependencies": {"c": "^9"},
+        })),
+        document("a", &[("1.0.0", needs(json!({"c": "^1"})))]),
+        document("c", &[("1.0.0", json!({}))]),
+    ];
+    assert_eq!(
+        entries(&lock(&records)),
+        ["", "node_modules/a", "node_modules/a/node_modules/c"]
+    );
+}
+
+/// Stored packages are not all of a name's versions: the registry may have one that does.
+#[test]
+fn stored_packages_alone_do_not_rule_out_a_nested_optional_dependency() {
+    let records = [
+        root(json!({"a": "^1"})),
+        stored(json!({"name": "a", "version": "1.0.0", "optionalDependencies": {"old": "^2"}})),
+        stored(json!({"name": "old", "version": "1.0.0"})),
+    ];
+    match resolve(&records) {
+        Resolved::Unmet { package, .. } => assert_eq!(package, "old"),
+        other => panic!("{other:?}"),
+    }
+    // The root's own is left out, which the core sees in the lock.
+    let records = [
+        package_json(json!({"optionalDependencies": {"old": "^2"}})),
+        stored(json!({"name": "old", "version": "1.0.0"})),
+    ];
+    assert_eq!(entries(&lock(&records)), [""]);
+}

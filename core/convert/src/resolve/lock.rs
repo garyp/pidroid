@@ -217,6 +217,9 @@ struct Placed<'a> {
 struct Layout<'a> {
     packages: HashMap<&'a NpmPackageId, &'a SerializedNpmResolutionSnapshotPackage>,
     shared: &'a BTreeMap<String, String>,
+    /// The root's optional dependencies that were left out: another version at the top of
+    /// `node_modules` would be taken for them.
+    left_out: BTreeSet<&'a str>,
     places: BTreeMap<String, Placed<'a>>,
     queue: VecDeque<String>,
     /// The bytes of every place's path: what the lock is at least as large as.
@@ -294,7 +297,10 @@ impl<'a> Layout<'a> {
                 None => return Err(format!("{} is asked for twice.", shown(alias))),
             },
             None => {
-                let within = self.holder(from, id);
+                let mut within = self.holder(from, id);
+                if within.is_none() && self.left_out.contains(alias) {
+                    within = from.map(str::to_owned);
+                }
                 let place = match &within {
                     Some(at) => format!("{at}/node_modules/{alias}"),
                     None => format!("node_modules/{alias}"),
@@ -447,6 +453,11 @@ pub(super) fn write(
     let mut layout = Layout {
         packages: serialized.packages.iter().map(|p| (&p.id, p)).collect(),
         shared,
+        left_out: wanted
+            .iter()
+            .filter(|w| w.optional && !serialized.root_packages.contains_key(&w.req))
+            .map(|w| w.alias.as_str())
+            .collect(),
         places: BTreeMap::new(),
         queue: VecDeque::new(),
         bytes: 0,

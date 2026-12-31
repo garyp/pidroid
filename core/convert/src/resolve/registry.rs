@@ -2,17 +2,18 @@
 //! packages the app provides. A name it has nothing of is noted as missing.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use deno_npm::registry::{
     NpmPackageInfo, NpmPackageVersionInfo, NpmRegistryApi, NpmRegistryPackageInfoLoadError,
 };
-use deno_semver::package::{PackageName, PackageNv};
+use deno_npm::resolution::NpmVersionResolver;
+use deno_semver::package::{PackageName, PackageNv, PackageReq};
 use deno_semver::Version;
 use serde_json::{json, Map, Value};
 
-use super::{shown, target};
+use super::{requirement, shown};
 
 /// The registry whose canonical tarball addresses a stored package is given.
 const REGISTRY: &str = "https://registry.npmjs.org";
@@ -43,7 +44,11 @@ pub(super) struct Registry {
     /// The integrity each document lists for each of its versions.
     listed: HashMap<String, Vec<(Version, String)>>,
     merged: RefCell<HashMap<String, Arc<NpmPackageInfo>>>,
-    /// The documents as resolution reads them ([`Self::without_absent`]).
+    /// Picks the version a range takes when judging an optional dependency.
+    judge: NpmVersionResolver,
+    /// Whether each nested optional dependency, by alias and range, can be had.
+    judged: RefCell<HashMap<(String, String), bool>>,
+    /// The documents as resolution reads them ([`Self::installable_only`]).
     resolvable: RefCell<HashMap<String, Arc<NpmPackageInfo>>>,
     missing: RefCell<BTreeSet<String>>,
 }
@@ -130,9 +135,9 @@ impl Registry {
                 })
                 .filter_map(|(version, _)| info.versions.get(version));
             for version in here {
-                let mut version = version.clone();
-                self.drop_absent(&mut version);
-                out.entry(name.as_str().into()).or_default().push(version);
+                out.entry(name.as_str().into())
+                    .or_default()
+                    .push(version.clone());
             }
         }
         out
@@ -226,44 +231,123 @@ impl Registry {
         Some(info)
     }
 
-    /// Takes from `version` the optional dependencies there is no package of: `deno_npm` would
-    /// not resolve without them, and npm installs none it cannot get.
-    fn drop_absent(&self, version: &mut NpmPackageVersionInfo) {
-        let absent: Vec<_> = version
+    /// Sets what optional dependencies are judged with: its overrides pin the shared packages,
+    /// and its linked packages are the versions a range takes first.
+    pub(super) fn judge_with(&mut self, resolver: NpmVersionResolver) {
+        self.judge = resolver;
+    }
+
+    /// Whether `req` can be installed: the version it takes, and everything that one requires
+    /// in turn (dependencies and peers that are not optional), has a package and a version. A
+    /// name whose document is still to come counts as there.
+    ///
+    /// Stored packages are not all the versions of their name, so a range none of them satisfies
+    /// rules the package out only where `stored_rules_out`.
+    pub(super) fn installable(&self, req: &PackageReq, stored_rules_out: bool) -> bool {
+        let mut queue = VecDeque::from([req.clone()]);
+        let mut seen = HashSet::new();
+        while let Some(req) = queue.pop_front() {
+            if self
+                .judge
+                .overrides
+                .get_override_for(&req.name, None)
+                .is_some()
+            {
+                continue;
+            }
+            let Some(info) = self.info(&req.name) else {
+                if self.is_not_found(&req.name) {
+                    return false;
+                }
+                continue;
+            };
+            let resolver = self.judge.get_for_package(&info);
+            let Ok(version) =
+                resolver.resolve_best_package_version_info(&req.version_req, std::iter::empty())
+            else {
+                if stored_rules_out || self.documents.contains_key(req.name.as_str()) {
+                    return false;
+                }
+                continue;
+            };
+            if !seen.insert((req.name.clone(), version.version.clone())) {
+                continue;
+            }
+            let dependencies = version
+                .dependencies
+                .iter()
+                .filter(|(alias, _)| !version.optional_dependencies.contains_key(*alias));
+            let peers = version.peer_dependencies.iter().filter(|(alias, _)| {
+                !version
+                    .peer_dependencies_meta
+                    .get(*alias)
+                    .is_some_and(|meta| meta.optional)
+            });
+            for (alias, spec) in dependencies.chain(peers) {
+                match requirement(alias, spec) {
+                    Ok(next) => queue.push_back(next),
+                    Err(_) => return false,
+                }
+            }
+        }
+        true
+    }
+
+    /// The optional dependencies of `version` that cannot be installed.
+    fn uninstallable(&self, version: &NpmPackageVersionInfo) -> Vec<(String, String)> {
+        version
             .optional_dependencies
             .iter()
-            .filter(|(alias, spec)| self.is_not_found(target(alias, spec)))
-            .map(|(alias, _)| alias.clone())
-            .collect();
-        for alias in absent {
-            version.optional_dependencies.remove(&alias);
-            version.dependencies.remove(&alias);
+            .map(|(alias, spec)| (alias.to_string(), spec.to_string()))
+            .filter(|key| {
+                if let Some(known) = self.judged.borrow().get(key) {
+                    return !known;
+                }
+                let can =
+                    requirement(&key.0, &key.1).is_ok_and(|req| self.installable(&req, false));
+                self.judged.borrow_mut().insert(key.clone(), can);
+                !can
+            })
+            .collect()
+    }
+
+    /// Takes from `version` the optional dependencies that cannot be installed: `deno_npm` would
+    /// not resolve without them, and npm leaves them out.
+    pub(super) fn drop_uninstallable(&self, version: &mut NpmPackageVersionInfo) {
+        for (alias, _) in self.uninstallable(version) {
+            version.optional_dependencies.remove(alias.as_str());
+            version.dependencies.remove(alias.as_str());
         }
     }
 
-    /// `info`, its versions without their absent optional dependencies.
-    fn without_absent(&self, name: &str, info: Arc<NpmPackageInfo>) -> Arc<NpmPackageInfo> {
-        if self.not_found.is_empty() {
-            return info;
-        }
+    /// `info`, its versions without the optional dependencies that cannot be installed.
+    fn installable_only(&self, name: &str, info: Arc<NpmPackageInfo>) -> Arc<NpmPackageInfo> {
         if let Some(info) = self.resolvable.borrow().get(name) {
             return info.clone();
         }
-        let versions: HashMap<Version, NpmPackageVersionInfo> = info
+        let info = if info
             .versions
             .values()
-            .map(|version| {
-                let mut version = version.clone();
-                self.drop_absent(&mut version);
-                (version.version.clone(), version)
+            .all(|version| self.uninstallable(version).is_empty())
+        {
+            info
+        } else {
+            let versions: HashMap<Version, NpmPackageVersionInfo> = info
+                .versions
+                .values()
+                .map(|version| {
+                    let mut version = version.clone();
+                    self.drop_uninstallable(&mut version);
+                    (version.version.clone(), version)
+                })
+                .collect();
+            Arc::new(NpmPackageInfo {
+                name: info.name.clone(),
+                versions: versions.into(),
+                dist_tags: info.dist_tags.clone(),
+                time: info.time.clone(),
             })
-            .collect();
-        let info = Arc::new(NpmPackageInfo {
-            name: info.name.clone(),
-            versions: versions.into(),
-            dist_tags: info.dist_tags.clone(),
-            time: info.time.clone(),
-        });
+        };
         self.resolvable
             .borrow_mut()
             .insert(name.to_string(), info.clone());
@@ -301,7 +385,7 @@ impl NpmRegistryApi for Registry {
         name: &str,
     ) -> Result<Arc<NpmPackageInfo>, NpmRegistryPackageInfoLoadError> {
         if let Some(info) = self.info(name) {
-            return Ok(self.without_absent(name, info));
+            return Ok(self.installable_only(name, info));
         }
         if !self.not_found.contains(name) {
             self.missing.borrow_mut().insert(name.to_string());

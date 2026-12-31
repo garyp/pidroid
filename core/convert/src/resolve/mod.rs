@@ -103,11 +103,6 @@ fn split<'a>(alias: &'a str, spec: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-/// The package a dependency `alias: spec` asks for.
-fn target<'a>(alias: &'a str, spec: &'a str) -> &'a str {
-    split(alias, spec).0
-}
-
 /// The package and range a dependency `alias: spec` asks for.
 fn requirement(alias: &str, spec: &str) -> Result<PackageReq, String> {
     let (name, range) = split(alias, spec);
@@ -181,17 +176,11 @@ fn answer(
         .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .ok_or("`package.json` is not a JSON object.")?;
     let wanted = wanted(&root)?;
-    let mut reqs: Vec<PackageReq> = wanted
-        .iter()
-        .filter(|w| !(w.optional && registry.is_not_found(&w.req.name)))
-        .map(|w| w.req.clone())
-        .collect();
+    let mut shared_reqs = Vec::with_capacity(shared.len());
     for (name, version) in shared {
         registry.shared(name, version)?;
-        reqs.push(requirement(name, version)?);
+        shared_reqs.push(requirement(name, version)?);
     }
-    reqs.sort();
-    reqs.dedup();
     let start = previous
         .and_then(|lock| lock::start(lock, &wanted, shared, &|name| registry.is_not_found(name)));
     let locked: Vec<&PackageNv> = start
@@ -199,12 +188,31 @@ fn answer(
         .flat_map(|start| &start.snapshot.as_serialized().packages)
         .map(|package| &package.id.nv)
         .collect();
+    let overrides = Arc::new(overrides(shared)?);
+    let mut on_phone = registry.on_phone(&locked);
+    registry.judge_with(NpmVersionResolver {
+        link_packages: Arc::new(on_phone.clone()),
+        overrides: overrides.clone(),
+        ..Default::default()
+    });
+    for version in on_phone.values_mut().flatten() {
+        registry.drop_uninstallable(version);
+    }
     let version_resolver = NpmVersionResolver {
         // `deno_npm` takes a linked version before any other that satisfies a range.
-        link_packages: Arc::new(registry.on_phone(&locked)),
-        overrides: Arc::new(overrides(shared)?),
+        link_packages: Arc::new(on_phone),
+        overrides,
         ..Default::default()
     };
+    // npm leaves out an optional dependency it cannot install.
+    let mut reqs: Vec<PackageReq> = wanted
+        .iter()
+        .filter(|w| !w.optional || registry.installable(&w.req, true))
+        .map(|w| w.req.clone())
+        .chain(shared_reqs)
+        .collect();
+    reqs.sort();
+    reqs.dedup();
     let resolve = |start: ValidSerializedNpmResolutionSnapshot| {
         futures::executor::block_on(NpmResolutionSnapshot::new(start).add_pkg_reqs(
             &registry,
