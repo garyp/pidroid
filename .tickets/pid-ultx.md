@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-30T23:13:04Z
 type: bug
-priority: 2
-tags: [tests, core, flaky]
+priority: 3
+tags: [tests, core, flaky, release-2-7]
 ---
 # env_conformance::a_file_that_does_not_fit_in_memory_is_an_error_and_not_a_restart fails now and then
 
@@ -16,3 +16,9 @@ On main (0e8dd7e2) on a 4-core cloud container, run alone, it failed in 2 of the
 
 The test passes in 50 runs in a row, and a read that fits is not refused because of earlier reads that have ended.
 
+
+## Notes
+
+**2026-12-31T01:23:05Z**
+
+2026-12-31, product manager: priority 3, for 2.7.0. The cause needs finding first: that the memory of the earlier reads is not freed yet is a guess nobody has checked.

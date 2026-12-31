@@ -646,7 +646,7 @@ const tool = defineTool({
           // isomorphic-git looks `args.op` up as a property name, which `["pop"]` is too.
           if (op === "stash" && options.op !== undefined && typeof options.op !== "string") throw new Refused("args.op must be a string.");
           if (op === "stash" && (options.op === "pop" || options.op === "apply")) {
-            const why = await stashRefusal(fs, dir, gitdir, options.refIdx);
+            const why = await stashRefusal(repo, fs, options.op, options.refIdx);
             if (why !== undefined) throw new Refused(why);
           }
           return (git as any)[op]({ ...base, ...options, fs: files });
@@ -772,7 +772,17 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     if (tree === undefined) return move();
     const filepaths = options.filepaths && pathsInTree(dir, options.filepaths);
     const restores = options.ref === undefined && filepaths?.length > 0;
-    const left = await switchFiles(repo, fs, tree, { force: options.force === true, filepaths, kind: restores ? "restore" : "switch" }, report, options.dryRun === true);
+    // With the last commit's tree, a change of branch keeps what is staged. Files that are named are to be replaced, as by
+    // git, and without an index nothing is staged and every file is to be written, also those the last commit has.
+    const staged = !filepaths && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
+    const head = staged ? (await headTree(fs, dir)) ?? EMPTY_TREE : undefined;
+    // `force` reaches every file the checkout goes through, which is more than the ones a refusal names.
+    const reach = filepaths
+      ? "restores everything in filepaths, not only the files named here, and discards the changes it writes over."
+      : "discards all uncommitted changes to tracked and added files, not only to those named here.";
+    const advice = `Add and commit, or stash, your changes first. force: true ${reach}`;
+    const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head, advice };
+    const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
     if (options.dryRun !== true) await move();
     return left;
   }],
@@ -831,7 +841,7 @@ async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options:
     left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report(WAITING, 0));
   } else {
     const planned = await plan(repo, tree, options, report);
-    if (planned.blockingCount > 0) throw blockedError(planned);
+    if (planned.blockingCount > 0) throw blockedError(planned, options.advice);
     if (dryRun) return undefined;
     left = await apply(repo, tree, planned, options, report);
   }

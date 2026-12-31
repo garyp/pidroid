@@ -5,8 +5,8 @@ deps: []
 links: [pid-ncm5]
 created: 2026-12-30T19:14:54Z
 type: bug
-priority: 2
-tags: [runtime-js]
+priority: 3
+tags: [runtime-js, release-2-7]
 ---
 # git stash push loses changes to ignored tracked files and file modes
 
@@ -22,3 +22,7 @@ push then pop restores every change and mode, or push refuses before changing an
 **2026-12-30T21:27:05Z**
 
 2026-12-30, review of pid-m0sq (Node tests): pop and apply of the tool's own stash fail partway, keeping the stash, when it removes a folder (ENOTEMPTY: rmdir runs before the files are removed) or turns a file into a folder or back (EEXIST, EISDIR). The same for a real git stash of staged changes of these kinds.
+
+**2026-12-31T03:27:51Z**
+
+2026-12-31, review of PR 489: an uncommitted chmod +x on a file the stash writes is lost on pop (the file comes back 644, seen in a Node test). The refusal of pid-rgqp compares content only. The same on main before it.

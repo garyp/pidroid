@@ -17,3 +17,9 @@ The git tool's stash (saving work aside and bringing it back) stays isomorphic-g
 
 stash push, pop, apply and drop work on 100,000 files with a 500 ms CPU slice, match real git, and the refusal and its known-limits entry go.
 
+
+## Notes
+
+**2026-12-31T01:23:05Z**
+
+2026-12-31, from pid-rgqp: apply and pop refuse to overwrite uncommitted changes, but still write each file as the stash has it over changes committed since the stash, where real git merges (the content stays in the commit; the work tree shows it undone). The replacement has to merge or refuse here.

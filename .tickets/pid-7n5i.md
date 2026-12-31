@@ -26,3 +26,7 @@ Found by the re-review of the slow 2.6.0 work (pid-bqtr, 2026-12-31), by reading
 **2026-12-31T01:07:02Z**
 
 Code review of #437 (2026-12-31), two minor items. (a) agent.rs tell_dialog: a JS error while redelivering a stored dialog answer is only logged, so the dialog stays hidden until another start or Stop; reopen_input as the live path does. (b) ui_runs.rs is_shown with agent.rs: a second tap while an answer is in flight gets 'That dialog is not showing any more' for a visible dialog; return success when the ask is already answered.
+
+**2026-12-31T04:57:29Z**
+
+2026-12-31, item 1, in part (PR 489, product manager): checkout's refusal no longer advises deleting a cut file; it says to commit or stash first, or pass force: true. The refusals of pull, merge and cherryPick still end with the old sentence.

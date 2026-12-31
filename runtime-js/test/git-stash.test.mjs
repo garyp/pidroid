@@ -30,8 +30,8 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const env = new m.NodeExecutionEnv({ cwd: tmp });
 let n = 0;
 
-async function run(dir, args) {
-  const res = await tool.execute({ op: "stash", dir, args }, { env, details: async () => {} }, {});
+async function run(dir, args, op = "stash") {
+  const res = await tool.execute({ op, dir, args }, { env, details: async () => {} }, {});
   return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
 }
 
@@ -259,4 +259,149 @@ test("a_pop_that_fails_partway_keeps_the_stash", async () => {
   const r = await run(dir, { op: "pop" });
   assert.equal(r.isError, true, r.text);
   assert.equal(stashes(dir), 1);
+});
+
+/** What the tool stashes, what is then changed and not committed, and the file that a pop would overwrite. */
+const IN_THE_WAY = {
+  an_unstaged_change: [dir => write(dir, "a.txt", "stashed\n"), dir => write(dir, "a.txt", "mine\n"), "a.txt"],
+  a_staged_change: [
+    dir => write(dir, "a.txt", "stashed\n"),
+    dir => {
+      write(dir, "a.txt", "mine\n");
+      git(dir, "add", "a.txt");
+    },
+    "a.txt",
+  ],
+  a_staged_change_undone_in_the_work_tree: [
+    dir => {
+      write(dir, "a.txt", "stashed\n");
+      git(dir, "add", "a.txt");
+    },
+    dir => {
+      write(dir, "a.txt", "mine\n");
+      git(dir, "add", "a.txt");
+      write(dir, "a.txt", "a\n");
+    },
+    "a.txt",
+  ],
+  a_deleted_file: [dir => write(dir, "a.txt", "stashed\n"), dir => fs.rmSync(path.join(dir, "a.txt")), "a.txt"],
+  a_change_to_a_file_the_stash_removes: [dir => git(dir, "rm", "-q", "b.txt"), dir => write(dir, "b.txt", "mine\n"), "b.txt"],
+  an_untracked_file: [
+    dir => {
+      write(dir, "new.txt", "stashed\n");
+      git(dir, "add", "new.txt");
+    },
+    dir => write(dir, "new.txt", "mine\n"),
+    "new.txt",
+  ],
+  an_untracked_file_where_a_folder_goes: [
+    dir => {
+      fs.mkdirSync(path.join(dir, "d"));
+      write(dir, "d/new.txt", "stashed\n");
+      git(dir, "add", "d");
+    },
+    dir => {
+      fs.rmSync(path.join(dir, "d"), { recursive: true, force: true });
+      write(dir, "d", "mine\n");
+    },
+    "d",
+  ],
+};
+
+for (const [name, [stashed, mine, file]] of Object.entries(IN_THE_WAY)) {
+  test(`a_pop_over_${name}_is_refused_and_changes_nothing`, async () => {
+    const dir = repo();
+    write(dir, "other.txt", "stashed too\n");
+    git(dir, "add", "other.txt");
+    stashed(dir);
+    assert.equal((await run(dir, { op: "push" })).isError, false);
+    mine(dir);
+    const before = state(dir);
+    const oid = git(dir, "rev-parse", "refs/stash").trim();
+    for (const op of ["pop", "apply"]) {
+      const r = await run(dir, { op });
+      assert.equal(r.isError, true, `${op}: ${r.text}`);
+      assert.ok(r.text.includes(`uncommitted changes to these files: ${file}. Nothing was changed and the stash is kept.`), r.text);
+      assert.ok(r.text.includes(oid), r.text);
+      assert.deepEqual(state(dir), before);
+      assert.equal(stashes(dir), 1);
+    }
+  });
+}
+
+test("a_pop_beside_other_uncommitted_changes_keeps_them", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "stashed\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  write(dir, "b.txt", "mine\n");
+  write(dir, "new.txt", "mine too\n");
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(["a.txt", "b.txt", "new.txt"].map(f => read(dir, f)), ["stashed\n", "mine\n", "mine too\n"]);
+});
+
+test("a_pop_after_an_apply_has_nothing_to_overwrite", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "staged\n");
+  write(dir, "new.txt", "new\n");
+  git(dir, "add", "-A");
+  write(dir, "a.txt", "then changed\n");
+  git(dir, "rm", "-q", "b.txt");
+  for (const op of ["push", "apply", "apply", "pop"]) {
+    const r = await run(dir, { op });
+    assert.equal(r.isError, false, `${op}: ${r.text}`);
+  }
+  assert.deepEqual(["a.txt", "b.txt", "new.txt"].map(f => read(dir, f)), ["then changed\n", undefined, "new\n"]);
+});
+
+/**
+ * The ways out that the refusal names, each by the tool's own commands. `untracked` files are for `move` and `discard`:
+ * a stash does not take them, and a committed file cannot become a folder.
+ */
+const WAYS_OUT = {
+  commit: async (dir, file) => {
+    const gone = read(dir, file) === undefined;
+    assert.equal((await run(dir, { filepath: file }, gone ? "remove" : "add")).isError, false);
+    const r = await run(dir, { message: "mine" }, "commit");
+    assert.equal(r.isError, false, r.text);
+  },
+  stash: async dir => {
+    const r = await run(dir, { op: "push" });
+    assert.equal(r.isError, false, r.text);
+    return { refIdx: 1 };
+  },
+  discard: async (dir, file) => {
+    const r = await run(dir, { ref: "HEAD", filepaths: [file], force: true, noUpdateHead: true }, "checkout");
+    assert.equal(r.isError, false, r.text);
+    assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD"), "main\n");
+  },
+  move: async (dir, file) => fs.renameSync(path.join(dir, file), path.join(tmp, `moved${n++}`)),
+};
+
+for (const [name, [stashed, mine, file]] of Object.entries(IN_THE_WAY)) {
+  for (const way of name.startsWith("an_untracked") ? ["move", "discard"] : ["commit", "stash", "discard"]) {
+    test(`after_${way}_a_pop_refused_over_${name}_runs`, async () => {
+      const dir = repo();
+      stashed(dir);
+      assert.equal((await run(dir, { op: "push" })).isError, false);
+      mine(dir);
+      const refused = await run(dir, { op: "pop" });
+      assert.equal(refused.isError, true, refused.text);
+      const more = await WAYS_OUT[way](dir, file);
+      const r = await run(dir, { op: "pop", ...more });
+      assert.equal(r.isError, false, r.text);
+      assert.equal(stashes(dir), way === "stash" ? 1 : 0);
+    });
+  }
+}
+
+test("the_refusal_names_the_ways_out", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "stashed\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  write(dir, "a.txt", "mine\n");
+  const { text } = await run(dir, { op: "pop" });
+  for (const way of ["Commit", "`stash push`", "{refIdx: 1}", '{ref: "HEAD", filepaths, force: true, noUpdateHead: true}', "untracked file elsewhere"]) {
+    assert.ok(text.includes(way), `${way}: ${text}`);
+  }
 });
