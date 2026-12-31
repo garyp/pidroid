@@ -5357,6 +5357,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.tests.clone(),
             settings.builds.clone(),
             proposal_caller(settings),
+            egress.clone(),
         ),
     );
     // `edit_extension` (plan 2d Task 7, owner answer 13): the install flow's built-in copies an

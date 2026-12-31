@@ -292,7 +292,7 @@ impl AbortWatch {
     }
 
     /// Resolves when the host call is aborted; never without an abort id.
-    async fn aborted(&mut self) {
+    pub(crate) async fn aborted(&mut self) {
         match self.rx.as_mut() {
             Some(rx) => {
                 if rx.wait_for(|a| *a).await.is_err() {

@@ -987,14 +987,19 @@ fn a_lock_is_made_from_what_its_root_entry_asks_for() {
 
 /// The tarball of `name` 1.0.0 whose `package.json` holds `more` besides its name and version.
 pub(crate) fn package(name: &str, more: Value) -> Vec<u8> {
-    let mut manifest = json!({"name": name, "version": "1.0.0"});
+    package_at(name, "1.0.0", more)
+}
+
+/// [`package`] at `version`.
+pub(crate) fn package_at(name: &str, version: &str, more: Value) -> Vec<u8> {
+    let mut manifest = json!({"name": name, "version": version});
     for (key, value) in more.as_object().unwrap() {
         manifest[key] = value.clone();
     }
     let gz = GzEncoder::new(Vec::new(), Compression::fast());
     Tgz(tar::Builder::new(gz))
         .file("package/package.json", manifest.to_string().as_bytes())
-        .file("package/index.js", b"export default 1;")
+        .file("package/index.js", b"export const greeting = 'hi'; export default 1;")
         .build()
 }
 

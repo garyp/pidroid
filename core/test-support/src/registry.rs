@@ -34,11 +34,14 @@ pub enum Served {
         body: Vec<u8>,
         last_modified: String,
     },
+    /// A request with a `Range` header gets a 206 saying the file has this many bytes; any other a 404.
+    SizedOnly(usize),
     /// No answer at all.
     Silent,
     /// A 302 to this location.
     Redirect(String),
-    /// `body`, once the test releases `gate` ([`tokio::sync::Notify::notify_one`]).
+    /// `body`, once the test releases `gate` ([`tokio::sync::Notify::notify_one`]); a request with a `Range`
+    /// header gets it at once.
     Held {
         gate: Arc<Notify>,
         body: Vec<u8>,
@@ -132,6 +135,16 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
     let (body, send, piece, pause, stall) = match sh.files.get(&path).cloned() {
         None => return Ok(with_status(resp, 404)),
         Some(Served::Status(status)) => return Ok(with_status(resp, status)),
+        Some(Served::SizedOnly(_)) if !ranged => return Ok(with_status(resp, 404)),
+        Some(Served::SizedOnly(length)) => {
+            let of = format!("bytes 0-0/{length}");
+            resp.headers_mut().insert(
+                CONTENT_RANGE,
+                HeaderValue::from_str(&of).expect("valid range"),
+            );
+            *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+            (vec![0], 1, CHUNK, Duration::ZERO, false)
+        }
         Some(Served::Ranged {
             mut body,
             last_modified,
@@ -172,7 +185,9 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
             (body, send, CHUNK, Duration::ZERO, false)
         }
         Some(Served::Held { gate, body }) => {
-            gate.notified().await;
+            if !ranged {
+                gate.notified().await;
+            }
             let send = body.len();
             (body, send, CHUNK, Duration::ZERO, false)
         }

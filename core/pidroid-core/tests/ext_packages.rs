@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::convert::ChildRunner;
 use pidroid_core::datadir::DataDir;
@@ -23,8 +24,8 @@ use test_support::{MockRegistry, ScriptedServer, Served};
 use tokio::sync::Notify;
 
 use crate::common::review::{answer, proposals, Proposal};
-use crate::common::{self, script, tool_results, within, ByKind};
-use crate::packages::{store_in, Tgz};
+use crate::common::{self, script, tool_results, within, Answers as _, ByKind};
+use crate::packages::{document, package_at, store_in, Tgz};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 
@@ -380,7 +381,22 @@ async fn app_limited_to(
     MockRegistry,
     Arc<RecordingPlatform>,
 ) {
-    let mut scripts = vec![script(PROPOSE)];
+    app_proposing(dir, served, free, script(PROPOSE)).await
+}
+
+/// [`app_limited_to`], whose model's first answer is `propose`.
+async fn app_proposing(
+    dir: &Path,
+    served: Vec<(String, Served)>,
+    free: Option<u64>,
+    propose: Vec<test_support::Step>,
+) -> (
+    Arc<App>,
+    ScriptedServer,
+    MockRegistry,
+    Arc<RecordingPlatform>,
+) {
+    let mut scripts = vec![propose];
     scripts.extend((0..4).map(|_| script(HELLO)));
     let model = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let registry = MockRegistry::start(served).await;
@@ -419,7 +435,7 @@ async fn proposed(
     within("submit", app.submit_text("propose it", vec![]))
         .await
         .unwrap();
-    let card = proposals(&app, 1).await.remove(0);
+    let card = reviewed(&app).await;
     (app, card.ui, registry, platform, model)
 }
 
@@ -464,10 +480,11 @@ async fn allow(app: &App, review: &UiReview) {
 
 /// Waits until the registry was asked for something and the install says what it is doing.
 async fn downloading(app: &App, registry: &MockRegistry, id: &str) -> (String, bool) {
+    // The card's sizes took one request; the download is the next.
     within("downloading", async {
         loop {
             match app.install_state(id) {
-                Some(state) if !registry.requests().is_empty() => return state,
+                Some(state) if registry.requests().len() > 1 => return state,
                 _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
             }
         }
@@ -484,13 +501,41 @@ fn stalled(name: &str, bytes: &[u8]) -> Vec<(String, Served)> {
     served
 }
 
-/// Proposes `snap`: the app and the card.
-async fn card_of(dir: &Path, snap: &Snapshot) -> (Arc<App>, Proposal, MockRegistry) {
-    let (app, _model, registry) = proposing(dir, snap).await;
+/// The review of the proposal under way, the look-up it first asks about allowed.
+async fn reviewed(app: &App) -> Proposal {
+    within("a look-up card or the review", async {
+        loop {
+            if let Some(card) = app.pending_approvals().await.unwrap().pop() {
+                app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once))
+                    .await
+                    .unwrap();
+            }
+            if !app.watch_inbox().borrow().reviews().is_empty() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    proposals(app, 1).await.remove(0)
+}
+
+/// Proposes `snap` to an app whose registry has these packages: the app and the card.
+async fn card_of(
+    dir: &Path,
+    snap: &Snapshot,
+    files: &[(&str, &[u8])],
+) -> (Arc<App>, Proposal, MockRegistry) {
+    let draft = dir.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &snap.files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let (app, _model, registry, _platform) = app_over(dir, serving(files)).await;
     within("submit", app.submit_text("propose it", vec![]))
         .await
         .unwrap();
-    let card = proposals(&app, 1).await.remove(0);
+    let card = reviewed(&app).await;
     (app, card, registry)
 }
 
@@ -515,7 +560,8 @@ async fn a_card_lists_the_packages_without_downloading_them() {
     let dir = tempfile::tempdir().unwrap();
     let (lib, extra) = (lib("hi"), Tgz::of("extra").build());
     let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
-    let (app, card, registry) = card_of(dir.path(), &snap).await;
+    let (app, card, registry) =
+        card_of(dir.path(), &snap, &[("lib", &lib), ("extra", &extra)]).await;
     let packages = card.packages.as_ref().expect("a packages summary");
     assert_eq!(packages.asked, ["extra 1.0.0", "lib 1.0.0"]);
     assert_eq!(packages.to_download, 2);
@@ -527,7 +573,9 @@ async fn a_card_lists_the_packages_without_downloading_them() {
     assert!(!card.ui.blocked);
     assert!(card.diff.contains("index.ts"), "{}", card.diff);
     assert!(!card.diff.contains("lockfileVersion"), "{}", card.diff);
-    assert_eq!(registry.requests().len(), 0);
+    // One request for each file's size; neither is downloaded.
+    assert_eq!(registry.requests().len(), 2);
+    assert_eq!(packages.unsized_count, 0);
     let keys: Vec<_> = card.ui.sections.iter().map(|s| s.key.as_str()).collect();
     assert_eq!(keys, ["capabilities", "packages", "files"]);
     assert_eq!(card.ui.progress, None);
@@ -540,7 +588,7 @@ async fn with_every_package_stored_the_tests_run_before_the_card() {
     let dir = tempfile::tempdir().unwrap();
     let lib = lib("hi");
     store_in(dir.path(), &[("lib", &lib)]).await;
-    let (app, card, _registry) = card_of(dir.path(), &greeter("1.0.0", &lib)).await;
+    let (app, card, _registry) = card_of(dir.path(), &greeter("1.0.0", &lib), &[]).await;
     assert!(
         card.tests.starts_with("passed: 1 test in "),
         "{}",
@@ -558,7 +606,7 @@ async fn the_packages_are_compared_with_the_installed_version() {
     store_in(dir.path(), &[("lib", &lib)]).await;
     install_bundled(dir.path(), &greeter("0.9.0", &lib));
     let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
-    let (app, card, _registry) = card_of(dir.path(), &snap).await;
+    let (app, card, _registry) = card_of(dir.path(), &snap, &[("extra", &extra)]).await;
     assert_eq!(
         card.packages.as_ref().unwrap().asked,
         ["+ extra 1.0.0", "lib 1.0.0"]
@@ -579,7 +627,7 @@ async fn packages_an_unbundled_version_never_ran_with_are_shown_as_added() {
         store.set_active(&v.name, Some(&v.version)).unwrap();
     }
     let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
-    let (app, card, _registry) = card_of(dir.path(), &snap).await;
+    let (app, card, _registry) = card_of(dir.path(), &snap, &[("extra", &extra)]).await;
     assert_eq!(
         card.packages.as_ref().unwrap().asked,
         ["+ extra 1.0.0", "+ lib 1.0.0"]
@@ -707,24 +755,17 @@ async fn a_package_store_that_cannot_open_does_not_stop_the_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_test_or_a_bad_lock_makes_no_card() {
     let lib = lib("hi");
-    let mut missing = greeter("1.0.0", &lib);
-    missing.files.remove("package-lock.json");
-    let result = refusal_of(&missing).await;
-    assert!(
-        result.contains("`package.json` asks for packages and there is no `package-lock.json`."),
-        "{result}"
-    );
-
-    let mut stale = greeter("1.0.0", &lib);
-    let manifest = String::from_utf8(stale.files["package.json"].clone())
+    // A lock that was made from the `package.json` and names a tarball at another host.
+    let mut elsewhere = greeter("1.0.0", &lib);
+    let lock = String::from_utf8(elsewhere.files["package-lock.json"].clone())
         .unwrap()
-        .replace(r#""lib":"1.0.0""#, r#""lib":"2.0.0""#);
-    stale
+        .replace("registry.npmjs.org", "evil.test");
+    elsewhere
         .files
-        .insert("package.json".into(), manifest.into_bytes());
-    let result = refusal_of(&stale).await;
+        .insert("package-lock.json".into(), lock.into_bytes());
+    let result = refusal_of(&elsewhere).await;
     assert!(
-        result.contains("was not made from this `package.json`"),
+        result.contains("its address is not the npm registry's address for it"),
         "{result}"
     );
 }
@@ -801,7 +842,7 @@ async fn an_install_without_memory_says_what_to_do_on_the_card() {
     within("submit", app.submit_text("propose it", vec![]))
         .await
         .unwrap();
-    let card = proposals(&app, 1).await.remove(0);
+    let card = reviewed(&app).await;
     let why = answer(&app, &card.ui.id, true).await.unwrap_err();
     assert_eq!(
         why,
@@ -819,10 +860,10 @@ async fn allowing_downloads_builds_and_installs() {
     let served = serving(&[("lib", &lib)]);
     let (app, card, registry, platform, _model) =
         proposed(dir.path(), &greeter("1.0.0", &lib), served).await;
-    assert_eq!(registry.requests().len(), 0);
+    assert_eq!(registry.requests().len(), 1);
     platform.plans.lock().unwrap().clear();
     answer(&app, &card.id, true).await.unwrap();
-    assert_eq!(registry.requests().len(), 1);
+    assert_eq!(registry.requests().len(), 2);
     assert_eq!(versions(&app).await, [("1.0.0".to_string(), true)]);
     assert!(build_dir(dir.path()).join("build.json").is_file());
     within("the install ended", async {
@@ -851,7 +892,11 @@ async fn a_package_that_cannot_be_downloaded_leaves_the_old_version_on_and_can_b
     store_in(dir.path(), &[("lib", &lib)]).await;
     install_bundled(dir.path(), &greeter("0.9.0", &lib));
     let snap = greeter_with("1.0.0", &[("lib", &lib), ("extra", &extra)]);
-    let (app, card, _registry, _platform, _model) = proposed(dir.path(), &snap, vec![]).await;
+    let sized = vec![(
+        tarball_url("extra", "1.0.0")[REGISTRY.len()..].to_string(),
+        Served::SizedOnly(extra.len()),
+    )];
+    let (app, card, _registry, _platform, _model) = proposed(dir.path(), &snap, sized).await;
     let why = answer(&app, &card.id, true).await.unwrap_err();
     assert_eq!(
         why,
@@ -1216,4 +1261,372 @@ async fn a_package_that_is_not_what_the_lock_names_is_not_used() {
     assert!(!build_dir(to.path()).exists());
     assert!(incoming(to.path()).is_empty());
     within("close", agent.close()).await.unwrap();
+}
+
+/// The draft of the greeter `version` with no lock, asking for `dependencies`.
+fn unlocked(version: &str, dependencies: Value) -> Snapshot {
+    let mut snap = greeter(version, &lib("unused"));
+    snap.files.remove("package-lock.json");
+    set_dependencies(&mut snap, dependencies);
+    snap
+}
+
+fn set_dependencies(snap: &mut Snapshot, dependencies: Value) {
+    let mut manifest: Value = serde_json::from_slice(&snap.files["package.json"]).unwrap();
+    manifest["dependencies"] = dependencies;
+    snap.files
+        .insert("package.json".into(), manifest.to_string().into_bytes());
+}
+
+/// The registry's answers for `packages`, each `(name, its versions' tarballs)`: the documents and the tarballs.
+fn npm(packages: &[(&str, &[(&str, &[u8])])]) -> Vec<(String, Served)> {
+    let mut served = Vec::new();
+    for (name, versions) in packages {
+        let listed: Vec<_> = versions
+            .iter()
+            .map(|(version, bytes)| (*version, json!({}), *bytes))
+            .collect();
+        served.push(document(name, &listed));
+        for (version, bytes) in *versions {
+            served.push((
+                tarball_url(name, version)[REGISTRY.len()..].to_string(),
+                Served::Ranged {
+                    body: bytes.to_vec(),
+                    last_modified: "Sun, 06 Nov 1994 08:49:37 GMT".into(),
+                },
+            ));
+        }
+    }
+    served
+}
+
+/// A running app over `dir` whose model proposes the draft `snap` with `input`, the turn under way.
+async fn asking(
+    dir: &Path,
+    snap: &Snapshot,
+    served: Vec<(String, Served)>,
+    input: Value,
+) -> (Arc<App>, ScriptedServer, MockRegistry) {
+    let draft = dir.join("vfs/workspace/ext-drafts/greeter");
+    std::fs::create_dir_all(&draft).unwrap();
+    for (path, bytes) in &snap.files {
+        std::fs::write(draft.join(path), bytes).unwrap();
+    }
+    let propose = script(&common::tool_call_sse("propose_extension", &input));
+    let (app, model, registry, _platform) = app_proposing(dir, served, None, propose).await;
+    let submitting = app.clone();
+    tokio::spawn(async move { submitting.submit_text("propose it", vec![]).await });
+    (app, model, registry)
+}
+
+fn plain() -> Value {
+    json!({"name": "greeter"})
+}
+
+/// The one approval that waits.
+async fn waiting(app: &App) -> pidroid_core::broker::PendingApproval {
+    within("an approval", async {
+        loop {
+            if let Some(card) = app.pending_approvals().await.unwrap().pop() {
+                return card;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+async fn allow_look_up(app: &App, scope: GrantScope) {
+    let card = waiting(app).await;
+    assert_eq!(
+        card.what,
+        "propose_extension wants to open a page on registry.npmjs.org"
+    );
+    app.answer_approval(&card.id.0, ApprovalAnswer::Allow(scope))
+        .await
+        .unwrap();
+}
+
+/// What the model was told of its call, once it was.
+async fn told(app: &App) -> String {
+    within("a tool result", async {
+        loop {
+            let results = app
+                .with_agent(async |a| tool_results(a).await)
+                .await
+                .unwrap();
+            if let Some(result) = results.last() {
+                return result.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+fn no_review(app: &App) {
+    assert!(app.watch_inbox().borrow().reviews().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_dependency_takes_two_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let served = npm(&[("lib", &[("1.0.0", &lib)])]);
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+
+    let card = waiting(&app).await;
+    assert_eq!(
+        card.note,
+        [
+            "To list what greeter needs, PiDroid looks up packages on npm: lib ^1.",
+            "Their names, and the names of the packages they need, go to npm. Nothing is installed yet.",
+            "If you allow this for the conversation or always, later look-ups on npm will not ask again.",
+        ]
+    );
+    assert!(registry.requests().is_empty());
+    allow_look_up(&app, GrantScope::Once).await;
+
+    let card = proposals(&app, 1).await.remove(0);
+    let packages = card.packages.as_ref().unwrap();
+    assert_eq!(packages.asked, ["lib 1.0.0"]);
+    assert_eq!(packages.download_bytes, lib.len() as u64);
+    assert_eq!(packages.unsized_count, 0);
+    assert!(card.files.iter().any(|(f, _)| f == "package-lock.json"));
+    assert!(!card.diff.contains("lockfileVersion"), "{}", card.diff);
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    assert!(!dir.path().join("vfs/workspace/ext-drafts/greeter/package-lock.json").exists());
+
+    answer(&app, &card.id, true).await.unwrap();
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    assert_eq!(versions(&app).await, [("1.0.0".to_string(), true)]);
+    assert!(dir
+        .path()
+        .join("vfs/extensions/greeter/1.0.0/package-lock.json")
+        .is_file());
+    assert_eq!(load_error(&app).await, None);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_packages_need_one_answer_and_no_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert!(card.tests.starts_with("passed: "), "{}", card.tests);
+    assert_eq!(card.packages.as_ref().unwrap().to_download, 0);
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    assert!(registry.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_look_up_stages_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    let card = waiting(&app).await;
+    app.answer_approval(&card.id.0, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    assert!(told(&app)
+        .await
+        .contains("The user did not allow looking up packages on npm, so nothing was proposed."));
+    no_review(&app);
+    assert!(registry.requests().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_names_the_package_and_keeps_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    waiting(&app).await;
+    drop(registry);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let result = told(&app).await;
+    assert!(
+        result.contains("lib is not on this phone and npm could not be reached"),
+        "{result}"
+    );
+    assert!(result.contains("The draft is kept"), "{result}");
+    no_review(&app);
+    assert!(!dir
+        .path()
+        .join("vfs/workspace/ext-drafts/greeter/package-lock.json")
+        .exists());
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_the_look_up_cancels_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    let conversation = waiting(&app).await.thread.expect("a conversation's card");
+    within("stop", app.stop_turn(&conversation)).await.unwrap();
+    within("cancelled", async {
+        while !app.pending_approvals().await.unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    no_review(&app);
+    assert!(registry.requests().is_empty());
+    nothing_staged(dir.path()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_the_fetches_ends_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let served = vec![("/lib".to_string(), Served::Silent)];
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+    let conversation = waiting(&app).await.thread.expect("a conversation's card");
+    allow_look_up(&app, GrantScope::Once).await;
+    within("asked", async {
+        while registry.requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("stop", app.stop_turn(&conversation)).await.unwrap();
+    // At once, not when the runtime is discarded for not ending its turn.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while registry.given_up() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the request is ended within 5 s");
+    nothing_staged(dir.path()).await;
+    no_review(&app);
+    assert_eq!(registry.requests(), ["/lib"]);
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_dependency_is_resolved_again_and_the_rest_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = package_at("lib", "1.0.0", json!({}));
+    let new = package_at("lib", "1.1.0", json!({}));
+    let extra = package_at("extra", "1.0.0", json!({}));
+    let served = npm(&[
+        ("lib", &[("1.0.0", &old), ("1.1.0", &new)]),
+        ("extra", &[("1.0.0", &extra)]),
+    ]);
+    let mut snap = greeter("1.0.0", &old);
+    set_dependencies(&mut snap, json!({"lib": "^1", "extra": "1.0.0"}));
+    // The lock was made when `lib` was asked for as it still is.
+    let lock = String::from_utf8(snap.files["package-lock.json"].clone())
+        .unwrap()
+        .replace(r#""lib":"1.0.0""#, r#""lib":"^1""#);
+    snap.files
+        .insert("package-lock.json".into(), lock.into_bytes());
+    let (app, _model, _registry) = asking(dir.path(), &snap, served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(
+        card.packages.as_ref().unwrap().asked,
+        ["extra 1.0.0", "lib 1.0.0"]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn latest_packages_takes_the_newer_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = package_at("lib", "1.0.0", json!({}));
+    let new = package_at("lib", "1.1.0", json!({}));
+    store_in(dir.path(), &[("lib", &old)]).await;
+    let served = npm(&[("lib", &[("1.0.0", &old), ("1.1.0", &new)])]);
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let input = json!({"name": "greeter", "latestPackages": true});
+    let (app, _model, _registry) = asking(dir.path(), &snap, served, input).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.packages.as_ref().unwrap().asked, ["lib 1.1.0"]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_matching_lock_with_unstored_packages_asks_once_for_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let served = npm(&[("lib", &[("1.0.0", &lib)])]);
+    let (app, _model, registry) =
+        asking(dir.path(), &greeter("1.0.0", &lib), served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(
+        card.packages.as_ref().unwrap().download_bytes,
+        lib.len() as u64
+    );
+    assert_eq!(registry.requests(), ["/lib/-/lib-1.0.0.tgz"]);
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_dependency_is_refused_before_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = unlocked("1.0.0", json!({"lib": "git+https://example.com/lib.git"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    let result = told(&app).await;
+    assert!(
+        result.contains("lib does not come from the npm registry."),
+        "{result}"
+    );
+    assert!(app.pending_approvals().await.unwrap().is_empty());
+    assert!(registry.requests().is_empty());
+    no_review(&app);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_built_again_keeps_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let served = npm(&[("lib", &[("1.0.0", &lib)])]);
+    let mut before = greeter("0.9.0", &lib);
+    before.files.remove("package-lock.json");
+    set_dependencies(&mut before, json!({}));
+    let index = String::from_utf8(before.files["index.ts"].clone())
+        .unwrap()
+        .replace("import { greeting } from \"lib\";", "const greeting = 'x';");
+    before.files.insert("index.ts".into(), index.into_bytes());
+    common::install(dir.path(), &[before]);
+    let snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    assert_eq!(card.previous.as_deref(), Some("0.9.0"));
+    drop(registry);
+    within("off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    within("built again", async {
+        loop {
+            let card = proposals(&app, 1).await.remove(0);
+            if card.previous.is_none() {
+                assert_eq!(
+                    card.packages.as_ref().unwrap().download_bytes,
+                    lib.len() as u64
+                );
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
 }
