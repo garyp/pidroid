@@ -1152,6 +1152,84 @@ async fn merges_the_largest_text_it_takes() {
     rig.close().await;
 }
 
+/// Merges `main` and `other`, which changed the files `ours` and `theirs` of `base`, with a slow phone's CPU slice, and
+/// gives what the merge said and the repository's folder, which lasts as long as the first value.
+async fn merge_of(
+    base: &[(&str, String)],
+    ours: &[(&str, String)],
+    theirs: &[(&str, String)],
+    args: Value,
+) -> (tempfile::TempDir, String, PathBuf) {
+    let server = GitServer::with_args(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [json!({"op": "merge", "args": args})];
+    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    let repo = dir.path().join("vfs/files/repos/r");
+    std::fs::create_dir_all(&repo).unwrap();
+    real_git(&repo, &["init", "-q", "--initial-branch=main"]);
+    let put = |files: &[(&str, String)], message: &str| {
+        for (name, text) in files {
+            std::fs::write(repo.join(name), text).unwrap();
+        }
+        real_git(&repo, &["add", "-A"]);
+        commit(&repo, message);
+    };
+    put(base, "base");
+    real_git(&repo, &["checkout", "-q", "-b", "other"]);
+    put(theirs, "theirs");
+    real_git(&repo, &["checkout", "-q", "main"]);
+    put(ours, "ours");
+    let (text, took) = rig.next().await;
+    println!("merge: {took:.1?}, peak {} MiB", rig.peak() >> 20);
+    rig.close().await;
+    (dir, text, repo)
+}
+
+/// `count` lines, of which those that `changed` picks have `side` for their first word.
+fn numbered(count: usize, side: &str, changed: impl Fn(usize) -> bool) -> String {
+    (0..count)
+        .map(|i| format!("{} {i}\n", if changed(i) { side } else { "line" }))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merges_a_short_file_with_many_lines_replaced() {
+    let none = |_| false;
+    let (_dir, text, repo) = merge_of(
+        &[("text", numbered(1000, "", none))],
+        &[("text", numbered(1000, "ours", |i| i < 400))],
+        &[("text", numbered(1000, "theirs", |i| i == 900))],
+        json!({"theirs": "other"}),
+    )
+    .await;
+    assert!(text.contains("mergeCommit"), "{text}");
+    let merged = std::fs::read_to_string(repo.join("text")).unwrap();
+    assert_eq!(
+        merged,
+        numbered(1000, "ours", |i| i < 400).replace("line 900\n", "theirs 900\n")
+    );
+    assert_eq!(real_git(&repo, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_names_the_files_that_hold_only_our_version() {
+    let data = |side: &str| format!("\0{side}");
+    let (_dir, text, repo) = merge_of(
+        &[("data", data("base")), ("text", "a\n".into())],
+        &[("data", data("ours")), ("text", "b\n".into())],
+        &[("data", data("theirs")), ("text", "c\n".into())],
+        json!({"theirs": "other", "abortOnConflict": false}),
+    )
+    .await;
+    let theirs = real_git(&repo, &["rev-parse", "other"]);
+    let said = format!(
+        "hold only our version, with no conflict markers: data. Their version of each is in {}",
+        theirs.trim()
+    );
+    assert!(text.contains(&said), "{text}");
+    assert_eq!(std::fs::read(repo.join("data")).unwrap(), b"\0ours");
+}
+
 /// Merges among many files, `per` of them in each folder, with a slow phone's CPU slice.
 async fn merge_and_abort_many(files: usize, per: usize) {
     let server = GitServer::with_args(&[]);

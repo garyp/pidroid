@@ -1,6 +1,6 @@
 ---
 id: pid-9wnb
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T00:58:16Z
@@ -26,3 +26,7 @@ A merge never leaves a file with only one side without saying so by name, and th
 **2026-12-31T01:05:09Z**
 
 2026-12-31, product manager: P1 for 2.6.0. It is new since 2.5.0 and can lose the other side's changes, so it holds the release.
+
+**2026-12-31T01:49:42Z**
+
+Re-measured in QuickJS (500 ms slice): files of up to 1 MB pass 245,000 points, some fail at 360,000; limit there is now 200,000 (about 445 changed lines in one block), 150,000 above. Lifting it is pid-w1qd.

@@ -13,16 +13,24 @@ import { MAX_ENTRIES, MAX_OPEN_TREES, PATH_TOO_LONG, sameId, TOO_MANY_ENTRIES, t
 
 /**
  * The most a text file that both sides changed may have, in its three versions together: bytes, lines, and points at which
- * diff3 tries to match two versions. One that has more is a conflict. diff3 works in one go, and tries more points the
- * more lines differ: 4,000 shuffled lines have it try 16 million. Measured in QuickJS with a CPU slice of 500 ms: 5.5 MB
- * with 60,000 lines and 195,000 points pass, and 8 MB with 90,000 lines and as many points do not. The heap is not what
- * ends first: that takes 45 MiB.
+ * diff3 tries to match two versions. One that has more is a conflict. diff3 works in one go, and keeps an object for each
+ * point it tries. It tries more of them the more lines differ, about the square of their number: 4,000 shuffled lines have
+ * it try 16 million. What ends first is the CPU slice. Measured in QuickJS with a slice of 500 ms: 5.5 MB with 60,000
+ * lines and 195,000 points pass, and 8 MB with 90,000 lines and as many points do not. In files of up to 1 MB, 165,000
+ * points passed in each of 70 runs on a busy computer; at 196,000, about one run in 20 did not.
  */
 const MAX_BYTES = 6 << 20;
 const MAX_LINES = 60_000;
 const MAX_POINTS = 150_000;
+const SMALL_BYTES = 1 << 20;
+const SMALL_POINTS = 170_000;
 /** How many entries are merged between two looks at the clock. `CHECK_ITEMS` of them take longer than a slow phone's CPU slice. */
 const CHECK_ENTRIES = 256;
+/**
+ * The most that the names of files left without conflict markers take, so that all of them are in what a call says: a
+ * tool's result keeps its first 50 KiB (Pi Durable's `DEFAULT_MAX_BYTES`), which holds this and the advice beside it.
+ */
+const MAX_NAMED_BYTES = 32 << 10;
 /** The most conflicts that are written to the work tree and the index, which are held in memory until then. */
 const MAX_CONFLICTS = 100_000;
 
@@ -43,6 +51,9 @@ export interface Conflicted {
   tree: string;
   conflicts: Conflicts;
 }
+
+/** What a merge says of files that it could not combine, whose version on the other side is in the commit or tree `theirs`. */
+export type Advice = (theirs: string) => string;
 
 type Sides = [ours: TreeEntry | undefined, base: TreeEntry | undefined, theirs: TreeEntry | undefined];
 
@@ -123,7 +134,8 @@ async function mergeable(versions: Uint8Array[], pace: Pace): Promise<string[] |
     if (pace.due()) await pace.pause();
   }
   const [base, ours, theirs] = lines;
-  const rest = await pointsLeft(base, ours, MAX_POINTS, pace);
+  const most = versions.reduce((n, b) => n + b.length, 0) <= SMALL_BYTES ? SMALL_POINTS : MAX_POINTS;
+  const rest = await pointsLeft(base, ours, most, pace);
   return rest >= 0 && (await pointsLeft(base, theirs, rest, pace)) >= 0 ? texts : undefined;
 }
 
@@ -131,12 +143,26 @@ async function mergeable(versions: Uint8Array[], pace: Pace): Promise<string[] |
  * The tree that merges `theirOid` with `ourOid`, whose last commit in common is `baseOid`; or the error that names the files
  * in conflict. With `abortOnConflict: false` the merge is given to `conflicted` then.
  */
-export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFile, conflicted: (merge: Conflicted) => void): Promise<string | Error> {
+export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFile, advice: Advice, conflicted: (merge: Conflicted) => void): Promise<string | Error> {
   const { store, pace } = repo;
   const { dryRun = false, abortOnConflict = true } = args;
   const conflicts: Conflicts = new Map();
   let count = 0;
   const lists = { all: [] as string[], bothModified: [] as string[], deleteByUs: [] as string[], deleteByTheirs: [] as string[] };
+  /**
+   * The files that would hold one side's version with no conflict markers: those that both sides changed and that are not
+   * merged as text and, where conflicts are written, those that one side deleted. `unnamed` counts those past
+   * `MAX_NAMED_BYTES`.
+   */
+  const unmerged: string[] = [];
+  const deleted: string[] = [];
+  let namedBytes = 0;
+  let unnamed = 0;
+  const unmarked = (list: string[], path: string): void => {
+    namedBytes += new TextEncoder().encode(path).length + 2;
+    if (namedBytes <= MAX_NAMED_BYTES) list.push(path);
+    else unnamed++;
+  };
   let entries = 0;
   let open = 0;
 
@@ -166,6 +192,7 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
       texts = await mergeable(versions, pace);
     }
     if (texts === undefined) {
+      unmarked(unmerged, path);
       conflict(path, "bothModified", sides);
       return ours;
     }
@@ -186,7 +213,9 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
     if (equal(ours, base)) return theirs;
     if (!sides.every(e => e === undefined || isFile(e))) throw new git.Errors.MergeNotSupportedError();
     if (ours !== undefined && theirs !== undefined) return both(path(), [ours, base, theirs]);
-    conflict(path(), ours === undefined ? "deleteByUs" : "deleteByTheirs", sides);
+    const name = path();
+    conflict(name, ours === undefined ? "deleteByUs" : "deleteByTheirs", sides);
+    if (!abortOnConflict) unmarked(deleted, name);
     return ours ?? theirs;
   };
 
@@ -260,6 +289,28 @@ export async function mergeTree(repo: Repo, args: MergeArgs, mergeFile: MergeFil
   if (count === 0) return tree;
   const e = new git.Errors.MergeConflictError(lists.all, lists.bothModified, lists.deleteByUs, lists.deleteByTheirs);
   if (count > lists.all.length) e.message += ` ${count} files are in conflict; these are the first ${lists.all.length}.`;
-  if (!abortOnConflict) conflicted({ tree, conflicts });
+  const total = unmerged.length + deleted.length + unnamed;
+  if (total === 0) {
+    if (!abortOnConflict) conflicted({ tree, conflicts });
+    return e;
+  }
+  // Such a file has no conflict markers, so only this says that the other side's changes are not in it.
+  const says: string[] = [];
+  const tooMany = !abortOnConflict && unnamed > 0;
+  if (tooMany) {
+    says.push(
+      `Nothing was changed. ${total} files would hold only one side's version, with no conflict markers, and they cannot all be named here, ` +
+      "so the conflicts were not written. Merge their commits a few at a time, or first commit their version of some of these files, then merge again.",
+    );
+  }
+  if (unmerged.length > 0) {
+    says.push(`${abortOnConflict || tooMany ? "Not merged as text" : "These could not be merged as text and hold only our version, with no conflict markers"}: ${unmerged.join(", ")}.`);
+    says.push(tooMany ? `Their version of each is in ${args.theirOid} (readBlob {oid, filepath}).` : advice(args.theirOid));
+  }
+  if (deleted.length > 0 && !tooMany) says.push(`These were deleted on one side and changed on the other, and hold the changed version, with no conflict markers: ${deleted.join(", ")}.`);
+  if (unnamed > 0) says.push(`${total} files have no conflict markers; not all of them are named here.`);
+  // A new line, so that a cut result keeps all of what is before it.
+  e.message = `${says.join(" ")}\n\n${e.message}`;
+  if (!abortOnConflict && !tooMany) conflicted({ tree, conflicts });
   return e;
 }
