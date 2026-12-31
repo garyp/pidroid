@@ -1,6 +1,6 @@
 ---
 id: pid-sfgm
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-29T17:08:17Z
