@@ -2,6 +2,7 @@
 //! downloaded, and where a shared package PiDroid has is not the one asked for. Every name and range
 //! here is untrusted text; whoever shows it cleans it.
 
+use crate::ext::bundle::shared_packages;
 use std::collections::{BTreeMap, BTreeSet};
 
 use deno_semver::{Version, VersionReq};
@@ -200,6 +201,11 @@ pub fn summarize(
         lock.left_out
             .iter()
             .map(|name| format!("Left out: {name}, a native build for another system.")),
+    );
+    warnings.extend(
+        lock.absent_optional(declared, &shared_packages())
+            .iter()
+            .map(|name| format!("Left out: {name}, an optional package PiDroid could not get.")),
     );
     let scripted: BTreeSet<&str> = lock
         .packages

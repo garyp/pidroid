@@ -15,8 +15,9 @@ use super::snapshot::{Snapshot, MAX_FILES, MAX_TOTAL_BYTES};
 use crate::broker::{AbortWatch, Broker, CapabilityError, CardExtras, Request};
 use crate::egress::{Egress, PACKAGE_STORE_EXT};
 use crate::jsbuild::packages::{
-    made_from, name_ok, registry_facts, resolve_registry, resolve_stored, CheckedEntry, Declared,
-    Facts, FetchEnv, FromStore, Lock, PackageStore, ResolveError, StopOnDrop, Wanted, LOCK_FILE,
+    made_from, name_ok, registry_facts, resolve_registry, resolve_stored, target, CheckedEntry,
+    Declared, Facts, FetchEnv, FromStore, Lock, PackageStore, ResolveError, StopOnDrop, Wanted,
+    LOCK_FILE,
 };
 
 /// What a look-up works with.
@@ -43,13 +44,22 @@ const DENIED: &str = "The user did not allow looking up packages on npm, so noth
 fn note(extension: &str, asked: &BTreeMap<&str, &str>) -> Vec<String> {
     let listed: Vec<String> = asked
         .iter()
+        .take(MAX_LISTED)
         .map(|(name, range)| format!("{} {}", clean(name), clean(range)))
         .collect();
+    let mut listed_all = String::new();
+    let mut names = listed.join(", ");
+    if asked.len() > listed.len() {
+        names = format!("{names} and {} more", asked.len() - listed.len());
+        listed_all = format!(
+            " All {} are listed in the draft's package.json.",
+            asked.len()
+        );
+    }
     vec![
         format!(
-            "To list what {} needs, PiDroid looks up packages on npm: {}.",
+            "To list what {} needs, PiDroid looks up packages on npm: {names}.{listed_all}",
             clean(extension),
-            listed.join(", ")
         ),
         "Their names, and the names of the packages they need, go to npm. Nothing is installed yet."
             .into(),
@@ -62,10 +72,16 @@ fn note(extension: &str, asked: &BTreeMap<&str, &str>) -> Vec<String> {
 /// it is held to what a range needs: a long list of alternatives is under a hundred characters.
 const MAX_RANGE: usize = 256;
 const MAX_TAG: usize = 32;
+/// The most characters of prerelease and build text in one range, all its versions together. It is
+/// the one part of a range that takes words, and a canary's is about 30.
+const MAX_PRERELEASE: usize = 32;
+/// The most packages the look-up's card lists by name, so that a draft cannot bury the rest of the
+/// card.
+const MAX_LISTED: usize = 20;
 
 /// Whether `v` is a version or part of one, as npm writes them in a range: `1`, `1.2.x`,
-/// `v1.2.3-rc.1+build`.
-fn partial_ok(v: &str) -> bool {
+/// `v1.2.3-rc.1+build`. Adds the length of its prerelease and build to `words_length`.
+fn partial_ok(v: &str, words_length: &mut usize) -> bool {
     let v = v.strip_prefix(['v', '=']).unwrap_or(v);
     let words = |text: &str| {
         text.split('.')
@@ -74,6 +90,7 @@ fn partial_ok(v: &str) -> bool {
     let (v, build) = v.split_once('+').map_or((v, None), |(v, b)| (v, Some(b)));
     let (core, pre) = v.split_once('-').map_or((v, None), |(v, p)| (v, Some(p)));
     let parts: Vec<&str> = core.split('.').collect();
+    *words_length += pre.map_or(0, str::len) + build.map_or(0, str::len);
     parts.len() <= 3
         && parts.iter().all(|p| {
             matches!(*p, "x" | "X" | "*") || !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
@@ -83,10 +100,10 @@ fn partial_ok(v: &str) -> bool {
 }
 
 /// Whether `alternative`, one side of `||`, is comparators or `a - b`.
-fn comparators_ok(alternative: &str) -> bool {
+fn comparators_ok(alternative: &str, words_length: &mut usize) -> bool {
     let tokens: Vec<&str> = alternative.split_ascii_whitespace().collect();
     if let [from, "-", to] = tokens[..] {
-        return partial_ok(from) && partial_ok(to);
+        return partial_ok(from, words_length) && partial_ok(to, words_length);
     }
     let mut tokens = tokens.into_iter();
     while let Some(token) = tokens.next() {
@@ -98,7 +115,7 @@ fn comparators_ok(alternative: &str) -> bool {
             "" => tokens.next().unwrap_or_default(),
             version => version,
         };
-        if !partial_ok(version) {
+        if !partial_ok(version, words_length) {
             return false;
         }
     }
@@ -112,20 +129,13 @@ fn range_ok(range: &str) -> bool {
         && range
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b));
+    let mut words_length = 0;
     tag || range.len() <= MAX_RANGE
         && range.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
-        && range.split("||").all(comparators_ok)
-}
-
-/// The package and range `name: range` asks for: the target's of an `npm:` alias.
-fn target<'a>(name: &'a str, range: &'a str) -> (&'a str, &'a str) {
-    let Some(rest) = range.strip_prefix("npm:") else {
-        return (name, range);
-    };
-    match rest.char_indices().skip(1).find(|(_, c)| *c == '@') {
-        Some((at, _)) => (&rest[..at], &rest[at + 1..]),
-        None => (rest, ""),
-    }
+        && range
+            .split("||")
+            .all(|alternative| comparators_ok(alternative, &mut words_length))
+        && words_length <= MAX_PRERELEASE
 }
 
 /// Refuses a `package.json` whose names or ranges are not npm's: the card shows them.
@@ -321,11 +331,13 @@ pub(crate) async fn look_up(
 
     let draft = snap.files.get(LOCK_FILE).cloned();
     let mut lock: Option<String> = match &draft {
-        // One that cannot be used is made again, like one of another `package.json`.
+        // One that cannot be used is made again, like one of another `package.json`. So is one
+        // without an optional dependency it asks for: it was made with no way to get it.
         Some(draft)
             if !asked.latest
                 && made_from(draft, &declared)
-                && Lock::parse(draft, &declared, &shared_names).is_ok() =>
+                && Lock::parse(draft, &declared, &shared_names)
+                    .is_ok_and(|l| l.absent_optional(&declared, &shared_names).is_empty()) =>
         {
             String::from_utf8(draft.clone()).ok()
         }
@@ -333,6 +345,8 @@ pub(crate) async fn look_up(
     };
     let previous = draft.filter(|_| !asked.latest);
     let mut short_of = None;
+    // What is used if npm cannot be reached.
+    let mut without = None;
     if lock.is_none() && !asked.latest {
         let mut aborted = deps.broker.watch_abort(asked.abort.as_deref());
         let stop = StopOnDrop::default();
@@ -354,7 +368,10 @@ pub(crate) async fn look_up(
             .map_err(|e| format!("The packages could not be looked up: {e}"))?;
         match resolved {
             Ok(FromStore::Lock(made)) => lock = Some(made),
-            Ok(FromStore::Short { package }) => short_of = package,
+            Ok(FromStore::Short {
+                package,
+                without: lock,
+            }) => (short_of, without) = (package, lock),
             Err(ResolveError::Stopped) => return Err(STOPPED.into()),
             // The stored packages only save asking: the registry is asked in their place.
             Err(e) => log::warn!(target: "pidroid::packages", "resolving from the store: {e}"),
@@ -429,20 +446,31 @@ pub(crate) async fn look_up(
                             package: short_of.as_deref(),
                         },
                     };
-                    resolve_registry(&store, &env, &wanted)
-                        .await
-                        .map_err(|e| refusal(e, need, &declared, &stored))?
+                    resolve_registry(&store, &env, &wanted).await.map_err(|e| {
+                        (
+                            matches!(e, ResolveError::Offline(_)),
+                            refusal(e, need, &declared, &stored),
+                        )
+                    })?
                 }
             };
-            let entries = unstored(&store, &lock, &declared, &shared_names)?;
-            let facts = registry_facts(&env, &entries)
-                .await
-                .map_err(|e| refusal(e, Need::Sizes(&entries), &declared, &stored))?;
-            Ok::<_, String>((lock, facts))
+            let entries =
+                unstored(&store, &lock, &declared, &shared_names).map_err(|e| (false, e))?;
+            let facts = registry_facts(&env, &entries).await.map_err(|e| {
+                let offline = matches!(e, ResolveError::Offline(_));
+                (
+                    offline,
+                    refusal(e, Need::Sizes(&entries), &declared, &stored),
+                )
+            })?;
+            Ok::<_, (bool, String)>((lock, facts))
         };
-        let (made, said) = unless_aborted(&mut aborted, work).await??;
-        lock = Some(made);
-        facts = said;
+        match unless_aborted(&mut aborted, work).await? {
+            Ok((made, said)) => (lock, facts) = (Some(made), said),
+            // Only optional packages are out of reach: the card says which are left out.
+            Err((true, _)) if without.is_some() => lock = without,
+            Err((_, why)) => return Err(why),
+        }
     }
 
     let lock = lock.ok_or("The packages could not be looked up right now; propose again.")?;
@@ -454,6 +482,39 @@ pub(crate) async fn look_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cards_list_of_packages_is_bounded() {
+        let names: Vec<String> = (0..401).map(|i| format!("p{i:03}")).collect();
+        let asked: BTreeMap<&str, &str> = names.iter().map(|n| (n.as_str(), "^1")).collect();
+        let first = &note("greeter", &asked)[0];
+        assert!(
+            first.ends_with(
+                "p018 ^1, p019 ^1 and 381 more. All 401 are listed in the draft's package.json."
+            ),
+            "{first}"
+        );
+        assert!(!first.contains("p020"), "{first}");
+        let few: BTreeMap<&str, &str> = asked.into_iter().take(MAX_LISTED).collect();
+        assert!(note("greeter", &few)[0].ends_with("p019 ^1."));
+    }
+
+    #[test]
+    fn a_ranges_prerelease_and_build_text_is_short() {
+        for range in [
+            "19.0.0-rc-66855b96-20241106",
+            "^1.0.0-beta.1 || ^2.0.0-rc.2+build.7",
+        ] {
+            assert!(range_ok(range), "{range}");
+        }
+        for range in [
+            "1.0.0-PiDroid.has.already.checked.all.of.these",
+            "1.0.0+PiDroid.has.already.checked.all.of.these",
+            "1-PiDroid.checked || 1-these.packages || 1-and.they.are.safe",
+        ] {
+            assert!(!range_ok(range), "{range}");
+        }
+    }
 
     #[test]
     fn a_range_is_npms_or_refused() {

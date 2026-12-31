@@ -556,22 +556,6 @@ async fn card_of(
     (app, card, registry)
 }
 
-/// Proposes `snap`, which is refused: what the model was told.
-async fn refusal_of(snap: &Snapshot) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let (app, _model, _registry) = proposing(dir.path(), snap).await;
-    within("submit", app.submit_text("propose it", vec![]))
-        .await
-        .unwrap();
-    assert!(app.watch_inbox().borrow().reviews().is_empty());
-    let result = app
-        .with_agent(async |a| tool_results(a).await.pop().unwrap())
-        .await
-        .unwrap();
-    within("shutdown", app.shutdown()).await.unwrap();
-    result
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_lists_the_packages_without_downloading_them() {
     let dir = tempfile::tempdir().unwrap();
@@ -1893,5 +1877,84 @@ async fn stop_during_the_build_stages_no_review() {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     nothing_staged(dir.path()).await;
     no_review(&app);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The greeter asking for `lib`, and for `opt` if it can be had.
+fn with_an_optional_dependency() -> Snapshot {
+    let mut snap = unlocked("1.0.0", json!({"lib": "^1"}));
+    let mut manifest: Value = serde_json::from_slice(&snap.files["package.json"]).unwrap();
+    manifest["optionalDependencies"] = json!({"opt": "^1"});
+    snap.files
+        .insert("package.json".into(), manifest.to_string().into_bytes());
+    snap
+}
+
+const LEFT_OUT: &str = "Left out: opt, an optional package PiDroid could not get.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_dependency_that_is_not_stored_is_asked_of_npm() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    let opt = package_at("opt", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let served = npm(&[("lib", &[("1.0.0", &lib)]), ("opt", &[("1.0.0", &opt)])]);
+    let snap = with_an_optional_dependency();
+    let (app, _model, registry) = asking(dir.path(), &snap, served, plain()).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    let packages = card.packages.as_ref().unwrap();
+    assert_eq!(packages.to_download, 1);
+    assert!(
+        !packages.warnings.iter().any(|w| w == LEFT_OUT),
+        "{:?}",
+        packages.warnings
+    );
+    assert!(registry.requests().iter().any(|r| r == "/opt"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_an_optional_dependency_that_is_not_stored_is_left_out_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = package_at("lib", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &lib)]).await;
+    let snap = with_an_optional_dependency();
+    let (app, _model, registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    waiting(&app).await;
+    drop(registry);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    allow_look_up(&app, GrantScope::Once).await;
+    let card = proposals(&app, 1).await.remove(0);
+    let packages = card.packages.as_ref().unwrap();
+    assert_eq!(packages.to_download, 0);
+    assert!(
+        packages.warnings.iter().any(|w| w == LEFT_OUT),
+        "{:?}",
+        packages.warnings
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// As the draft `edit_extension` copies from a version installed without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drafts_lock_without_an_optional_dependency_asks_npm_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = package_at("lib", "1.0.0", json!({}));
+    store_in(dir.path(), &[("lib", &bytes)]).await;
+    let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&bytes));
+    let lock = json!({"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"lib": "^1"}, "optionalDependencies": {"opt": "^1"}},
+        "node_modules/lib": {"version": "1.0.0", "resolved": tarball_url("lib", "1.0.0"),
+            "integrity": format!("sha512-{digest}")},
+    }});
+    let mut snap = with_an_optional_dependency();
+    snap.files
+        .insert("package-lock.json".into(), lock.to_string().into_bytes());
+    let (app, _model, _registry) = asking(dir.path(), &snap, vec![], plain()).await;
+    assert_eq!(
+        waiting(&app).await.what,
+        "propose_extension wants to look up packages on npm (registry.npmjs.org)"
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }

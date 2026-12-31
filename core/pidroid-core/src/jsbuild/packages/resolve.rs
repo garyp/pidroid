@@ -19,7 +19,7 @@ use pidroid_convert_wire::{
 };
 
 use super::fetch::{self, write_failed, Reason};
-use super::{name_ok, FetchEnv, PackageStore, StopOnDrop, StoredPackage};
+use super::{name_ok, target, Declared, FetchEnv, PackageStore, StopOnDrop, StoredPackage};
 use crate::broker::{JobScope, UserJob};
 use crate::convert::{self, Converter};
 use crate::egress::PrivateFetch;
@@ -319,6 +319,9 @@ pub enum FromStore {
     /// They are not enough; `package` is the one they fall short of, where that is known.
     Short {
         package: Option<String>,
+        /// A lock that does without the root's optional dependencies that are not stored, where
+        /// only those are missing: npm may have them.
+        without: Option<String>,
     },
 }
 
@@ -338,6 +341,18 @@ pub fn resolve_stored(
                 .push(package);
         }
     }
+    // Nested ones are done without; what `package.json` itself asks for is worth asking npm for.
+    let optional_not_stored = Declared::parse(wanted.package_json)
+        .ok()
+        .and_then(|declared| {
+            declared
+                .optional_dependencies
+                .iter()
+                .filter(|(alias, _)| !wanted.shared.contains_key(*alias))
+                .map(|(alias, range)| target(alias, range).0)
+                .find(|name| !stored.contains_key(*name))
+                .map(str::to_owned)
+        });
     let mut names = BTreeSet::new();
     loop {
         let mut items = asked(wanted);
@@ -352,11 +367,21 @@ pub fn resolve_stored(
         }
         // What is refused from the stored packages alone may not be with the registry's listings.
         return Ok(match round(converter, items, stop)? {
-            Resolved::Lock(lock) => FromStore::Lock(lock),
+            Resolved::Lock(lock) => match optional_not_stored {
+                None => FromStore::Lock(lock),
+                package => FromStore::Short {
+                    package,
+                    without: Some(lock),
+                },
+            },
             Resolved::Unmet { package, .. } => FromStore::Short {
                 package: Some(package),
+                without: None,
             },
-            Resolved::Refused(_) => FromStore::Short { package: None },
+            Resolved::Refused(_) => FromStore::Short {
+                package: None,
+                without: None,
+            },
             Resolved::Missing(missing) => {
                 let mut new = false;
                 for name in missing {
@@ -366,7 +391,10 @@ pub fn resolve_stored(
                 if new {
                     continue;
                 }
-                FromStore::Short { package: None }
+                FromStore::Short {
+                    package: None,
+                    without: None,
+                }
             }
         });
     }
