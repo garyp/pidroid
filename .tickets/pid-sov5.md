@@ -73,3 +73,7 @@ Owner, 2026-12-31: "Yes to all 3", in answer to three questions from the coordin
 **2026-12-31T16:44:28Z**
 
 2026-12-31, the owner answered yes: 2.7.0 can ship without moving trusted code to JavaScript if that is not ready; it then moves to 2.8.0.
+
+**2026-12-31T16:53:19Z**
+
+2026-12-31: the findings listed in the note of 2026-12-29T18:23 are now in tickets: 10 and 12 in pid-grnp (fetch and file services), 13 in pid-hubs (permission sentences and Inbox words). Appendix B is drawn again and the table owners are named in docs/superpowers/plans/2026-12-31-trusted-side-split.md, sections 4 and 5.

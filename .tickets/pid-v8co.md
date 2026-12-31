@@ -17,3 +17,9 @@ Plan steps 1 and 2 of docs/superpowers/specs/2026-12-28-trusted-side-design.md (
 
 A plan in docs/superpowers/plans reviewed by the software architect, with one ticket per task.
 
+
+## Notes
+
+**2026-12-31T16:53:19Z**
+
+2026-12-31: the plan is docs/superpowers/plans/2026-12-31-trusted-side-split.md, with one ticket per task (pid-rgmu, pid-6lfw, pid-qzmw, pid-6uf2, pid-h224, pid-ion6 for step 1; pid-6bfk, pid-b0tj, pid-s3hr, pid-aubq, pid-alfp, pid-l1ni for step 2). It waits for the software architect's review; section 1 holds the decisions to check. This ticket closes when that review is done.

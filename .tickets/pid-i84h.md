@@ -1,7 +1,7 @@
 ---
 id: pid-i84h
 status: open
-deps: []
+deps: [pid-6bfk]
 links: []
 created: 2026-12-29T23:26:48Z
 type: chore

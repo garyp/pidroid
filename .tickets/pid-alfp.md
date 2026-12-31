@@ -1,7 +1,7 @@
 ---
 id: pid-alfp
 status: open
-deps: []
+deps: [pid-aubq]
 links: []
 created: 2026-12-28T19:11:23Z
 type: task
