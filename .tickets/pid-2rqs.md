@@ -7,7 +7,7 @@ created: 2026-12-28T12:56:21Z
 type: task
 priority: 2
 parent: pid-8far
-tags: [core, runtime-js, security, owner-observations, release-2-7]
+tags: [core, runtime-js, security, owner-observations, release-2-8]
 ---
 # Move git to a standalone extension
 

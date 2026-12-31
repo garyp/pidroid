@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T06:05:05Z
 type: bug
 priority: 3
-tags: [runtime-js, release-2-7]
+tags: [runtime-js, release-2-8]
 ---
 # git checkout of filepaths without ref or force reports success and restores nothing
 

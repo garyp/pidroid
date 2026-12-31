@@ -7,7 +7,7 @@ created: 2026-12-31T06:20:27Z
 type: chore
 priority: 3
 parent: pid-8far
-tags: [core, review, release-2-7]
+tags: [core, review, release-2-8]
 ---
 # Fix the npm resolver's review minors
 

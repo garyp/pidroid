@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T07:54:49Z
 type: bug
 priority: 3
-tags: [core, ux, release-2-7]
+tags: [core, ux, release-2-8]
 ---
 # Don't show the raw network error when a package download fails at install
 

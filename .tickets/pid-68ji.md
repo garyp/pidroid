@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T04:57:29Z
 type: bug
 priority: 3
-tags: [runtime-js, release-2-7]
+tags: [runtime-js, release-2-8]
 ---
 # git checkout with force does not replace an untracked file that stands where a folder goes
 

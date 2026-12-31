@@ -5,8 +5,8 @@ deps: []
 links: []
 created: 2026-12-31T11:55:40Z
 type: bug
-priority: 2
-tags: [core, runtime-js, release-2-7]
+priority: 3
+tags: [core, runtime-js, release-2-8]
 ---
 # status of 100,000 files in one folder exceeds a 500 ms CPU slice
 

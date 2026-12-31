@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 2
 parent: pid-4lgq
-tags: [limits, owner-observations, runtime-js, release-2-7]
+tags: [limits, owner-observations, runtime-js, release-2-8]
 ---
 # Keep the full text of fetched pages and tool output readable
 

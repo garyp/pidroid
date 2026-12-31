@@ -6,7 +6,7 @@ links: []
 created: 2026-12-30T04:35:56Z
 type: feature
 priority: 3
-tags: [runtime-js, design, owner-observations, release-2-7]
+tags: [runtime-js, design, owner-observations, release-2-8]
 ---
 # Codemode scripts know the phone's time zone
 

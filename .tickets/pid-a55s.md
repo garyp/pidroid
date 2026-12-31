@@ -6,7 +6,7 @@ links: [pid-1m5w, pid-dnwu]
 created: 2026-12-28T10:34:21Z
 type: task
 priority: 3
-tags: [core, runtime-js, owner-observations, release-2-7]
+tags: [core, runtime-js, owner-observations, release-2-8]
 ---
 # Move skills into an ordinary extension
 

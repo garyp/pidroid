@@ -7,7 +7,7 @@ created: 2026-12-29T13:53:43Z
 type: task
 priority: 3
 parent: pid-4lgq
-tags: [limits, owner-observations, runtime-js, core, release-2-7]
+tags: [limits, owner-observations, runtime-js, core, release-2-8]
 ---
 # Measure and size the runtime memory and CPU budgets from the phone
 

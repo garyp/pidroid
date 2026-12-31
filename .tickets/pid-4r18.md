@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:05Z
 type: chore
 priority: 2
-tags: [tooling, tests]
+tags: [tooling, tests, release-2-7]
 ---
 # Keep release journeys from failing on leftovers and ordinary words
 

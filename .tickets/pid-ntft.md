@@ -7,7 +7,7 @@ created: 2026-12-30T02:13:09Z
 type: feature
 priority: 3
 parent: pid-4lgq
-tags: [release-2-7, core, runtime-js, limits]
+tags: [release-2-8, core, runtime-js, limits]
 ---
 # Load a built file into the runtime in pieces, so one built file is not limited to the 16 MiB frame
 

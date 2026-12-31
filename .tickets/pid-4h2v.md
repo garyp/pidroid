@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:05Z
 type: chore
 priority: 2
-tags: [tooling, owner]
+tags: [tooling, owner, release-2-7]
 ---
 # Stop auto mode from holding up authorised merges
 

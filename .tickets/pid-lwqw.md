@@ -5,7 +5,7 @@ deps: []
 links: []
 created: 2026-12-31T03:27:51Z
 type: bug
-priority: 3
+priority: 2
 tags: [runtime-js, release-2-7]
 ---
 # git checkout of a named folder from a commit deletes a new file staged in it

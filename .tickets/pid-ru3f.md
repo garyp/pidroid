@@ -6,7 +6,7 @@ links: []
 created: 2026-12-31T15:57:04Z
 type: chore
 priority: 2
-tags: [tooling]
+tags: [tooling, release-2-7]
 ---
 # Format everything the format check checks with one command
 

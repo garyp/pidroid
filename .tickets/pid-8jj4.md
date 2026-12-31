@@ -7,7 +7,7 @@ created: 2026-12-29T21:37:47Z
 type: task
 priority: 3
 parent: pid-4lgq
-tags: [release-2-7, core, limits]
+tags: [release-2-8, core, limits]
 ---
 # Remove own code's size caps once its overlay, import and tree walk stream
 

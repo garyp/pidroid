@@ -6,7 +6,7 @@ links: [pid-w425, pid-kisq]
 created: 2026-12-30T21:00:52Z
 type: chore
 priority: 2
-tags: [tests, tooling, core, runtime-js]
+tags: [tests, tooling, core, runtime-js, release-2-7]
 ---
 # Run the Rust tests that read runtime-js source when only runtime-js changes
 

@@ -6,7 +6,7 @@ links: [pid-uvgv]
 created: 2026-12-12T00:00:00Z
 type: epic
 priority: 2
-tags: [phase-9, release-2-5, owner-observations, release-2-6]
+tags: [phase-9, release-2-5, owner-observations, release-2-6, release-2-7]
 ---
 # Phase 9: npm packages on the phone: upgrade PiDroid's own, and extensions with their own dependencies
 
