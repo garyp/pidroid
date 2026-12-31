@@ -242,18 +242,29 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// The highest place that can hold `id` for the dependent at `from` so that each of its
-    /// peers resolves from it to the copy `from` sees: `None` for the top of `node_modules`.
-    fn holder(&self, from: Option<&str>, id: &NpmPackageId) -> Option<String> {
-        let copies: Vec<(&str, String)> = id
-            .peer_dependencies
+    /// The copies of `id`'s peers that `from` sees, by name.
+    fn peers_seen<'i>(&self, from: Option<&str>, id: &'i NpmPackageId) -> Vec<(&'i str, String)> {
+        id.peer_dependencies
             .iter()
             .filter_map(|peer| {
                 let name = peer.nv.name.as_str();
                 let copy = self.find(from, name)?;
                 (self.places[&copy].package.id.nv == peer.nv).then_some((name, copy))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Whether each of `copies` is what Node takes its name for at `at`.
+    fn sees(&self, at: Option<&str>, copies: &[(&str, String)]) -> bool {
+        copies
+            .iter()
+            .all(|(name, copy)| self.find(at, name).as_ref() == Some(copy))
+    }
+
+    /// The highest place that can hold `id` for the dependent at `from` so that each of its
+    /// peers resolves from it to the copy `from` sees: `None` for the top of `node_modules`.
+    fn holder(&self, from: Option<&str>, id: &NpmPackageId) -> Option<String> {
+        let copies = self.peers_seen(from, id);
         let mut holders = vec![from];
         while let Some(at) = holders.last().copied().flatten() {
             holders.push(self.places.get(at).and_then(|p| p.within.as_deref()));
@@ -262,11 +273,7 @@ impl<'a> Layout<'a> {
         holders
             .into_iter()
             .rev()
-            .find(|at| {
-                copies
-                    .iter()
-                    .all(|(name, copy)| self.find(*at, name).as_ref() == Some(copy))
-            })
+            .find(|at| self.sees(*at, &copies))
             .flatten()
             .map(str::to_owned)
     }
@@ -287,7 +294,17 @@ impl<'a> Layout<'a> {
             .get(id)
             .ok_or_else(|| format!("{} is not in the resolution.", shown(&id.nv.name)))?;
         let (within, place) = match self.find(from, alias) {
-            Some(found) if self.places[&found].package.id == *id => return Ok(Some(found)),
+            // The one there serves if it sees the peers the dependent does. The dependent's own
+            // place, and the root's, has no other to give.
+            Some(found)
+                if self.places[&found].package.id == *id
+                    && from.is_none_or(|from| {
+                        found == format!("{from}/node_modules/{alias}")
+                            || self.sees(Some(&found), &self.peers_seen(Some(from), id))
+                    }) =>
+            {
+                return Ok(Some(found))
+            }
             // Another is in the way: this one goes beside the dependent's own.
             Some(_) => match from {
                 Some(from) => (

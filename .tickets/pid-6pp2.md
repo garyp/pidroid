@@ -1,6 +1,6 @@
 ---
 id: pid-6pp2
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T05:34:50Z

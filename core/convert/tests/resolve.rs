@@ -471,6 +471,41 @@ fn a_peer_needed_from_further_down_is_the_same_copy() {
     assert_eq!(places(&lock).len(), 5);
 }
 
+/// The copy of `plugin` at the top sees the top's `p`, and `deep` needs one of its own: reusing that
+/// copy would give `deep` a second `p` through it.
+#[test]
+fn a_placed_copy_that_sees_another_copy_of_its_peer_is_not_reused() {
+    let dependencies = json!({"deep": "^1", "n": "^1", "p": "^2", "plugin": "^1"});
+    let documents = [
+        document(
+            "deep",
+            &[
+                ("1.0.0", json!({})),
+                ("2.0.0", needs(json!({"plugin": "^1", "p": "^2"}))),
+            ],
+        ),
+        document("n", &[("1.0.0", needs(json!({"deep": "^2", "p": "^1"})))]),
+        document("p", &[("1.0.0", json!({})), ("2.0.0", json!({}))]),
+        document(
+            "plugin",
+            &[("1.0.0", json!({"peerDependencies": {"p": "^2"}}))],
+        ),
+    ];
+    let first = lock(&[&[root(dependencies.clone())], documents.as_slice()].concat());
+    // And from that lock again.
+    let second = again(&first.to_string(), dependencies, &documents);
+    for lock in [first, second] {
+        let deep = found_from(&lock, "node_modules/n", "deep").unwrap();
+        let plugin = found_from(&lock, &deep, "plugin").unwrap();
+        assert_eq!(
+            found_from(&lock, &plugin, "p"),
+            found_from(&lock, &deep, "p"),
+            "{:?}",
+            places(&lock)
+        );
+    }
+}
+
 #[test]
 fn a_cycle_that_a_tree_can_hold_ends() {
     let lock = lock(&[
