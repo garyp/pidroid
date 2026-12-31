@@ -2,7 +2,7 @@
 id: pid-oe8z
 status: open
 deps: [pid-h045]
-links: []
+links: [pid-lcma]
 created: 2026-12-28T19:47:39Z
 type: feature
 priority: 3
