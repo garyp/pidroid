@@ -2,7 +2,7 @@
 id: pid-idij
 status: open
 deps: []
-links: []
+links: [pid-lwqw]
 created: 2026-12-31T06:05:05Z
 type: bug
 priority: 3
@@ -16,3 +16,9 @@ With an unstaged change to a, checkout {filepaths: ["a"]} answers ok and leaves 
 
 The call restores the file, or says that force is needed.
 
+
+## Notes
+
+**2026-12-31T16:28:40Z**
+
+Also with core.autocrlf, where isomorphic-git's checkout does it: without force, a deleted or changed file is not restored from the index (Node test, 2026-12-31).
