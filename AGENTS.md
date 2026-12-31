@@ -160,7 +160,7 @@
   passed on its final commit (owner, 2026-12-27). CI still runs; if a failure reaches `main`, fix it at once.
 - The owner's standing approval for that merge, so it is not held up for a new one (owner, 2026-12-31): a thread may
   squash-merge a pull request of `garyp/pidroid` that it is already allowed to merge, with
-  `gh api -X PUT repos/garyp/pidroid/pulls/<n>/merge -f merge_method=squash`. It covers only merges these rules already
+  `gh api -X PUT repos/garyp/pidroid/pulls/<n>/merge -f merge_method=squash -f sha=<checked commit>`. It covers only merges these rules already
   allow (reviewed, and the local checks passed on the final commit), and nothing else: not a release publish, a force
   push or another repository.
 - CI also runs on each push to `main` (owner, 2026-12-28). The thread that merged checks the run for its merge and,
