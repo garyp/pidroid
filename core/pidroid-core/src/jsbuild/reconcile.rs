@@ -282,6 +282,53 @@ fn conflict_of(store: &gix::Repository, commit: ObjectId, paths: Option<Vec<Stri
     }
 }
 
+/// What cherry-picking a chain of commits made.
+pub(super) struct Picks {
+    /// The new commits, parents first.
+    pub commits: Vec<ObjectId>,
+    /// Each commit of the chain, with what it became (`None`: the base it was picked onto has its change).
+    pub picks: Vec<(ObjectId, Option<ObjectId>)>,
+}
+
+/// Why a chain could not be picked.
+pub(super) enum PickStop {
+    Conflict {
+        commit: ObjectId,
+        paths: Vec<String>,
+    },
+    /// The chain holds this merge commit.
+    Merge(ObjectId),
+    Git(GitError),
+}
+
+/// Cherry-picks `chain` (oldest first) onto `onto` in `repo`, each commit onto the one before it, leaving out those
+/// that become empty. Moves no ref.
+pub(super) fn pick_chain(
+    repo: &gix::Repository,
+    chain: &[ObjectId],
+    onto: ObjectId,
+) -> Result<Picks, PickStop> {
+    let mut at = onto;
+    let mut commits = Vec::new();
+    let mut picks = Vec::new();
+    for c in chain {
+        match git::cherry_pick(repo, *c, at) {
+            Ok(Picked::Commit(new)) => {
+                picks.push((*c, Some(new)));
+                commits.push(new);
+                at = new;
+            }
+            Ok(Picked::Empty) => picks.push((*c, None)),
+            Ok(Picked::Conflict { paths }) => {
+                return Err(PickStop::Conflict { commit: *c, paths })
+            }
+            Err(GitError::MergeCommit(id)) => return Err(PickStop::Merge(id)),
+            Err(e) => return Err(PickStop::Git(e)),
+        }
+    }
+    Ok(Picks { commits, picks })
+}
+
 /// Replays the generation `old` onto the new shipped commit of `manifest` in the store at `store_path`. `retired` is
 /// the host functions the replayed code must not name.
 fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[&str]) -> Replay {
@@ -318,23 +365,14 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
     if old.interface > manifest.interface_version {
         return Replay::Failed("they were made on a newer version of PiDroid".into());
     }
-    let mut at = onto;
-    let mut commits = Vec::new();
-    // Each commit of the chain, with what it became (`None`: the new base has its change).
-    let mut picks = Vec::new();
-    for c in &chain {
-        match git::cherry_pick(&store, *c, at) {
-            Ok(Picked::Commit(new)) => {
-                picks.push((*c, Some(new)));
-                commits.push(new);
-                at = new;
-            }
-            Ok(Picked::Empty) => picks.push((*c, None)),
-            Ok(Picked::Conflict { paths }) => return conflict_of(&store, *c, Some(paths)),
-            Err(GitError::MergeCommit(id)) => return conflict_of(&store, id, None),
-            Err(e) => return replay_error("PiDroid could not carry your commits over", e),
+    let Picks { commits, picks } = match pick_chain(&store, &chain, onto) {
+        Ok(p) => p,
+        Err(PickStop::Conflict { commit, paths }) => {
+            return conflict_of(&store, commit, Some(paths))
         }
-    }
+        Err(PickStop::Merge(id)) => return conflict_of(&store, id, None),
+        Err(PickStop::Git(e)) => return replay_error("PiDroid could not carry your commits over", e),
+    };
     if commits.is_empty() {
         return Replay::Nothing;
     }
@@ -346,7 +384,7 @@ fn replay(store_path: &Path, old: &GenMeta, manifest: &BaseManifest, retired: &[
         }
     }
     messages.reverse();
-    let (overlay, outside_src) = match commit_overlay(&store, onto, at, &manifest.files) {
+    let (overlay, outside_src) = match commit_overlay(&store, onto, commits[commits.len() - 1], &manifest.files) {
         Ok(o) => o,
         Err(OverlayFailure::Git { error, .. }) => {
             return replay_error("PiDroid could not read the carried-over code", error)
