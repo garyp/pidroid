@@ -1,6 +1,6 @@
 ---
 id: pid-1gwf
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T01:23:05Z

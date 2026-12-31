@@ -25,7 +25,7 @@ import { checkoutNew, type Skipped } from "./checkout.ts";
 import { isStorageFull, must, Pages, TooLarge } from "./files.ts";
 import { compareBytes, emptyIndex, Entries, updateIndex } from "./git-index.ts";
 import { fetchHttp } from "./http.ts";
-import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, Writes } from "./iso.ts";
+import { checkIndex, guardedFs, TooLargeForIso, uploadPackHttp, withIndex, withUser, Writes } from "./iso.ts";
 import type { Repo } from "./loose.ts";
 import { EMPTY_TREE, ObjectStore, ObjectTooLarge } from "./objects.ts";
 import { pack, packObjects } from "./pack-write.ts";
@@ -709,6 +709,11 @@ const commands = defineTool({
               pack: (oids: string[]) => [pack(objects, oids, pace, tell)],
             },
           };
+        }
+        // stash takes who it is by from the config only, which in a clone names nobody.
+        if (op === "stash" && (await git.getConfig({ fs, dir, path: "user.name" })) === undefined) {
+          const email = await git.getConfig({ fs, dir, path: "user.email" });
+          files = { ...fs, promises: withUser(fs.promises, gitdir, email === undefined ? AGENT : { name: AGENT.name }) };
         }
         const run = async () => {
           // isomorphic-git looks `args.op` up as a property name, which `["pop"]` is too.

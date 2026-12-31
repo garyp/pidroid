@@ -290,6 +290,17 @@ export function guardedFs(fs: NodeFsPromises, env: ExecutionEnv, context: Contex
   };
 }
 
+/** `fs` where the config of `gitdir` also has `user`, for a command that takes its identity from there only. */
+export function withUser(fs: NodeFsPromises, gitdir: string, user: { name: string; email?: string }): NodeFsPromises {
+  const path = `${gitdir}/config`;
+  const section = `\n[user]\n${Object.entries(user).map(([key, value]) => `\t${key} = ${value}\n`).join("")}`;
+  return {
+    ...fs,
+    readFile: async (p, options) => (p === path ? `${await fs.readFile(p, options)}${section}` : fs.readFile(p, options)),
+    writeFile: (p, data, options) => (p === path ? Promise.reject(new Error("This command does not write the config.")) : fs.writeFile(p, data, options)),
+  };
+}
+
 /** `fs` with `index` as the index of `gitdir`, for a command that only reads it. */
 export function withIndex(fs: NodeFsPromises, gitdir: string, index: Uint8Array): NodeFsPromises {
   const path = `${gitdir}/index`;

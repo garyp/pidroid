@@ -421,3 +421,47 @@ test("after_remove_and_move_a_pop_refused_over_a_staged_new_file_runs", async ()
   const r = await run(dir, { op: "pop" });
   assert.equal(r.isError, false, r.text);
 });
+
+/** A clone as the tool makes one: its config names no user. */
+async function clone() {
+  const origin = repo();
+  const dir = path.join(tmp, `d${n++}`);
+  git(tmp, "clone", "-q", origin, dir);
+  return dir;
+}
+const identity = (dir, ref) => git(dir, "log", "-1", "--format=%an <%ae>, %cn <%ce>", ref);
+const AGENT = "PiDroid agent <agent@pidroid.invalid>";
+
+for (const op of ["push", "create"]) {
+  test(`stash_${op}_in_a_clone_with_no_user_name_is_by_the_agent`, async () => {
+    const dir = await clone();
+    write(dir, "a.txt", "changed\n");
+    const config = read(dir, ".git/config");
+    const r = await run(dir, { op });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(read(dir, ".git/config"), config);
+    if (op === "create") return;
+    assert.equal(identity(dir, "refs/stash"), `${AGENT}, ${AGENT}\n`);
+    assert.equal(read(dir, "a.txt"), "a\n");
+    assert.equal((await run(dir, { op: "pop" })).isError, false);
+    assert.equal(read(dir, "a.txt"), "changed\n");
+  });
+}
+
+/** What a repository's config can have of a user, and who its stash is by then. */
+const USERS = {
+  a_name_and_email: [{ "user.name": "T", "user.email": "t@e" }, "T <t@e>"],
+  a_name: [{ "user.name": "T" }, "T <>"],
+  an_email: [{ "user.email": "t@e" }, "PiDroid agent <t@e>"],
+};
+
+for (const [name, [settings, who]] of Object.entries(USERS)) {
+  test(`stash_push_with_${name}_in_the_config_keeps_it`, async () => {
+    const dir = await clone();
+    for (const [key, value] of Object.entries(settings)) git(dir, "config", key, value);
+    write(dir, "a.txt", "changed\n");
+    const r = await run(dir, { op: "push" });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(identity(dir, "refs/stash"), `${who}, ${who}\n`);
+  });
+}
