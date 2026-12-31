@@ -81,6 +81,7 @@ pub mod convert_probe;
     pub mod storage;
     pub mod surfaces;
     pub mod templates;
+    mod trusted;
     pub mod trusted_supervisor;
     pub mod ui_runs;
     pub mod ui_slots;

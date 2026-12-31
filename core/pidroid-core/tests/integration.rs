@@ -87,6 +87,8 @@ mod egress_upload;
 #[cfg(feature = "test-hooks")]
 mod env_conformance;
 #[cfg(feature = "test-hooks")]
+mod exchanges;
+#[cfg(feature = "test-hooks")]
 mod export;
 #[cfg(feature = "test-hooks")]
 mod export_bug_report;

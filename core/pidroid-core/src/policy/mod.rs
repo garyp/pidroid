@@ -1,13 +1,15 @@
 //! `policy.db`: the trusted store for grants, the audit log and notices (spec §7.3, §7.4).
 //!
-//! Only Rust uses it. It lives at [`DataDir::policy_db`](crate::datadir::DataDir::policy_db),
-//! outside every facade's directory, has no authorizer, and the storage facade refuses its
-//! name. The `audit` table is append-only: triggers abort every `UPDATE` and `DELETE`.
+//! Only Rust writes it. It lives at [`DataDir::policy_db`](crate::datadir::DataDir::policy_db),
+//! outside every facade's directory, and the storage facade refuses its name. Its authorizer
+//! limits the trusted side's statements alone (`statements.rs`). The `audit` table is
+//! append-only: triggers abort every `UPDATE` and `DELETE`.
 //!
 //! Calls are synchronous and short.
 
 mod audit;
 mod schema;
+mod statements;
 
 /// The `policy.db` schema version this build reads and writes.
 pub fn schema_version() -> i64 {
@@ -192,7 +194,7 @@ impl NoticeKind {
         }
     }
 
-    fn parse(s: &str) -> Result<Self, PolicyError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, PolicyError> {
         Self::ALL
             .into_iter()
             .find(|k| k.as_str() == s)
@@ -211,6 +213,7 @@ pub struct Notice {
 
 pub struct PolicyStore {
     conn: Mutex<Connection>,
+    access: statements::Access,
     /// Bumped when a notice is added or dismissed ([`PolicyStore::subscribe_notices`]).
     notice_changes: watch::Sender<u64>,
     /// The data directory's lock, held while any handle on this store (a broker, grant admin,
@@ -223,9 +226,10 @@ impl PolicyStore {
     /// Opens `data_dir`'s policy database ([`DataDir::policy_db`]) and keeps the data
     /// directory (and its lock) open while the store lives.
     pub fn in_data_dir(data_dir: Arc<DataDir>) -> Result<Arc<Self>, PolicyError> {
-        let conn = Self::open_conn(&data_dir.policy_db())?;
+        let (conn, access) = Self::open_conn(&data_dir.policy_db())?;
         Ok(Arc::new(Self {
             conn: Mutex::new(conn),
+            access,
             notice_changes: watch::Sender::new(0),
             _data_dir: Some(data_dir),
         }))
@@ -235,14 +239,16 @@ impl PolicyStore {
     /// mode and checks its schema. It holds no data-directory lock: for a store inside a data
     /// directory use [`PolicyStore::in_data_dir`].
     pub fn open(path: &Path) -> Result<Arc<Self>, PolicyError> {
+        let (conn, access) = Self::open_conn(path)?;
         Ok(Arc::new(Self {
-            conn: Mutex::new(Self::open_conn(path)?),
+            conn: Mutex::new(conn),
+            access,
             notice_changes: watch::Sender::new(0),
             _data_dir: None,
         }))
     }
 
-    fn open_conn(path: &Path) -> Result<Connection, PolicyError> {
+    fn open_conn(path: &Path) -> Result<(Connection, statements::Access), PolicyError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| PolicyError::Sqlite(format!("cannot create {dir:?}: {e}")))?;
@@ -257,7 +263,8 @@ impl PolicyStore {
         c.execute_batch("PRAGMA synchronous=NORMAL")?;
         c.busy_timeout(BUSY_TIMEOUT)?;
         schema::open_schema(&mut c)?;
-        Ok(c)
+        let access = statements::Access::install(&mut c)?;
+        Ok((c, access))
     }
 
     /// The newest `limit` audit rows, newest first.
@@ -358,16 +365,7 @@ impl PolicyStore {
         local_day: &str,
         detail: Value,
     ) -> Result<Option<i64>, PolicyError> {
-        let dedupe = dedupe_key(kind, key, local_day);
-        let id = {
-            let c = self.lock();
-            let added = c.execute(
-                "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![now_ms(), kind.as_str(), dedupe, detail.to_string()],
-            )?;
-            (added == 1).then(|| c.last_insert_rowid())
-        };
+        let id = insert_notice_once_per_day(&self.lock(), kind, key, local_day, &detail)?;
         if id.is_some() {
             self.notices_changed();
         }
@@ -653,9 +651,19 @@ impl PolicyStore {
 
     fn insert_audit(&self, event: &AuditEvent) -> Result<(), PolicyError> {
         let (kind, detail) = event.kind.split();
+        self.insert_audit_row(event.ext.as_deref(), &kind, &detail)
+    }
+
+    /// Appends an audit row given as its stored parts.
+    pub(crate) fn insert_audit_row(
+        &self,
+        ext: Option<&str>,
+        kind: &str,
+        detail: &Value,
+    ) -> Result<(), PolicyError> {
         self.lock().execute(
             "INSERT INTO audit(at_ms, ext, kind, detail_json) VALUES (?1, ?2, ?3, ?4)",
-            params![now_ms(), event.ext, kind, detail.to_string()],
+            params![now_ms(), ext, kind, detail.to_string()],
         )?;
         Ok(())
     }
@@ -672,6 +680,28 @@ impl AuditSink for PolicyStore {
             log::error!(target: "pidroid::policy", "audit record lost ({:?}): {e}", event.kind.split().0);
         }
     }
+}
+
+/// [`PolicyStore::add_notice_once_per_day`] on `c`, which may be a transaction; the caller
+/// tells [`PolicyStore::notices_changed`] once a new notice is committed.
+pub(crate) fn insert_notice_once_per_day(
+    c: &Connection,
+    kind: NoticeKind,
+    key: &str,
+    local_day: &str,
+    detail: &Value,
+) -> Result<Option<i64>, PolicyError> {
+    let added = c.execute(
+        "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            now_ms(),
+            kind.as_str(),
+            dedupe_key(kind, key, local_day),
+            detail.to_string()
+        ],
+    )?;
+    Ok((added == 1).then(|| c.last_insert_rowid()))
 }
 
 /// A notice's dedupe key: JSON-encoded, so no choice of `key` can collide with another kind or

@@ -56,6 +56,10 @@ test = false
 doc = false
 
 [dependencies]
+# The messages of the trusted side, and the trusted side itself (`trusted` calls it through them). Neither depends on
+# this crate.
+pidroid-trusted-iface = { path = "../trusted-iface" }
+pidroid-trusted = { path = "../trusted" }
 # The JS runtime, its shims, the boundary encoding and the agent bundle (Phase 4 Task 3), re-exported
 # as `runtime`, `shims`, `boundary` and in `agent`. It never depends on this crate.
 pidroid-runtime = { path = "../runtime", default-features = false }

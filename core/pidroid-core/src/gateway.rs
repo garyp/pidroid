@@ -9,6 +9,8 @@
 //! finishes even if it crosses the cap. Crossing 80% of a cap adds one `BudgetWarning` notice
 //! per metric per local day; a refusal adds one `BudgetCap` notice and one `Budget{level:"cap"}`
 //! audit row per local day (ruling S5), so Durable's retries of a refused request add neither.
+//! Counting and comparing happen here. What a crossed mark adds, and the stored limits, are the
+//! trusted side's (`crate::trusted`).
 //!
 //! The cap covers AI providers only (preflight F2; `docs/release/known-limits.md`, "Spending"):
 //! an MCP endpoint's traffic (an ordinary `tools/call` included) and a `net:`-granted origin that
@@ -21,12 +23,14 @@
 
 use std::sync::{Arc, Mutex};
 
+use pidroid_trusted::TrustedSide;
+use pidroid_trusted_iface::{Event, Limits, Metric, Unavailable, What};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::broker::{local_day, Clock};
-use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
+use crate::policy::{PolicyError, PolicyStore};
+use crate::trusted::Seam;
 
 /// The `settings` key holding the limits.
 pub(crate) const LIMITS_KEY: &str = "budget.limits";
@@ -105,37 +109,36 @@ pub struct BudgetError(pub String);
 fn cap_error(m: Metric) -> BudgetError {
     BudgetError(format!(
         "the daily model {} cap is reached; it resets at local midnight",
-        m.name()
+        name(m)
     ))
 }
 
 pub struct ModelBudget {
     policy: Arc<PolicyStore>,
+    seam: Seam,
     clock: Arc<dyn Clock>,
     limits: Mutex<BudgetLimits>,
 }
 
-/// Which counter.
-#[derive(Clone, Copy)]
-enum Metric {
-    Requests,
-    Bytes,
+fn name(m: Metric) -> &'static str {
+    match m {
+        Metric::Requests => "requests",
+        Metric::Bytes => "bytes",
+    }
 }
 
-impl Metric {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Requests => "requests",
-            Self::Bytes => "bytes",
-        }
+fn cap(m: Metric, l: &BudgetLimits) -> Option<u64> {
+    match m {
+        Metric::Requests => l.daily_requests,
+        Metric::Bytes => l.daily_bytes,
     }
+}
 
-    fn cap(self, l: &BudgetLimits) -> Option<u64> {
-        match self {
-            Self::Requests => l.daily_requests,
-            Self::Bytes => l.daily_bytes,
-        }
-    }
+/// The metric that is at or over its cap, and the cap.
+fn reached(limits: &BudgetLimits, requests: u64, bytes: u64) -> Option<(Metric, u64)> {
+    [(Metric::Requests, requests), (Metric::Bytes, bytes)]
+        .into_iter()
+        .find_map(|(m, n)| cap(m, limits).filter(|cap| n >= *cap).map(|cap| (m, cap)))
 }
 
 impl ModelBudget {
@@ -147,6 +150,7 @@ impl ModelBudget {
             None
         });
         Arc::new(Self {
+            seam: Seam::new(policy.clone(), Arc::new(TrustedSide)),
             policy,
             clock,
             limits: Mutex::new(limits.unwrap_or_default()),
@@ -160,10 +164,8 @@ impl ModelBudget {
         let day = local_day(&*self.clock);
         let res = self.policy.with_tx(|tx| {
             let (requests, bytes) = read_row(tx, &day)?;
-            for (m, n) in [(Metric::Requests, requests), (Metric::Bytes, bytes)] {
-                if m.cap(&limits).is_some_and(|cap| n >= cap) {
-                    return Ok(Err(m));
-                }
+            if let Some(over) = reached(&limits, requests, bytes) {
+                return Ok(Err(over));
             }
             add(tx, &day, 1, bytes_out)?;
             Ok(Ok((requests, bytes)))
@@ -175,8 +177,8 @@ impl ModelBudget {
                 self.warn(&day, &limits, Metric::Bytes, bytes, after);
                 Ok(())
             }
-            Ok(Err(m)) => {
-                self.cap_reached(&day, m);
+            Ok(Err((m, cap))) => {
+                self.cap_reached(&day, m, cap);
                 Err(cap_error(m))
             }
             // Fail closed: a request that cannot be counted is not sent.
@@ -192,15 +194,12 @@ impl ModelBudget {
         let day = local_day(&*self.clock);
         let res = self.policy.with_tx(|tx| {
             let (requests, bytes) = read_row(tx, &day)?;
-            Ok([(Metric::Requests, requests), (Metric::Bytes, bytes)]
-                .into_iter()
-                .find(|(m, n)| m.cap(&limits).is_some_and(|cap| *n >= cap))
-                .map(|(m, _)| m))
+            Ok(reached(&limits, requests, bytes))
         });
         match res {
             Ok(None) => Ok(()),
-            Ok(Some(m)) => {
-                self.cap_reached(&day, m);
+            Ok(Some((m, cap))) => {
+                self.cap_reached(&day, m, cap);
                 Err(cap_error(m))
             }
             Err(e) => Err(BudgetError(format!("budget storage: {e}"))),
@@ -251,16 +250,15 @@ impl ModelBudget {
 
     /// Stores new limits; they apply from the next request. For the trusted UI only.
     pub fn set_limits(&self, l: BudgetLimits) -> Result<(), PolicyError> {
-        let value = serde_json::to_string(&l).expect("limits serialize");
-        self.policy.with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO settings(key, value_json) VALUES (?1, ?2) \
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-                params![LIMITS_KEY, value],
-            )?;
-            Ok(())
-        })?;
-        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = l;
+        let limits = Limits {
+            daily_requests: l.daily_requests,
+            daily_bytes: l.daily_bytes,
+        };
+        self.seam
+            .ask(&|| Ok(self.event(What::SetLimits { limits })))
+            .map_err(|e| PolicyError::Sqlite(e.0))?;
+        let stored = read_limits(&self.policy)?;
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = stored.unwrap_or_default();
         Ok(())
     }
 
@@ -268,45 +266,50 @@ impl ModelBudget {
         *self.limits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// One warning notice per metric per day when a count crosses 80% of its cap.
+    /// Tells the trusted side when a count crosses 80% of its cap.
     fn warn(&self, day: &str, limits: &BudgetLimits, m: Metric, before: u64, after: u64) {
-        let Some(cap) = m.cap(limits) else { return };
+        let Some(cap) = cap(m, limits) else { return };
         let mark = u128::from(cap) * 4;
         if u128::from(before) * 5 >= mark || u128::from(after) * 5 < mark {
             return;
         }
-        let detail = json!({ "metric": m.name(), "cap": cap, "day": day });
-        match self
-            .policy
-            .add_notice_once_per_day(NoticeKind::BudgetWarning, m.name(), day, detail)
-        {
-            Ok(Some(_)) => self.audit(m, "80%"),
-            Ok(None) => {}
-            Err(e) => log::error!(target: "pidroid::gateway", "budget warning lost: {e}"),
+        if let Err(e) = self.spending_reached(day, m, 80, cap) {
+            log::error!(target: "pidroid::gateway", "budget warning lost: {e}");
         }
     }
 
-    /// One cap notice and one cap audit row per day (ruling S5).
-    fn cap_reached(&self, day: &str, m: Metric) {
-        let detail = json!({ "metric": m.name(), "day": day });
-        match self
-            .policy
-            .add_notice_once_per_day(NoticeKind::BudgetCap, "cap", day, detail)
-        {
-            Ok(Some(_)) => self.audit(m, "cap"),
-            Ok(None) => {}
-            Err(e) => log::error!(target: "pidroid::gateway", "budget cap notice lost: {e}"),
+    /// Tells the trusted side that a request was refused at `m`'s cap.
+    fn cap_reached(&self, day: &str, m: Metric, cap: u64) {
+        if let Err(e) = self.spending_reached(day, m, 100, cap) {
+            log::error!(target: "pidroid::gateway", "budget cap notice lost: {e}");
         }
     }
 
-    fn audit(&self, m: Metric, level: &str) {
-        self.policy.record(AuditEvent {
-            ext: None,
-            kind: AuditKind::Budget {
-                metric: m.name().into(),
-                level: level.into(),
-            },
-        });
+    fn spending_reached(
+        &self,
+        day: &str,
+        metric: Metric,
+        percent: u8,
+        cap: u64,
+    ) -> Result<(), Unavailable> {
+        let what = What::SpendingReached {
+            metric,
+            percent,
+            cap,
+            day: day.into(),
+        };
+        self.seam.ask(&|| Ok(self.event(what.clone())))?;
+        Ok(())
+    }
+
+    fn event(&self, what: What) -> Event {
+        let now_ms = self.clock.now_ms();
+        Event {
+            now_ms,
+            local_day: local_day(&*self.clock),
+            utc_offset_secs: self.clock.local_offset_secs(now_ms),
+            what,
+        }
     }
 }
 

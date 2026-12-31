@@ -1,0 +1,270 @@
+[
+  {
+    "name": "limits set",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SetLimits": {
+          "limits": {
+            "daily_requests": 5,
+            "daily_bytes": 1000
+          }
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [
+        {
+          "sql": "INSERT INTO settings(key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+          "params": [
+            "budget.limits",
+            "{\"daily_requests\":5,\"daily_bytes\":1000}"
+          ]
+        }
+      ],
+      "audit": [],
+      "notices": []
+    }
+  },
+  {
+    "name": "80% of bytes",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SpendingReached": {
+          "metric": "bytes",
+          "percent": 80,
+          "cap": 1000,
+          "day": "2026-11-25"
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [],
+      "audit": [],
+      "notices": [
+        {
+          "AddOnceADay": {
+            "kind": "BudgetWarning",
+            "key": "bytes",
+            "day": "2026-11-25",
+            "detail": {
+              "metric": "bytes",
+              "cap": 1000,
+              "day": "2026-11-25"
+            },
+            "audit": {
+              "ext": null,
+              "kind": "Budget",
+              "detail": {
+                "metric": "bytes",
+                "level": "80%"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "80% of requests",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SpendingReached": {
+          "metric": "requests",
+          "percent": 80,
+          "cap": 5,
+          "day": "2026-11-25"
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [],
+      "audit": [],
+      "notices": [
+        {
+          "AddOnceADay": {
+            "kind": "BudgetWarning",
+            "key": "requests",
+            "day": "2026-11-25",
+            "detail": {
+              "metric": "requests",
+              "cap": 5,
+              "day": "2026-11-25"
+            },
+            "audit": {
+              "ext": null,
+              "kind": "Budget",
+              "detail": {
+                "metric": "requests",
+                "level": "80%"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "the request limit",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SpendingReached": {
+          "metric": "requests",
+          "percent": 100,
+          "cap": 5,
+          "day": "2026-11-25"
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [],
+      "audit": [],
+      "notices": [
+        {
+          "AddOnceADay": {
+            "kind": "BudgetCap",
+            "key": "cap",
+            "day": "2026-11-25",
+            "detail": {
+              "metric": "requests",
+              "day": "2026-11-25"
+            },
+            "audit": {
+              "ext": null,
+              "kind": "Budget",
+              "detail": {
+                "metric": "requests",
+                "level": "cap"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "limits raised",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SetLimits": {
+          "limits": {
+            "daily_requests": 10,
+            "daily_bytes": null
+          }
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [
+        {
+          "sql": "INSERT INTO settings(key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+          "params": [
+            "budget.limits",
+            "{\"daily_requests\":10,\"daily_bytes\":null}"
+          ]
+        }
+      ],
+      "audit": [],
+      "notices": []
+    }
+  },
+  {
+    "name": "80% of requests again the same day",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SpendingReached": {
+          "metric": "requests",
+          "percent": 80,
+          "cap": 10,
+          "day": "2026-11-25"
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [],
+      "audit": [],
+      "notices": [
+        {
+          "AddOnceADay": {
+            "kind": "BudgetWarning",
+            "key": "requests",
+            "day": "2026-11-25",
+            "detail": {
+              "metric": "requests",
+              "cap": 10,
+              "day": "2026-11-25"
+            },
+            "audit": {
+              "ext": null,
+              "kind": "Budget",
+              "detail": {
+                "metric": "requests",
+                "level": "80%"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "limits removed",
+    "event": {
+      "now_ms": 1795608000000,
+      "local_day": "2026-11-25",
+      "utc_offset_secs": 0,
+      "what": {
+        "SetLimits": {
+          "limits": {
+            "daily_requests": null,
+            "daily_bytes": null
+          }
+        }
+      }
+    },
+    "services": [],
+    "reply": {
+      "verdict": "Done",
+      "writes": [
+        {
+          "sql": "INSERT INTO settings(key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+          "params": [
+            "budget.limits",
+            "{\"daily_requests\":null,\"daily_bytes\":null}"
+          ]
+        }
+      ],
+      "audit": [],
+      "notices": []
+    }
+  }
+]

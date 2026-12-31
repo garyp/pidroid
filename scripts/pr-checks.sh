@@ -91,7 +91,8 @@ SCALE_TESTS="clones_100_000_files clones_three_million_objects status_of_100_000
 # reaches a tool any other way is not found. A new runtime-js source file, a build-config.json change or
 # an added `defineExtension` can register an extension, so each picks the reserved-name test. A changed
 # pidroid-core source file picks the modules named after it (card.rs picks source_card), so a test
-# named for something else is not found. The job leaves out SCALE_TESTS.
+# named for something else is not found. A change to the trusted side or its interface (core/trusted*) picks the
+# modules that cross the seam. The job leaves out SCALE_TESTS.
 affected_tests() {
   local f dir src stem names tests="$ROOT/core/pidroid-core/tests" registry="" out=()
   if git -C "$ROOT" diff -U0 "$(git -C "$ROOT" merge-base origin/main HEAD)" -- 'runtime-js/src/*.ts' ':!*.test.ts' |
@@ -133,6 +134,7 @@ affected_tests() {
       if [ -e "$f" ]; then out+=("$(basename "$f" .rs)"); fi
     done
   done <<<"$1"
+  if grep -q '^core/trusted' <<<"$1"; then out+=(exchanges approvals broker gateway ui_inbox); fi
   if [ -n "$registry" ]; then out+=("tool_views::registry_names_are_reserved_against_the_booted_registry"); fi
   if [ ${#out[@]} -gt 0 ]; then printf '%s\n' "${out[@]}" | sort -u; fi
 }

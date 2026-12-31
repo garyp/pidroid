@@ -52,6 +52,7 @@ for build types (debug, dev, release) and [ui/android/TESTING.md](../ui/android/
 | `core/runtime` | The QuickJS runtime with PiDroid's Web API shims and the embedded agent bundle; runs in-process or in the `:runtime` service |
 | `core/codemode` | Code-mode script VMs (pi-codemode's prelude on native QuickJS) |
 | `core/convert`, `core/convert-wire` | The untrusted-content converter and its wire format |
+| `core/trusted-iface`, `core/trusted` | The messages between the core and the trusted side, and the trusted side itself, which decides; neither depends on `core/pidroid-core` |
 | `core/bundle` | The Rolldown build of `runtime-js`, used on the phone and on the host |
 | `core/pidroid-cli` | A Linux CLI over the core |
 | `core/test-support` | Test servers: mock model provider, MCP, OAuth, scripted HTTP |

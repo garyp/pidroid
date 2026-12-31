@@ -5007,6 +5007,8 @@ dependencies = [
  "pidroid-convert-wire",
  "pidroid-core",
  "pidroid-runtime",
+ "pidroid-trusted",
+ "pidroid-trusted-iface",
  "proptest",
  "psl",
  "regex",
@@ -5062,6 +5064,23 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "pidroid-trusted"
+version = "0.0.0"
+dependencies = [
+ "pidroid-trusted-iface",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pidroid-trusted-iface"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

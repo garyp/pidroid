@@ -1,6 +1,6 @@
 ---
 id: pid-rgmu
-status: in_progress
+status: closed
 deps: [pid-v8co]
 links: []
 created: 2026-12-31T16:50:55Z
@@ -17,3 +17,9 @@ Task 1 of docs/superpowers/plans/2026-12-31-trusted-side-split.md. Adds the crat
 
 The spending notices, audit rows and limits behave as before; the committed spending exchanges replay; a trusted statement can only read rows, or in a reply change rows (no transaction control, schema change, PRAGMA, ATTACH or VACUUM), in every build, on the store the agent opens (PolicyStore::in_data_dir); a crate test keeps pidroid-core out of both crates' dependencies.
 
+
+## Notes
+
+**2026-12-31T17:35:27Z**
+
+Built: core/trusted-iface, core/trusted, pidroid-core/src/trusted (seam, recording), policy/statements.rs (authorizer), spending on it. The revision and facts counters are pid-6lfw's (plan Task 2).

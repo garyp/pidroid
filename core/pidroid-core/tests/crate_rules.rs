@@ -2,7 +2,7 @@
 //!
 //! `pidroid-runtime` (the JS runtime, its shims, the boundary encoding and the agent bundle) runs
 //! in an isolated process of its own, so it must never link `pidroid-core`, as `pidroid-codemode`
-//! must not (`core/codemode/Cargo.toml`).
+//! must not (`core/codemode/Cargo.toml`). The trusted side and its interface are kept apart from it too.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -10,10 +10,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Rust keeps `pidroid-core` out of `pidroid-runtime`'s resolved dependency graph, directly or
-/// through any other crate, on every target.
-#[test]
-fn runtime_crate_never_depends_on_core() {
+/// Fails unless `pidroid-core` is out of `package`'s resolved dependency graph, directly or through any other crate,
+/// on every target.
+fn assert_never_depends_on_core(package: &str) {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml");
     let out = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--manifest-path"])
@@ -54,16 +53,16 @@ fn runtime_crate_never_depends_on_core() {
         .collect();
     let root = name_of
         .iter()
-        .find(|(_, name)| **name == "pidroid-runtime")
+        .find(|(_, name)| **name == package)
         .map(|(id, _)| *id)
-        .expect("the workspace has pidroid-runtime");
+        .unwrap_or_else(|| panic!("the workspace has {package}"));
     let mut seen = HashSet::from([root]);
     let mut todo = vec![root];
     while let Some(id) = todo.pop() {
         for dep in &deps[id] {
             assert_ne!(
                 name_of[dep], "pidroid-core",
-                "pidroid-runtime depends on pidroid-core (through {})",
+                "{package} depends on pidroid-core (through {})",
                 name_of[id]
             );
             if seen.insert(dep) {
@@ -71,7 +70,19 @@ fn runtime_crate_never_depends_on_core() {
             }
         }
     }
-    assert!(seen.len() > 1, "pidroid-runtime resolved no dependencies");
+    assert!(seen.len() > 1, "{package} resolved no dependencies");
+}
+
+#[test]
+fn runtime_crate_never_depends_on_core() {
+    assert_never_depends_on_core("pidroid-runtime");
+}
+
+/// The trusted side knows the kernel only by the interface's messages.
+#[test]
+fn trusted_crates_never_depend_on_core() {
+    assert_never_depends_on_core("pidroid-trusted-iface");
+    assert_never_depends_on_core("pidroid-trusted");
 }
 
 /// The runtime reports the Pi Durable version `runtime-js/package.json` pins, read at build time

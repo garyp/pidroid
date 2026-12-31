@@ -97,6 +97,7 @@ pub enum AuditKind {
         /// How many items a picker answer allowed; `None` on any other card.
         picked: Option<usize>,
     },
+    /// A mark of the model budget; the trusted side words the row (`crate::trusted`).
     Budget {
         metric: String,
         /// `"80%"` or `"cap"`.
