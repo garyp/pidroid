@@ -2,7 +2,7 @@
 //! parses with html5ever's tree builder) with PiDroid's look, and nothing else.
 //!
 //! **Where it runs.** Never inside the security boundary: html5ever and html2text have no
-//! depth, size or time limits (html2text 0.17.4 `lib.rs`: `parse_html`, `dom_to_render_tree`,
+//! depth, size or time limits (html2text 0.17.5 `lib.rs`: `parse_html`, `dom_to_render_tree`,
 //! `render_to_string` take the whole document), and hostile markup makes them quadratic in time
 //! (attributes of one tag, open-element depth) or memory (deep prefixed blocks). So pidroid-core
 //! runs this code in a process it can kill (see the crate docs).

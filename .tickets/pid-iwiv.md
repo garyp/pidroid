@@ -22,3 +22,7 @@ Left out of the 2026-12-22 upgrade. Ready to try: Kotlin 2.5.0 (check Flutter an
 **2026-12-29T05:40:21Z**
 
 isomorphic-git 1.47.0 is out (2.5.0 ships 1.46.0). Check its release notes and PiDroid's patches and pako alias (runtime-js/build-config.json, docs/agent-memory/dependency-patches.md) before updating.
+
+**2026-12-31T00:52:27Z**
+
+2.6.0 dependency step (2026-12-31): isomorphic-git 1.47.3 is now latest, not taken (patched package, late in the release, and not on the release's bump list). Release notes: 1.47.0 adds protocolVersion to clone, fetch and pull (protocol v2 may help pid-tbu4); 1.47.1 prunes only refs the remote no longer has; 1.47.2 fixes checkout overwriting ignored files and changed symlinks; 1.47.3 fixes the stash list return type. Worth checking the 1.47.1 and 1.47.2 fixes against PiDroid's pull and checkout when updating.

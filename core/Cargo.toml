@@ -49,7 +49,7 @@ h2 = "=0.4.21"
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
 http-body-util = "=0.1.5"
 globset = "=0.4.22"
-html2text = "=0.17.4"
+html2text = "=0.17.5"
 # Waits for the converter child with a deadline (pidroid-core convert.rs).
 wait-timeout = "=0.2.1"
 ignore = "=0.4.35"

@@ -16,3 +16,9 @@ isomorphic-git reads the answer to GET info/refs whole into maps (GitRemoteHTTP.
 
 A server that sends refs without end is refused with a plain message and the runtime goes on.
 
+
+## Notes
+
+**2026-12-31T00:52:27Z**
+
+isomorphic-git 1.47.0 adds a protocolVersion parameter to clone, fetch and pull: check whether protocol v2 with a ref prefix bounds the ref list (update: pid-iwiv).
