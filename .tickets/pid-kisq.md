@@ -10,7 +10,7 @@ tags: [tooling, tests]
 ---
 # Run the no-hooks lib tests before a merge that changes the core
 
-2.6.0 retrospective (pid-fjb4). Two tests from PRs 466 and 493 failed only in the release's no-hooks pass (fixed in PR 500, pid-30cq). Measure the added build time first. Related: pid-gci3 (a runtime-js change that breaks a Rust test; it left main failing 18:57-20:38 on 12-30).
+2.6.0 retrospective (pid-fjb4). Two tests from PRs 466 and 493 failed only in the release's no-hooks pass (fix in PR 500, open at the time of writing, pid-30cq). Measure the added build time first. Related: pid-gci3 (a runtime-js change that breaks a Rust test; it left main failing 18:57-20:38 on 12-30).
 
 ## Acceptance Criteria
 
