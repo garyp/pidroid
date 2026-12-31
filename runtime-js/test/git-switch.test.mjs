@@ -89,6 +89,24 @@ test("every_case_of_analyze_matches", async () => {
           const mine = twin(dir);
           const other = twin(dir);
           const before = state(mine);
+          // Where isomorphic-git would lose a staged change, real git says what is to happen.
+          if (!force && index !== "none" && index !== to) {
+            let refused = false;
+            try {
+              git(other, ["checkout", "-q", to]);
+            } catch {
+              refused = true;
+            }
+            const r = await run("checkout", mine, { ref: to });
+            assert.equal(r.isError, refused, `${what}: ${r.text}`);
+            if (refused) {
+              conflicts++;
+              assert.match(r.text, /: file\. If PiDroid/);
+              assert.deepEqual(state(mine), before, what);
+            } else assert.deepEqual(state(mine), state(other), what);
+            assert.deepEqual(leftovers(mine), []);
+            continue;
+          }
           const e = await theirs("checkout", other, { ref: to, force });
           const r = await run("checkout", mine, { ref: to, force });
           // isomorphic-git takes a folder for the file whose place it has, and does not replace it even with `force`.
@@ -652,4 +670,73 @@ test("a_stopped_pull_says_what_it_did", async () => {
     assert.equal(text(at, "rev-parse", "main").trim(), oid);
     assert.equal(text(at, "status", "--porcelain"), "");
   }
+});
+
+/** `main` checked out with `a` and `same`, and `next` with other content of `a`. */
+function twoBranches() {
+  const dir = repo({ a: "one", same: "same" });
+  branch(dir, "next", { a: "two", same: "same" });
+  return dir;
+}
+
+/** Changes that are staged and not committed, to files the two branches differ in or not, with the file to be named. */
+const STAGED = {
+  a_change: ["a", dir => write(dir, { a: "mine" })],
+  a_change_undone_in_the_work_tree: ["a", dir => {
+    write(dir, { a: "mine" });
+    git(dir, ["add", "a"]);
+    write(dir, { a: "one" });
+  }],
+  a_removal: ["a", dir => git(dir, ["rm", "-q", "a"])],
+};
+
+for (const [name, [file, change]] of Object.entries(STAGED)) {
+  test(`checkout_keeps_a_staged_${name}_and_force_replaces_it`, async () => {
+    const dir = twoBranches();
+    change(dir);
+    if (name === "a_change") git(dir, ["add", "a"]);
+    const before = state(dir);
+    for (const args of [{ ref: "next" }, { ref: "next", dryRun: true }]) {
+      const r = await run("checkout", dir, args);
+      assert.equal(r.isError, true, r.text);
+      assert.match(r.text, new RegExp(`: ${file}\\. If`));
+      assert.deepEqual(state(dir), before);
+    }
+    await good("checkout", dir, { ref: "next", force: true });
+    assert.equal(files(dir).a, "two");
+    assert.equal(text(dir, "status", "--porcelain"), "");
+  });
+}
+
+test("checkout_keeps_what_is_staged_where_the_branches_do_not_differ", async () => {
+  const dir = twoBranches();
+  write(dir, { same: "mine", "new": "staged and never committed" });
+  git(dir, ["add", "same", "new"]);
+  const kept = () => {
+    assert.equal(files(dir).same, "mine");
+    assert.equal(files(dir).new, "staged and never committed");
+    assert.equal(text(dir, "status", "--porcelain"), "A  new\nM  same\n");
+  };
+  for (const args of [{}, { ref: "main" }, { ref: "next" }, { ref: "main" }]) {
+    await good("checkout", dir, args);
+    kept();
+  }
+  assert.equal(files(dir).a, "one");
+});
+
+test("checkout_refuses_to_leave_a_conflict_that_is_not_resolved", async () => {
+  const dir = twoBranches();
+  git(dir, ["checkout", "-q", "-b", "topic"]);
+  write(dir, { a: "topic" });
+  commitAll(dir);
+  git(dir, ["checkout", "-q", "main"]);
+  write(dir, { a: "main" });
+  commitAll(dir);
+  git(dir, ["branch", "like-main"]);
+  assert.throws(() => git(dir, [...who, "merge", "-q", "topic"]));
+  const before = state(dir);
+  const r = await run("checkout", dir, { ref: "like-main" });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /: a\. If/);
+  assert.deepEqual(state(dir), before);
 });

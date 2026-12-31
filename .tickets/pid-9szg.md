@@ -23,3 +23,7 @@ Both work on 100,000 files, or the ticket records why nobody meets them; text fi
 **2026-12-29T23:41:24Z**
 
 2026-12-29, from pid-pqqz: with core.autocrlf, add is isomorphic-git's too. With 9,999 files in the index and a CPU slice of 500 ms, an add of one file stopped the runtime (CpuBudgetExceeded, desktop); checkout, pull and statusMatrix passed. abortMerge on 3,000 files in one folder took 62 s in a debug build.
+
+**2026-12-31T01:23:05Z**
+
+2026-12-31, from pid-h54s: with core.autocrlf, checkout is isomorphic-git's, which still replaces or deletes staged changes without asking.

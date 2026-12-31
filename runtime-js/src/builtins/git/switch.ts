@@ -224,8 +224,9 @@ class Pass {
   }
 }
 
-/** Whether the last commit has the same file as `to`, and is asked about. */
-const asInLastCommit = ({ head, force }: SwitchOptions, { trees: [to, last] }: At): boolean => head !== undefined && !force && same(to, last);
+/** Whether the last commit has the same file as `to`, is asked about, and the file is not in conflict. */
+const asInLastCommit = ({ head, force }: SwitchOptions, { index, trees: [to, last] }: At): boolean =>
+  head !== undefined && !force && (index?.stage ?? 0) === 0 && same(to, last);
 
 const roots = (to: string | undefined, { head }: SwitchOptions): (string | undefined)[] => (head === undefined ? [to] : [to, head]);
 

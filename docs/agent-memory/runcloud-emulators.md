@@ -1,7 +1,7 @@
 ---
 name: run.cloud emulator cleanup
-description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant, airplane mode and the cooldown notice that hides notification actions
-last-checked: 2026-12-30
+description: Where the runcloud CLI lives, confirming no emulator is left running, the debug package name, the launch on install and ui-go, pasting text into the composer, a stuck state save, the "isn't responding" freeze, launching the dev variant, airplane mode, the cooldown notice that hides notification actions, and reinstalling an asset
+last-checked: 2026-12-31
 ---
 
 The runcloud CLI is installed in `~/.cache/pidroid-runcloud` (setup in `AGENTS.md` › "run.cloud"). Emulators are
@@ -41,6 +41,8 @@ so (2026-12-28).
 To update an app in place (an upgrade check), keep the session and call the run.cloud MCP `install_app` with the new
 APK's asset id, both APKs signed with one throwaway key, then terminate and launch (2026-12-28). It is quicker than
 saving and restoring a state, and `android delete --save-state --wait` can end without giving a state id.
+`install_app` of an asset that was already installed once in the session reports success and installs nothing: upload
+the APK again as a new asset (2026-12-31).
 
 To test what happens after a day or more (a schedule's hold window), move the clock in Android's Settings (search "date
 time", turn off Automatic date and time, pick a later date): the RTC alarm fires at once (2026-12-28). The debug mock

@@ -646,7 +646,7 @@ const tool = defineTool({
           // isomorphic-git looks `args.op` up as a property name, which `["pop"]` is too.
           if (op === "stash" && options.op !== undefined && typeof options.op !== "string") throw new Refused("args.op must be a string.");
           if (op === "stash" && (options.op === "pop" || options.op === "apply")) {
-            const why = await stashRefusal(fs, dir, gitdir, options.refIdx);
+            const why = await stashRefusal(repo, fs, options.op, options.refIdx);
             if (why !== undefined) throw new Refused(why);
           }
           return (git as any)[op]({ ...base, ...options, fs: files });
@@ -772,7 +772,12 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     if (tree === undefined) return move();
     const filepaths = options.filepaths && pathsInTree(dir, options.filepaths);
     const restores = options.ref === undefined && filepaths?.length > 0;
-    const left = await switchFiles(repo, fs, tree, { force: options.force === true, filepaths, kind: restores ? "restore" : "switch" }, report, options.dryRun === true);
+    // With the last commit's tree, what is staged is kept. Without an index nothing is, and every file is to be written,
+    // also those the last commit has.
+    const staged = !restores && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
+    const head = staged ? (await headTree(fs, dir)) ?? EMPTY_TREE : undefined;
+    const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head };
+    const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
     if (options.dryRun !== true) await move();
     return left;
   }],

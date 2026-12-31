@@ -5,8 +5,8 @@ deps: []
 links: [pid-ncm5]
 created: 2026-12-30T19:14:54Z
 type: bug
-priority: 2
-tags: [runtime-js]
+priority: 3
+tags: [runtime-js, release-2-7]
 ---
 # git stash push loses changes to ignored tracked files and file modes
 

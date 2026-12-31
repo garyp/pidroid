@@ -260,3 +260,96 @@ test("a_pop_that_fails_partway_keeps_the_stash", async () => {
   assert.equal(r.isError, true, r.text);
   assert.equal(stashes(dir), 1);
 });
+
+/** What the tool stashes, what is then changed and not committed, and the file that a pop would overwrite. */
+const IN_THE_WAY = {
+  an_unstaged_change: [dir => write(dir, "a.txt", "stashed\n"), dir => write(dir, "a.txt", "mine\n"), "a.txt"],
+  a_staged_change: [
+    dir => write(dir, "a.txt", "stashed\n"),
+    dir => {
+      write(dir, "a.txt", "mine\n");
+      git(dir, "add", "a.txt");
+    },
+    "a.txt",
+  ],
+  a_staged_change_undone_in_the_work_tree: [
+    dir => {
+      write(dir, "a.txt", "stashed\n");
+      git(dir, "add", "a.txt");
+    },
+    dir => {
+      write(dir, "a.txt", "mine\n");
+      git(dir, "add", "a.txt");
+      write(dir, "a.txt", "a\n");
+    },
+    "a.txt",
+  ],
+  a_deleted_file: [dir => write(dir, "a.txt", "stashed\n"), dir => fs.rmSync(path.join(dir, "a.txt")), "a.txt"],
+  a_change_to_a_file_the_stash_removes: [dir => git(dir, "rm", "-q", "b.txt"), dir => write(dir, "b.txt", "mine\n"), "b.txt"],
+  an_untracked_file: [
+    dir => {
+      write(dir, "new.txt", "stashed\n");
+      git(dir, "add", "new.txt");
+    },
+    dir => write(dir, "new.txt", "mine\n"),
+    "new.txt",
+  ],
+  an_untracked_file_where_a_folder_goes: [
+    dir => {
+      fs.mkdirSync(path.join(dir, "d"));
+      write(dir, "d/new.txt", "stashed\n");
+      git(dir, "add", "d");
+    },
+    dir => {
+      fs.rmSync(path.join(dir, "d"), { recursive: true, force: true });
+      write(dir, "d", "mine\n");
+    },
+    "d",
+  ],
+};
+
+for (const [name, [stashed, mine, file]] of Object.entries(IN_THE_WAY)) {
+  test(`a_pop_over_${name}_is_refused_and_changes_nothing`, async () => {
+    const dir = repo();
+    write(dir, "other.txt", "stashed too\n");
+    git(dir, "add", "other.txt");
+    stashed(dir);
+    assert.equal((await run(dir, { op: "push" })).isError, false);
+    mine(dir);
+    const before = state(dir);
+    const oid = git(dir, "rev-parse", "refs/stash").trim();
+    for (const op of ["pop", "apply"]) {
+      const r = await run(dir, { op });
+      assert.equal(r.isError, true, `${op}: ${r.text}`);
+      assert.ok(r.text.includes(`uncommitted changes to these files: ${file}. Nothing was changed and the stash is kept.`), r.text);
+      assert.ok(r.text.includes(oid), r.text);
+      assert.deepEqual(state(dir), before);
+      assert.equal(stashes(dir), 1);
+    }
+  });
+}
+
+test("a_pop_beside_other_uncommitted_changes_keeps_them", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "stashed\n");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  write(dir, "b.txt", "mine\n");
+  write(dir, "new.txt", "mine too\n");
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(["a.txt", "b.txt", "new.txt"].map(f => read(dir, f)), ["stashed\n", "mine\n", "mine too\n"]);
+});
+
+test("a_pop_after_an_apply_has_nothing_to_overwrite", async () => {
+  const dir = repo();
+  write(dir, "a.txt", "staged\n");
+  write(dir, "new.txt", "new\n");
+  git(dir, "add", "-A");
+  write(dir, "a.txt", "then changed\n");
+  git(dir, "rm", "-q", "b.txt");
+  for (const op of ["push", "apply", "apply", "pop"]) {
+    const r = await run(dir, { op });
+    assert.equal(r.isError, false, `${op}: ${r.text}`);
+  }
+  assert.deepEqual(["a.txt", "b.txt", "new.txt"].map(f => read(dir, f)), ["then changed\n", undefined, "new\n"]);
+});
