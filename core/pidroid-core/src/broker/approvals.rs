@@ -2235,7 +2235,10 @@ mod tests {
         assert!(b.pending().unwrap().is_empty());
         // Its stored form is read back, for the card's answer.
         let stored = Request::package_look_up().to_json();
-        assert_eq!(Request::from_json(&stored).unwrap(), Request::package_look_up());
+        assert_eq!(
+            Request::from_json(&stored).unwrap(),
+            Request::package_look_up()
+        );
     }
 
     /// The lease of a gated call of `tool` in `conversation`.

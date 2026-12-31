@@ -222,7 +222,9 @@ pub(crate) async fn look_up(
             })?;
         deps.broker
             .audit_look_up(&permitted, asked.call.as_deref())
-            .map_err(|e| format!("The packages could not be looked up right now ({e}); propose again."))?;
+            .map_err(|e| {
+                format!("The packages could not be looked up right now ({e}); propose again.")
+            })?;
 
         let stored: BTreeSet<String> = store
             .list()

@@ -472,8 +472,7 @@ pub fn grant_sentence(g: &Grant) -> String {
         // What the package look-up's card mints ([`is_package_look_up`]): it covers no page, and lets the look-up
         // run without asking (`ext::lookup`). Its pin names whose it is.
         Root::Net
-            if exact
-                && g.args_pin.as_deref() == Some(Request::package_look_up().args_text()) =>
+            if exact && g.args_pin.as_deref() == Some(Request::package_look_up().args_text()) =>
         {
             "Look up packages on npm".into()
         }
