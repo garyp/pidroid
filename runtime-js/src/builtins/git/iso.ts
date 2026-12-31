@@ -7,7 +7,7 @@ import type { NodeFsPromises } from "pidroid:files";
 import { PackError } from "./entries.ts";
 import { must, TooLarge } from "./files.ts";
 import type { GitHttpRequest, GitHttpResponse } from "./http.ts";
-import { largeJob, WAITING } from "./pace.ts";
+import { largeJob, Pace, WAITING } from "./pace.ts";
 import type { Progress } from "./receive.ts";
 
 /** The most files an index lists, or a commit has, for a command that loads all of them. */
@@ -41,7 +41,11 @@ const decoder = new TextDecoder();
 class PacketReader {
   private buf: Uint8Array = new Uint8Array(0);
   private at = 0;
-  constructor(private readonly body: AsyncIterator<Uint8Array>) {}
+  private lines = 0;
+  constructor(
+    private readonly body: AsyncIterator<Uint8Array>,
+    private readonly pace: Pace,
+  ) {}
 
   private async more(): Promise<boolean> {
     const { done, value } = await this.body.next();
@@ -59,6 +63,8 @@ class PacketReader {
 
   /** The length of the next line's data; `null` for a flush, `undefined` at the end. */
   async length(): Promise<number | null | undefined> {
+    // One piece of an answer can hold tens of thousands of short lines.
+    if ((++this.lines & 255) === 0 && this.pace.due()) await this.pace.pause();
     while (this.buf.length - this.at < 4) {
       if (await this.more()) continue;
       if (this.buf.length > this.at) throw new PackError("the server's answer is cut off");
@@ -105,8 +111,9 @@ class UploadPackAnswer {
   constructor(
     body: AsyncIterator<Uint8Array>,
     private readonly report: Progress,
+    pace: Pace,
   ) {
-    this.reader = new PacketReader(body);
+    this.reader = new PacketReader(body, pace);
   }
 
   /** Reads up to the pack. */
@@ -196,7 +203,7 @@ export function uploadPackHttp(http: GitHttp, receive: (pack: AsyncIterator<Uint
         const res = await http.request(req);
         if (res.statusCode !== 200) return res;
         try {
-          const answer = new UploadPackAnswer(res.body, report);
+          const answer = new UploadPackAnswer(res.body, report, new Pace(signal));
           await answer.head();
           await receive(answer.pack());
           return { ...res, body: given(answer.lines) };

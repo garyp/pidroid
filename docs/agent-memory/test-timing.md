@@ -1,7 +1,7 @@
 ---
 name: Timing tests and load
 description: Warm lazy globals before a clock starts; wait for events with gate.rs, not sleeps; give load-sensitive tests their own CPU budget
-last-checked: 2026-12-29
+last-checked: 2026-12-31
 ---
 
 - A test that times something must warm lazy globals before starting the clock. In a test build, the first
@@ -21,3 +21,7 @@ last-checked: 2026-12-29
   `eventually` (retry a probe, such as a call that reports a limit trip, until it gives a result). Tests built on them
   need no `timing` group or `threads-required` entry in `core/.config/nextest.toml` (`runtime_basic` left it this way).
   For child processes, order the steps with pipes from `pre_exec` (`datadir::tests::reopen_while_a_forked_child_holds_the_lock_fd`).
+- For `CpuBudgetExceeded` in a test, log each slice's thread CPU (temporarily, in `SliceClock`, `core/runtime`) with the
+  host call whose reply started it. A loop whose `await`s all resolve at once (parsing what has already arrived) is one
+  slice: only a host reply or a timer starts another. Busy processes beside the test did not lengthen a slice much
+  (2026-12-31), so a slice near its limit on an idle machine is the thing to fix.

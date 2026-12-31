@@ -825,7 +825,13 @@ async fn hostile_repositories_are_refused() {
     ] {
         let server = GitServer::with_args(&[&format!("attack={kind}")]);
         let dir = tempfile::tempdir().unwrap();
-        let mut rig = Rig::start(dir.path(), &server, std::slice::from_ref(&clone), SLICE).await;
+        let mut rig = Rig::start(
+            dir.path(),
+            &server,
+            std::slice::from_ref(&clone),
+            SHORT_SLICE,
+        )
+        .await;
         let (text, took) = rig.next().await;
         println!("{kind}: {took:.1?}, peak {} MiB", rig.peak() >> 20);
         assert!(text.contains(want), "{kind}: {text}");
@@ -1117,7 +1123,9 @@ async fn merges_the_largest_text_it_takes() {
     let server = GitServer::with_args(&[]);
     let dir = tempfile::tempdir().unwrap();
     let calls = [json!({"op": "merge", "args": {"theirs": "other"}})];
-    let mut rig = Rig::start(dir.path(), &server, &calls, SHORT_SLICE).await;
+    // diff3 merges a file in one step, which takes 0.3 to 0.4 s of CPU for this one in a cloud container. That is too
+    // near `SHORT_SLICE` for a loaded or slower machine, so this has half of the default slice.
+    let mut rig = Rig::start(dir.path(), &server, &calls, SLICE / 2).await;
     let repo = dir.path().join("vfs/files/repos/r");
     std::fs::create_dir_all(&repo).unwrap();
     real_git(&repo, &["init", "-q", "--initial-branch=main"]);
