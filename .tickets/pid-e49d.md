@@ -2,7 +2,7 @@
 id: pid-e49d
 status: open
 deps: []
-links: []
+links: [pid-smi2]
 created: 2026-12-30T10:04:07Z
 type: chore
 priority: 1

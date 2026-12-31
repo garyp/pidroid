@@ -1,8 +1,8 @@
 ---
 id: pid-smi2
-status: open
+status: closed
 deps: []
-links: []
+links: [pid-e49d]
 created: 2026-12-31T10:11:48Z
 type: bug
 priority: 1
