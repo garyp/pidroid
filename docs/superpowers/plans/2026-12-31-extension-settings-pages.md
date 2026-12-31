@@ -124,6 +124,24 @@ An extension is untrusted, so what it may store and send needs a bound (owner de
 
 ---
 
+## Architect's changes (2026-12-31)
+
+The architect approved the new surface and the design changes, with these. They win over the task text below.
+
+1. **Waiting cleanups follow the documents on restore** (Task 3). `document_cleanups` is kept when a restore leaves
+   Conversations alone, and taken from the backup when it restores Conversations, so a backup made between a delete
+   and the next start does not bring the deleted settings back for good. Add a test for exactly that backup. This
+   replaces "dropped on a restore".
+2. **One list of handler-call prefixes** (Task 1), owned beside `handler_call.rs`, used by `is_gated_tool_name`,
+   `ext_of_tool`, the check that refuses a JS `broker_check`, and `asks::has_task`. A new kind of call adds one entry.
+3. **One function takes the agent's write lock** in `app.rs` (Task 1). It cancels page calls first, and every place
+   that needs the lock uses it.
+
+Also add the 128 KiB limit to the limits table of `docs/superpowers/specs/2026-12-29-limits-from-the-environment.md`
+(Task 2, after the emulator measurement).
+
+---
+
 ## Files and what each is for
 
 | File | Responsibility |
