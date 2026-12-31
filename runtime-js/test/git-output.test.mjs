@@ -34,7 +34,7 @@ test("the_model_reads_the_start_of_a_blob_over_its_limit", async () => {
   const content = "a line of the file\n".repeat(3200);
   const { dir, oid } = committed("long.txt", content);
   const r = await asModel("readBlob", dir, { oid, filepath: "long.txt" });
-  assert.match(r.text, /^\[truncated: the file is 60800 bytes; only the first \d+ bytes of the result are shown\. [^\]]*`grep`\.\] \{"oid":"[0-9a-f]{40}","blob":\{"text":"a line of the file\\n/);
+  assert.match(r.text, /^\[truncated: the result is \d+ bytes \(the file is 60800\); only the first \d+ bytes of the result are shown\. [^\]]*`grep`\.\] \{"oid":"[0-9a-f]{40}","blob":\{"text":"a line of the file\\n/);
   const shown = Number(/first (\d+) bytes/.exec(r.text)[1]);
   assert.ok(shown > 47 << 10, `${shown}`);
 });
@@ -105,4 +105,24 @@ test("the_model_reads_both_ends_of_a_long_error", async () => {
   assert.ok(r.text.endsWith("https://isomorphic-git.org/docs/en/alphabetic."), r.text.slice(-100));
   const script = await run("x".repeat(100_000), dir, {}, { caller: "tools" });
   assert.ok(bytes(script.text) > 100_000);
+});
+
+test("a_file_that_fits_is_not_given_as_the_size_of_what_was_cut", async () => {
+  // Under the model's limit as a file, over it as JSON.
+  const { dir, oid } = committed("source.txt", "a\n".repeat(24_000));
+  const r = await asModel("readBlob", dir, { oid, filepath: "source.txt" });
+  const total = Number(/^\[truncated: the result is (\d+) bytes \(the file is 48000\);/.exec(r.text)?.[1]);
+  assert.ok(total > 48 << 10, r.text.slice(0, 200));
+  const binary = committed("data.bin", Buffer.alloc(200_000, 0xff));
+  const script = await run("readBlob", binary.dir, { oid: binary.oid, filepath: "data.bin" }, { caller: "tools" });
+  assert.match(script.note, /^`result` is absent: the result is \d{6} bytes \(the file is 200000\), and `result` holds at most 262144\./);
+});
+
+test("a_long_list_of_tags_says_which_command_narrows_it", async () => {
+  const dir = repository(fresh());
+  fs.writeFileSync(path.join(dir, "a"), "a");
+  const oid = commitAll(dir);
+  git(dir, ["update-ref", "--stdin"], Array.from({ length: 4000 }, (_, i) => `create refs/tags/release-${i}-of-many ${oid}\n`).join(""));
+  const r = await asModel("listTags", dir);
+  assert.match(r.text, /Call listRefs with a longer `filepath`/);
 });

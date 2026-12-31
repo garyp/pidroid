@@ -72,7 +72,7 @@ const ERROR_END_BYTES = 2 * 1024;
 /**
  * The most bytes of a list's entries in one page, as JSON, for the model and for a script: what `MODEL_BYTES` and
  * `MAX_OUTPUT_BYTES` leave after the notes, so that the text never cuts a page and its next one skips nothing. A note
- * names a path, of up to 4,096 bytes and twice that when escaped. So the model's figure is Pi Durable's 50 KB less the
+ * names a path, of up to 4,096 bytes, and two to six times that when escaped. So the model's figure is Pi Durable's 50 KB less the
  * 2 KiB for the frame and 10 KiB for the note.
  */
 const MODEL_PAGE_BYTES = 38 << 10;
@@ -290,6 +290,10 @@ const NARROW = new Map([
   ["readTree", "Pass `filepath` to list a folder inside it."],
   ["listServerRefs", "Pass `prefix`."],
   ["listRefs", "Pass a longer `filepath`."],
+  ["listTags", "Call listRefs with a longer `filepath`, such as refs/tags/v2."],
+  ["listBranches", "Call listRefs with a longer `filepath`, such as refs/heads/feature."],
+  ["getRemoteInfo", "Call listServerRefs with a `prefix`."],
+  ["getRemoteInfo2", "Call listServerRefs with a `prefix`."],
   ["readBlob", "For a file of the work tree, read it in parts with `read` or search it with `grep`."],
   ["readObject", "For a file of the work tree, read it in parts with `read` or search it with `grep`."],
 ]);
@@ -306,7 +310,9 @@ function render(op: string, value: unknown, forModel: boolean, before: number): 
   const bytes = new TextEncoder().encode(text);
   const file = longestBytes(value);
   const fits = bytes.length <= MAX_OUTPUT_BYTES && file <= MAX_OUTPUT_BYTES;
-  const whole = file > 0 ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes`;
+  // A file over `MAX_OUTPUT_BYTES` is cut before it is encoded, so only its own size is known.
+  const whole =
+    file > MAX_OUTPUT_BYTES ? `the file is ${file} bytes` : `the result is ${bytes.length} bytes${file > 0 ? ` (the file is ${file})` : ""}`;
   const narrow = NARROW.get(op) ?? "Call with arguments that return less.";
   const absent = fits ? {} : { absent: `\`result\` is absent: ${whole}, and \`result\` holds at most ${MAX_OUTPUT_BYTES}. ${narrow}` };
   const result = fits ? { json } : absent;
