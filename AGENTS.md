@@ -157,6 +157,11 @@
   2026-12-26).
 - A thread may merge its own reviewed PR, without waiting for CI, once those local checks, equivalent to CI's, have
   passed on its final commit (owner, 2026-12-27). CI still runs; if a failure reaches `main`, fix it at once.
+- The owner's standing approval for that merge, so it is not held up for a new one (owner, 2026-12-31): a thread may
+  squash-merge a pull request of `garyp/pidroid` that it is already allowed to merge, with
+  `gh api -X PUT repos/garyp/pidroid/pulls/<n>/merge -f merge_method=squash`. It covers only merges these rules already
+  allow (reviewed, and the local checks passed on the final commit), and nothing else: not a release publish, a force
+  push or another repository.
 - CI also runs on each push to `main` (owner, 2026-12-28). The thread that merged checks the run for its merge and,
   if it fails, fixes or reverts it at once.
 - `scripts/test.sh` fails when Flutter or the Android SDK is missing (it skips those steps only with `--skip-flutter` /
