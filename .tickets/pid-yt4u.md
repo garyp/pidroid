@@ -15,3 +15,9 @@ Owner (2026-12-31): every agent, subagents included, must use the actual superpo
 
 A new thread and its subagent can invoke superpowers:systematic-debugging with the Skill tool.
 
+
+## Notes
+
+**2026-12-31T01:12:05Z**
+
+Rule added to AGENTS.md. Open: the owner deletes the two 'claude plugin' lines from the setup script of the cloud environment 'Mobile App Dev', then a new thread and subagent confirm the Skill tool invokes superpowers skills. If they do not, restore the lines. Both kinds of subagent run so far (probe, reviewer) got 'Unknown skill'.
