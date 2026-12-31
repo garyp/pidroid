@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::convert::ChildRunner;
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, Part, RestoreConfirm};
@@ -1396,7 +1396,10 @@ async fn a_new_dependency_takes_two_answers() {
     assert!(card.files.iter().any(|(f, _)| f == "package-lock.json"));
     assert!(!card.diff.contains("lockfileVersion"), "{}", card.diff);
     assert!(app.pending_approvals().await.unwrap().is_empty());
-    assert!(!dir.path().join("vfs/workspace/ext-drafts/greeter/package-lock.json").exists());
+    assert!(!dir
+        .path()
+        .join("vfs/workspace/ext-drafts/greeter/package-lock.json")
+        .exists());
 
     answer(&app, &card.id, true).await.unwrap();
     assert!(app.pending_approvals().await.unwrap().is_empty());

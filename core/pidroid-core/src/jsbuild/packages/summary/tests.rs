@@ -135,8 +135,8 @@ fn a_shared_version_is_compared_as_npm_compares_it() {
             None,
             &store,
             &running(),
-        &Facts::new(),
-        0,
+            &Facts::new(),
+            0,
         )
         .warnings
     };
@@ -238,7 +238,10 @@ fn what_is_not_stored_is_sized_and_what_is_new_is_said() {
     .into();
     let declared = declared(r#"{"dependencies":{"new":"1"}}"#);
     let s = summarize(&declared, &lock, None, &store, &running(), &facts, now);
-    assert_eq!((s.to_download, s.download_bytes, s.unsized_count), (4, 4123, 0));
+    assert_eq!(
+        (s.to_download, s.download_bytes, s.unsized_count),
+        (4, 4123, 0)
+    );
     assert_eq!(
         s.warnings,
         [
@@ -249,7 +252,15 @@ fn what_is_not_stored_is_sized_and_what_is_new_is_said() {
     );
     assert_eq!(s.registry, facts);
 
-    let s = summarize(&declared, &lock, None, &store, &running(), &Facts::new(), now);
+    let s = summarize(
+        &declared,
+        &lock,
+        None,
+        &store,
+        &running(),
+        &Facts::new(),
+        now,
+    );
     assert_eq!((s.download_bytes, s.unsized_count), (0, 4));
 }
 

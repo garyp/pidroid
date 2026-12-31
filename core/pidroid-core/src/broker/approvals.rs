@@ -1194,7 +1194,8 @@ impl Broker {
             // A folder lease answers for the files below, whose requests have no arguments.
             let pinned = scope == GrantScope::Once
                 || (matching == Match::Exact && is_package_look_up(&request));
-            let pin = (allow && !site && pinned && !request.is_folder()).then(|| request.args_text());
+            let pin =
+                (allow && !site && pinned && !request.is_folder()).then(|| request.args_text());
             store_answer(tx, id, &task_id, decision, scope, now)?;
             insert_grant(tx, &spec, pin, now, Some(id))?;
             Ok(Ok((
@@ -2176,7 +2177,11 @@ mod tests {
                 card.what,
                 "propose_extension wants to open a page on registry.npmjs.org"
             );
-            assert!(!card.site_allowed && card.domain.is_none(), "{:?}", card.what);
+            assert!(
+                !card.site_allowed && card.domain.is_none(),
+                "{:?}",
+                card.what
+            );
             for wider in [
                 ApprovalAnswer::AllowSite(scope),
                 ApprovalAnswer::AllowSubdomains(scope),

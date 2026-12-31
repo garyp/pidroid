@@ -1,9 +1,7 @@
 //! A scripted npm registry: each path answers one fixed way, and every request is recorded.
 use bytes::Bytes;
 use hyper::body::Incoming;
-use hyper::header::{
-    HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, LAST_MODIFIED, LOCATION, RANGE,
-};
+use hyper::header::{HeaderValue, CONTENT_LENGTH, CONTENT_RANGE, LAST_MODIFIED, LOCATION, RANGE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
