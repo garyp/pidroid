@@ -1341,8 +1341,11 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    // Needs the build's derived facts, which only a test-hooks build has without a boot.
+    #[cfg(feature = "test-hooks")]
     use super::*;
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_placed_version_records_whether_it_is_bundled() {
         let tmp = tempfile::tempdir().unwrap();

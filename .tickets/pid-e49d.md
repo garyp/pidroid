@@ -2,7 +2,7 @@
 id: pid-e49d
 status: open
 deps: []
-links: []
+links: [pid-smi2]
 created: 2026-12-30T10:04:07Z
 type: chore
 priority: 1
@@ -16,3 +16,9 @@ PR 460 (pid-c4ex: a cut approval card gets 'Show all') changed the approval card
 
 The approval-card journeys ran on the 2.6.0 release commit and passed, and the release record names them.
 
+
+## Notes
+
+**2026-12-31T10:11:56Z**
+
+2.6.0 device checks on bf390d55 (2026-12-31): all ui journeys that answer approval cards passed except mcp_server_add_and_call, which stopped before its add_note card (test problem, pid-smi2). With only its search query changed, a diagnostic run passed it, card included. Left open: whether that is enough is the release's call.

@@ -307,6 +307,8 @@ fn what_is_left_out_and_what_has_an_install_script_is_said() {
     );
 }
 
+// Needs the build's derived facts, which only a test-hooks build has without a boot.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_optional_dependency_with_no_entry_is_said_to_be_left_out() {
     let (_dir, store) = store();
