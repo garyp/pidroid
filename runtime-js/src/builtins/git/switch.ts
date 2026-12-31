@@ -32,10 +32,11 @@ export interface SwitchOptions {
   /** Only these files and folders. */
   filepaths?: string[] | undefined;
   /**
-   * `switch` goes to `to`. `restore` puts back files as the index has them. `abort` ends a merge: what the merge did to
-   * files goes, and changes that were there before it stay.
+   * `switch` goes to `to`. `restore` puts back files as the index has them. `overlay` puts back files as `to` has them,
+   * and leaves those it lacks, but where one is in the way of a file or folder of `to`. `abort` ends a merge: what the
+   * merge did to files goes, and changes that were there before it stay.
    */
-  kind?: "switch" | "restore" | "abort";
+  kind?: "switch" | "restore" | "overlay" | "abort";
   /**
    * The tree of the last commit. With it, what `to` has the same is left as it is, whatever was done to it, and a change
    * that was staged is in the way like any other. Without it such a change is lost where `to` has another file.
@@ -159,16 +160,13 @@ class Pass {
       if (index === undefined) {
         if (here.replaced !== undefined) return force ? settled("remove") : settled("blocked", here.replaced);
         if (work === undefined) return settled("leave");
-        if (force && filepaths?.includes(pathText(at)) && kind === "switch") return settled("remove");
-        if (here.names !== undefined) {
-          const name = this.name(at).toLowerCase();
-          here.names.stay.add(name);
-          const wanted = here.names.wanted.get(name);
-          if (wanted !== undefined) return settled("blocked", wanted);
-        }
-        return settled("leave");
+        // A file that is named to be replaced by force goes even when git does not know it.
+        if (force && filepaths?.includes(pathText(at)) && kind === "overlay") return settled("remove");
+        return this.stays(at, "leave");
       }
       if (kind === "restore") return settled("keep");
+      // What `to` has a folder or a file in the place of has to go.
+      if (kind === "overlay" && here.replaced === undefined && !at.folderInRoot) return work === undefined ? settled("keep") : this.stays(at, "keep");
       // Added since the last commit, and `to` does not know it either.
       if (asInLastCommit(this.options, at) && here.replaced === undefined) return settled("keep");
       if (this.staged(at)) return settled("blocked");
@@ -178,6 +176,8 @@ class Pass {
       return { action: async () => (sameId(await workId(this.repo, at), index.oid) ? "remove" : "blocked"), skip: false };
     }
 
+    // The index is not to keep files below this one, also where the work tree has no folder for them.
+    if (this.options.kind === "overlay") (here.files ??= new Set()).add(this.name(at));
     const double = this.isDouble(at);
     // A conflict is staged also where the work tree already has the file.
     const conflict = this.options.conflicts?.has(pathText(at)) === true;
@@ -216,6 +216,18 @@ class Pass {
       },
       skip: false,
     };
+  }
+
+  /** `action` for a file that stays in the work tree: blocked when `to` has a file whose name is the same in /shared. */
+  private stays(at: At, action: "leave" | "keep"): { action: Action; path?: string | undefined; skip: boolean } {
+    const { names } = this.here;
+    if (names !== undefined) {
+      const name = this.name(at).toLowerCase();
+      names.stay.add(name);
+      const wanted = names.wanted.get(name);
+      if (wanted !== undefined) return { action: "blocked", path: wanted, skip: false };
+    }
+    return { action, skip: false };
   }
 
   /** Whether the index has a change to the last commit that is not in `to`. */

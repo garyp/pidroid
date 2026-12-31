@@ -512,6 +512,22 @@ async function checkLoaded(repo: Repo, fs: IsoBase["fs"], op: string, options: R
   await checkForIso(repo, fs, to, only, op !== "statusMatrix");
 }
 
+/**
+ * The `filepaths` to give isomorphic-git's checkout of `ref`. It removes what is under them and not in the commit, which
+ * git does not: when the index has such a file, these are the commit's own files under them.
+ */
+async function restorable(fs: IsoBase["fs"], dir: string, ref: string, remote: string, filepaths: unknown): Promise<string[]> {
+  const paths = pathsInTree(dir, filepaths);
+  const tree = (await treeOf(fs, dir, ref)) ?? (await treeOf(fs, dir, `refs/remotes/${remote}/${ref}`));
+  // isomorphic-git says what is missing.
+  if (tree === undefined) return paths;
+  const under = (file: string): boolean => paths.some(p => p === "" || file === p || file.startsWith(`${p}/`));
+  const committed = await git.listFiles({ fs, dir, ref: tree });
+  const there = new Set(committed);
+  const index = await git.listFiles({ fs, dir });
+  return index.every(file => there.has(file) || !under(file)) ? paths : committed.filter(under);
+}
+
 /** The bytes of the file at `path`, in pieces. */
 async function* fileBytes(env: ExecutionEnv, context: Context, path: string): AsyncGenerator<Uint8Array> {
   const piece = 256 << 10;
@@ -701,6 +717,10 @@ const commands = defineTool({
             const why = await stashRefusal(repo, fs, options.op, options.refIdx);
             if (why !== undefined) throw new Refused(why);
           }
+          // Restoring from the index, which is without a ref, removes nothing.
+          if (op === "checkout" && options.filepaths && !options.noCheckout && options.ref !== undefined) {
+            options.filepaths = await restorable(fs, dir, String(options.ref || "HEAD"), options.remote ?? "origin", options.filepaths);
+          }
           return (git as any)[op]({ ...base, ...options, fs: files });
         };
         const inTurn = LOADS_INDEX.has(op) ? repoTurns.run(gitdir, signal, run) : op === "fetch" ? fetchTurns.run(gitdir, signal, run, waiting) : run();
@@ -842,7 +862,9 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
       ? "restores everything in filepaths, not only the files named here, and discards the changes it writes over."
       : "discards all uncommitted changes to tracked and added files, not only to those named here.";
     const advice = `Add and commit, or stash, your changes first. force: true ${reach}`;
-    const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head, advice };
+    // As with git, a restore of named paths from a commit keeps the files the commit lacks.
+    const kind = restores ? "restore" : filepaths ? "overlay" : "switch";
+    const how: SwitchOptions = { force: options.force === true, filepaths, kind, head, advice };
     const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
     if (options.dryRun !== true) await move();
     return left;

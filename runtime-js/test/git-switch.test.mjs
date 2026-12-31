@@ -211,11 +211,91 @@ test("files_can_be_put_back", async () => {
   assert.deepEqual(files(dir), { a: "mine", d: null, "d/b": "b", "d/c": "c" });
   // From a commit: the others keep their entries.
   await good("checkout", dir, { ref: "next", filepaths: ["d"], noUpdateHead: true });
-  assert.deepEqual(files(dir), { a: "mine", d: null, "d/b": "B", "d/e": "e" });
-  assert.equal(text(dir, "status", "--porcelain"), " M a\nM  d/b\nD  d/c\nA  d/e\n");
+  assert.deepEqual(files(dir), { a: "mine", d: null, "d/b": "B", "d/c": "c", "d/e": "e" });
+  assert.equal(text(dir, "status", "--porcelain"), " M a\nM  d/b\nA  d/e\n");
   assert.equal(text(dir, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
   await good("checkout", dir, { filepaths: ["a"], force: true });
   assert.equal(files(dir).a, "a");
+});
+
+/** Paths to restore from a commit: `next` lacks `d/c`, which the last commit has, and neither has `d/new`. */
+const OVERLAID = {
+  a_folder_from_HEAD: ["HEAD", ["d"]],
+  a_folder_from_another_commit: ["next", ["d"]],
+  the_whole_tree_from_HEAD: ["HEAD", ["."]],
+  the_whole_tree_from_another_commit: ["next", ["."]],
+  files_and_a_folder_from_another_commit: ["next", ["d", "a"]],
+};
+
+for (const [name, [ref, filepaths]] of Object.entries(OVERLAID)) {
+  for (const force of [false, true]) {
+    // What real git keeps of files the commit lacks: a staged new one, and a file the last commit has.
+    test(`a_restore_of_${name}_keeps_what_the_commit_lacks${force ? "_with_force" : ""}`, async () => {
+      const dir = repo({ a: "a", "d/b": "b", "d/c": "c" });
+      branch(dir, "next", { a: "A", "d/b": "B", "d/e": "e" });
+      await tick();
+      write(dir, { "d/new": "new", "d/b": "mine", "d/untracked": "u" });
+      git(dir, ["add", "d/new", "d/b"]);
+      const other = twin(dir);
+      await good("checkout", dir, { ref, filepaths, force, noUpdateHead: true });
+      git(other, ["checkout", ref, "--", ...filepaths]);
+      assert.deepEqual(state(dir), state(other));
+      assert.equal(files(dir)["d/new"], "new");
+    });
+  }
+}
+
+test("a_restore_of_a_file_the_commit_lacks_leaves_it", async () => {
+  const dir = repo({ a: "a" });
+  write(dir, { new: "new" });
+  git(dir, ["add", "new"]);
+  const before = state(dir);
+  await good("checkout", dir, { ref: "HEAD", filepaths: ["new"], force: true, noUpdateHead: true });
+  assert.deepEqual(state(dir), before);
+});
+
+/** A file where the commit has a folder, and the reverse: the one in the way goes, as in real git. */
+const MAKING_WAY = {
+  a_folder_with_a_staged_file: [{ d: "file" }, dir => write(dir, { "d/y": "y", "d/new": "n" }), true],
+  a_staged_folder_that_is_gone_from_the_work_tree: [{ d: "file" }, dir => write(dir, { "d/y": "y", "d/new": "n" }), false],
+  a_staged_file: [{ "d/in": "in", "d-x": "x" }, dir => write(dir, { d: "new" }), true],
+};
+
+for (const [name, [theirs, change, kept]] of Object.entries(MAKING_WAY)) {
+  test(`a_restore_replaces_${name}_in_the_way`, async () => {
+    const dir = repo({ a: "a" });
+    branch(dir, "next", theirs);
+    change(dir);
+    git(dir, ["add", "-A"]);
+    if (!kept) remove(dir, "d");
+    const other = twin(dir);
+    await good("checkout", dir, { ref: "next", filepaths: ["."], noUpdateHead: true });
+    git(other, ["checkout", "next", "--", "."]);
+    assert.deepEqual(state(dir), state(other));
+  });
+}
+
+test("a_restore_keeps_a_staged_new_file_where_line_endings_are_rewritten", async () => {
+  const dir = repo({ "d/b": "b\n" });
+  git(dir, ["config", "core.autocrlf", "true"]);
+  write(dir, { "d/new": "new\n" });
+  git(dir, ["add", "d/new"]);
+  write(dir, { "d/b": "mine\n" });
+  await good("checkout", dir, { ref: "HEAD", filepaths: ["d"], force: true, noUpdateHead: true });
+  assert.equal(files(dir)["d/new"], "new\n");
+  // isomorphic-git writes the file as the commit has it.
+  assert.equal(files(dir)["d/b"], "b\n");
+  assert.equal(text(dir, "status", "--porcelain"), "A  d/new\n");
+});
+
+test("a_restore_from_the_index_has_its_new_files_where_line_endings_are_rewritten", async () => {
+  const dir = repo({ "d/b": "b\n" });
+  git(dir, ["config", "core.autocrlf", "true"]);
+  write(dir, { "d/new": "new\n" });
+  git(dir, ["add", "d/new"]);
+  remove(dir, "d/new");
+  await good("checkout", dir, { filepaths: ["d"], force: true });
+  assert.equal(files(dir)["d/new"], "new\n");
 });
 
 test("dry_run_changes_nothing", async () => {

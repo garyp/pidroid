@@ -267,6 +267,8 @@ export interface At {
   /** Whether the index has a file in the folder. */
   tracked: boolean;
   work?: Work | undefined;
+  /** For a file that the first root lacks: whether that root has a folder of the name, which the walk visits later. */
+  folderInRoot?: boolean;
   /**
    * When `work` is missing: what the work tree has instead, a folder for a file or the reverse. In /shared also what
    * differs by case only.
@@ -309,6 +311,18 @@ function read(c: Cursor): boolean {
   c.from = entry.from;
   c.to = entry.to;
   return true;
+}
+
+/** Whether the tree at `c`, which is past the file `path[from, end)`, has a folder of that name further on. */
+function hasFolder(c: Cursor | undefined, path: Uint8Array, from: number): boolean {
+  if (c === undefined) return false;
+  const ahead = { ...c };
+  do {
+    const order = compareNames(ahead.t, ahead.from, ahead.to, ahead.mode === FOLDER, path, from, path.length, true);
+    if (order >= 0) return order === 0;
+    ahead.at = ahead.to + 21;
+  } while (read(ahead));
+  return false;
 }
 
 /** A folder that the walk is in. */
@@ -493,6 +507,9 @@ export async function walk(repo: Repo, sources: Sources, visit: Visit, leave?: (
         } while (more && i.compare(path) === 0);
         if (at.work !== undefined) items.track(level.next - 1);
       }
+    }
+    if (!folder && inIndex && at.trees.length > 0 && at.trees[0] === undefined) {
+      at.folderInRoot = hasFolder(trees[0], path, prefix.length);
     }
     if (at.work === undefined) {
       const name = storable(path, prefix.length, prefix.length + length);

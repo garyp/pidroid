@@ -405,3 +405,19 @@ test("the_refusal_names_the_ways_out", async () => {
     assert.ok(text.includes(way), `${way}: ${text}`);
   }
 });
+
+// A restore from HEAD keeps a new file that is staged, so the way out of it is another.
+test("after_remove_and_move_a_pop_refused_over_a_staged_new_file_runs", async () => {
+  const dir = repo();
+  write(dir, "new.txt", "stashed\n");
+  git(dir, "add", "new.txt");
+  assert.equal((await run(dir, { op: "push" })).isError, false);
+  write(dir, "new.txt", "mine\n");
+  git(dir, "add", "new.txt");
+  const refused = await run(dir, { op: "pop" });
+  assert.ok(refused.text.includes("`remove` a new file from the index before you move it"), refused.text);
+  assert.equal((await run(dir, { filepath: "new.txt" }, "remove")).isError, false);
+  fs.renameSync(path.join(dir, "new.txt"), path.join(tmp, `moved${n++}`));
+  const r = await run(dir, { op: "pop" });
+  assert.equal(r.isError, false, r.text);
+});
