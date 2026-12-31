@@ -222,7 +222,7 @@ fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<
     let op = req.args().get("op").and_then(Value::as_str);
     // The look-up's grant opens no page.
     if is_package_look_up(req) {
-        return ("look up packages on npm".into(), None);
+        return ("look up packages on npm (registry.npmjs.org)".into(), None);
     }
     if req.path().root() == Root::Schedules {
         let what = if req.target() == req.path() {

@@ -786,7 +786,7 @@ async fn a_failing_test_or_a_bad_lock_makes_no_card() {
     let card = waiting(&app).await;
     assert_eq!(
         card.what,
-        "propose_extension wants to look up packages on npm"
+        "propose_extension wants to look up packages on npm (registry.npmjs.org)"
     );
     no_review(&app);
     assert!(registry.requests().is_empty());
@@ -1365,7 +1365,7 @@ async fn allow_look_up(app: &App, scope: GrantScope) {
     let card = waiting(app).await;
     assert_eq!(
         card.what,
-        "propose_extension wants to look up packages on npm"
+        "propose_extension wants to look up packages on npm (registry.npmjs.org)"
     );
     app.answer_approval(&card.id.0, ApprovalAnswer::Allow(scope))
         .await
