@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILTERS="$ROOT/.github/ci-filters.yml"
 # The local jobs, and the steps of them that ci.yml and the rust-tests action call one by one.
-JOBS="rustfmt rust rust-affected runtime-js flutter kotlin"
+JOBS="pr-checks-test rustfmt rust rust-affected runtime-js flutter kotlin"
 STEPS="rust-runtime-js rust-runtime-js-checks rust-build rust-build-tests rust-quick-tier rust-no-hooks flutter-catalogs flutter-checks kotlin-setup kotlin-tests"
 
 usage() {
@@ -14,7 +14,8 @@ usage() {
     "       scripts/pr-checks.sh --apk           run them and build the emulator journeys' debug APK beside them" \
     "       scripts/pr-checks.sh --list          print those jobs without running them" \
     "       scripts/pr-checks.sh --rebased COMMIT  after a rebase of COMMIT, which the checks passed on, run only" \
-    "                                            the jobs that what came in can affect (--list --rebased: print them)" \
+    "                                            the jobs that what came in can affect (--list --rebased: print them)." \
+    "                                            COMMIT must be one a passing run on a clean tree recorded" \
     "       scripts/pr-checks.sh --filters PATH... print each path, a tab, and the ci-filters.yml filters it matches" \
     "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
     "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks" \
@@ -142,10 +143,11 @@ js_source_changed() {
   grep -E '^runtime-js/src/' <<<"$1" | grep -v '\.test\.ts$' >/dev/null
 }
 
-# The jobs ci.yml's `if:` conditions pick (`--self-check` pins those conditions), and rust-affected,
-# which only a local run has.
+# The jobs ci.yml's `if:` conditions pick (`--self-check` pins those conditions), and rust-affected and
+# pr-checks-test, which only a local run has.
 select_jobs() {
   local out=()
+  if grep -qxE 'scripts/pr-checks(-test)?\.sh' <<<"${files-}"; then out+=(pr-checks-test); fi
   if [ -n "$core" ]; then out+=(rustfmt rust); fi
   # With a core change, `rust` already runs the `jsbuild` unit tests.
   if [ -n "$(affected_tests "${files-}")" ] || { [ -z "$core" ] && js_source_changed "${files-}"; }; then
@@ -155,6 +157,16 @@ select_jobs() {
   if [ -n "$ui" ] || [ -n "$js" ]; then out+=(flutter); fi
   if [ -n "$android" ]; then out+=(kotlin); fi
   echo "${out[*]:-}"
+}
+
+# The commits a run of all the branch's jobs passed on, one id per line, shared by every worktree.
+passed_record() {
+  echo "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/pidroid-pr-checks-passed"
+}
+
+# The commit a run is about to check, or nothing when what it checks is not exactly a commit.
+clean_head() {
+  if [ -z "$(git -C "$ROOT" status --porcelain)" ]; then git -C "$ROOT" rev-parse HEAD; fi
 }
 
 # What a change to file $1, come in from main, can alter: the jobs, `js-checks` for the runtime-js
@@ -178,6 +190,10 @@ reached_by() {
   case "$f" in
     ui/test/fixtures/surfaces/* | ui/android/app/build.gradle.kts) out+=" rust rust-affected" ;;
   esac
+  # The Robolectric run compiles the Dart app.
+  case "$f" in
+    ui/lib/*) out+=" kotlin" ;;
+  esac
   case "$f" in
     ui/lib/* | ui/test/fixtures/* | ui/pubspec.lock | .agents/skills/tickets/SKILL.md) out+=" js-checks" ;;
   esac
@@ -191,13 +207,16 @@ reached_by() {
 }
 
 # For --rebased: sets `rerun` and `kept` from the branch's jobs ($jobs). The results of $REBASED are kept
-# only when HEAD is exactly the merge of it into the new base, so every difference from what was tested
-# came from main; anything else runs all the jobs.
+# only when a run passed on it and HEAD is exactly the merge of it into the new base, so every difference from
+# what was tested came from main; anything else runs all the jobs. What came in is judged both where main
+# changed it and where it landed on the branch, which differ for a file the branch moved.
 plan_rebased() {
   local tested new_base old_base merged status=0 f reached=" " job why="" selected
   rerun="$jobs" kept=""
   if ! tested="$(git -C "$ROOT" rev-parse --verify -q "$REBASED^{commit}")"; then
     why="no commit $REBASED"
+  elif ! grep -qxF "$tested" "$(passed_record)" 2>/dev/null; then
+    why="no passing run recorded for $REBASED"
   elif [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
     why="uncommitted changes"
   else
@@ -215,7 +234,10 @@ plan_rebased() {
         selected="$(reached_by "$f")"
         if [ "$selected" = all ]; then why="incoming $f"; break; fi
         reached+="$selected "
-      done < <(git -C "$ROOT" diff --name-only --no-renames "$old_base" "$new_base")
+      done < <(
+        git -C "$ROOT" diff --name-only --no-renames "$old_base" "$new_base"
+        git -C "$ROOT" diff --name-only --no-renames "$tested" HEAD
+      )
     fi
   fi
   if [ -n "$why" ]; then
@@ -354,6 +376,7 @@ run() {
   local started=$SECONDS
   echo "===== $1: $(git -C "$ROOT" rev-parse --short HEAD) $(date +%H:%M:%S) ====="
   case "$1" in
+    pr-checks-test) ("$ROOT/scripts/pr-checks-test.sh") ;;
     rustfmt) (rust_env; "$ROOT/scripts/test.sh" --only format --skip-flutter) ;;
     rust-runtime-js) (
       # The runtime-js tree the Rust tests read. Debug host tools share their dependencies with the
@@ -592,6 +615,8 @@ fi
 [ "$LIST" = 1 ] && exit 0
 if ! git -C "$ROOT" diff --quiet HEAD; then echo "NOTE: uncommitted changes are included"; fi
 self_check
+checked="$(clean_head)"
 for name in $jobs; do run "$name"; done
+if [ -n "$checked" ] && [ "$(clean_head)" = "$checked" ]; then echo "$checked" >>"$(passed_record)"; fi
 echo "===== PR checks passed: ${jobs:-none needed} ($(git -C "$ROOT" rev-parse --short HEAD)) ====="
 if [ -n "$APK" ] && [ -z "$APK_PID" ]; then start_apk; fi

@@ -41,6 +41,9 @@ listed() {
 }
 listed "rust-affected runtime-js flutter" runtime-js/src/builtins/x/index.ts
 listed "runtime-js flutter" runtime-js/src/builtins/x/index.test.ts
+# This script's own tests are a job of the local checks.
+listed "pr-checks-test" scripts/pr-checks-test.sh
+listed "pr-checks-test rustfmt rust flutter kotlin" scripts/pr-checks.sh
 
 # A run's output, with the stub for scripts/test.sh (which the rustfmt job calls) exiting with $1.
 ran() { # $1 the stub's status, the rest pr-checks.sh's arguments
@@ -62,6 +65,12 @@ ran 1 rustfmt
 [ "$status" = 1 ] || fail "a failing step exited $status"
 [ "$(last)" = "PR_CHECKS_EXIT=1" ] || fail "a failing step ended with: $(last)"
 if grep -q 'rustfmt: done' <<<"$out"; then fail "a failing step printed a done line"; fi
+
+printf '#!/bin/sh\nexit 1\n' >scripts/pr-checks-test.sh
+chmod +x scripts/pr-checks-test.sh
+ran 0 pr-checks-test
+[ "$(last)" = "PR_CHECKS_EXIT=1" ] || fail "the pr-checks-test job did not run the tests: $out"
+rm scripts/pr-checks-test.sh
 
 # A run that is terminated does not report success.
 printf '#!/bin/sh\ntouch "%s/running"\nsleep 2\n' "$tmp" >scripts/test.sh
@@ -106,7 +115,13 @@ rebase() {
   git update-ref refs/remotes/origin/main "$(commit main "$base" "$@")"
   git checkout -q -f branch
   git rebase -q origin/main
+  passed "$tested"
 }
+# The record of the commits the checks passed on.
+record="$(git rev-parse --git-common-dir)/pidroid-pr-checks-passed"
+record="$(realpath -m "$record")"
+passed() { echo "$1" >>"$record"; }
+recorded() { [ -e "$record" ] && grep -qx "$(git rev-parse "$1")" "$record"; }
 # reruns <expected rerun> <expected kept> <case>
 reruns() {
   local out got
@@ -131,6 +146,7 @@ out="$(scripts/pr-checks.sh --rebased "$tested" 2>&1)" || status=$?
 [ "$status" = 0 ] || fail "a run with nothing to rerun exited $status: $out"
 [ "$(last)" = "PR_CHECKS_EXIT=0" ] || fail "a run with nothing to rerun ended with: $(last)"
 grep -qx 'kept: rustfmt rust' <<<"$out" || fail "a run did not say what it keeps: $out"
+recorded HEAD || fail "a passing --rebased run did not record its commit"
 rebase $lib -- ui/lib/a.dart
 reruns none "rustfmt rust" "a core branch onto a ui change"
 rebase $lib -- core/pidroid-core/src/other.rs
@@ -151,6 +167,53 @@ rebase $lib runtime-js/test/a.test.mjs -- ui/lib/a.dart
 reruns "runtime-js flutter" "rustfmt rust" "a core and runtime-js branch onto a file the JS tests read"
 rebase runtime-js/test/a.test.mjs -- .agents/skills/tickets/SKILL.md
 reruns runtime-js flutter "onto the skill a JS test looks for"
+
+rebase ui/android/A.kt -- ui/lib/a.dart
+reruns kotlin none "a Kotlin branch onto the Dart app, which the Robolectric run compiles"
+
+# A branch that moved a file main then edited: the edit lands at the new path.
+git checkout -q -f -B seed "$base"
+mkdir -p docs
+printf 'a\nb\nc\nd\ne\n' >docs/prompt.md
+git add -A && git commit -qm prompt
+docs_base="$(git rev-parse HEAD)"
+git checkout -q -B branch
+mkdir -p "$(dirname $lib)"
+git mv docs/prompt.md core/pidroid-core/src/prompt.md
+git commit -qm move
+tested="$(git rev-parse HEAD)"
+git checkout -q -B main "$docs_base"
+echo f >>docs/prompt.md
+git commit -qam edit
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q branch
+git rebase -q origin/main
+passed "$tested"
+reruns "rustfmt rust" none "a moved file that main edited"
+
+# Only a commit a run passed on is trusted.
+rebase $lib -- docs/a.md
+rm "$record"
+full "no passing run recorded for $tested" "a commit no run passed on"
+
+# What records a commit: a passing run of all the branch's jobs on a clean tree. This branch needs none.
+git update-ref refs/remotes/origin/main "$base"
+commit branch "$base" docs/b.md >/dev/null
+scripts/pr-checks.sh >/dev/null 2>&1 || fail "a run with no jobs failed"
+recorded HEAD || fail "a passing run did not record its commit"
+rm "$record"
+echo x >untracked
+scripts/pr-checks.sh >/dev/null 2>&1 || fail "a run on a dirty tree failed"
+if recorded HEAD; then fail "a run on a dirty tree recorded its commit"; fi
+rm untracked
+ran 0 rustfmt
+git checkout -q scripts/test.sh
+if recorded HEAD; then fail "a run of one job recorded its commit"; fi
+commit branch "$base" $lib >/dev/null
+printf '#!/bin/sh\nexit 1\n' >scripts/test.sh
+git commit -qam failing
+if scripts/pr-checks.sh >/dev/null 2>&1; then fail "the failing run passed"; fi
+if recorded HEAD; then fail "a failing run recorded its commit"; fi
 
 for f in scripts/test.sh mise.toml mise.lock LICENSE scripts/tk; do
   rebase $lib -- "$f"
@@ -180,6 +243,7 @@ mkdir -p "$(dirname $lib)"
 echo branch >>$lib
 git add -A && git commit -qm branch
 tested="$(git rev-parse HEAD)"
+passed "$tested"
 git checkout -q -f -B main "$base"
 sed -i 's/two/main/' shared.md
 git commit -qam main

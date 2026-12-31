@@ -144,7 +144,8 @@
   your own needs that full run again.
 - After a conflict-free rebase, run `scripts/pr-checks.sh --rebased <tested-commit>` instead, naming the commit the
   checks last passed on, from before the rebase: it reruns only the jobs the incoming commits can affect, and all of
-  them when HEAD is not a clean rebase of that commit (owner, 2026-12-31).
+  them when HEAD is not a clean rebase of that commit (owner, 2026-12-31). The script records the commit of each
+  passing run of all the jobs on a clean tree, and runs all of them for a commit it has no record of.
 - Run long commands in the background and wait on their end marker (`PR_CHECKS_EXIT=` for the PR checks) with polls
   under 5 minutes; check and merge agents run in the background, on Sonnet, with a small fresh context
   (`docs/agent-memory/long-commands.md`).
