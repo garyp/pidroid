@@ -10,7 +10,14 @@
 // subset runs alone (`UI_ONLY`), and the run splits over emulators
 // (`scripts/emulator-selftest.sh ui`, `UI_SHARDS`). The exceptions are the chains of
 // shards.txt, whose tests read what the one before made (a conversation list, a grant, a file
-// saved); a chain runs whole, in order, and each says so where it starts. The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
+// saved); a chain runs whole, in order, and each says so where it starts. No test leaves a card,
+// dialog, proposal or running turn behind, passed or failed ([clearPending]).
+//
+// A `tool_search` query matches every deferred tool that shares any word with it, so it holds only
+// names (an MCP server's, a product's) or nonsense words: an ordinary word can load a tool a later
+// step expects to load itself.
+//
+// The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
 // `pidroid-tool-write`, `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
 // (docs/testing/user-journeys.md) `pidroid-call:<tool> <json>` (any tool call; the answer echoes
 // its result), `pidroid-probe:<needle>`, `pidroid-probe-user:<needle>`, `pidroid-attach-echo`
@@ -174,8 +181,10 @@ class _Lifecycle with WidgetsBindingObserver {
 
 final _lifecycle = _Lifecycle();
 
-/// The conversation shown and the Inbox, from the core, kept current without frames.
+/// The conversation shown, whether its turn runs, and the Inbox, from the core, kept current
+/// without frames.
 UiConversation? _conv;
+UiLive? _live;
 UiInbox? _inbox;
 
 /// The approvals the last Inbox listed.
@@ -798,6 +807,90 @@ final Set<String>? _only = () {
   return names.isEmpty ? null : {for (final n in names.split(',')) n.trim()};
 }();
 
+/// What waits for the user: approval cards, dialogs, review cards and skill proposals.
+List<String> _pending() => [
+  for (final ask in _inbox?.asks ?? const <UiAsk>[]) ask.id,
+  for (final skill in _inbox?.skills ?? const <UiSkillProposal>[]) skill.id,
+];
+
+/// Stops the turns that run or wait for an answer, then denies, cancels or dismisses every card,
+/// dialog and proposal still waiting, so that a test that fails part-way does not fail the next one.
+/// Conversations, grants, settings and notices stay. It never pumps (a test may fail while another
+/// app is in front, where no frame comes), and only logs its own failures, so that the test's own
+/// error is the one reported.
+Future<void> clearPending() async {
+  Future<void> attempt(String what, Future<void> Function() act) async {
+    try {
+      await act().timeout(const Duration(seconds: 30));
+      _log('INFO cleanup: $what');
+    } catch (e) {
+      final why = e is UiError ? '${e.code}: ${e.message}' : '$e';
+      _log(
+        'INFO cleanup failed: $what: ${why.replaceAll(RegExp(r'\s+'), ' ')}',
+      );
+    }
+  }
+
+  // The Inbox and the live state follow the core after a moment.
+  Future<void> settle() => Future<void>.delayed(const Duration(seconds: 1));
+
+  try {
+    await settle();
+    final g = RustGateway();
+    final running = <String>{
+      for (final ask in _inbox?.asks ?? const <UiAsk>[])
+        if (ask.review == null) ?ask.conversationId,
+      if (_live?.busy ?? false) ?_conv?.conversationId,
+    };
+    for (final id in running) {
+      await attempt(
+        'stopped the turn of conversation $id',
+        () => g.stopTurn(conversationId: id),
+      );
+    }
+    if (running.isNotEmpty) await settle();
+    for (final ask in [...?_inbox?.asks]) {
+      if (ask.approval case final approval?) {
+        await attempt(
+          'denied the ${approval.tool} card',
+          () =>
+              g.answerApproval(approval.id, allow: false, scope: UiScope.once),
+        );
+      } else if (ask.dialog case final dialog?) {
+        await attempt(
+          'cancelled a dialog of ${dialog.ext}',
+          () => g.answerCustomInput(dialog.runId, dialog.n, null),
+        );
+      } else if (ask.review case final review?) {
+        // One being applied takes no answer.
+        if (!review.applying) {
+          await attempt(
+            'dismissed the review "${review.title}"',
+            () => g.answerReview(review, false),
+          );
+        } else if (review.canStop) {
+          await attempt(
+            'stopped applying "${review.title}"',
+            () => g.stopReview(review.id),
+          );
+        }
+      }
+    }
+    for (final skill in [...?_inbox?.skills]) {
+      await attempt(
+        'dismissed the skill proposal ${skill.name}',
+        () => g.answerSkillProposal(skill.id, false),
+      );
+    }
+    await settle();
+    if (_pending().isNotEmpty) {
+      _log('INFO cleanup: still waiting: ${_pending().join(', ')}');
+    }
+  } catch (e) {
+    _log('INFO cleanup failed: ${'$e'.replaceAll(RegExp(r'\s+'), ' ')}');
+  }
+}
+
 /// [body] as a test that [_report] logs once the framework has judged it. An exception the
 /// framework caught while the body ran (a build or layout error) fails it too. Not registered
 /// when [_only] leaves it out. [key] (default): [ensureKey] runs first, so the test starts with
@@ -805,7 +898,7 @@ final Set<String>? _only = () {
 /// check the very first run, or the state after a restore, set it false. [resumed]: the test ends
 /// its process ([handOver]), and at the next start [resumed] runs in its place (without
 /// [ensureKey]: the data is what the process left, or what a restore put there), then the tests
-/// after it.
+/// after it. Passed or failed, the test leaves nothing waiting for the user ([clearPending]).
 void pidroidTest(
   String name,
   Future<void> Function(WidgetTester) body, {
@@ -838,6 +931,7 @@ void pidroidTest(
       );
     } finally {
       _ms[name] = watch.elapsedMilliseconds;
+      await clearPending();
       releasePlatformSemantics(tester);
     }
   });
@@ -2011,6 +2105,7 @@ void main() {
     WidgetsBinding.instance.addObserver(_lifecycle);
     final gateway = RustGateway();
     gateway.conversation().listen((c) => _conv = c, onError: (Object _) {});
+    gateway.live().listen((l) => _live = l, onError: (Object _) {});
     gateway.inbox().listen((i) => _inbox = i, onError: (Object _) {});
   });
   setUp(() => _report(binding));
@@ -4385,16 +4480,14 @@ describe("$name", () => {
     await settledBack(tester);
 
     await openNewConversation(tester);
-    var before = await callTool(tester, 'tool_search', {
-      'query': 'mocktest notebook',
-    });
+    var before = await callTool(tester, 'tool_search', {'query': 'mocktest'});
     await answerWithoutCard(tester, before, 'Tool result');
     // The git built-in is deferred: the search finds and loads it like a server's tools.
     before = await callTool(tester, 'tool_search', {'query': 'isomorphic-git'});
     await answerWithoutCard(tester, before, '- git:');
     // So is the tickets built-in. The mock's echo turns `_` into a space and keeps 600
     // characters, so the check reads a phrase in every ticket tool's description.
-    before = await callTool(tester, 'tool_search', {'query': 'wedow ticket'});
+    before = await callTool(tester, 'tool_search', {'query': 'wedow'});
     await answerWithoutCard(tester, before, 'the wedow/ticket format');
     before = await callTool(tester, 'mcp__mocktest__echo', {
       'text': 'J32-ECHO',
@@ -4857,9 +4950,7 @@ describe("$name", () => {
 
     await openNewConversation(tester);
     final conversation = _conv!.conversationId;
-    var before = await callTool(tester, 'tool_search', {
-      'query': 'anytype find',
-    });
+    var before = await callTool(tester, 'tool_search', {'query': 'anytype'});
     await answerWithoutCard(tester, before, 'Tool result');
     Future<void> findJ47() async {
       final before = await callTool(tester, 'mcp__anytype__find', {
@@ -5129,9 +5220,7 @@ describe("$name", () => {
     await settledBack(tester); // Settings
 
     await openNewConversation(tester);
-    var before = await callTool(tester, 'tool_search', {
-      'query': 'signin echo',
-    });
+    var before = await callTool(tester, 'tool_search', {'query': 'signin'});
     await answerWithoutCard(tester, before, 'Tool result');
     before = await callTool(tester, 'mcp__signin__echo', {'text': 'J48-ECHO'});
     await answerWithoutCard(
@@ -5229,7 +5318,7 @@ describe("$name", () => {
     await settledBack(tester); // Settings
 
     await openNewConversation(tester);
-    var before = await callTool(tester, 'tool_search', {'query': 'later echo'});
+    var before = await callTool(tester, 'tool_search', {'query': 'later'});
     await answerWithoutCard(tester, before, 'Tool result');
     before = await callTool(tester, 'mcp__later__echo', {'text': 'J49-ECHO'});
     await answerWithoutCard(
