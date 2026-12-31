@@ -172,6 +172,10 @@ class UiApproval {
   /// `agent_says` is a cut view of a longer text, which
   /// [`crate::app::App::approval_text`] reads.
   final bool agentSaysCut;
+
+  /// Rust's own lines about the request, shown under the line and its fields; empty on most
+  /// cards.
+  final List<String> note;
   final PlatformInt64 createdMs;
 
   /// The conversation the request belongs to (a decimal Durable conversation id), which the
@@ -252,6 +256,7 @@ class UiApproval {
     required this.fields,
     this.agentSays,
     this.agentSaysCut = false,
+    this.note = const [],
     required this.createdMs,
     this.conversationId,
     required this.onceAllowed,
@@ -283,6 +288,7 @@ class UiApproval {
       fields.hashCode ^
       agentSays.hashCode ^
       agentSaysCut.hashCode ^
+      note.hashCode ^
       createdMs.hashCode ^
       conversationId.hashCode ^
       onceAllowed.hashCode ^
@@ -316,6 +322,7 @@ class UiApproval {
           fields == other.fields &&
           agentSays == other.agentSays &&
           agentSaysCut == other.agentSaysCut &&
+          note == other.note &&
           createdMs == other.createdMs &&
           conversationId == other.conversationId &&
           onceAllowed == other.onceAllowed &&
@@ -3574,7 +3581,8 @@ class UiReviewLine {
 
 /// A titled group of lines on a review card.
 class UiReviewSection {
-  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+  /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `recent`,
+  /// `undated`, `packages-end`, `secrets`,
   /// `files`, `skills`, `checks`, `applies`.
   final String key;
   final String? title;

@@ -56,3 +56,7 @@ Architect, on PR 452: UiDiffOf.path now means either a file to restrict a diff t
 **2026-12-30T08:38:03Z**
 
 pid-dnwu guards diff comparisons: a file the app died comparing is left out until the user asks. Once snapshot caps go (2.7.0), that guard is what makes a quarter of device memory a safe comparison budget.
+
+**2026-12-30T21:41:28Z**
+
+When snapshots stream, package-lock.json (free of the 512 KiB per-file cap, under the 2 MiB total; the core parses it whole) loses the total too: parse it where a memory limit applies (architect, 2026-12-30, npm resolver review).

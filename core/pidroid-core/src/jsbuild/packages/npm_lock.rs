@@ -37,6 +37,32 @@ fn shown(text: &str) -> String {
         .to_string()
 }
 
+/// Whether the lock `lock_json` was made from a `package.json` that asks for `declared`: its own
+/// package's entry asks for the same. `false` for a lock that does not read.
+pub fn made_from(lock_json: &[u8], declared: &Declared) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(lock_json) else {
+        return false;
+    };
+    value
+        .get("packages")
+        .and_then(|packages| packages.get(""))
+        .and_then(Value::as_object)
+        .is_some_and(|root| {
+            Declared::of(root, "`package-lock.json`").is_ok_and(|asked| asked == *declared)
+        })
+}
+
+/// The package and range `name: range` asks for: the target's of an `npm:` alias.
+pub fn target<'a>(name: &'a str, range: &'a str) -> (&'a str, &'a str) {
+    let Some(rest) = range.strip_prefix("npm:") else {
+        return (name, range);
+    };
+    match rest.char_indices().skip(1).find(|(_, c)| *c == '@') {
+        Some((at, _)) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    }
+}
+
 /// The package a spec belongs to: `@s/n/sub` -> `@s/n`.
 pub fn package_of(spec: &str) -> &str {
     let slashes = if spec.starts_with('@') { 2 } else { 1 };
@@ -95,7 +121,8 @@ impl Declared {
         Self::of(object, "`package.json`")
     }
 
-    fn all(&self) -> impl Iterator<Item = (&String, &String)> {
+    /// Every name asked for with its range.
+    pub fn all(&self) -> impl Iterator<Item = (&String, &String)> {
         self.dependencies
             .iter()
             .chain(&self.peer_dependencies)
@@ -123,7 +150,7 @@ impl Declared {
     }
 
     /// Refuses a dependency that names something other than a version in the registry.
-    fn check_sources(&self) -> Result<(), NpmLockError> {
+    pub fn check_sources(&self) -> Result<(), NpmLockError> {
         const ELSEWHERE: [&str; 6] = ["file:", "link:", "git", "http", "github:", "workspace:"];
         match self
             .all()
@@ -146,12 +173,16 @@ pub struct LockedPackage {
     pub entry: CheckedEntry,
     pub dependencies: BTreeMap<String, String>,
     pub peer_dependencies: BTreeMap<String, String>,
+    /// It has a script npm would run when installing it, which PiDroid does not.
+    pub install_script: bool,
 }
 
 /// Every package the consumer needs, by place.
 #[derive(Debug, Clone, Default)]
 pub struct Lock {
     pub packages: Vec<LockedPackage>,
+    /// The names of the native builds for one platform that are not used.
+    pub left_out: Vec<String>,
 }
 
 /// The place a package at `from` (`""`: the consumer) finds `name` at, as Node looks for it.
@@ -223,6 +254,7 @@ impl Lock {
         let mut reached: BTreeMap<String, LockedPackage> = BTreeMap::new();
         // Skipped places are remembered too, so a cycle through one ends.
         let mut seen = BTreeSet::new();
+        let mut left_out = BTreeSet::new();
         let mut queue: Vec<(String, String, bool)> = declared
             .wanted()
             .map(|(name, required)| (String::new(), name.clone(), required))
@@ -263,6 +295,7 @@ impl Lock {
             }
             // A native build for one platform.
             if set(entry, "optional") && (entry.contains_key("os") || entry.contains_key("cpu")) {
+                left_out.insert(name);
                 continue;
             }
             let real = match entry.get("name") {
@@ -298,12 +331,29 @@ impl Lock {
                     entry: checked,
                     dependencies: entry_ranges.dependencies,
                     peer_dependencies: entry_ranges.peer_dependencies,
+                    install_script: set(entry, "hasInstallScript"),
                 },
             );
         }
         Ok(Self {
             packages: reached.into_values().collect(),
+            left_out: left_out.into_iter().collect(),
         })
+    }
+
+    /// The optional dependencies `declared` asks for that the lock holds no package of, and does
+    /// not leave out as another system's.
+    pub fn absent_optional(&self, declared: &Declared, shared: &BTreeSet<String>) -> Vec<String> {
+        declared
+            .optional_dependencies
+            .keys()
+            .filter(|name| !shared.contains(*name) && !self.left_out.contains(name))
+            .filter(|name| {
+                let place = format!("node_modules/{name}");
+                !self.packages.iter().any(|p| p.place == place)
+            })
+            .cloned()
+            .collect()
     }
 
     /// The entries to store, once per integrity.

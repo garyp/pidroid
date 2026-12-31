@@ -633,6 +633,10 @@ pub struct UiApproval {
     /// [`crate::app::App::approval_text`] reads.
     #[frb(default = false)]
     pub agent_says_cut: bool,
+    /// Rust's own lines about the request, shown under the line and its fields; empty on most
+    /// cards.
+    #[frb(default = "const []")]
+    pub note: Vec<String>,
     pub created_ms: i64,
     /// The conversation the request belongs to (a decimal Durable conversation id), which the
     /// card names outside it; `None` when there is none the user can open.
@@ -1031,7 +1035,8 @@ pub struct UiReview {
 /// A titled group of lines on a review card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiReviewSection {
-    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `secrets`,
+    /// Names the section for tests: `off`, `left-out`, `commit`, `capabilities`, `providers`, `packages`, `recent`,
+    /// `undated`, `packages-end`, `secrets`,
     /// `files`, `skills`, `checks`, `applies`.
     pub key: String,
     pub title: Option<String>,

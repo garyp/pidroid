@@ -741,6 +741,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
             .collect(),
         agent_says,
         agent_says_cut,
+        note: p.note.clone(),
         created_ms: to_i64(p.created_ms),
         conversation_id: p
             .thread
@@ -1097,6 +1098,7 @@ mod tests {
             what_tool: 0..5,
             what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
+            note: Vec::new(),
             created_ms: 7,
             thread: None,
             once_allowed,
@@ -1158,6 +1160,7 @@ mod tests {
         let p = PendingApproval {
             request: Request::mcp("docs", "search", &args).unwrap(),
             agent_says: Some(says.clone()),
+            note: Vec::new(),
             ..pending("apr_1", "search", true)
         };
         let v = approval_view(&p);

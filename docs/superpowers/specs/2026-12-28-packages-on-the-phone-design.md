@@ -578,3 +578,18 @@ architect's review of it. It wins over the sections it names.
 8. **Owner decision 39.** Extensions import `node:path`; `resolvePath` stays as a deprecated alias until the app can
    tell the user which installed extensions import it (pid-b9l1).
 
+## Amendment: resolving on the phone, as planned
+
+Plan: `docs/superpowers/plans/2026-12-30-npm-resolver.md`. Where it differs from the text above, this holds.
+
+- **Requirement 8, offline:** with no connection and a package that is not stored, there is no lock and so no card to
+  keep. The draft is kept, the assistant is told which packages are missing, and it proposes again when there is a
+  connection. This is how "the proposal is kept" is met.
+- **The look-up's permission (5.1):** the card asks for `read` on the registry's origin path. A lasting Allow lets
+  later look-ups run unasked and lets nothing else read a package's document. The look-up fetches under user jobs
+  over exactly the addresses it asks for.
+- **Updating (requirement 11):** `propose_extension` takes `latestPackages: true`. Without it the draft's lock and the
+  stored packages choose the versions.
+- **The lock:** `package-lock.json` is free of the 512 KiB cap on one file and stays under the 2 MiB of an extension.
+- **Progress:** one static line before the look-up; Stop ends it.
+

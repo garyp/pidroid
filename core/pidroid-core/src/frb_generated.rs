@@ -6046,6 +6046,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_fields = <Vec<crate::ui::api::types::UiField>>::sse_decode(deserializer);
         let mut var_agentSays = <Option<String>>::sse_decode(deserializer);
         let mut var_agentSaysCut = <bool>::sse_decode(deserializer);
+        let mut var_note = <Vec<String>>::sse_decode(deserializer);
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         let mut var_onceAllowed = <bool>::sse_decode(deserializer);
@@ -6075,6 +6076,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             fields: var_fields,
             agent_says: var_agentSays,
             agent_says_cut: var_agentSaysCut,
+            note: var_note,
             created_ms: var_createdMs,
             conversation_id: var_conversationId,
             once_allowed: var_onceAllowed,
@@ -8499,6 +8501,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.fields.into_into_dart().into_dart(),
             self.agent_says.into_into_dart().into_dart(),
             self.agent_says_cut.into_into_dart().into_dart(),
+            self.note.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
             self.once_allowed.into_into_dart().into_dart(),
@@ -12198,6 +12201,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Vec<crate::ui::api::types::UiField>>::sse_encode(self.fields, serializer);
         <Option<String>>::sse_encode(self.agent_says, serializer);
         <bool>::sse_encode(self.agent_says_cut, serializer);
+        <Vec<String>>::sse_encode(self.note, serializer);
         <i64>::sse_encode(self.created_ms, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
         <bool>::sse_encode(self.once_allowed, serializer);

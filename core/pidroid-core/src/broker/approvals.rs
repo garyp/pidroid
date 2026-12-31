@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::capability::{card_unsafe, Mode};
-use super::card::{card_description, card_what};
+use super::card::{card_description, card_what, is_package_look_up};
 use super::grants::{insert_grant, validate_spec, Leases};
 use super::input::{self, Binding, InputDigest};
 use super::path::{self, Match, ResourcePath, Root, Verb};
@@ -87,6 +87,8 @@ pub struct PendingApproval {
     pub what_host: Option<std::ops::Range<usize>>,
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
+    /// Rust's own lines about the request, stored when the card was filed; empty on most cards.
+    pub note: Vec<String>,
     pub created_ms: u64,
     /// The thread root the call is attributed to: the conversation the user knows it by.
     pub thread: Option<String>,
@@ -301,6 +303,7 @@ fn insert_approval(
     uses_keys: &[String],
     at: &Attribution,
     picker: Option<&Picker>,
+    note: &[String],
     input: Option<InputDigest>,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
@@ -309,11 +312,12 @@ fn insert_approval(
     let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
     let choices = picker.map(|p| p.schema.to_string());
     let covered = picker.map(|p| json!(p.covered).to_string());
+    let note = (!note.is_empty()).then(|| json!(note).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
          created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread, \
-         choices, covered, input_digest) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         choices, covered, input_digest, note) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             id.0,
             task_id,
@@ -330,6 +334,7 @@ fn insert_approval(
             choices,
             covered,
             input,
+            note,
         ],
     )?;
     asks::asked(
@@ -674,6 +679,7 @@ impl Broker {
                             &self.uses_keys(req),
                             &at,
                             picker,
+                            &[],
                             self.input_digest(task_id),
                             now,
                         )?;
@@ -913,6 +919,7 @@ impl Broker {
                         &self.uses_keys(req),
                         &call.attribution(),
                         extras.choices.as_ref(),
+                        &extras.note,
                         self.input_digest(task_id),
                         now,
                     )?,
@@ -1182,10 +1189,13 @@ impl Broker {
                     return Ok(Err(e));
                 }
             }
-            // Only an exact Once allow is pinned to the card's arguments (B1).
+            // An exact Once allow is pinned to the card's arguments (B1), and so is a lasting one of the package
+            // look-up, whose path is also the registry's root page.
             // A folder lease answers for the files below, whose requests have no arguments.
-            let pin = (allow && !site && scope == GrantScope::Once && !request.is_folder())
-                .then(|| request.args_text());
+            let pinned = scope == GrantScope::Once
+                || (matching == Match::Exact && is_package_look_up(&request));
+            let pin =
+                (allow && !site && pinned && !request.is_folder()).then(|| request.args_text());
             store_answer(tx, id, &task_id, decision, scope, now)?;
             insert_grant(tx, &spec, pin, now, Some(id))?;
             Ok(Ok((
@@ -1219,7 +1229,7 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys, thread, choices, covered FROM approvals \
+                 pinned_ip, uses_keys, thread, choices, covered, note FROM approvals \
                  WHERE id IN (SELECT id FROM asks WHERE kind = 'approval' AND state = 'waiting') \
                  ORDER BY created_ms, rowid",
             )?;
@@ -1237,6 +1247,7 @@ impl Broker {
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
                 ))
             })?;
             rows.map(|row| {
@@ -1253,6 +1264,7 @@ impl Broker {
                     thread,
                     choices,
                     covered,
+                    note,
                 ) = row?;
                 let request = stored_request(&id, &rj)?;
                 let picker = stored_picker(&id, choices, covered)?;
@@ -1267,6 +1279,11 @@ impl Broker {
                     Some(k) => serde_json::from_str(&k).map_err(|e| {
                         PolicyError::Corrupt(format!("approval {id}'s uses_keys: {e}"))
                     })?,
+                    None => Vec::new(),
+                };
+                let note = match note {
+                    Some(n) => serde_json::from_str(&n)
+                        .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s note: {e}")))?,
                     None => Vec::new(),
                 };
                 // The sentence names a pinned device even where the card keeps its page and site
@@ -1309,6 +1326,7 @@ impl Broker {
                     what_host: what.host,
                     request,
                     agent_says,
+                    note,
                     created_ms: created as u64,
                     uses_keys,
                     picker,
@@ -2090,7 +2108,7 @@ mod tests {
         assert_eq!(matching, Match::Exact);
     }
     use crate::broker::capability::Defaults;
-    use crate::broker::{wire, SystemClock};
+    use crate::broker::{card, wire, AskPass, CardExtras, SystemClock};
     use crate::policy::PolicyStore;
 
     fn broker(dir: &std::path::Path) -> Arc<Broker> {
@@ -2134,6 +2152,225 @@ mod tests {
             );
         }
         assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// The package look-up's card is a read of the registry's origin path, so an Allow of it covers no package's
+    /// document or file: only the look-up takes it as permission, and fetches under its own job.
+    #[test]
+    fn an_allowed_package_look_up_covers_no_package() {
+        let registry = crate::jsbuild::packages::REGISTRY;
+        let get = |url: String| Request::net("GET", &url).unwrap();
+        for scope in [
+            GrantScope::Once,
+            GrantScope::Conversation,
+            GrantScope::Always,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let b = broker(dir.path());
+            assert!(look_up_asks(&b, "t1", "7"));
+            let card = b.pending().unwrap().remove(0);
+            assert_eq!(
+                card.what,
+                "propose_extension wants to look up packages on npm (registry.npmjs.org)"
+            );
+            assert!(
+                !card.site_allowed && card.domain.is_none(),
+                "{:?}",
+                card.what
+            );
+            for wider in [
+                ApprovalAnswer::AllowSite(scope),
+                ApprovalAnswer::AllowSubdomains(scope),
+            ] {
+                assert!(b.answer(&card.id, wider).is_err(), "{scope:?}");
+            }
+            b.answer(&card.id, ApprovalAnswer::Allow(scope)).unwrap();
+            // The next gate of the call opens its leases.
+            let lease = gated(&b, "t1", "propose_extension", "7");
+            for url in [
+                format!("{registry}/"),
+                format!("{registry}/?text=my+notes"),
+                format!("{registry}/yaml"),
+                format!("{registry}/yaml/-/yaml-2.0.0.tgz"),
+                format!("{registry}/@s/n"),
+            ] {
+                assert!(
+                    b.authorize(&get(url.clone()), None, Some(&lease)).is_err(),
+                    "{scope:?}: {url}"
+                );
+            }
+            if scope != GrantScope::Once {
+                // Nor under another call, or none: the lasting grant is for the look-up alone.
+                let page = get(format!("{registry}/"));
+                assert!(b.authorize(&page, None, None).is_err(), "{scope:?}");
+                let other = json!({"taskId": "t3", "tool": "web_fetch", "conversationId": "7",
+                    "threadId": "7",
+                    "requests": [{"verb": "read", "path": "/net/https/org.npmjs.registry/",
+                                  "args": {"method": "GET", "url": format!("{registry}/")}}]});
+                let v = b.check_json(&other.to_string()).unwrap();
+                assert_eq!(v["verdict"], "ask", "{scope:?}: {v}");
+                assert!(!look_up_asks(&b, "t2", "7"), "{scope:?}");
+                let grants = b.admin().list().unwrap();
+                let lasting: Vec<_> = grants.iter().filter(|g| !g.is_lease()).collect();
+                assert_eq!(lasting.len(), 1, "{grants:?}");
+                assert_eq!(card::grant_sentence(lasting[0]), "Look up packages on npm");
+            }
+        }
+    }
+
+    fn look_up() -> Request {
+        Request::package_look_up()
+    }
+
+    /// No declaration of a tool's or an extension's can name the look-up's holder.
+    #[test]
+    fn a_declaration_cannot_name_the_look_ups_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let call = json!({"taskId": "t1", "tool": "web_fetch",
+            "requests": [{"verb": "read", "path": "/net/https/org.npmjs.registry/",
+                          "args": {"heldBy": "package-store"}}]});
+        let v = b.check_json(&call.to_string()).unwrap();
+        assert_eq!(v["verdict"], "invalid", "{v}");
+        assert!(b.pending().unwrap().is_empty());
+        // Its stored form is read back, for the card's answer.
+        let stored = Request::package_look_up().to_json();
+        assert_eq!(
+            Request::from_json(&stored).unwrap(),
+            Request::package_look_up()
+        );
+    }
+
+    /// The lease of a gated call of `tool` in `conversation`.
+    fn gated(b: &Broker, task: &str, tool: &str, conversation: &str) -> String {
+        let call = json!({"taskId": task, "tool": tool, "requests": [],
+            "conversationId": conversation, "threadId": conversation});
+        b.check_json(&call.to_string()).unwrap()["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Whether the look-up of a new call in `conversation` waits on a card, which is then left unanswered.
+    fn look_up_asks(b: &Broker, task: &str, conversation: &str) -> bool {
+        let lease = gated(b, task, "propose_extension", conversation);
+        let extras = CardExtras::default();
+        match b.ask_pass(&look_up(), None, Some(&lease), None, true, &extras) {
+            Ok(_) => false,
+            Err(AskPass::Wait(_)) => true,
+            Err(AskPass::Refused(e)) => panic!("refused: {e:?}"),
+        }
+    }
+
+    /// Files the look-up's card for a new call and answers it `Allow` in `scope`.
+    fn allow_a_look_up(b: &Arc<Broker>, scope: GrantScope) {
+        assert!(look_up_asks(b, "allowed", "7"));
+        let card = b.pending().unwrap().pop().unwrap();
+        b.answer(&card.id, ApprovalAnswer::Allow(scope)).unwrap();
+    }
+
+    /// A tool can declare a read of the registry's origin in its permissions; what the user allows on its card is
+    /// not the look-up's permission.
+    #[test]
+    fn a_tools_allow_of_the_front_page_is_not_the_look_up() {
+        for scope in [GrantScope::Conversation, GrantScope::Always] {
+            let dir = tempfile::tempdir().unwrap();
+            let b = broker(dir.path());
+            let call = json!({"taskId": "t1", "tool": "web_fetch", "conversationId": "7", "threadId": "7",
+                "requests": [{"verb": "read", "path": "/net/https/org.npmjs.registry/"}]});
+            let v = b.check_json(&call.to_string()).unwrap();
+            assert_eq!(v["verdict"], "ask", "{v}");
+            let card = b.pending().unwrap().remove(0);
+            b.answer(&card.id, ApprovalAnswer::Allow(scope)).unwrap();
+            let grants = b.admin().list().unwrap();
+            let lasting: Vec<_> = grants.iter().filter(|g| !g.is_lease()).collect();
+            assert_ne!(card::grant_sentence(lasting[0]), "Look up packages on npm");
+            assert!(look_up_asks(&b, "t2", "7"), "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn a_conversations_look_up_allow_covers_that_conversation_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        allow_a_look_up(&b, GrantScope::Conversation);
+        assert!(!look_up_asks(&b, "t1", "7"));
+        assert!(look_up_asks(&b, "t2", "8"));
+    }
+
+    #[test]
+    fn removing_the_look_up_grant_in_settings_makes_the_next_one_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        allow_a_look_up(&b, GrantScope::Always);
+        assert!(!look_up_asks(&b, "t1", "7"));
+        let grants = b.admin().list().unwrap();
+        let grant = grants.iter().find(|g| !g.is_lease()).unwrap();
+        assert_eq!(card::grant_sentence(grant), "Look up packages on npm");
+        b.admin().revoke(grant.id).unwrap();
+        assert!(look_up_asks(&b, "t2", "7"));
+    }
+
+    /// Only the grant the look-up's own card mints is named for it.
+    #[test]
+    fn a_grant_of_a_page_or_a_site_is_not_named_a_package_look_up() {
+        let sentence = |path: &str, matching: Match| {
+            card::grant_sentence(&super::super::Grant {
+                id: 1,
+                verb: Verb::Read,
+                path: crate::broker::path::parse(path).unwrap(),
+                matching,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                created_ms: 0,
+                expires_ms: None,
+                consumed: false,
+                label: None,
+                args_pin: None,
+                approval: None,
+            })
+        };
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/", Match::Prefix),
+            "Open pages on registry.npmjs.org"
+        );
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/yaml", Match::Exact),
+            "Open the page https://registry.npmjs.org/yaml"
+        );
+        // The root page, allowed on a page's card, is a page.
+        assert_eq!(
+            sentence("/net/https/org.npmjs.registry/", Match::Exact),
+            "Open the page https://registry.npmjs.org/"
+        );
+        assert_eq!(
+            sentence("/net/https/org.example/", Match::Exact),
+            "Open the page https://example.org/"
+        );
+    }
+
+    #[test]
+    fn a_cards_note_is_stored_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let call = json!({"taskId": "t1", "tool": "propose_extension", "requests": []});
+        let lease = b.check_json(&call.to_string()).unwrap()["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let req = Request::net_origin(Verb::Read, "https://registry.npmjs.org").unwrap();
+        let note = vec!["First line.".to_owned(), "Second line.".to_owned()];
+        let extras = CardExtras {
+            note: note.clone(),
+            ..CardExtras::default()
+        };
+        let asked = b.ask_pass(&req, None, Some(&lease), None, true, &extras);
+        assert!(matches!(asked, Err(AskPass::Wait(_))));
+        assert_eq!(b.pending().unwrap()[0].note, note);
+        // A card filed with none has none.
+        check(&b, "t2", "write", files_write());
+        assert!(b.pending().unwrap()[1].note.is_empty());
     }
 
     /// Scheduling is never allowed everywhere: `request_grant` for it is refused at the gate,

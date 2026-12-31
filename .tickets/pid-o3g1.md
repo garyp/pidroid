@@ -1,6 +1,6 @@
 ---
 id: pid-o3g1
-status: open
+status: closed
 deps: [pid-1l8y, pid-vdfw]
 links: []
 created: 2026-12-28T12:56:21Z

@@ -101,6 +101,7 @@ pub const SKILL_RULES: Rules = Rules {
     max_depth: 8,
     file_types: None,
     utf8_only: false,
+    whole_only: None,
 };
 /// The record format this build reads and writes.
 pub const RECORD_VERSION: u32 = 1;

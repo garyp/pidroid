@@ -220,6 +220,10 @@ pub fn card_description(req: &Request, pinned: Option<IpAddr>) -> String {
 /// line, and its path is on no card.
 fn request_line(req: &Request, pinned: Option<IpAddr>) -> (String, Option<Range<usize>>) {
     let op = req.args().get("op").and_then(Value::as_str);
+    // The look-up's grant opens no page.
+    if is_package_look_up(req) {
+        return ("look up packages on npm (registry.npmjs.org)".into(), None);
+    }
     if req.path().root() == Root::Schedules {
         let what = if req.target() == req.path() {
             "schedule a reminder for later in this conversation"
@@ -442,6 +446,12 @@ fn permission(g: &Grant, ext: &str) -> String {
     format!("{ext}: {}{at}", quoted(&what))
 }
 
+/// Whether `req` is the package look-up's ([`Request::package_look_up`]). A lasting Allow of it is pinned to that,
+/// so it lets no page of the registry be read, its root page included.
+pub(super) fn is_package_look_up(req: &Request) -> bool {
+    *req == Request::package_look_up()
+}
+
 /// A grant's sentence (Settings, line 1; Copy "Grant sentences").
 pub fn grant_sentence(g: &Grant) -> String {
     let (path, exact) = (&g.path, g.matching == Match::Exact);
@@ -462,6 +472,13 @@ pub fn grant_sentence(g: &Grant) -> String {
                 (_, false) if mount_root(x) => format!("Read all of {x}"),
                 (_, false) => format!("Read files in {x} and below"),
             }
+        }
+        // What the package look-up's card mints ([`is_package_look_up`]): it covers no page, and lets the look-up
+        // run without asking (`ext::lookup`). Its pin names whose it is.
+        Root::Net
+            if exact && g.args_pin.as_deref() == Some(Request::package_look_up().args_text()) =>
+        {
+            "Look up packages on npm".into()
         }
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());

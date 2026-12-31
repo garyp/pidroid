@@ -3,10 +3,12 @@
 //! everything it sends are untrusted.
 
 mod build;
+mod facts;
 mod fetch;
 mod lock;
 mod memory;
 mod npm_lock;
+mod resolve;
 mod store;
 mod summary;
 
@@ -26,10 +28,14 @@ use crate::egress::PrivateFetch;
 use crate::staged::{TreeWriter, WriteError};
 
 pub use build::{build, memory_reason, Consumer, PackagesBuildError, BUILD_STALL, MAX_BUILT_FILE};
+pub use facts::{registry_facts, Facts, RegistryFact, RECENT_DAYS};
 pub use fetch::{download, Reason, STALL};
 pub use lock::{name_ok, tarball_url, CheckedEntry, Integrity, LockEntry, LockError, REGISTRY};
 pub use memory::{recorded_builds, BuildMemory, BuildOutcome};
-pub use npm_lock::{package_of, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE};
+pub use npm_lock::{
+    made_from, package_of, target, Declared, Lock, LockedPackage, NpmLockError, LOCK_FILE,
+};
+pub use resolve::{resolve_registry, resolve_stored, FromStore, ResolveError, Wanted, FETCHES};
 pub(crate) use store::tarball_in;
 pub use store::{PackageStore, StoredPackage, STORE_FORMAT};
 pub use summary::{summarize, PackagesSummary};
@@ -88,7 +94,7 @@ pub async fn add(
         match store.get(&entry.integrity) {
             // The hash names one file, so the lock is wrong about what is in it.
             Some(found) if (&found.name, &found.version) != (&entry.name, &entry.version) => {
-                return Err(failed(entry, another_package()))
+                return Err(failed(entry, another_package()));
             }
             Some(_) => {}
             None if missing.iter().any(|m| m.integrity == entry.integrity) => {}
@@ -282,7 +288,7 @@ fn unpack(
                 let (name, version) = match last {
                     UnpackRecord::Done { name, version } if status == [COMPLETE] => (name, version),
                     UnpackRecord::Refused(why) if status == [COMPLETE] => {
-                        return Err(Reason::Refused(shown(&why)))
+                        return Err(Reason::Refused(shown(&why)));
                     }
                     _ => return Err(not_unpacked()),
                 };

@@ -29,12 +29,15 @@ typify = { version = "=0.11.0", default-features = false }
 schemars = "=0.8.22"
 thiserror = "=2.0.21"
 futures = "=0.3.34"
+httpdate = "=1.0.4"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 # Exact package versions (jsbuild/packages/lock.rs); already in the tree.
 semver = "=1.0.28"
 # npm version ranges, as deno_npm reads them.
 deno_semver = "=0.10.2"
+# npm's resolution (the converter alone). Pins the `deno_semver` above.
+deno_npm = "=0.74.0"
 sha2 = "=0.11.3"
 sha1 = "=0.11.0"
 getrandom = "=0.4.4"

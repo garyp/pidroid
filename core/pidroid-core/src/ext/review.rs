@@ -94,11 +94,21 @@ pub(crate) fn check(store: &ExtensionStore, review: &Review) -> Result<Standing,
     Ok(Standing::Rebuild)
 }
 
+/// The card `review` holds, if it reads.
+fn card_on(review: &Review) -> Option<ProposalCard> {
+    serde_json::from_str(review.card_json.as_deref()?).ok()
+}
+
 /// Builds the card of `review`'s staged files again, keeping the test line `tests`. It compares files: call it on a
 /// blocking thread.
 fn build_card(store: &ExtensionStore, review: &Review, tests: String) -> Result<String, String> {
     let snap = store.staged(&review.id).map_err(|e| e.to_string())?;
-    let mut card: ProposalCard = proposal::card(store, &snap)?;
+    // What only the proposal could ask the registry is carried over.
+    let facts = card_on(review)
+        .and_then(|c| c.packages)
+        .map(|p| p.registry)
+        .unwrap_or_default();
+    let mut card: ProposalCard = proposal::card(store, &snap, &facts)?;
     card.tests = tests;
     card.anchor = anchor(review);
     serde_json::to_string(&card).map_err(|e| e.to_string())
@@ -108,12 +118,7 @@ fn build_card(store: &ExtensionStore, review: &Review, tests: String) -> Result<
 /// holding no agent slot.
 pub(crate) fn rebuild(store: &ExtensionStore, review: &Review) -> Result<(), String> {
     store.before_diff_build();
-    let tests = review
-        .card_json
-        .as_deref()
-        .and_then(|j| serde_json::from_str::<ProposalCard>(j).ok())
-        .map(|c| c.tests)
-        .unwrap_or_default();
+    let tests = card_on(review).map(|c| c.tests).unwrap_or_default();
     // Read before the card: a change while it is built shows as one more to build.
     let base = store.base_of(&review.item).map_err(|e| e.to_string())?;
     let card = build_card(store, review, tests)?;

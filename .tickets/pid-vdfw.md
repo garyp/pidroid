@@ -1,8 +1,8 @@
 ---
 id: pid-vdfw
-status: in_progress
+status: closed
 deps: [pid-u2z3, pid-1l8y]
-links: []
+links: [pid-wi20]
 created: 2026-12-28T12:56:21Z
 type: feature
 priority: 2

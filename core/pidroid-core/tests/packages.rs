@@ -10,16 +10,20 @@ use std::time::Duration;
 use base64::Engine as _;
 use flate2::{write::GzEncoder, Compression};
 use pidroid_bundle::{BuildRequest, Tree};
-use pidroid_core::broker::capability::Defaults;
-use pidroid_core::broker::{Broker, SystemClock};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::{self, Match};
+use pidroid_core::broker::{Broker, GrantScope, GrantSpec, SystemClock};
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::disk_space::{DiskSpace, RESERVE_BYTES};
 use pidroid_core::egress::{Egress, EgressConfig};
 use pidroid_core::jsbuild::packages::{
-    add, build, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock, LockEntry,
-    PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
+    add, build, made_from, tarball_url, CheckedEntry, Consumer, Declared, FetchEnv, Lock,
+    LockEntry, PackageError, PackageStore, PackagesBuildError, Progress, Reason, REGISTRY,
 };
 use pidroid_core::jsbuild::packages::{recorded_builds, BuildOutcome};
+use pidroid_core::jsbuild::packages::{
+    registry_facts, resolve_registry, resolve_stored, FromStore, RegistryFact, ResolveError, Wanted,
+};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha512};
@@ -908,4 +912,497 @@ async fn a_build_that_dies_or_is_stopped_is_recorded() {
         assert_eq!(last.free_bytes, 2 << 30);
         assert!(last.needed_bytes > 0 && last.peak_bytes.is_none());
     }
+}
+
+/// The converter's lock of a `package.json` asking for `dependencies`, over one document each:
+/// `(name, the one version's dependencies)`.
+fn resolved_lock(dependencies: Value, documents: &[(&str, Value)]) -> (Value, String) {
+    use pidroid_convert_wire::{decode_resolved, write_resolve_record, ResolveRecord, Resolved};
+    let root = json!({"name": "ext", "version": "1.0.0", "dependencies": dependencies});
+    let mut input = Vec::new();
+    let mut put = |record| write_resolve_record(&mut input, &record).unwrap();
+    put(ResolveRecord::Root(root.to_string().into_bytes()));
+    for (name, needs) in documents {
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(name));
+        let body = json!({"name": name, "dist-tags": {"latest": "1.0.0"}, "versions": {"1.0.0": {
+            "version": "1.0.0",
+            "dependencies": needs,
+            "dist": {"integrity": format!("sha512-{digest}"), "tarball": tarball_url(name, "1.0.0")},
+        }}});
+        put(ResolveRecord::Document {
+            name: (*name).into(),
+            body: body.to_string().into_bytes(),
+        });
+    }
+    put(ResolveRecord::End);
+    let mut output = Vec::new();
+    pidroid_convert::run_stream(Op::Resolve { memory: 0 }, input.as_slice(), &mut output).unwrap();
+    match decode_resolved(output).unwrap() {
+        Resolved::Lock(lock) => (root, lock),
+        other => panic!("no lock: {other:?}"),
+    }
+}
+
+#[test]
+fn the_resolved_lock_is_one_the_core_takes() {
+    let (root, lock) = resolved_lock(
+        json!({"a": "^1", "@s/n": "1"}),
+        &[
+            ("a", json!({"b": "^1"})),
+            ("b", json!({})),
+            ("@s/n", json!({"a": "^1"})),
+        ],
+    );
+    let declared = Declared::parse(root.to_string().as_bytes()).unwrap();
+    let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+    assert_eq!(lock.packages.len(), 3);
+}
+
+/// `deno_npm` leaves a folder or a git address out of what it resolves; the entry still says it,
+/// so the core refuses the lock.
+#[test]
+fn a_dependency_on_a_folder_stays_in_its_entry_and_is_refused() {
+    let (root, lock) = resolved_lock(json!({"a": "^1"}), &[("a", json!({"x": "file:../x"}))]);
+    let declared = Declared::parse(root.to_string().as_bytes()).unwrap();
+    let refused = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap_err();
+    assert!(refused.0.contains('x'), "{refused}");
+}
+
+#[test]
+fn a_lock_is_made_from_what_its_root_entry_asks_for() {
+    let (root, lock) = resolved_lock(json!({"a": "^1"}), &[("a", json!({}))]);
+    let declared = |text: String| Declared::parse(text.as_bytes()).unwrap();
+    assert!(made_from(lock.as_bytes(), &declared(root.to_string())));
+    let changed = json!({"dependencies": {"a": "^2"}}).to_string();
+    assert!(!made_from(lock.as_bytes(), &declared(changed)));
+    let moved = json!({"peerDependencies": {"a": "^1"}}).to_string();
+    assert!(!made_from(lock.as_bytes(), &declared(moved)));
+    for unreadable in ["", "[]", "{}", r#"{"packages":{"":{"dependencies":1}}}"#] {
+        assert!(
+            !made_from(unreadable.as_bytes(), &declared("{}".into())),
+            "{unreadable}"
+        );
+    }
+}
+
+/// The tarball of `name` 1.0.0 whose `package.json` holds `more` besides its name and version.
+pub(crate) fn package(name: &str, more: Value) -> Vec<u8> {
+    package_at(name, "1.0.0", more)
+}
+
+/// [`package`] at `version`.
+pub(crate) fn package_at(name: &str, version: &str, more: Value) -> Vec<u8> {
+    let mut manifest = json!({"name": name, "version": version});
+    for (key, value) in more.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
+    let gz = GzEncoder::new(Vec::new(), Compression::fast());
+    Tgz(tar::Builder::new(gz))
+        .file("package/package.json", manifest.to_string().as_bytes())
+        .file(
+            "package/index.js",
+            b"export const greeting = 'hi'; export default 1;",
+        )
+        .build()
+}
+
+/// A fixture whose store holds `packages` (each 1.0.0).
+async fn holding(packages: &[(&str, &[u8])]) -> (Fixture, MockRegistry) {
+    let mock = registry(packages).await;
+    let fixture = Fixture::new(&mock);
+    let entries: Vec<CheckedEntry> = packages.iter().map(|(n, b)| entry(n, b)).collect();
+    fixture.add(&entries).await.unwrap();
+    (fixture, mock)
+}
+
+fn from_store(
+    fixture: &Fixture,
+    package_json: &Value,
+    converter: &dyn Converter,
+    stop: bool,
+) -> Result<Option<String>, ResolveError> {
+    let package_json = package_json.to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+        latest: false,
+    };
+    let got = resolve_stored(&fixture.store, converter, &wanted, &AtomicBool::new(stop))?;
+    Ok(match got {
+        FromStore::Lock(lock) => Some(lock),
+        FromStore::Short { .. } => None,
+    })
+}
+
+/// The package the stored ones fall short of for `dependencies`.
+fn short_of(fixture: &Fixture, dependencies: Value) -> Option<String> {
+    let package_json = json!({"dependencies": dependencies}).to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+        latest: false,
+    };
+    let converter = ChildRunner::new(CHILD);
+    match resolve_stored(&fixture.store, &converter, &wanted, &AtomicBool::new(false)) {
+        Ok(FromStore::Short { package, .. }) => package,
+        other => panic!("not short: {other:?}"),
+    }
+}
+
+/// The real converter, keeping what it is given.
+struct Reading(ChildRunner, Arc<Mutex<Vec<u8>>>);
+
+struct Kept(Box<dyn Read + Send>, Arc<Mutex<Vec<u8>>>);
+
+impl Read for Kept {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buf)?;
+        self.1.lock().unwrap().extend_from_slice(&buf[..read]);
+        Ok(read)
+    }
+}
+
+impl Converter for Reading {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        self.0.run(op, input, read_limit, timeout)
+    }
+
+    fn open(
+        &self,
+        op: Op,
+        input: Box<dyn Read + Send>,
+        stall: Duration,
+    ) -> Result<Box<dyn Read + Send>, ConvertError> {
+        self.0
+            .open(op, Box::new(Kept(input, self.1.clone())), stall)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_stored_packages_that_are_needed_are_read() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let dep = package("dep", json!({}));
+    let other = package("other", json!({"description": "UNRELATED"}));
+    let (fixture, _mock) = holding(&[("lib", &lib), ("dep", &dep), ("other", &other)]).await;
+    let sent = Arc::default();
+    let converter = Reading(ChildRunner::new(CHILD), Arc::clone(&sent));
+    let manifest = json!({"dependencies": {"lib": "^1"}});
+    assert!(from_store(&fixture, &manifest, &converter, false)
+        .unwrap()
+        .is_some());
+    let sent = String::from_utf8_lossy(&sent.lock().unwrap()).into_owned();
+    assert!(sent.contains("\"dep\":\"^1\""), "{sent}");
+    assert!(!sent.contains("UNRELATED"), "{sent}");
+}
+
+/// `ws` names an optional peer and `chokidar` an optional dependency that are not on the phone, as
+/// a native build for another system never is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_package_that_is_not_stored_is_done_without() {
+    let ws = package(
+        "ws",
+        json!({
+            "peerDependencies": {"bufferutil": "^4"},
+            "peerDependenciesMeta": {"bufferutil": {"optional": true}},
+        }),
+    );
+    let chokidar = package(
+        "chokidar",
+        json!({"optionalDependencies": {"fsevents": "~2"}}),
+    );
+    let (fixture, mock) = holding(&[("ws", &ws), ("chokidar", &chokidar)]).await;
+    let asked = mock.requests().len();
+    for name in ["ws", "chokidar"] {
+        let manifest = json!({"dependencies": {name: "^1"}});
+        let lock = from_store(&fixture, &manifest, &ChildRunner::new(CHILD), false)
+            .unwrap()
+            .expect("a lock");
+        let declared = Declared::parse(manifest.to_string().as_bytes()).unwrap();
+        let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+        assert_eq!(lock.packages.len(), 1, "{name}");
+    }
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_stored_packages_fall_short_of_is_named() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    assert_eq!(
+        short_of(&fixture, json!({"lib": "^1"})).as_deref(),
+        Some("dep")
+    );
+    assert_eq!(
+        short_of(&fixture, json!({"lib": "^2"})).as_deref(),
+        Some("lib")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stored_packages_give_a_lock_that_builds() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let dep = package("dep", json!({}));
+    let (fixture, mock) = holding(&[("lib", &lib), ("dep", &dep)]).await;
+    let asked = mock.requests().len();
+    let manifest = json!({"dependencies": {"lib": "^1"}});
+    let lock = from_store(&fixture, &manifest, &ChildRunner::new(CHILD), false)
+        .unwrap()
+        .expect("a lock");
+    let declared = Declared::parse(manifest.to_string().as_bytes()).unwrap();
+    let lock = Lock::parse(lock.as_bytes(), &declared, &BTreeSet::new()).unwrap();
+    let places: Vec<&str> = lock.packages.iter().map(|p| p.place.as_str()).collect();
+    assert_eq!(places, ["node_modules/dep", "node_modules/lib"]);
+    assert_eq!(
+        lock.packages[1].entry.integrity,
+        entry("lib", &lib).integrity
+    );
+
+    let extension = Extension {
+        files: [(
+            "index.ts".to_string(),
+            b"import one from 'lib';\nexport const E = one;\n".to_vec(),
+        )]
+        .into(),
+        lock,
+    };
+    extension.build(&fixture, &ChildRunner::new(CHILD)).unwrap();
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_packages_that_are_not_enough_give_no_lock() {
+    let lib = package("lib", json!({"dependencies": {"dep": "^1"}}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    for dependencies in [
+        json!({"other": "1"}),
+        json!({"lib": "^1"}),
+        json!({"lib": "^2"}),
+    ] {
+        let got = from_store(
+            &fixture,
+            &json!({"dependencies": dependencies}),
+            &ChildRunner::new(CHILD),
+            false,
+        );
+        assert_eq!(got, Ok(None), "{dependencies}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolving_stops_and_keeps_to_the_free_memory() {
+    let lib = package("lib", json!({"description": "x".repeat(8 << 20)}));
+    let (fixture, _mock) = holding(&[("lib", &lib)]).await;
+    let manifest = json!({"dependencies": {"lib": "1"}});
+    let little = ChildRunner::new(CHILD).with_free_memory(1_000_000);
+    assert_eq!(
+        from_store(&fixture, &manifest, &little, false),
+        Err(ResolveError::Memory)
+    );
+    let plenty = ChildRunner::new(CHILD).with_free_memory(2 << 30);
+    assert!(from_store(&fixture, &manifest, &plenty, false)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        from_store(&fixture, &manifest, &plenty, true),
+        Err(ResolveError::Stopped)
+    );
+}
+
+/// The registry's abbreviated document of `name`: each `(version, the rest of its entry, its tarball)`, the last
+/// the latest.
+pub(crate) fn document(name: &str, versions: &[(&str, Value, &[u8])]) -> (String, Served) {
+    let mut listed = serde_json::Map::new();
+    for (version, more, bytes) in versions {
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
+        let mut entry = json!({"version": version, "dist": {
+            "integrity": format!("sha512-{digest}"), "tarball": tarball_url(name, version)}});
+        for (key, value) in more.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        listed.insert(version.to_string(), entry);
+    }
+    let latest = versions.last().unwrap().0;
+    let body = json!({"name": name, "dist-tags": {"latest": latest}, "versions": listed});
+    (
+        format!("/{name}"),
+        Served::Ok(body.to_string().into_bytes()),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_optional_dependency_npm_does_not_have_is_done_without() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![document(
+        "lib",
+        &[(
+            "1.0.0",
+            json!({"optionalDependencies": {"gone": "^1"}}),
+            &tgz,
+        )],
+    )])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let lock = from_registry(&fixture, json!({"lib": "^1"})).await.unwrap();
+    assert!(!lock.contains("node_modules/gone"), "{lock}");
+}
+
+async fn from_registry(fixture: &Fixture, dependencies: Value) -> Result<String, ResolveError> {
+    let package_json = json!({"dependencies": dependencies}).to_string();
+    let wanted = Wanted {
+        package_json: package_json.as_bytes(),
+        shared: &BTreeMap::new(),
+        previous: None,
+        latest: false,
+    };
+    resolve_registry(&fixture.store, &fixture.env, &wanted).await
+}
+
+fn deny_registry(broker: &Arc<Broker>) {
+    broker
+        .admin()
+        .set(GrantSpec {
+            verb: path::Verb::Read,
+            path: path::net_origin(&url::Url::parse(REGISTRY).unwrap()).unwrap(),
+            matching: Match::Prefix,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+            conversation: None,
+            label: None,
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registry_is_asked_a_level_at_a_time() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![
+        document(
+            "lib",
+            &[("1.0.0", json!({"dependencies": {"@s/n": "^1"}}), &tgz)],
+        ),
+        document("@s/n", &[("1.2.0", json!({}), &tgz)]),
+    ])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let lock = from_registry(&fixture, json!({"lib": "^1"})).await.unwrap();
+    assert!(lock.contains("node_modules/@s/n"), "{lock}");
+    assert_eq!(mock.requests(), ["/lib", "/@s/n"]);
+    fixture.holds_only(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_is_not_on_the_registry_is_refused_by_name() {
+    let mock = MockRegistry::start(vec![]).await;
+    let fixture = Fixture::new(&mock);
+    assert_eq!(
+        from_registry(&fixture, json!({"nothing": "1"})).await,
+        Err(ResolveError::Refused("nothing is not on npm.".into()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_is_not_a_package_name_is_not_asked_for() {
+    let tgz = package("x", json!({}));
+    let mock = MockRegistry::start(vec![document(
+        "lib",
+        &[("1.0.0", json!({"dependencies": {"../../x": "1"}}), &tgz)],
+    )])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let got = from_registry(&fixture, json!({"lib": "1"})).await;
+    assert!(matches!(got, Err(ResolveError::Refused(_))), "{got:?}");
+    assert_eq!(mock.requests(), ["/lib"]);
+    let got = from_registry(&fixture, json!({"..": "1"})).await;
+    assert!(matches!(got, Err(ResolveError::Refused(_))), "{got:?}");
+    assert_eq!(mock.requests(), ["/lib"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_registry_and_a_full_disk_give_no_lock() {
+    let tgz = package("x", json!({}));
+    let served = vec![document("lib", &[("1.0.0", json!({}), &tgz)])];
+    let mock = MockRegistry::start(served).await;
+    let full = Fixture::with(
+        &mock,
+        DiskSpace::new(|_| Ok(0)),
+        Arc::new(ChildRunner::new(CHILD)),
+    );
+    assert_eq!(
+        from_registry(&full, json!({"lib": "1"})).await,
+        Err(ResolveError::StorageFull)
+    );
+    full.holds_only(0);
+    let asked = mock.requests().len();
+    let fixture = Fixture::new(&mock);
+    deny_registry(&fixture.env.broker);
+    assert_eq!(
+        from_registry(&fixture, json!({"lib": "1"})).await,
+        Err(ResolveError::Blocked)
+    );
+    assert_eq!(mock.requests().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_a_resolution_ends_its_requests_and_leaves_nothing() {
+    let mock = MockRegistry::start(vec![("/lib".into(), Served::Silent)]).await;
+    let fixture = Fixture::new(&mock);
+    {
+        let resolving = from_registry(&fixture, json!({"lib": "1"}));
+        tokio::pin!(resolving);
+        tokio::select! {
+            got = &mut resolving => panic!("no answer was sent: {got:?}"),
+            sent = until(|| !mock.requests().is_empty()) => assert!(sent),
+        }
+    }
+    assert!(until(|| mock.given_up() == 1).await);
+    fixture.holds_only(0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_and_a_date_are_asked_of_each_file() {
+    let body = vec![7; 1234];
+    let mock = MockRegistry::start(vec![
+        (
+            at("ranged"),
+            Served::Ranged {
+                body: body.clone(),
+                last_modified: "Sun, 06 Nov 1994 08:49:37 GMT".into(),
+            },
+        ),
+        (at("whole"), Served::Ok(body.clone())),
+    ])
+    .await;
+    let fixture = Fixture::new(&mock);
+    let entries = [entry("ranged", b"a"), entry("whole", b"b")];
+    let facts = registry_facts(&fixture.env, &entries).await.unwrap();
+    assert_eq!(
+        facts["ranged@1.0.0"],
+        RegistryFact {
+            bytes: 1234,
+            modified_ms: Some(784_111_777_000)
+        }
+    );
+    assert_eq!(
+        facts["whole@1.0.0"],
+        RegistryFact {
+            bytes: 1234,
+            modified_ms: None
+        }
+    );
+    let missing = registry_facts(&fixture.env, &[entry("gone", b"c")]).await;
+    assert!(
+        matches!(missing, Err(ResolveError::Failed(_))),
+        "{missing:?}"
+    );
+    deny_registry(&fixture.env.broker);
+    let blocked = registry_facts(&fixture.env, &entries).await;
+    assert_eq!(blocked, Err(ResolveError::Blocked));
 }

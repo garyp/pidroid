@@ -31,9 +31,11 @@ use std::time::{Duration, Instant};
 pub use pidroid_bundle::BuildOutput;
 pub use pidroid_convert_wire::{ImageLimits, Op};
 
+use pidroid_convert_wire::{decode_resolved, Resolved, WireError, RESOLVE_MAX_OUTPUT};
 use pidroid_convert_wire::{BUNDLED, COMPLETE, NOT_RUN, REFUSED, UNCAPPED};
 
 use crate::disk_space::DiskSpace;
+use crate::jsbuild::packages::ResolveError;
 
 /// The child's address space cap for HTML (`RLIMIT_AS`, desktop). Real 4 MiB pages peak at
 /// about 160 MB of address space and the densest synthetic 4 MiB page measured at about 350 MB
@@ -361,7 +363,7 @@ pub trait Converter: Send + Sync {
         set_bytes: u64,
         timeout: Duration,
     ) -> Result<BuildOutput, BundleError> {
-        use pidroid_convert_wire::{bundle_read_limit, decode_bundle, WireError, BUNDLE_MAX_INPUT};
+        use pidroid_convert_wire::{bundle_read_limit, decode_bundle, BUNDLE_MAX_INPUT};
         if tree_tar.len() > BUNDLE_MAX_INPUT {
             return Err(BundleError::Refused(format!(
                 "the tree is {} bytes; at most {BUNDLE_MAX_INPUT}",
@@ -517,6 +519,74 @@ fn whole(
         (None, Ok(_) | Err(BundleError::Refused(_))) if seen.bytes != bytes => cut(""),
         (None, built) => built,
     }
+}
+
+/// `Op::Resolve` on the records of `input`, under the free memory and in the turn of the builds limited to it. It is
+/// not refused before it starts: what a resolution needs is not known. It ends when no output comes for `stall`, which
+/// is also the longest it waits for a build before it, and when `stop` is set. Blocking.
+pub(crate) fn resolve(
+    converter: &dyn Converter,
+    input: Box<dyn Read + Send>,
+    stall: Duration,
+    stop: &AtomicBool,
+) -> Result<Resolved, ResolveError> {
+    let stopped = || stop.load(Ordering::SeqCst);
+    let failed = |why: String| match stopped() {
+        true => ResolveError::Stopped,
+        false => ResolveError::Failed(why),
+    };
+    let free = || {
+        converter
+            .free_memory()
+            .map_err(|e| failed(format!("the free memory could not be read ({e})")))
+    };
+    let (_taken, memory) = match free()? {
+        None => (None, 0),
+        Some(_) => {
+            let taken = BUILDING
+                .take(stall, Some(stop))
+                .ok_or_else(|| failed(BUSY.into()))?;
+            // Read again: what was before this has given its memory back. No bytes free would read as no limit.
+            (Some(taken), free()?.unwrap_or(0).max(1))
+        }
+    };
+    if stopped() {
+        return Err(ResolveError::Stopped);
+    }
+    // What a converter that gave no answer means: under a limit, one that died ran out of memory.
+    let gone = |e: BundleError| match e {
+        BundleError::Killed if memory > 0 => ResolveError::Memory,
+        e => failed(e.to_string()),
+    };
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let input = Box::new(Tally {
+        inner: input,
+        seen: seen.clone(),
+    });
+    let out = Watched::open(
+        converter,
+        Op::Resolve { memory },
+        input,
+        stall,
+        None,
+        Some(stop),
+    )
+    .map_err(|e| gone(bundle_error(e)))?;
+    let mut answer = Vec::new();
+    let read = out
+        .take(RESOLVE_MAX_OUTPUT as u64 + 2)
+        .read_to_end(&mut answer);
+    // A converter that was given a cut input says nothing about the packages.
+    if let Some(e) = &seen.lock().unwrap_or_else(|e| e.into_inner()).failed {
+        return Err(failed(format!(
+            "the converter's input could not be read: {e}"
+        )));
+    }
+    read.map_err(|e| gone(read_error(e)))?;
+    decode_resolved(answer).map_err(|e| match e {
+        WireError::Incomplete => gone(BundleError::Killed),
+        e => failed(e.to_string()),
+    })
 }
 
 /// The turn and the memory limit of a build of `size`, waiting at most `wait` for the build
@@ -816,6 +886,7 @@ impl ChildRunner {
         let memory = self.memory.unwrap_or(match op {
             // An unpack holds one piece at a time, and `package.json`.
             Op::Html { .. } | Op::Unpack => CHILD_MEMORY_BYTES,
+            Op::Resolve { .. } => BUNDLE_CHILD_MEMORY_BYTES,
             Op::Image { .. } => IMAGE_CHILD_MEMORY_BYTES,
             Op::Transpile { .. } => TRANSPILE_CHILD_MEMORY_BYTES,
             Op::Bundle { .. } => BUNDLE_CHILD_MEMORY_BYTES,

@@ -37,8 +37,8 @@ use crate::broker::path;
 /// own (`crate::broker::ext_card`); the schema is 16's, 17's names rewritten ([`own_paths`]). 21: the `reviews` table
 /// (`crate::review`) holds what `ext_proposals` and `source_proposals` held, and the `asks` table (`crate::asks`) says
 /// what waits for the user. 22: `extensions.bundled`, whether a version runs from a build with its packages
-/// ([`SINCE_2_5_0`]).
-pub(crate) const VERSION: i64 = 22;
+/// ([`SINCE_2_5_0`]). 23: `approvals.note`, the lines PiDroid wrote on a card ([`SINCE_2_5_0`]).
+pub(crate) const VERSION: i64 = 23;
 
 /// The version PiDroid 2.5.0 writes: [`RELEASE_2_3_0`]'s schema.
 pub const RELEASE_2_5_0: i64 = 18;
@@ -348,6 +348,8 @@ const SINCE_2_5_0: &str = r#"
     ALTER TABLE ext_runs DROP COLUMN input_seq;
     -- Whether the version was installed with packages of its own, and runs from its build (crate::ext::bundle).
     ALTER TABLE extensions ADD COLUMN bundled INTEGER NOT NULL DEFAULT 0;
+    -- The lines PiDroid wrote on the card under its request (a JSON array of strings); NULL: none.
+    ALTER TABLE approvals ADD COLUMN note TEXT;
 "#;
 
 /// The statements that make the schema of `version`, one a release or this build writes.
@@ -1181,6 +1183,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn release_2_5_0_approvals_gain_no_note() {
+        let mut c = release_2_5_0();
+        open_schema(&mut c).unwrap();
+        assert_eq!(
+            all(
+                &c,
+                "SELECT DISTINCT CAST(note IS NULL AS TEXT) FROM approvals"
+            ),
+            ["1"]
+        );
+    }
+
     /// Every column of every row of `table`, as text.
     fn rows_of(c: &Connection, table: &str) -> Vec<String> {
         let mut stmt = c.prepare(&format!("SELECT * FROM {table}")).unwrap();
@@ -1250,10 +1265,10 @@ mod tests {
         );
     }
 
-    /// 19 and 20 are versions of builds between 2.5.0 and this one, which no release wrote.
+    /// 19, 20 and 22 are versions of builds between 2.5.0 and this one, which no release wrote.
     #[test]
     fn other_versions_are_refused() {
-        for v in [RELEASE_2_0_0 - 1, 19, 20, VERSION + 1] {
+        for v in [RELEASE_2_0_0 - 1, 19, 20, 22, VERSION + 1] {
             let mut c = Connection::open_in_memory().unwrap();
             c.pragma_update(None, "user_version", v).unwrap();
             assert!(matches!(open_schema(&mut c), Err(PolicyError::Corrupt(_))));

@@ -31,3 +31,7 @@ pid-bqtr re-review (2026-12-31): tagged release-2-6 but pid-4lxn does not depend
 **2026-12-31T01:05:09Z**
 
 2026-12-31, product manager: moved to 2.7.0 whole, early in it. 2.6.0 ships without the list tool, the space in Settings and the cleanup of unused packages. The 2.6.0 release notes say that packages downloaded for an extension stay on the phone after the extension is deleted, until a later release; put the same line in docs/release/known-limits.md when the release is cut.
+
+**2026-12-31T06:20:27Z**
+
+pid-vdfw shipped the resolver without this: the read-only store list tool and the space each extension's packages take in Settings are still to do (design requirement 8: the assistant can find out which packages are on the phone).
