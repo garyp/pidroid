@@ -776,7 +776,8 @@ const OWN = new Map<string, (repo: Repo, base: IsoBase, options: Record<string, 
     // git, and without an index nothing is staged and every file is to be written, also those the last commit has.
     const staged = !filepaths && must(await repo.env.exists(`${repo.gitdir}/index`, repo.context));
     const head = staged ? (await headTree(fs, dir)) ?? EMPTY_TREE : undefined;
-    const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head };
+    const advice = "Commit or stash your changes first, or pass force: true to replace them.";
+    const how: SwitchOptions = { force: options.force === true, filepaths, kind: restores ? "restore" : "switch", head, advice };
     const left = await switchFiles(repo, fs, tree, how, report, options.dryRun === true);
     if (options.dryRun !== true) await move();
     return left;
@@ -836,7 +837,7 @@ async function switchFiles(repo: Repo, fs: IsoBase["fs"], tree: string, options:
     left = await largeJob(pace.signal, () => checkoutNew(env, context, store, dir, gitdir, tree, pace, report), () => report(WAITING, 0));
   } else {
     const planned = await plan(repo, tree, options, report);
-    if (planned.blockingCount > 0) throw blockedError(planned);
+    if (planned.blockingCount > 0) throw blockedError(planned, options.advice);
     if (dryRun) return undefined;
     left = await apply(repo, tree, planned, options, report);
   }

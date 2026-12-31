@@ -101,7 +101,7 @@ test("every_case_of_analyze_matches", async () => {
             assert.equal(r.isError, refused, `${what}: ${r.text}`);
             if (refused) {
               conflicts++;
-              assert.match(r.text, /: file\. If PiDroid/);
+              assert.match(r.text, /: file\. Commit or stash/);
               assert.deepEqual(state(mine), before, what);
             } else assert.deepEqual(state(mine), state(other), what);
             assert.deepEqual(leftovers(mine), []);
@@ -119,7 +119,7 @@ test("every_case_of_analyze_matches", async () => {
           else {
             conflicts++;
             assert.equal(e.code, "CheckoutConflictError", what);
-            assert.match(r.text, /: file\. If PiDroid/);
+            assert.match(r.text, /: file\. Commit or stash/);
             assert.deepEqual(state(mine), before, what);
           }
           assert.deepEqual(leftovers(mine), []);
@@ -168,14 +168,14 @@ test("a_folder_becomes_a_file_and_back", async () => {
   await good("checkout", dir, { ref: "main" });
   write(dir, { "x/deep/mine": "m" });
   const before = state(dir);
-  assert.match((await run("checkout", dir, { ref: "file" })).text, /: x\. If/);
+  assert.match((await run("checkout", dir, { ref: "file" })).text, /: x\. Commit or stash/);
   assert.deepEqual(state(dir), before);
   await good("checkout", dir, { ref: "file", force: true });
   assert.equal(files(dir).x, "file");
   // The reverse: a file that git does not know of where a folder is to be.
   git(dir, ["rm", "-q", "--cached", "x"]);
   write(dir, { x: "mine" });
-  assert.match((await run("checkout", dir, { ref: "main" })).text, /: x\. If/);
+  assert.match((await run("checkout", dir, { ref: "main" })).text, /: x\. Commit or stash/);
   assert.equal(files(dir).x, "mine");
 });
 
@@ -185,7 +185,7 @@ test("force_replaces_it", async () => {
   await tick();
   write(dir, { a: "mine", b: "mine", c: "mine", d: "mine" });
   const r = await run("checkout", dir, { ref: "next" });
-  assert.match(r.text, /a, c, d\. If/);
+  assert.match(r.text, /a, c, d\. Commit or stash/);
   await good("checkout", dir, { ref: "next", force: true });
   assert.deepEqual(files(dir), { a: "A", b: "b", d: "d" });
   assert.equal(text(dir, "status", "--porcelain"), "");
@@ -197,7 +197,7 @@ test("many_files_in_the_way_are_counted", async () => {
   branch(dir, "next", Object.fromEntries(names.map(n => [n, "theirs"])));
   write(dir, Object.fromEntries(names.map(n => [n, "mine"])));
   const r = await run("checkout", dir, { ref: "next" });
-  assert.match(r.text, /f098, f099 and 50 more\. If/);
+  assert.match(r.text, /f098, f099 and 50 more\. Commit or stash/);
 });
 
 test("files_can_be_put_back", async () => {
@@ -225,7 +225,7 @@ test("dry_run_changes_nothing", async () => {
   await good("checkout", dir, { ref: "next", dryRun: true });
   assert.deepEqual(state(dir), before);
   write(dir, { a: "mine" });
-  assert.match((await run("checkout", dir, { ref: "next", dryRun: true })).text, /: a\. If/);
+  assert.match((await run("checkout", dir, { ref: "next", dryRun: true })).text, /: a\. Commit or stash/);
 });
 
 test("a_40_mb_file_is_checked_out", async () => {
@@ -253,7 +253,7 @@ test("a_submodule_becomes_a_folder_and_goes", async () => {
   assert.equal(text(dir, "ls-files", "-s", "sub").slice(0, 48), `160000 ${"1".repeat(40)} `);
   // What is in it is another repository's.
   write(dir, { "sub/x": "theirs" });
-  assert.match((await run("checkout", dir, { ref: "folder" })).text, /: sub\/x\. If/);
+  assert.match((await run("checkout", dir, { ref: "folder" })).text, /: sub\/x\. Commit or stash/);
   remove(dir, "sub/x");
   await good("checkout", dir, { ref: "folder" });
   assert.deepEqual(files(dir), { a: "a", sub: null, "sub/x": "x" });
@@ -408,7 +408,7 @@ test("a_file_edited_during_the_first_pass_stops_it", async () => {
     assert.equal(files(at)[name], "edited meanwhile");
     assert.equal(state(at).head, before.head);
     assert.equal(state(at).index, before.index);
-    assert.match((await run("checkout", at, { ref: "next" })).text, new RegExp(`: ${name}\\. If`));
+    assert.match((await run("checkout", at, { ref: "next" })).text, new RegExp(`: ${name}\\. Commit or stash`));
   }
 });
 
@@ -430,7 +430,7 @@ test("a_checkout_in_shared", async () => {
   remove(dir, "readme");
   git(dir, ["checkout", "-qf", "main"]);
   git(dir, ["rm", "-q", "--cached", "README"]);
-  assert.match((await run("checkout", "/shared/r", { ref: "next" }, { on })).text, /: readme\. If/);
+  assert.match((await run("checkout", "/shared/r", { ref: "next" }, { on })).text, /: readme\. Commit or stash/);
 });
 
 test("line_endings_that_git_rewrites_still_check_out", async () => {
@@ -546,7 +546,7 @@ test("a_new_branch_from_a_remote_one", async () => {
   const dir = fresh();
   await good("clone", dir, { url, singleBranch: false });
   write(dir, { topic: "mine" });
-  assert.match((await run("checkout", dir, { ref: "topic" })).text, /: topic\. If/);
+  assert.match((await run("checkout", dir, { ref: "topic" })).text, /: topic\. Commit or stash/);
   assert.equal(text(dir, "branch", "--list", "topic"), "", "no branch was made");
   remove(dir, "topic");
   await good("checkout", dir, { ref: "topic" });
@@ -612,7 +612,7 @@ test("a_large_file_of_a_first_checkout_gets_its_name_when_it_is_whole", async ()
   assert.deepEqual(leftovers(killed), []);
 });
 
-test("a_small_file_cut_short_by_a_kill_says_what_to_do", async () => {
+test("a_small_file_cut_short_by_a_kill_is_replaced_with_force", async () => {
   const dir = repo({ a: "one", b: "one" });
   branch(dir, "next", { a: "two", b: "two", n: "two" });
   await tick();
@@ -620,9 +620,8 @@ test("a_small_file_cut_short_by_a_kill_says_what_to_do", async () => {
     const at = twin(dir);
     write(at, { a: "two", [name]: "" });
     const r = await run("checkout", at, { ref: "next" });
-    assert.ok(r.text.endsWith(`: ${name}. If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.`), r.text);
-    remove(at, name);
-    await good("checkout", at, { ref: "next" });
+    assert.ok(r.text.endsWith(`: ${name}. Commit or stash your changes first, or pass force: true to replace them.`), r.text);
+    await good("checkout", at, { ref: "next", force: true });
     assert.equal(text(at, "status", "--porcelain"), "");
   }
 });
@@ -699,7 +698,7 @@ for (const [name, [file, change]] of Object.entries(STAGED)) {
     for (const args of [{ ref: "next" }, { ref: "next", dryRun: true }]) {
       const r = await run("checkout", dir, args);
       assert.equal(r.isError, true, r.text);
-      assert.match(r.text, new RegExp(`: ${file}\\. If`));
+      assert.match(r.text, new RegExp(`: ${file}\\. Commit or stash`));
       assert.deepEqual(state(dir), before);
     }
     await good("checkout", dir, { ref: "next", force: true });
@@ -737,7 +736,7 @@ test("checkout_refuses_to_leave_a_conflict_that_is_not_resolved", async () => {
   const before = state(dir);
   const r = await run("checkout", dir, { ref: "like-main" });
   assert.equal(r.isError, true, r.text);
-  assert.match(r.text, /: a\. If/);
+  assert.match(r.text, /: a\. Commit or stash/);
   assert.deepEqual(state(dir), before);
 });
 
@@ -761,3 +760,54 @@ for (const [name, change] of Object.entries(RESTORED)) {
     });
   }
 }
+
+const ADVICE = "Commit or stash your changes first, or pass force: true to replace them.";
+
+/** The ways out that a refused checkout names, by the tool's own commands. */
+const AFTER_A_REFUSAL = {
+  commit: async dir => {
+    await good("commit", dir, { message: "mine" });
+    // What the work tree still has on top of what was staged is a change too.
+    if (text(dir, "status", "--porcelain") !== "") {
+      await good("add", dir, { filepath: "a" });
+      await good("commit", dir, { message: "the rest" });
+    }
+    await good("checkout", dir, { ref: "next" });
+  },
+  stash: async dir => {
+    await good("stash", dir, { op: "push" });
+    await good("checkout", dir, { ref: "next" });
+  },
+  force: async dir => {
+    await good("checkout", dir, { ref: "next", force: true });
+  },
+};
+
+for (const [way, take] of Object.entries(AFTER_A_REFUSAL)) {
+  for (const [name, [file, change]] of Object.entries(STAGED)) {
+    test(`after_${way}_a_checkout_refused_over_a_staged_${name}_runs`, async () => {
+      const dir = twoBranches();
+      git(dir, ["config", "user.name", "T"]);
+      git(dir, ["config", "user.email", "t@e"]);
+      change(dir);
+      if (name === "a_change") git(dir, ["add", "a"]);
+      const r = await run("checkout", dir, { ref: "next" });
+      assert.ok(r.text.endsWith(`: ${file}. ${ADVICE}`), r.text);
+      await take(dir);
+      assert.equal(text(dir, "rev-parse", "--abbrev-ref", "HEAD"), "next\n");
+      assert.equal(files(dir).a, "two");
+    });
+  }
+}
+
+test("a_commit_clears_an_untracked_file_where_a_folder_goes", async () => {
+  const dir = repo({ a: "one" });
+  branch(dir, "next", { a: "one", "d/x": "two" });
+  write(dir, { d: "mine" });
+  const r = await run("checkout", dir, { ref: "next" });
+  assert.ok(r.text.endsWith(`: d. ${ADVICE}`), r.text);
+  await good("add", dir, { filepath: "d" });
+  await good("commit", dir, { message: "mine" });
+  await good("checkout", dir, { ref: "next" });
+  assert.equal(files(dir)["d/x"], "two");
+});

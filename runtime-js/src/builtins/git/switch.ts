@@ -43,6 +43,8 @@ export interface SwitchOptions {
   head?: string | undefined;
   /** Files to stage as in conflict. */
   conflicts?: Conflicts | undefined;
+  /** What a refusal says after the files in the way; without it, what to do about a file cut short. */
+  advice?: string | undefined;
 }
 
 /** What there is to do. */
@@ -317,12 +319,14 @@ export async function plan(repo: Repo, to: string | undefined, options: SwitchOp
   return p;
 }
 
+const CUT_SHORT = "If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.";
+
 /** The error for files that are in the way. */
-export function blockedError({ blocking, blockingCount }: Pick<Plan, "blocking" | "blockingCount">): Error {
+export function blockedError({ blocking, blockingCount }: Pick<Plan, "blocking" | "blockingCount">, advice = CUT_SHORT): Error {
   const e = new git.Errors.CheckoutConflictError(blocking);
   if (blockingCount > blocking.length) e.message += ` and ${blockingCount - blocking.length} more`;
   // A small file is written in place, under its own name.
-  e.message += ". If PiDroid was closed while it wrote such a file, the file is empty or cut short: look at it, and if so delete it and run the same command again.";
+  e.message += `. ${advice}`;
   return e;
 }
 
@@ -391,7 +395,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
   /** `repo` for writing. */
   const held: Repo = { ...repo, context };
   const result: Skipped = { skipped: [], count: 0 };
-  if (planned.blockingCount > 0) throw blockedError(planned);
+  if (planned.blockingCount > 0) throw blockedError(planned, options.advice);
   if (!planned.index) return result;
   const total = planned.removals + planned.writes;
   let done = 0;
@@ -403,7 +407,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
     await pass(repo, to, options, {
       clear: true,
       file(at, action, _skip, _frame, way) {
-        if (action === "blocked") throw blockedError({ blocking: [way ?? pathText(at)], blockingCount: 1 });
+        if (action === "blocked") throw blockedError({ blocking: [way ?? pathText(at)], blockingCount: 1 }, options.advice);
         if (at.work === undefined || (action !== "remove" && action !== "module")) return undefined;
         return (async () => {
           const path = pathText(at);
@@ -423,7 +427,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
           // One that is not empty stays, but where a file is to be.
           const { code } = e as { code?: string };
           if (code !== "ENOTEMPTY" && code !== "ENOENT") throw e;
-          if (code === "ENOTEMPTY" && frame.replaced !== undefined) throw blockedError({ blocking: [frame.replaced], blockingCount: 1 });
+          if (code === "ENOTEMPTY" && frame.replaced !== undefined) throw blockedError({ blocking: [frame.replaced], blockingCount: 1 }, options.advice);
         }
       },
     });
@@ -441,7 +445,7 @@ export async function apply(repo: Repo, to: string | undefined, planned: Plan, o
       file(at, action, skip, frame, way) {
         if (action === "leave" || action === "forget" || action === "remove") return undefined;
         const path = pathText(at);
-        if (action === "blocked") throw blockedError({ blocking: [way ?? path], blockingCount: 1 });
+        if (action === "blocked") throw blockedError({ blocking: [way ?? path], blockingCount: 1 }, options.advice);
         if (action === "keep") {
           return async () => {
             for (const { bytes } of at.stages ?? [at.index as Staged]) {
