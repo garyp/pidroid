@@ -1,6 +1,6 @@
 ---
 id: pid-h54s
-status: open
+status: in_progress
 deps: []
 links: [pid-pqqz]
 created: 2026-12-29T23:41:23Z

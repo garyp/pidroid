@@ -1,6 +1,6 @@
 ---
 id: pid-rgqp
-status: open
+status: in_progress
 deps: []
 links: [pid-m0sq, pid-ncm5]
 created: 2026-12-30T21:27:05Z
