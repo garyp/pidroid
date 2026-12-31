@@ -1,6 +1,6 @@
 ---
 id: pid-wric
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-31T15:57:04Z
@@ -22,3 +22,7 @@ Testing cadence says when a run can be reused; a clean rebase onto an unrelated 
 **2026-12-31T16:44:51Z**
 
 Done: implementers run focused tests, format first, one full pr-checks.sh run on the final commit, start time and duration per job. AGENTS.md says a result holds for its commit only. Open: whether a run may be reused across a rebase (owner).
+
+**2026-12-31T17:06:26Z**
+
+Owner approved (2026-12-31): after a conflict-free rebase, scripts/pr-checks.sh --rebased <tested-commit> reruns only the jobs the incoming changes can affect.

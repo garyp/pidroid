@@ -75,4 +75,122 @@ wait "$pid" || status=$?
 [ "$status" = 143 ] || fail "a terminated run exited $status"
 [ "$(tail -n 1 "$tmp/log")" = "PR_CHECKS_EXIT=143" ] || fail "a terminated run ended with: $(tail -n 1 "$tmp/log")"
 
+# --rebased: which of the branch's jobs a rebase onto newer commits of main runs again.
+mkdir -p .github/workflows .github/actions/rust-tests
+cp "$here/../.github/workflows/ci.yml" .github/workflows/
+cp "$here/../.github/actions/rust-tests/action.yml" .github/actions/rust-tests/
+git checkout -q -f -B seed "$base"
+printf 'one\ntwo\n' >shared.md
+git add -A && git commit -qm workflows
+base="$(git rev-parse HEAD)"
+
+# commit <branch> <parent> <file>...: a commit on <parent> that appends to those files; prints its id.
+commit() {
+  local branch="$1" parent="$2" f
+  shift 2
+  git checkout -q -f -B "$branch" "$parent"
+  for f in "$@"; do
+    mkdir -p "$(dirname "$f")"
+    echo "$branch" >>"$f"
+  done
+  git add -A && git commit -qm "$branch"
+  git rev-parse HEAD
+}
+# rebase <branch file>... -- <incoming file>...: a branch from the base is tested, main advances, and
+# the branch is rebased onto it. Leaves the tested commit in `tested`.
+rebase() {
+  local mine=()
+  while [ "$1" != -- ]; do mine+=("$1"); shift; done
+  shift
+  tested="$(commit branch "$base" "${mine[@]}")"
+  git update-ref refs/remotes/origin/main "$(commit main "$base" "$@")"
+  git checkout -q -f branch
+  git rebase -q origin/main
+}
+# reruns <expected rerun> <expected kept> <case>
+reruns() {
+  local out got
+  out="$(scripts/pr-checks.sh --list --rebased "$tested")" || fail "$3: exit $?: $out"
+  got="$(sed -n 's/^rerun: //p' <<<"$out") / $(sed -n 's/^kept: //p' <<<"$out")"
+  [ "$got" = "$1 / $2" ] || fail "$3: got '$got', want '$1 / $2': $out"
+}
+# full <reason> <case>
+full() {
+  local out
+  out="$(scripts/pr-checks.sh --list --rebased "$tested")" || fail "$2: exit $?: $out"
+  grep -qF "full run: $1" <<<"$out" || fail "$2: no 'full run: $1' in: $out"
+  grep -qx 'kept: none' <<<"$out" || fail "$2: kept something: $out"
+  if grep -qx 'rerun: none' <<<"$out"; then fail "$2: reran nothing: $out"; fi
+}
+
+lib=core/pidroid-core/src/lib.rs
+rebase $lib -- docs/a.md .tickets/pid-1.md README.md
+reruns none "rustfmt rust" "onto documents"
+status=0
+out="$(scripts/pr-checks.sh --rebased "$tested" 2>&1)" || status=$?
+[ "$status" = 0 ] || fail "a run with nothing to rerun exited $status: $out"
+[ "$(last)" = "PR_CHECKS_EXIT=0" ] || fail "a run with nothing to rerun ended with: $(last)"
+grep -qx 'kept: rustfmt rust' <<<"$out" || fail "a run did not say what it keeps: $out"
+rebase $lib -- ui/lib/a.dart
+reruns none "rustfmt rust" "a core branch onto a ui change"
+rebase $lib -- core/pidroid-core/src/other.rs
+reruns "rustfmt rust" none "a core branch onto a core change"
+rebase $lib -- runtime-js/src/host.ts
+reruns rust rustfmt "a core branch onto a runtime-js change"
+rebase $lib -- ui/test/fixtures/surfaces/a.json
+reruns rust rustfmt "onto a UI fixture the Rust tests read"
+rebase $lib -- ui/android/app/build.gradle.kts
+reruns rust rustfmt "onto the Gradle file the Rust tests read"
+rebase ui/lib/a.dart -- core/schema/tests/a2ui/fixtures/a.json
+reruns flutter none "a ui branch onto a fixture the Dart tests read"
+rebase ui/lib/a.dart -- core/pidroid-core/src/other.rs
+reruns none flutter "a ui branch onto a core change"
+rebase ui/android/A.kt -- core/schema/device-sources.json
+reruns kotlin none "a Kotlin branch onto the device declaration"
+rebase $lib runtime-js/test/a.test.mjs -- ui/lib/a.dart
+reruns "runtime-js flutter" "rustfmt rust" "a core and runtime-js branch onto a file the JS tests read"
+rebase runtime-js/test/a.test.mjs -- .agents/skills/tickets/SKILL.md
+reruns runtime-js flutter "onto the skill a JS test looks for"
+
+for f in scripts/test.sh mise.toml mise.lock LICENSE scripts/tk; do
+  rebase $lib -- "$f"
+  full "incoming $f" "onto $f"
+done
+
+rebase $lib -- docs/a.md
+echo more >>$lib
+git commit -qam more
+full "HEAD is not a clean rebase" "a commit after the rebase"
+
+rebase $lib -- docs/a.md
+echo more >>$lib
+full "uncommitted changes" "a dirty tree"
+git checkout -q -- $lib
+echo more >new-file
+full "uncommitted changes" "an untracked file"
+rm new-file
+
+tested=no-such-commit
+full "no commit no-such-commit" "an unknown commit"
+
+# Both sides change one line, and the rebase is resolved by hand.
+git checkout -q -f -B branch "$base"
+sed -i 's/two/branch/' shared.md
+mkdir -p "$(dirname $lib)"
+echo branch >>$lib
+git add -A && git commit -qm branch
+tested="$(git rev-parse HEAD)"
+git checkout -q -f -B main "$base"
+sed -i 's/two/main/' shared.md
+git commit -qam main
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q -f branch
+if git rebase -q origin/main >/dev/null 2>&1; then fail "the conflict case did not conflict"; fi
+printf 'one\nboth\n' >shared.md
+git add shared.md
+GIT_EDITOR=true git rebase --continue >/dev/null
+full "conflicts" "a resolved conflict"
+
+if scripts/pr-checks.sh --rebased >/dev/null 2>&1; then fail "--rebased without a commit passed"; fi
+
 echo "pr-checks: all checks passed"

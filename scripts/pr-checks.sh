@@ -13,6 +13,8 @@ usage() {
     "usage: scripts/pr-checks.sh                 run the PR checks the branch's changes need (against origin/main)" \
     "       scripts/pr-checks.sh --apk           run them and build the emulator journeys' debug APK beside them" \
     "       scripts/pr-checks.sh --list          print those jobs without running them" \
+    "       scripts/pr-checks.sh --rebased COMMIT  after a rebase of COMMIT, which the checks passed on, run only" \
+    "                                            the jobs that what came in can affect (--list --rebased: print them)" \
     "       scripts/pr-checks.sh --filters PATH... print each path, a tab, and the ci-filters.yml filters it matches" \
     "       scripts/pr-checks.sh NAME...         run these jobs or CI steps: $JOBS; $STEPS" \
     "       scripts/pr-checks.sh --self-check    check that ci.yml runs nothing this script lacks" \
@@ -153,6 +155,89 @@ select_jobs() {
   if [ -n "$ui" ] || [ -n "$js" ]; then out+=(flutter); fi
   if [ -n "$android" ]; then out+=(kotlin); fi
   echo "${out[*]:-}"
+}
+
+# What a change to file $1, come in from main, can alter: the jobs, `js-checks` for the runtime-js
+# typecheck and tests (the runtime-js job, or part of rust), or `all`.
+reached_by() {
+  local f="$1" out="" placed=""
+  case "$f" in
+    # The toolchain pins: every job builds or tests with them, though only some filters watch them.
+    mise.toml | mise.lock) echo all; return ;;
+  esac
+  if matches "$f" shared; then echo all; return; fi
+  if matches "$f" core; then placed=1 out+=" rustfmt rust rust-affected js-checks"; fi
+  # The Rust tests embed the built runtime-js, and the Dart tests read it.
+  if matches "$f" js; then placed=1 out+=" rust rust-affected js-checks flutter"; fi
+  if matches "$f" ui; then placed=1 out+=" flutter"; fi
+  if matches "$f" android; then placed=1 out+=" kotlin"; fi
+  # Files a job's tests read that its filter does not have.
+  case "$f" in
+    core/schema/tests/a2ui/*) out+=" flutter" ;;
+  esac
+  case "$f" in
+    ui/test/fixtures/surfaces/* | ui/android/app/build.gradle.kts) out+=" rust rust-affected" ;;
+  esac
+  case "$f" in
+    ui/lib/* | ui/test/fixtures/* | ui/pubspec.lock | .agents/skills/tickets/SKILL.md) out+=" js-checks" ;;
+  esac
+  # Of the files no filter has, only tickets, documents and agent files reach no check.
+  if [ -z "$placed" ] && ! [[ "$f" == .tickets/* || "$f" == .agents/* || "$f" == .claude/* || "$f" == docs/* ||
+    ("$f" != */* && "$f" == *.md) ]]; then
+    echo all
+    return
+  fi
+  echo "$out"
+}
+
+# For --rebased: sets `rerun` and `kept` from the branch's jobs ($jobs). The results of $REBASED are kept
+# only when HEAD is exactly the merge of it into the new base, so every difference from what was tested
+# came from main; anything else runs all the jobs.
+plan_rebased() {
+  local tested new_base old_base merged status=0 f reached=" " job why="" selected
+  rerun="$jobs" kept=""
+  if ! tested="$(git -C "$ROOT" rev-parse --verify -q "$REBASED^{commit}")"; then
+    why="no commit $REBASED"
+  elif [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+    why="uncommitted changes"
+  else
+    new_base="$(git -C "$ROOT" merge-base origin/main HEAD)"
+    merged="$(git -C "$ROOT" merge-tree --write-tree "$new_base" "$tested")" || status=$?
+    if [ "$status" = 1 ]; then
+      why="conflicts between $REBASED and the new base"
+    elif [ "$status" != 0 ] || ! old_base="$(git -C "$ROOT" merge-base "$tested" "$new_base")"; then
+      why="git cannot merge $REBASED with the new base"
+    elif [ "$(head -n 1 <<<"$merged")" != "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" ]; then
+      why="HEAD is not a clean rebase of $REBASED"
+    else
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        selected="$(reached_by "$f")"
+        if [ "$selected" = all ]; then why="incoming $f"; break; fi
+        reached+="$selected "
+      done < <(git -C "$ROOT" diff --name-only --no-renames "$old_base" "$new_base")
+    fi
+  fi
+  if [ -n "$why" ]; then
+    echo "full run: $why"
+    return 0
+  fi
+  rerun=""
+  for job in $JOBS; do
+    selected=""
+    if [[ " $jobs " == *" $job "* ]]; then
+      case "$job" in
+        runtime-js) [[ "$reached" != *" js-checks "* ]] || selected=1 ;;
+        *) [[ "$reached" != *" $job "* ]] || selected=1 ;;
+      esac
+      [ -n "$selected" ] || kept+=" $job"
+    elif [ "$job" = runtime-js ] && [ -n "$js" ] && [[ "$reached" == *" js-checks "* && "$rerun " != *" rust "* ]]; then
+      # The branch's JS checks ran as part of rust, which keeps its result: they run on their own.
+      selected=1
+    fi
+    [ -z "$selected" ] || rerun+=" $job"
+  done
+  rerun="${rerun# }" kept="${kept# }"
 }
 
 # Fails unless what was found ($2) is what this script mirrors ($3).
@@ -416,7 +501,7 @@ finish() {
   exit "$status"
 }
 
-LIST=0
+LIST=0 REBASED=""
 if [ "${1:-}" = --apk ]; then
   APK=1
   shift
@@ -440,7 +525,13 @@ case "${1:-}" in
     done
     exit 0
     ;;
-  --list) LIST=1 ;;
+  --list)
+    LIST=1
+    if [ $# -gt 1 ] && { [ "$2" != --rebased ] || [ $# != 3 ]; }; then usage >&2; exit 2; fi
+    ;;
+  --rebased)
+    if [ $# != 2 ] || [ -n "$APK" ]; then usage >&2; exit 2; fi
+    ;;
   -*) usage >&2; exit 2 ;;
   *)
     for name in "$@"; do
@@ -464,6 +555,12 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${PIDROID_PR_CHECKS_IN_MISE:-}" ] && [ 
   fi
 fi
 
+if [ "${1:-}" = --list ]; then shift; fi
+if [ "${1:-}" = --rebased ]; then
+  REBASED="$2"
+  set --
+fi
+
 # A signal ends the run with its own status; without these, the EXIT trap could report success.
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -485,6 +582,12 @@ if grep -qE '^(ui/lib|runtime-js/src)/' <<<"$files"; then
   echo "NOTE: if this changes text, layout or approval cards, run the matching device journeys:"
   echo "      docs/agent-memory/journey-subsets.md"
   [ -n "$APK" ] || echo "      scripts/pr-checks.sh --apk builds their debug APK beside the checks."
+fi
+if [ -n "$REBASED" ]; then
+  plan_rebased
+  echo "rerun: ${rerun:-none}"
+  echo "kept: ${kept:-none}"
+  jobs="$rerun"
 fi
 [ "$LIST" = 1 ] && exit 0
 if ! git -C "$ROOT" diff --quiet HEAD; then echo "NOTE: uncommitted changes are included"; fi
